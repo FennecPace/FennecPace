@@ -257,6 +257,8 @@ pub struct Device {
     pub kind: DeviceKind,
     /// Status.
     pub status: DeviceStatus,
+    /// A simulated device: listed apart from what a scan found.
+    pub simulated: bool,
 }
 
 /// `Capabilities`.
@@ -813,6 +815,134 @@ pub struct NavRequest {
     pub page: Page,
 }
 
+/// `CheckStage`: where "Check my treadmill" is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CheckStage {
+    /// The check screen is closed.
+    #[default]
+    Closed,
+    /// Connecting the device for the read-only check.
+    Connecting,
+    /// Reading what the device reports.
+    Reading,
+    /// Listening for live data.
+    Listening,
+    /// The check could not run.
+    Failed,
+    /// The result is shown.
+    Result,
+    /// Connecting the device for the control test.
+    TestConnecting,
+    /// Asking whether the belt may move.
+    TestConfirm,
+    /// The control test has the belt.
+    Testing,
+}
+
+/// `CheckVerdict`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CheckVerdict {
+    /// Could not tell.
+    #[default]
+    Unknown,
+    /// Works with the app: a control test passed.
+    Works,
+    /// The treadmill claims control; not tested.
+    ShouldWork,
+    /// A control test showed that part of the control works.
+    WorksPartly,
+    /// A control test showed that the treadmill takes no commands.
+    ControlFailed,
+    /// Live data only, no control.
+    DataOnly,
+    /// Not an FTMS treadmill.
+    NotFtms,
+}
+
+/// `StepMark`: the state of one control-test step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StepMark {
+    /// Not begun.
+    #[default]
+    Pending,
+    /// In progress.
+    Current,
+    /// Done as asked.
+    Ok,
+    /// Accepted, but the belt did not get there.
+    Warning,
+    /// Left out, or done on the console.
+    Skipped,
+    /// Refused, unanswered or cut short.
+    Failed,
+}
+
+/// `Fact`: one line of a key and its value.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `Fact` in ui/types.slint")]
+pub struct Fact {
+    pub key: String,
+    pub value: String,
+}
+
+/// `TestRow`: one step of the control test.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `TestRow` in ui/types.slint")]
+pub struct TestRow {
+    pub title: String,
+    pub detail: String,
+    pub mark: StepMark,
+}
+
+/// The `Check` global: "Check my treadmill" (feature `machine-check`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(
+    missing_docs,
+    reason = "fields mirror the `Check` global in ui/globals.slint"
+)]
+pub struct CheckView {
+    /// The feature is on: the Devices page offers the check.
+    pub enabled: bool,
+    pub open: bool,
+    pub stage: CheckStage,
+    pub device_name: String,
+    /// Index of the simulator profile in use (full control, incline only, data only).
+    pub sim_profile: i32,
+    /// How long the check listens, seconds.
+    pub listen_s: i32,
+    /// Listen progress, 0 to 1000.
+    pub progress: i32,
+    pub seconds_left: i32,
+    /// Why the check could not run.
+    pub failure: String,
+    pub verdict: CheckVerdict,
+    pub verdict_title: String,
+    pub verdict_text: String,
+    pub notes: Vec<String>,
+    pub facts: Vec<Fact>,
+    /// What the report file contains, in plain words.
+    pub contents: String,
+    pub exporting: bool,
+    pub export_ok: bool,
+    /// Where the report went, or why it could not be written. Empty: nothing exported yet.
+    pub export_message: String,
+    /// The control test is offered.
+    pub can_test: bool,
+    /// What the control test will do, for its confirmation.
+    pub test_plan: Vec<String>,
+    pub test_rows: Vec<TestRow>,
+    pub test_message: String,
+    /// Measured belt speed during the test, 0.01 km/h.
+    pub test_speed: i32,
+    /// Measured incline during the test, 0.1 %.
+    pub test_incline: i32,
+    pub test_link_lost: bool,
+    pub test_stopping: bool,
+    /// A control test is over; `test_rows` and `test_summary` are its record.
+    pub test_done: bool,
+    pub test_summary: Vec<Fact>,
+}
+
 /// Everything the UI shows.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[allow(missing_docs, reason = "one field per Slint global")]
@@ -824,6 +954,7 @@ pub struct View {
     pub history: HistoryView,
     pub settings: SettingsView,
     pub sim: SimConsoleView,
+    pub check: CheckView,
     pub nav: NavRequest,
     /// The window may close now. Never set while a run needs the window.
     pub quit: bool,

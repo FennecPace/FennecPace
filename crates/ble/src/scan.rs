@@ -9,7 +9,7 @@ use std::time::Duration;
 use btleplug::api::{Central as _, Manager as _, Peripheral as _, ScanFilter};
 use btleplug::platform::{self, Peripheral};
 
-use crate::error::BleError;
+use crate::error::{BleError, mtu_refused};
 use crate::gatt::{GattCharacteristic, GattService, GattTable, Properties};
 use crate::transport::BleTransport;
 
@@ -67,6 +67,10 @@ pub struct Connection {
     pub gatt: GattTable,
     /// ATT MTU the platform reports for the link. Platforms that do not track it report 23.
     pub mtu: u16,
+    /// Set when the device refused the larger MTU that btleplug asks for after connecting on
+    /// Android: the platform's text. The link then works with the default MTU of 23 bytes,
+    /// which [`Self::mtu`] reports.
+    pub mtu_refused: Option<String>,
 }
 
 /// Every Bluetooth adapter of the system, indexed in platform order.
@@ -200,7 +204,7 @@ impl Adapter {
             .events()
             .await
             .map_err(BleError::backend("adapter events"))?;
-        timed("connect", CONNECT_TIMEOUT, peripheral.connect()).await?;
+        let mtu_refused = connect_link(&peripheral).await?;
         let discovered = timed(
             "service discovery",
             DISCOVERY_TIMEOUT,
@@ -219,7 +223,35 @@ impl Adapter {
             transport,
             gatt,
             mtu,
+            mtu_refused,
         })
+    }
+}
+
+/// Connects the link. On Android btleplug asks for a larger MTU right after connecting and
+/// fails the whole connect when the device refuses it, although the link is up. That refusal is
+/// not fatal here: when the link is still connected, it goes on with the default MTU, and the
+/// platform's text is returned. Every other failure is.
+///
+/// Sound because btleplug's Java side ends the refused MTU request like any failed command (it
+/// wakes the future with the error and runs the next queued command) and leaves the link
+/// connected; the default MTU is all Heart Rate and FTMS need.
+async fn connect_link(peripheral: &Peripheral) -> Result<Option<String>, BleError> {
+    let result = match tokio::time::timeout(CONNECT_TIMEOUT, peripheral.connect()).await {
+        Ok(result) => result,
+        Err(_elapsed) => {
+            return Err(BleError::TimedOut {
+                what: "connect",
+                after: CONNECT_TIMEOUT,
+            });
+        }
+    };
+    match result {
+        Ok(()) => Ok(None),
+        Err(error) if mtu_refused(&error) && peripheral.is_connected().await.unwrap_or(false) => {
+            Ok(Some(error.to_string()))
+        }
+        Err(error) => Err(BleError::backend("connect")(error)),
     }
 }
 

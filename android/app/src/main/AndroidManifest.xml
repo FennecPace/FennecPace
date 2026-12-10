@@ -63,6 +63,18 @@
             </intent-filter>
         </activity>
 
+        <!-- Exported reports of "Check my treadmill": the share sheet's target reads the one
+             file it was handed, from files/reports/ only (res/xml/report_paths.xml). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.reports"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/report_paths" />
+        </provider>
+
         <service
             android:name=".RunService"
             android:exported="false"

@@ -16,7 +16,8 @@ fennecpace-core = { path = "crates/core" }
 fennecpace-ftms = { path = "crates/ftms" }
 fennecpace-sim = { path = "crates/sim" }
 fennecpace-ble = { path = "crates/ble" }
-fennecpace-scan = { path = "crates/scan" }
+# The library only; the command-line tool is its default feature `cli`.
+fennecpace-scan = { path = "crates/scan", default-features = false }
 fennecpace = { path = "crates/app" }
 slint = "1.19"
 slint-build = "1.19"

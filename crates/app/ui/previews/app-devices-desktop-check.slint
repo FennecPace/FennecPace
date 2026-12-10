@@ -1,0 +1,18 @@
+// Preview only: Devices page on the desktop with "Check my treadmill" switched on.
+
+import { Check, Connection, Nav } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.devices;
+        Check.enabled = true;
+        Connection.simulator-enabled = true;
+    }
+
+    AppRoot { }
+}

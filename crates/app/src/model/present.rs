@@ -57,6 +57,9 @@ impl App {
             ),
             settings: self.settings_view(),
             sim: self.sim_view(),
+            check: self
+                .check
+                .view(self.feature(Feature::MachineCheck), self.settings.units),
             nav: self.nav,
             quit: self.close_outcome().is_some(),
         }
@@ -118,6 +121,7 @@ impl App {
                         .map_or_else(|| "FTMS".to_owned(), |rssi| format!("FTMS · {rssi} dBm")),
                     kind: DeviceKind::Treadmill,
                     status: self.device_status(&DeviceId::Ble(found.id.clone())),
+                    simulated: false,
                 })
                 .chain(self.sensor_devices())
                 .collect(),
@@ -167,6 +171,7 @@ impl App {
                 ),
                 kind: DeviceKind::HeartRate,
                 status: self.sensor.status(&SensorId::Ble(found.id.clone())),
+                simulated: false,
             })
             .collect();
         if let Some(SensorId::Ble(id)) = self.sensor.wanted()
@@ -178,15 +183,17 @@ impl App {
                 detail: "Heart rate".to_owned(),
                 kind: DeviceKind::HeartRate,
                 status: self.sensor.status(&SensorId::Ble(id.clone())),
+                simulated: false,
             });
         }
         if self.feature(Feature::SimulatedTreadmill) {
             list.push(Device {
                 id: SIM_SENSOR_KEY.to_owned(),
                 name: "Simulated sensor".to_owned(),
-                detail: "Experimental. Nothing is sent over Bluetooth.".to_owned(),
+                detail: "Stands in for a chest strap.".to_owned(),
                 kind: DeviceKind::HeartRate,
                 status: self.sensor.status(&SensorId::Simulator),
+                simulated: true,
             });
         }
         list

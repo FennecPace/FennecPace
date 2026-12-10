@@ -4,4 +4,5 @@
     <string name="run_channel_description">Shown while a run keeps the link to the treadmill open.</string>
     <string name="run_notification_title">Run in progress</string>
     <string name="run_notification_text">FennecPace keeps the link to the treadmill open while the screen is off.</string>
+    <string name="share_report">Share the treadmill report</string>
 </resources>

@@ -1,0 +1,23 @@
+// Preview only: Check my treadmill on the desktop, listening.
+
+import { Theme } from "../theme/tokens.slint";
+import { Check, Connection, Nav, Notices, Run } from "../globals.slint";
+import { CheckStage, CheckVerdict, CloseAsk, LinkState, Page, RunMode, StepMark } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.devices;
+        Check.enabled = true;
+        Check.open = true;
+        Check.stage = CheckStage.listening;
+        Check.device-name = "Treadmill";
+        Check.progress = 350;
+        Check.seconds-left = 13;
+    }
+
+    AppRoot { }
+}

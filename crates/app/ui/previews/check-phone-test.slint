@@ -1,0 +1,38 @@
+// Preview only: Check my treadmill on the phone, control test running.
+
+import { Theme } from "../theme/tokens.slint";
+import { Check, Connection, Nav, Notices, Run } from "../globals.slint";
+import { CheckStage, CheckVerdict, CloseAsk, LinkState, Page, RunMode, StepMark } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.devices;
+        Check.enabled = true;
+        Check.open = true;
+        Run.mode = RunMode.free;
+        Connection.link = LinkState.in-control;
+        Check.stage = CheckStage.testing;
+        Check.device-name = "Treadmill";
+        Check.test-speed = 148;
+        Check.test-incline = 0;
+        Check.test-message = "Stay next to the treadmill. Hold Stop at any time.";
+        Check.test-rows = [
+            { title: "Start the belt", detail: "accepted · measured 1.0 km/h", mark: StepMark.ok },
+            { title: "Lowest speed", detail: "asked 1.0 km/h · accepted · measured 1.0 km/h", mark: StepMark.ok },
+            { title: "Speed up a little", detail: "accepted 1.5 km/h, waiting for the belt to get there", mark: StepMark.current },
+            { title: "Speed back down", detail: "", mark: StepMark.pending },
+            { title: "Incline one step", detail: "", mark: StepMark.pending },
+            { title: "Incline back", detail: "", mark: StepMark.pending },
+            { title: "Stop the belt", detail: "", mark: StepMark.pending },
+        ];
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

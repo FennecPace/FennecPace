@@ -5,7 +5,12 @@ The Android app, for maintainers. The UI and the whole app logic are the Rust cr
 
 - `app/src/main/kotlin/.../MainActivity.kt`: a `NativeActivity` subclass. Asks for the Bluetooth
   runtime permissions (Nearby devices on Android 12+, location before) and notifications, reports
-  the result to Rust, keeps Back from closing the app during a run.
+  the result to Rust, keeps Back from closing the app during a run. `shareReport` opens the system
+  share sheet for an exported treadmill check report.
+- Reports are written to `files/reports/` in the app's own storage (the newest five are kept) and
+  handed out through a `FileProvider` (authority `<application id>.reports`,
+  `app/src/main/res/xml/report_paths.xml`). This is what `androidx.core` is for, the only AndroidX
+  dependency; its startup and profile installer parts are excluded.
 - `RunService.kt`: foreground service of type `connectedDevice` with a partial wake lock, started
   by the app while a run is active, so the link to the treadmill survives screen off.
 - The Java side of the Bluetooth library is compiled from the library's crate sources (found with
@@ -16,7 +21,7 @@ The Android app, for maintainers. The UI and the whole app logic are the Rust cr
 
 | | |
 |---|---|
-| Application id | `io.github.dardrai.fennecpace` (development builds: `.dev` suffix) |
+| Application id | `io.fennecpace.app` (development builds: `.dev` suffix) |
 | minSdk / targetSdk / compileSdk | 26 (the UI toolkit's minimum) / 36 / 36 |
 | ABIs | `arm64-v8a` only |
 | Android Gradle Plugin / Gradle | 9.5.3 / 9.9.4 (wrapper committed, checksum pinned) |

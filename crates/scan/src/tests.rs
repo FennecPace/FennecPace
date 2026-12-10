@@ -630,3 +630,350 @@ Outcome: A - full control: speed and incline targets accepted\n\
 Errors: none\n\
 Report: report.json\n"
 );
+
+// --- the read-only entry point of the app, its facts and its verdict --------------------------
+
+use crate::abort::Abort as AbortSignal;
+use crate::inspect::{PACKET_LOG_LIMIT, PacketLog, Stage, inspect_read_only};
+use crate::verdict::{Facts, Verdict, assess};
+
+/// The read-only inspection of a simulator profile, with the stages it went through.
+async fn check_profile(profile: Profile, options: InspectOptions) -> (Inspection, Vec<Stage>) {
+    let config = profile.config();
+    let sim = Arc::new(SimulatedTreadmill::new(config));
+    let mut t = Logged {
+        inner: SimTransport::connect(Arc::clone(&sim)),
+        mute: Wrap::None,
+        log: Vec::new(),
+    };
+    let mut stages = Vec::new();
+    let i = inspect_read_only(
+        &mut t,
+        &sim::gatt_table(&config),
+        &options,
+        &mut AbortSignal::never(),
+        &mut |stage| stages.push(stage),
+    )
+    .await;
+    assert!(t.log.is_empty(), "the control point is never touched");
+    assert!(i.control.is_none());
+    (i, stages)
+}
+
+#[tokio::test(start_paused = true)]
+async fn read_only_check_gives_a_verdict_per_profile() {
+    for (profile, verdict) in [
+        (Profile::FullControl, Verdict::ShouldWork),
+        // Read-only: this machine claims speed targets; only a control test shows the refusal.
+        (Profile::InclineOnly, Verdict::ShouldWork),
+        (Profile::DataOnly, Verdict::DataOnly),
+    ] {
+        let (i, stages) = check_profile(profile, InspectOptions::default()).await;
+        assert_eq!(
+            stages,
+            [Stage::Reading, Stage::Listening, Stage::Closing],
+            "{}",
+            profile.name()
+        );
+        let facts = Facts::of(&i);
+        assert_eq!(assess(&facts).verdict, verdict, "{}", profile.name());
+        assert_eq!(facts.speed_range, Some((100, 2000, 10)));
+        assert_eq!(facts.incline_range, Some((0, 150, 5)));
+        assert!((19..=21).contains(&facts.data_packets), "{facts:?}");
+        assert!(
+            facts.live_fields.iter().any(|f| f == "instantaneous_speed"),
+            "{:?}",
+            facts.live_fields
+        );
+        assert!(!facts.link_lost);
+        assert_eq!(i.packets_dropped, 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn empty_gatt_table_is_unknown_and_reads_nothing() {
+    let mut fake = FakeTreadmill::new();
+    let i = inspect_read_only(
+        &mut fake,
+        &GattTable::default(),
+        &InspectOptions::default(),
+        &mut AbortSignal::never(),
+        &mut |_| {},
+    )
+    .await;
+    assert!(i.reads.is_empty());
+    assert!(i.listen.subscriptions.is_empty());
+    let facts = Facts::of(&i);
+    assert_eq!(facts.services, 0);
+    assert_eq!(assess(&facts).verdict, Verdict::Unknown);
+}
+
+#[tokio::test(start_paused = true)]
+async fn table_without_the_fitness_machine_service_is_not_ftms() {
+    use fennecpace_ble::{GattCharacteristic, GattService, Properties};
+    let battery_level = expand(0x2A19);
+    let gatt = GattTable {
+        services: vec![GattService {
+            uuid: expand(0x180F),
+            primary: true,
+            characteristics: vec![GattCharacteristic {
+                uuid: battery_level,
+                properties: Properties::READ,
+                descriptors: Vec::new(),
+            }],
+        }],
+    };
+    let mut fake = FakeTreadmill::new();
+    fake.set_value(battery_level, vec![90]);
+    let i = inspect_read_only(
+        &mut fake,
+        &gatt,
+        &InspectOptions::default(),
+        &mut AbortSignal::never(),
+        &mut |_| {},
+    )
+    .await;
+    assert_eq!(i.reads.len(), 1);
+    let a = assess(&Facts::of(&i));
+    assert_eq!(a.verdict, Verdict::NotFtms);
+    assert!(a.notes.is_empty(), "{:?}", a.notes);
+}
+
+#[tokio::test(start_paused = true)]
+async fn truncated_feature_value_is_unknown_with_the_decode_error() {
+    let config = SimConfig::full_control();
+    let mut fake = FakeTreadmill::new();
+    // One octet short of the eight the value has.
+    fake.set_value(expand(uuid::FITNESS_MACHINE_FEATURE), vec![0; 7]);
+    fake.set_value(
+        expand(uuid::SUPPORTED_SPEED_RANGE),
+        vec![100, 0, 0xD0, 7, 10, 0],
+    );
+    fake.set_value(
+        expand(uuid::SUPPORTED_INCLINATION_RANGE),
+        vec![0, 0, 150, 0, 5, 0],
+    );
+    fake.set_value(TD, Vec::new());
+    fake.set_value(expand(uuid::FITNESS_MACHINE_STATUS), Vec::new());
+    fake.set_value(CP, Vec::new());
+    let i = inspect_read_only(
+        &mut fake,
+        &sim::gatt_table(&config),
+        &InspectOptions::default(),
+        &mut AbortSignal::never(),
+        &mut |_| {},
+    )
+    .await;
+    assert!(fake.writes().is_empty());
+    let facts = Facts::of(&i);
+    assert!(!facts.feature_known);
+    assert_eq!(facts.speed_range, Some((100, 2000, 10)));
+    let a = assess(&facts);
+    assert_eq!(a.verdict, Verdict::Unknown);
+    assert!(
+        a.reason.contains("feature list could not be read"),
+        "{}",
+        a.reason
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn listen_with_zero_packets_keeps_the_verdict_and_notes_the_silence() {
+    let config = SimConfig::full_control();
+    let sim = SimulatedTreadmill::new(config);
+    let mut link = sim.connect();
+    let feature = link
+        .read(expand(uuid::FITNESS_MACHINE_FEATURE))
+        .await
+        .unwrap_or_default();
+    let mut fake = FakeTreadmill::new();
+    fake.set_value(expand(uuid::FITNESS_MACHINE_FEATURE), feature);
+    fake.set_value(TD, Vec::new());
+    fake.set_value(CP, Vec::new());
+    let i = inspect_read_only(
+        &mut fake,
+        &sim::gatt_table(&config),
+        &InspectOptions::default(),
+        &mut AbortSignal::never(),
+        &mut |_| {},
+    )
+    .await;
+    assert_eq!(i.listen.ended_by, "duration");
+    assert!(i.notifications.is_empty());
+    let facts = Facts::of(&i);
+    assert_eq!((facts.data_packets, facts.packets), (0, 0));
+    assert!(facts.live_fields.is_empty());
+    let a = assess(&facts);
+    assert_eq!(a.verdict, Verdict::ShouldWork);
+    assert!(
+        a.notes
+            .iter()
+            .any(|n| n.contains("No treadmill data arrived in 20 s"))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancel_mid_listen_ends_at_once_and_closes_the_link() {
+    let config = SimConfig::full_control();
+    let sim = Arc::new(SimulatedTreadmill::new(config));
+    let mut t = SimTransport::connect(Arc::clone(&sim));
+    let (handle, mut abort) = AbortSignal::new();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        handle.abort();
+    });
+    let i = inspect_read_only(
+        &mut t,
+        &sim::gatt_table(&config),
+        &InspectOptions::default(),
+        &mut abort,
+        &mut |_| {},
+    )
+    .await;
+    assert_eq!(i.listen.ended_by, "interrupted");
+    assert!(
+        (5000..5200).contains(&i.listen.listened_ms),
+        "{}",
+        i.listen.listened_ms
+    );
+    assert!(!i.link_lost);
+    assert!(!sim.state().connected, "the link is closed, not left open");
+}
+
+#[tokio::test(start_paused = true)]
+async fn link_lost_mid_listen_is_recorded_and_noted() {
+    let config = SimConfig::full_control();
+    let sim = Arc::new(SimulatedTreadmill::new(config));
+    let mut t = SimTransport::connect(Arc::clone(&sim));
+    let dropper = Arc::clone(&sim);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        dropper.drop_link();
+    });
+    let i = inspect_read_only(
+        &mut t,
+        &sim::gatt_table(&config),
+        &InspectOptions::default(),
+        &mut AbortSignal::never(),
+        &mut |_| {},
+    )
+    .await;
+    assert_eq!(i.listen.ended_by, "disconnected");
+    assert!(i.link_lost);
+    let facts = Facts::of(&i);
+    assert!((5..=8).contains(&facts.data_packets), "{facts:?}");
+    let a = assess(&facts);
+    // Everything needed was read before the drop.
+    assert_eq!(a.verdict, Verdict::ShouldWork);
+    assert!(a.notes[0].contains("link dropped"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn link_lost_before_the_feature_was_read_is_unknown() {
+    let config = SimConfig::full_control();
+    let sim = Arc::new(SimulatedTreadmill::new(config));
+    let mut t = SimTransport::connect(Arc::clone(&sim));
+    sim.drop_link();
+    let i = inspect_read_only(
+        &mut t,
+        &sim::gatt_table(&config),
+        &InspectOptions::default(),
+        &mut AbortSignal::never(),
+        &mut |_| {},
+    )
+    .await;
+    assert!(i.link_lost);
+    assert_eq!(i.listen.ended_by, "not_run");
+    let a = assess(&Facts::of(&i));
+    assert_eq!(a.verdict, Verdict::Unknown);
+    assert!(a.notes[0].contains("link dropped"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn packet_log_is_bounded_and_counts_what_it_drops() {
+    // 20 s of Treadmill Data at 1 Hz against a bound of 5.
+    let options = InspectOptions {
+        max_packets: 5,
+        ..InspectOptions::default()
+    };
+    let (i, _) = check_profile(Profile::FullControl, options).await;
+    assert_eq!(i.notifications.len(), 5);
+    let total = Facts::of(&i).packets;
+    assert!((19..=21).contains(&total), "{total}");
+    assert_eq!(i.packets_dropped, total - 5);
+    // The first packets are the ones kept.
+    assert!(i.notifications.windows(2).all(|w| w[0].t_ms <= w[1].t_ms));
+    assert!(i.notifications[4].t_ms < 6000);
+}
+
+#[test]
+fn packet_log_limits_exactly() {
+    let mut log = PacketLog::new(2);
+    assert_eq!(log.limit(), 2);
+    for t in 0..2 {
+        log.push(t, "control", TD, &[0, 0, 0x64, 0]);
+    }
+    assert_eq!((log.packets().len(), log.dropped()), (2, 0), "at the limit");
+    log.push(2, "control", TD, &[0, 0, 0x65, 0]);
+    assert_eq!((log.packets().len(), log.dropped()), (2, 1), "one past");
+    assert_eq!(log.packets()[1].raw_hex, "00006400");
+    assert_eq!(log.packets()[1].phase, "control");
+
+    let mut none = PacketLog::new(0);
+    none.push(0, "listen", TD, &[]);
+    assert_eq!(
+        (none.packets().len(), none.dropped()),
+        (0, 1),
+        "a limit of 0"
+    );
+
+    assert_eq!(PACKET_LOG_LIMIT, 1000);
+}
+
+#[test]
+fn app_report_adds_one_key_to_the_report_of_the_tool() {
+    use crate::report::{AppReport, AppSection, Settings, Tool};
+    let report = crate::blank_report(
+        crate::RunInfo {
+            tool: Tool {
+                name: "fennecpace",
+                version: "1.2.3",
+            },
+            simulator_profile: Some("data-only".to_owned()),
+            control: false,
+            settings: Settings {
+                scan_ms: 0,
+                listen_ms: 20_000,
+                response_timeout_ms: 5000,
+                device_filter: None,
+                adapter_filter: None,
+            },
+        },
+        "2026-01-01T00:00:00Z".to_owned(),
+    );
+    let plain = serde_json::to_value(&report).unwrap_or_default();
+    let app = serde_json::to_value(AppReport {
+        report,
+        app: AppSection {
+            verdict: "unknown",
+            verdict_reason: "not run".to_owned(),
+            notes: Vec::new(),
+            packet_limit: PACKET_LOG_LIMIT,
+            packets_dropped: 0,
+            redacted: Vec::new(),
+            control_test: None,
+        },
+    })
+    .unwrap_or_default();
+    let (Some(plain), Some(app)) = (plain.as_object(), app.as_object()) else {
+        unreachable!("both serialise as objects");
+    };
+    assert_eq!(app.len(), plain.len() + 1);
+    for (key, value) in plain {
+        assert_eq!(app.get(key), Some(value), "{key}");
+    }
+    assert_eq!(app["tool"]["name"], "fennecpace");
+    assert_eq!(app["source"], "simulator");
+    assert_eq!(app["app"]["packet_limit"], 1000);
+    assert!(app["app"]["control_test"].is_null());
+}

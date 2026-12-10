@@ -16,7 +16,7 @@ use crate::names;
 pub const REPORT_VERSION: u32 = 1;
 
 /// The whole report.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Report {
     /// [`REPORT_VERSION`].
     pub report_version: u32,
@@ -61,16 +61,16 @@ pub struct Report {
 }
 
 /// Tool name and version.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Tool {
-    /// Always `"fennecpace-scan"`.
+    /// `"fennecpace-scan"`, or `"fennecpace"` for a report written by the app.
     pub name: &'static str,
-    /// Crate version.
+    /// Version of that tool.
     pub version: &'static str,
 }
 
 /// Operating system, from the Rust standard library constants.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Os {
     /// `std::env::consts::OS`, for example `"linux"` or `"windows"`.
     pub family: &'static str,
@@ -79,7 +79,7 @@ pub struct Os {
 }
 
 /// Run settings.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Settings {
     /// Scan duration in milliseconds.
     pub scan_ms: u64,
@@ -94,7 +94,7 @@ pub struct Settings {
 }
 
 /// One local adapter.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AdapterEntry {
     /// Index used by `--adapter`.
     pub index: usize,
@@ -103,7 +103,7 @@ pub struct AdapterEntry {
 }
 
 /// The scan result.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ScanSection {
     /// How long the scan ran, in milliseconds.
     pub duration_ms: u64,
@@ -146,7 +146,7 @@ pub struct ServiceFlags {
 }
 
 /// Manufacturer specific data of one company identifier.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ManufacturerData {
     /// Company identifier, `"0x004c"` style.
     pub company_id: String,
@@ -155,7 +155,7 @@ pub struct ManufacturerData {
 }
 
 /// Service data of one service.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ServiceData {
     /// The service.
     pub service: UuidEntry,
@@ -164,7 +164,7 @@ pub struct ServiceData {
 }
 
 /// One device seen in the scan.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeviceEntry {
     /// Adapter that saw it.
     pub adapter_index: usize,
@@ -232,14 +232,14 @@ impl DeviceEntry {
 }
 
 /// The GATT table.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GattSection {
     /// Services in discovery order.
     pub services: Vec<GattServiceEntry>,
 }
 
 /// One service.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GattServiceEntry {
     /// The service UUID.
     #[serde(flatten)]
@@ -251,7 +251,7 @@ pub struct GattServiceEntry {
 }
 
 /// One characteristic.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GattCharacteristicEntry {
     /// The characteristic UUID.
     #[serde(flatten)]
@@ -292,7 +292,7 @@ impl GattSection {
 }
 
 /// The read of one characteristic.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReadEntry {
     /// Service UUID.
     pub service: String,
@@ -310,7 +310,7 @@ pub struct ReadEntry {
 }
 
 /// A value decoded by the codec, with its raw bytes.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DecodedValue {
     /// Value as hex; `null` if it could not be read.
     pub raw_hex: Option<String>,
@@ -325,7 +325,7 @@ pub struct DecodedValue {
 }
 
 /// FTMS decoding.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 pub struct FtmsSection {
     /// Whether the GATT table holds the Fitness Machine Service.
     pub service_present: bool,
@@ -342,7 +342,7 @@ pub struct FtmsSection {
 }
 
 /// The listening phase.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 pub struct ListenSection {
     /// Requested duration in milliseconds.
     pub requested_ms: u64,
@@ -359,7 +359,7 @@ pub struct ListenSection {
 }
 
 /// One subscription attempt.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Subscription {
     /// The characteristic.
     #[serde(flatten)]
@@ -371,7 +371,7 @@ pub struct Subscription {
 }
 
 /// One notification or indication.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Packet {
     /// Milliseconds since the inspection started (just after connecting).
     pub t_ms: u64,
@@ -396,7 +396,7 @@ pub struct Packet {
 }
 
 /// Treadmill Data flags against packet length.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LengthCheckEntry {
     /// The flags field, `"0x0404"` style; `null` if the packet is shorter than 2 octets.
     pub flags: Option<String>,
@@ -413,7 +413,7 @@ pub struct LengthCheckEntry {
 }
 
 /// The control test.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ControlSection {
     /// How the user consented: always `"typed_confirmation"`.
     pub consent: &'static str,
@@ -426,7 +426,7 @@ pub struct ControlSection {
 }
 
 /// One control step.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ControlStep {
     /// `"subscribe_control_point"`, `"request_control"`, `"set_target_speed"` or
     /// `"set_target_inclination"`.
@@ -454,7 +454,7 @@ pub struct ControlStep {
 }
 
 /// A control point response indication.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ControlResponse {
     /// Arrival, ms since inspection start.
     pub t_ms: u64,
@@ -474,7 +474,7 @@ pub struct ControlResponse {
 }
 
 /// Probe classification: A full control, B incline only, C data only, D no FTMS.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Classification {
     /// `"A"`, `"B"`, `"C"`, `"D"` or `"undetermined"`.
     pub outcome: &'static str,
@@ -498,7 +498,7 @@ pub struct FeatureClaims {
 }
 
 /// A failed step.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StepError {
     /// Which step.
     pub step: String,
@@ -514,4 +514,95 @@ impl StepError {
             message: message.to_string(),
         }
     }
+}
+
+/// A report written by the app's "Check my treadmill": the [`Report`] of the command-line tool
+/// with one more top-level key, `app`. `tool` names the app and its version, `os` the platform.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AppReport {
+    /// The read-only inspection, in the format of the command-line tool. `control` is always
+    /// `null`: the app's control test is in `app.control_test`.
+    #[serde(flatten)]
+    pub report: Report,
+    /// What the app adds.
+    pub app: AppSection,
+}
+
+/// What the app adds to a report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AppSection {
+    /// `"should_work"` (the machine claims control, not tested), `"data_only"`, `"not_ftms"`
+    /// or `"unknown"` from the read-only check; with a control test that showed it,
+    /// `"works"`, `"works_partly"` or `"control_failed"`.
+    pub verdict: &'static str,
+    /// The verdict in one sentence.
+    pub verdict_reason: String,
+    /// Further findings in plain words.
+    pub notes: Vec<String>,
+    /// Most packets kept in `notifications`.
+    pub packet_limit: usize,
+    /// Packets of the listen phase that arrived after the limit and were not kept.
+    pub packets_dropped: usize,
+    /// What was removed from this file before it was written, for example
+    /// `"bluetooth_address"`.
+    pub redacted: Vec<&'static str>,
+    /// The control test, or `null` if it was not run.
+    pub control_test: Option<ControlTest>,
+}
+
+/// The app's control test: a scripted sequence through the app's belt controller, with every
+/// safety rule of a normal run in force.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ControlTest {
+    /// Why the test ended: `"completed"`, `"user_stop"`, `"link_lost"`, `"step_failed"`,
+    /// `"timeout"`, `"control_lost"`, `"could_not_connect"`, `"no_control"` or `"interrupted"`
+    /// (the check was closed or the report exported while the test ran).
+    pub ended_by: &'static str,
+    /// `"worked"`, `"failed"`, `"not_tested"` or `"not_supported"`.
+    pub speed_control: &'static str,
+    /// `"worked"`, `"failed"`, `"not_tested"` or `"not_supported"`.
+    pub incline_control: &'static str,
+    /// `"worked"`, `"failed"`, `"not_tested"` or `"not_supported"` (the belt has to be stopped
+    /// on the console).
+    pub stop: &'static str,
+    /// The steps in order.
+    pub steps: Vec<TestStep>,
+    /// Most packets kept in `packets`.
+    pub packet_limit: usize,
+    /// Packets that arrived after the limit and were not kept.
+    pub packets_dropped: usize,
+    /// Every notification and indication received during the test, in arrival order, with
+    /// `t_ms` since the test's start and phase `"control"`.
+    pub packets: Vec<Packet>,
+}
+
+/// One step of the app's control test.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TestStep {
+    /// `"start"`, `"speed_minimum"`, `"speed_up"`, `"speed_back"`, `"incline_up"`,
+    /// `"incline_back"` or `"stop"`.
+    pub action: &'static str,
+    /// When the step began, ms since the test's start.
+    pub t_ms: u64,
+    /// How long the step took, in ms.
+    pub duration_ms: u64,
+    /// The value asked for: speed in 0.01 km/h, inclination in 0.1 %. `null` for start and stop.
+    pub asked_raw: Option<i32>,
+    /// The value the belt controller resolved it to (caps and machine range applied); `null`
+    /// if nothing was resolved.
+    pub sent_raw: Option<i32>,
+    /// `"0.01 km/h"`, `"0.1 %"` or `null`.
+    pub unit: Option<&'static str>,
+    /// What came back: `"accepted"`, a control point result name (`"op_code_not_supported"`,
+    /// `"invalid_parameter"`, `"operation_failed"`, `"control_not_permitted"`), `"timeout"`,
+    /// `"unknown_result"`, `"write_failed"`, `"not_sent"`, `"link_lost"`, `"control_lost"`,
+    /// `"skipped"`, `"console"` (the user had to do it on the console) or `"interrupted"`.
+    pub response: &'static str,
+    /// The value the machine reported at the end of the step, in the step's unit (belt speed
+    /// for start and stop); `null` if it reported none.
+    pub measured_raw: Option<i32>,
+    /// Whether the measured value got to the value sent; `null` if that was not waited for.
+    pub reached: Option<bool>,
+    /// Anything else worth knowing, in plain words.
+    pub note: Option<String>,
 }

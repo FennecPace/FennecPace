@@ -4,9 +4,10 @@
 // the screens' callbacks, so every screen previews on its own (see `previews/`).
 
 import { Theme } from "theme/tokens.slint";
-import { Connection, History, Nav, Notices, Run, Settings, SimConsole, Workouts } from "globals.slint";
-import { Page, RunMode } from "types.slint";
+import { Check, Connection, History, Nav, Notices, Run, Settings, SimConsole, Workouts } from "globals.slint";
+import { CheckStage, Page, RunMode } from "types.slint";
 import { DevicesPage } from "screens/devices.slint";
+import { CheckScreen } from "screens/check.slint";
 import { WorkoutsPage } from "screens/workouts.slint";
 import { HistoryPage } from "screens/history.slint";
 import { SettingsPage } from "screens/settings.slint";
@@ -21,6 +22,9 @@ export component AppRoot inherits Rectangle {
     in property <bool> phone;
 
     property <bool> in-run: Run.mode != RunMode.none;
+    // The control test of "Check my treadmill": a run is open, and the check screen stands in
+    // for the run screen (with Stop and the close sheet).
+    property <bool> test-run: Check.stage == CheckStage.testing;
     // Narrow desktop window: the sidebar folds to icons.
     property <bool> rail: !root.phone && root.width < Theme.rail-breakpoint;
 
@@ -65,7 +69,7 @@ export component AppRoot inherits Rectangle {
 
     // ---------------------------------------------------------------- run (no navigation)
 
-    if root.in-run: RunScreen {
+    if root.in-run && !root.test-run: RunScreen {
         compact: root.phone;
         mode: Run.mode;
         phase: Run.phase;
@@ -262,6 +266,14 @@ export component AppRoot inherits Rectangle {
                     change-cap-incline(d) => {
                         Settings.change-cap-incline(d);
                     }
+                    check-enabled: Check.enabled;
+                    check-profile: Check.sim-profile;
+                    check(id) => {
+                        Check.check-device(id);
+                    }
+                    set-check-profile(i) => {
+                        Check.set-sim-profile(i);
+                    }
                 }
 
                 if Nav.page == Page.workouts: WorkoutsPage {
@@ -457,6 +469,74 @@ export component AppRoot inherits Rectangle {
         }
         hold(id, on) => {
             Notices.hold-toast(id, on);
+        }
+    }
+
+    // ---------------------------------------------------------------- check my treadmill
+
+    // Over the pages; during its control test in place of the run screen.
+    if Check.open: CheckScreen {
+        compact: root.phone;
+        stage: Check.stage;
+        device-name: Check.device-name;
+        listen-s: Check.listen-s;
+        progress: Check.progress;
+        seconds-left: Check.seconds-left;
+        failure: Check.failure;
+        verdict: Check.verdict;
+        verdict-title: Check.verdict-title;
+        verdict-text: Check.verdict-text;
+        notes: Check.notes;
+        facts: Check.facts;
+        contents: Check.contents;
+        exporting: Check.exporting;
+        export-ok: Check.export-ok;
+        export-message: Check.export-message;
+        can-test: Check.can-test;
+        test-plan: Check.test-plan;
+        test-rows: Check.test-rows;
+        test-message: Check.test-message;
+        test-speed: Check.test-speed;
+        test-incline: Check.test-incline;
+        test-link-lost: Check.test-link-lost;
+        test-stopping: Check.test-stopping;
+        test-done: Check.test-done;
+        test-summary: Check.test-summary;
+        close-confirm: Notices.close;
+        stop-latched: Run.stop-latched;
+        cancel => {
+            Check.cancel();
+        }
+        close => {
+            Check.close();
+        }
+        export-report => {
+            Check.export-report();
+        }
+        start-control-test => {
+            Check.start-control-test();
+        }
+        confirm-control-test => {
+            Check.confirm-control-test();
+        }
+        cancel-control-test => {
+            Check.cancel-control-test();
+        }
+        // The same Stop as the run screen's.
+        stop => {
+            Run.stop();
+        }
+        end-test => {
+            Notices.end-run-and-save();
+        }
+        retry-link => {
+            Notices.retry-link();
+        }
+        confirm-close => {
+            Notices.confirm-close();
+        }
+        cancel-close => {
+            Notices.cancel-close();
         }
     }
 

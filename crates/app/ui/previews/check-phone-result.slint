@@ -1,0 +1,29 @@
+// Preview only: Check my treadmill on the phone, result "should work".
+
+import { Theme } from "../theme/tokens.slint";
+import { Check, Connection, Nav, Notices, Run } from "../globals.slint";
+import { CheckStage, CheckVerdict, CloseAsk, LinkState, Page, RunMode, StepMark } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.devices;
+        Check.enabled = true;
+        Check.open = true;
+        Check.stage = CheckStage.result;
+        Check.device-name = "Treadmill";
+        Check.verdict = CheckVerdict.should-work;
+        Check.verdict-title = "Should work with FennecPace";
+        Check.verdict-text = "It says it takes speed and incline targets. This is what the treadmill says about itself; the control test shows whether it does it.";
+        Check.can-test = true;
+        Check.contents = "The file holds what the treadmill reports (services, features, ranges), its advertised name, the data packets it sent while the check listened and during a control test (speed, incline, distance and, if the treadmill measures it, heart rate), the test's steps, this app's version and your operating system. The Bluetooth address and the serial number are removed.";
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

@@ -31,6 +31,8 @@ export struct Device {
     detail: string,
     kind: DeviceKind,
     status: DeviceStatus,
+    // A simulated device: listed in its own group, apart from what a scan found.
+    simulated: bool,
 }
 
 // State of the treadmill link as a whole.
@@ -428,4 +430,37 @@ export struct HrZone {
     name: string,
     low: int,
     high: int,
+}
+
+// ---------------------------------------------------------------- check my treadmill
+
+// Where "Check my treadmill" is (feature `machine-check`).
+export enum CheckStage {
+    closed,
+    connecting,       // read-only check: connecting the device
+    reading,          // reading what it reports
+    listening,        // listening for live data
+    failed,           // the check could not run
+    result,           // verdict and facts
+    test-connecting,  // control test: connecting as for a run
+    test-confirm,     // control test: "the belt will move", nothing sent yet
+    testing,          // control test: the belt is under test, Stop on screen
+}
+
+export enum CheckVerdict { unknown, works, should-work, works-partly, control-failed, data-only, not-ftms }
+
+// State of one control-test step.
+export enum StepMark { pending, current, ok, warning, skipped, failed }
+
+// One line of a key and its value, both preformatted.
+export struct Fact {
+    key: string,
+    value: string,
+}
+
+// One step of the control test.
+export struct TestRow {
+    title: string,
+    detail: string,           // what was asked, the answer, the measured value; "" before it ran
+    mark: StepMark,
 }

@@ -1,0 +1,22 @@
+// Preview only: Devices page on the phone with "Check my treadmill" switched on.
+
+import { Theme } from "../theme/tokens.slint";
+import { Check, Connection, Nav } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.devices;
+        Check.enabled = true;
+        Connection.simulator-enabled = true;
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

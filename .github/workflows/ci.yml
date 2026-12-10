@@ -19,6 +19,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # No debug info in debug builds: the test binaries link the whole UI, and with debug info the
+  # target directory outgrows the runner's disk (the linker then dies with a bus error).
+  CARGO_PROFILE_DEV_DEBUG: "0"
   LINUX_PACKAGES: >-
     pkg-config libdbus-1-dev libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev
     libx11-xcb-dev libxcursor-dev libwayland-dev libgl-dev libegl-dev libasound2-dev
@@ -89,8 +92,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: check-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: check-${{ runner.os }}-
+          key: check-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: check-v2-${{ runner.os }}-
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -309,10 +312,10 @@ jobs:
           path: ~/.android/debug.keystore
           key: android-debug-keystore
 
-      # Tags are release builds (app id io.github.dardrai.fennecpace), signed with the release key
+      # Tags are release builds (app id io.fennecpace.app), signed with the release key
       # from the repository secrets. A tag without the secrets still builds, signed with the debug
       # key and named so nobody mistakes it for the release. Branches are development builds
-      # (app id ...fennecpace.dev), installed next to the release.
+      # (app id io.fennecpace.app.dev), installed next to the release.
       - name: Build APK
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

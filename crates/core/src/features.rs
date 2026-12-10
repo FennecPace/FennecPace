@@ -55,6 +55,11 @@ pub enum Feature {
     /// treadmill. Gates only that entry point: a connected sensor's heart rate is always shown.
     /// Display and recording only; it gates no control of the belt.
     HeartRateSensor,
+    /// "Check my treadmill" on the Devices page: reads what a treadmill reports, listens to
+    /// its live data, optionally tests control, and exports a report file. Gates only that
+    /// entry point. The control test moves the belt through the belt controller like any run:
+    /// every safety rule applies to it unchanged.
+    MachineCheck,
 }
 
 /// Whether a feature is still opt-in or always on.
@@ -76,6 +81,7 @@ impl Feature {
         Self::RampLead,
         Self::HeartRateZones,
         Self::HeartRateSensor,
+        Self::MachineCheck,
     ];
 
     /// Stable kebab-case key, used in the store and in [`ENV_VAR`]. Never changes.
@@ -86,6 +92,7 @@ impl Feature {
             Self::RampLead => "ramp-lead",
             Self::HeartRateZones => "heart-rate-zones",
             Self::HeartRateSensor => "heart-rate-sensor",
+            Self::MachineCheck => "machine-check",
         }
     }
 
@@ -97,6 +104,7 @@ impl Feature {
             Self::RampLead => "Ramp lead",
             Self::HeartRateZones => "Heart-rate zones",
             Self::HeartRateSensor => "Heart-rate sensors",
+            Self::MachineCheck => "Check my treadmill",
         }
     }
 
@@ -121,6 +129,11 @@ impl Feature {
                  heart rate) on the Devices page, so you can connect one next to the treadmill. \
                  Display only: it never changes the belt."
             }
+            Self::MachineCheck => {
+                "Adds \"Check my treadmill\" to the Devices page: reads what a treadmill reports, \
+                 listens to its data for 20 seconds and writes a report file you can send to \
+                 us. Read-only unless you start the control test, which moves the belt."
+            }
         }
     }
 
@@ -128,7 +141,7 @@ impl Feature {
     #[must_use]
     pub const fn stage(self) -> Stage {
         match self {
-            Self::SimulatedTreadmill | Self::RampLead => Stage::Experimental,
+            Self::SimulatedTreadmill | Self::RampLead | Self::MachineCheck => Stage::Experimental,
             Self::HeartRateZones | Self::HeartRateSensor => Stage::Preview,
         }
     }
@@ -376,6 +389,18 @@ mod tests {
         assert!(flags.apply_env_override("ramp-lead").is_empty());
         assert!(flags.is_enabled(Feature::RampLead));
         assert!(!flags.is_enabled(Feature::SimulatedTreadmill));
+    }
+
+    #[test]
+    fn machine_check_is_experimental_and_off_by_default() {
+        let feature = Feature::MachineCheck;
+        assert_eq!(feature.key(), "machine-check");
+        assert_eq!("machine-check".parse::<Feature>(), Ok(feature));
+        assert_eq!(feature.stage(), Stage::Experimental);
+        assert!(!FeatureFlags::default().is_enabled(feature));
+        let mut flags = FeatureFlags::default();
+        assert!(flags.apply_env_override("machine-check").is_empty());
+        assert!(flags.is_enabled(feature));
     }
 
     #[test]

@@ -108,6 +108,11 @@ fennecpace-scan --control       # also tests whether the machine accepts speed a
 `--control` moves the belt (up to 3 km/h and 1 % incline). It asks for a typed confirmation first.
 Stand next to the treadmill, safety key in, nobody on the belt.
 
+The app has the same check built in as an experimental feature (`machine-check`): "Check" on the
+Devices screen reads what the treadmill supports, shows a verdict and exports the report. On
+Android it is the only way to run it. The exported file leaves out the Bluetooth address and the
+serial number; the advertised name stays in.
+
 ## Developer control tool
 
 `fennecpace-dev` is an interactive prompt for development sessions at the machine: set speed and

@@ -1,12 +1,16 @@
-package io.github.dardrai.fennecpace
+package io.fennecpace.app
 
 import android.Manifest
 import android.app.NativeActivity
+import android.content.ClipData
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import androidx.core.content.FileProvider
+import java.io.File
 
 /**
  * The app's only activity. The UI and everything else run in the native library
@@ -14,6 +18,7 @@ import android.window.OnBackInvokedDispatcher
  *
  * - asks for the Bluetooth permissions and reports the answer to the library,
  * - keeps [RunService] running while the library says a run is open,
+ * - opens the system share sheet for a report the library wrote into the app's storage,
  * - turns Back into "move to the background", so Back never ends the app (and with it the link
  *   to the treadmill) during a run.
  */
@@ -87,6 +92,29 @@ class MainActivity : NativeActivity() {
         }
     }
 
+    /**
+     * Called by the native library (on its own thread) with a report it wrote into
+     * `files/reports/`: opens the system share sheet for it. The receiving app gets read access
+     * to this one file through the app's FileProvider; nothing else of the app's storage is
+     * reachable. Throws if the file is not inside the shared folder.
+     */
+    @Suppress("unused")
+    fun shareReport(path: String) {
+        val file = File(path)
+        val uri = FileProvider.getUriForFile(this, "$packageName$REPORTS_AUTHORITY", file)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "application/json"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, file.name)
+            // Lets the share sheet show the file and carries the read grant on every version.
+            clipData = ClipData.newRawUri(file.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runOnUiThread {
+            startActivity(Intent.createChooser(send, getString(R.string.share_report)))
+        }
+    }
+
     private fun reportPermission() {
         nativeBluetoothPermission(hasBluetoothPermission())
     }
@@ -101,6 +129,9 @@ class MainActivity : NativeActivity() {
     private companion object {
         const val LIBRARY = "fennecpace_android"
         const val REQUEST_PERMISSIONS = 1
+
+        /** Suffix of the FileProvider authority in the manifest (after the application id). */
+        const val REPORTS_AUTHORITY = ".reports"
 
         /** What scanning and connecting need on this Android version. */
         fun bluetoothPermissions(): Array<String> =

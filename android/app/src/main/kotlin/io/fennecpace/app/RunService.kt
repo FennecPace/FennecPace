@@ -1,4 +1,4 @@
-package io.github.dardrai.fennecpace
+package io.fennecpace.app
 
 import android.app.Notification
 import android.app.NotificationChannel

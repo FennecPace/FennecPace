@@ -12,6 +12,7 @@
 )]
 
 mod chart;
+mod check;
 mod close;
 mod cues;
 mod editor;
@@ -35,12 +36,14 @@ use fennecpace_core::session::UnixMillis;
 use fennecpace_ftms::codec::control_point::Request;
 use fennecpace_ftms::session::{Action, Characteristic, GattFailure};
 use fennecpace_ftms::transport::{Transport, TransportError};
+use fennecpace_scan::sim::Profile;
 use fennecpace_sim::{Effort, SimConfig, SimHeartRateLink, SimLink, SimulatedHeartRateSensor};
 
 use super::sensor::SensorId;
 use super::settings::Settings;
 use super::view::View;
 use super::{App, Command, DeviceId, GattResult, Input, ScanFailure, SimOp, UiIntent};
+use crate::driver::check as check_task;
 use crate::simulator::{SimDevice, apply_sensor};
 
 /// Default step of virtual time.
@@ -71,6 +74,18 @@ pub struct Rig {
     /// Every command the model gave.
     pub commands: Vec<Command>,
     pub now: Duration,
+    /// The device of a check that was started and not cancelled: [`Rig::finish_check`] ends it.
+    pub checking: Option<DeviceId>,
+    /// The simulator profile the model chose last.
+    pub profile: Profile,
+    /// Every exported report: file name and text.
+    pub exports: Vec<(String, String)>,
+    /// What an export answers with instead of success.
+    pub export_error: Option<String>,
+    /// Control point indications are lost on the way: the machine acts, the app hears nothing.
+    pub mute_indications: bool,
+    /// The machine answers every Set Target Speed with "Operation Failed", whatever it did.
+    pub fail_speed_answers: bool,
 }
 
 impl Rig {
@@ -89,6 +104,12 @@ impl Rig {
             writes: Vec::new(),
             commands: Vec::new(),
             now: Duration::ZERO,
+            checking: None,
+            profile: Profile::FullControl,
+            exports: Vec::new(),
+            export_error: None,
+            mute_indications: false,
+            fail_speed_answers: false,
         }
     }
 
@@ -180,7 +201,50 @@ impl Rig {
                 }
                 None => Vec::new(),
             },
+            Command::StartCheck(device) => {
+                self.checking = Some(device);
+                Vec::new()
+            }
+            Command::CancelCheck => {
+                self.checking = None;
+                Vec::new()
+            }
+            Command::SimProfile(profile) => {
+                assert!(
+                    self.link.is_none(),
+                    "the simulator changes only while unlinked"
+                );
+                self.profile = profile;
+                self.device = SimDevice::new(profile.config());
+                Vec::new()
+            }
+            Command::ExportReport {
+                file_name,
+                contents,
+            } => {
+                self.exports.push((file_name.clone(), contents));
+                vec![Input::Exported(match &self.export_error {
+                    Some(error) => Err(error.clone()),
+                    None => Ok(format!("Saved as /somewhere/{file_name}")),
+                })]
+            }
         }
+    }
+
+    /// Plays the driver's check task to its end: the scanner's read-only inspection of a
+    /// fresh simulated machine of the chosen profile, on a paused clock.
+    pub fn finish_check(&mut self) {
+        let device = self.checking.take().expect("a check is running");
+        assert_eq!(device, DeviceId::Simulator, "the rig has no Bluetooth");
+        let (done, stages) = inspect_simulator(self.profile);
+        for stage in stages {
+            self.input(Input::CheckStage(stage));
+            if stage == fennecpace_scan::inspect::Stage::Listening {
+                // The listen time passes for the model too.
+                self.tick_model(super::check::LISTEN);
+            }
+        }
+        self.input(Input::CheckDone(Box::new(done)));
     }
 
     fn gatt(&mut self, action: Action) -> Input {
@@ -229,10 +293,24 @@ impl Rig {
         let mut inputs = Vec::new();
         while let Some(link) = self.link.as_mut() {
             match poll_once(link.next_notification()) {
-                Poll::Ready(Ok(n)) => inputs.push(Input::Notification {
-                    characteristic: n.characteristic,
-                    value: n.value,
-                }),
+                Poll::Ready(Ok(n))
+                    if self.mute_indications
+                        && n.characteristic == Characteristic::ControlPoint.uuid() => {}
+                Poll::Ready(Ok(mut n)) => {
+                    // Response code 0x80, request op code 0x02 (Set Target Speed): the result
+                    // becomes 0x04 (Operation Failed).
+                    if self.fail_speed_answers
+                        && n.characteristic == Characteristic::ControlPoint.uuid()
+                        && n.value.starts_with(&[0x80, 0x02])
+                        && let Some(result) = n.value.get_mut(2)
+                    {
+                        *result = 0x04;
+                    }
+                    inputs.push(Input::Notification {
+                        characteristic: n.characteristic,
+                        value: n.value,
+                    });
+                }
                 Poll::Ready(Err(_)) => {
                     self.link = None;
                     inputs.push(Input::LinkDown);
@@ -337,6 +415,37 @@ impl Rig {
     pub fn sim_target(&self) -> u16 {
         self.device.sim.state().target_speed
     }
+}
+
+/// What the driver's check task finds on a fresh simulated machine of this profile: the
+/// scanner's read-only inspection, on a paused clock. With the stages it went through.
+pub fn inspect_simulator(
+    profile: Profile,
+) -> (
+    super::check::CheckDone,
+    Vec<fennecpace_scan::inspect::Stage>,
+) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (_machine, mut transport, gatt, report) = check_task::simulated(profile);
+        let stages = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&stages);
+        let mut stage = move |s| seen.lock().unwrap().push(s);
+        let done = check_task::inspect(
+            &mut transport,
+            &gatt,
+            report,
+            &mut fennecpace_scan::abort::Abort::never(),
+            &mut stage,
+        )
+        .await;
+        let stages = stages.lock().unwrap().clone();
+        (done, stages)
+    })
 }
 
 pub fn secs(s: u64) -> Duration {

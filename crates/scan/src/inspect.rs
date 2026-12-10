@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use fennecpace_ble::{GattTable, Properties};
-use fennecpace_ftms::codec::feature::TargetSettingFeatures;
+use fennecpace_ftms::codec::feature::{FitnessMachineFeature, TargetSettingFeatures};
 use fennecpace_ftms::codec::range::{InclinationRange, SpeedRange};
 use fennecpace_ftms::transport::{Notification, Transport, TransportError};
 use fennecpace_ftms::uuid::{self, expand};
@@ -45,6 +45,11 @@ pub struct InspectOptions {
     pub listen: Duration,
     /// How long to wait for each control point response.
     pub response_timeout: Duration,
+    /// Most packets kept in [`Inspection::notifications`]. Later ones are counted (in the
+    /// listen counts and in [`Inspection::packets_dropped`]) but not kept. The command-line
+    /// tool keeps every packet (`usize::MAX`); the app bounds its report with
+    /// [`PACKET_LOG_LIMIT`].
+    pub max_packets: usize,
 }
 
 impl Default for InspectOptions {
@@ -52,8 +57,25 @@ impl Default for InspectOptions {
         Self {
             listen: DEFAULT_LISTEN,
             response_timeout: DEFAULT_RESPONSE_TIMEOUT,
+            max_packets: usize::MAX,
         }
     }
+}
+
+/// The bound the app puts on each packet log of a report (the listen phase, and the control
+/// test): 1000 packets. A machine that notifies four characteristics at 4 Hz fills it in about
+/// a minute; a 20 s listen stays far below it.
+pub const PACKET_LOG_LIMIT: usize = 1000;
+
+/// Where an inspection is, for a caller that shows progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Stage {
+    /// Reading every readable characteristic.
+    Reading,
+    /// Subscribed; listening for [`InspectOptions::listen`] from now.
+    Listening,
+    /// Listening is over; the link is being closed.
+    Closing,
 }
 
 /// The parts of the report the inspection fills in.
@@ -67,8 +89,18 @@ pub struct Inspection {
     pub ftms: FtmsSection,
     /// Listening.
     pub listen: ListenSection,
-    /// Every packet received.
+    /// Every packet received, up to [`InspectOptions::max_packets`].
     pub notifications: Vec<Packet>,
+    /// Packets received after [`InspectOptions::max_packets`] was reached: counted, not kept.
+    pub packets_dropped: usize,
+    /// Fitness Machine Feature as the codec decoded it, if it did.
+    pub feature: Option<FitnessMachineFeature>,
+    /// Supported Speed Range as the codec decoded it, if it did.
+    pub speed_range: Option<SpeedRange>,
+    /// Supported Inclination Range as the codec decoded it, if it did.
+    pub inclination_range: Option<InclinationRange>,
+    /// Whether the link dropped before the inspection closed it.
+    pub link_lost: bool,
     /// The control test, if consent was given.
     pub control: Option<ControlSection>,
     /// The outcome.
@@ -93,22 +125,97 @@ impl Phase {
     }
 }
 
-/// Collects packets with their time since the start.
-#[derive(Debug)]
-pub(crate) struct Recorder {
-    start: Instant,
+/// A bounded log of notifications and indications, decoded as in the report.
+///
+/// At most `limit` packets are kept, the first ones; every later packet is still counted per
+/// characteristic and in [`PacketLog::dropped`]. The caller supplies the time of each packet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PacketLog {
+    limit: usize,
     packets: Vec<Packet>,
+    dropped: usize,
     counts: BTreeMap<String, usize>,
     mismatches: usize,
 }
 
-impl Recorder {
-    pub(crate) fn new() -> Self {
+impl PacketLog {
+    /// An empty log that keeps at most `limit` packets. A limit of 0 keeps none.
+    #[must_use]
+    pub const fn new(limit: usize) -> Self {
         Self {
-            start: Instant::now(),
+            limit,
             packets: Vec::new(),
+            dropped: 0,
             counts: BTreeMap::new(),
             mismatches: 0,
+        }
+    }
+
+    /// Records one packet that arrived `t_ms` after the log's start, in `phase` (`"listen"` or
+    /// `"control"`).
+    pub fn push(&mut self, t_ms: u64, phase: &'static str, characteristic: u128, value: &[u8]) {
+        let check = (characteristic == expand(uuid::TREADMILL_DATA))
+            .then(|| decode::treadmill_length_check(value));
+        if check
+            .as_ref()
+            .is_some_and(|c| c.length_matches_flags == Some(false))
+        {
+            self.mismatches = self.mismatches.saturating_add(1);
+        }
+        let count = self
+            .counts
+            .entry(names::display(characteristic))
+            .or_default();
+        *count = count.saturating_add(1);
+        if self.packets.len() >= self.limit {
+            self.dropped = self.dropped.saturating_add(1);
+            return;
+        }
+        let decoded = decode::notification(characteristic, value);
+        self.packets.push(Packet {
+            t_ms,
+            phase,
+            characteristic: UuidEntry::new(characteristic),
+            raw_hex: names::hex(value),
+            length: value.len(),
+            decoder: decoded.decoder,
+            decoded: decoded.value,
+            decode_error: decoded.error,
+            treadmill_data: check,
+        });
+    }
+
+    /// The packets kept, in arrival order.
+    #[must_use]
+    pub fn packets(&self) -> &[Packet] {
+        &self.packets
+    }
+
+    /// The log's limit.
+    #[must_use]
+    pub const fn limit(&self) -> usize {
+        self.limit
+    }
+
+    /// How many packets arrived after the limit was reached.
+    #[must_use]
+    pub const fn dropped(&self) -> usize {
+        self.dropped
+    }
+}
+
+/// Collects packets with their time since the start.
+#[derive(Debug)]
+pub(crate) struct Recorder {
+    start: Instant,
+    log: PacketLog,
+}
+
+impl Recorder {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            start: Instant::now(),
+            log: PacketLog::new(limit),
         }
     }
 
@@ -118,31 +225,8 @@ impl Recorder {
 
     fn record(&mut self, n: &Notification, phase: Phase) -> u64 {
         let t_ms = self.now_ms();
-        let decoded = decode::notification(n.characteristic, &n.value);
-        let check = (n.characteristic == expand(uuid::TREADMILL_DATA))
-            .then(|| decode::treadmill_length_check(&n.value));
-        if check
-            .as_ref()
-            .is_some_and(|c| c.length_matches_flags == Some(false))
-        {
-            self.mismatches = self.mismatches.saturating_add(1);
-        }
-        let count = self
-            .counts
-            .entry(names::display(n.characteristic))
-            .or_default();
-        *count = count.saturating_add(1);
-        self.packets.push(Packet {
-            t_ms,
-            phase: phase.name(),
-            characteristic: UuidEntry::new(n.characteristic),
-            raw_hex: names::hex(&n.value),
-            length: n.value.len(),
-            decoder: decoded.decoder,
-            decoded: decoded.value,
-            decode_error: decoded.error,
-            treadmill_data: check,
-        });
+        self.log
+            .push(t_ms, phase.name(), n.characteristic, &n.value);
         t_ms
     }
 }
@@ -242,9 +326,34 @@ pub async fn inspect<T: Transport>(
     consent: Option<ControlConsent>,
     abort: &mut Abort,
 ) -> Inspection {
-    let mut recorder = Recorder::new();
+    run(transport, gatt, options, consent, abort, &mut |_| {}).await
+}
+
+/// [`inspect`] without the control test: nothing is ever written to a characteristic value
+/// (subscribing writes the client configuration descriptors only). `progress` is told each
+/// [`Stage`] as it begins. This is the entry point of the app's "Check my treadmill".
+pub async fn inspect_read_only<T: Transport>(
+    transport: &mut T,
+    gatt: &GattTable,
+    options: &InspectOptions,
+    abort: &mut Abort,
+    progress: &mut (dyn FnMut(Stage) + Send),
+) -> Inspection {
+    run(transport, gatt, options, None, abort, progress).await
+}
+
+async fn run<T: Transport>(
+    transport: &mut T,
+    gatt: &GattTable,
+    options: &InspectOptions,
+    consent: Option<ControlConsent>,
+    abort: &mut Abort,
+    progress: &mut (dyn FnMut(Stage) + Send),
+) -> Inspection {
+    let mut recorder = Recorder::new(options.max_packets);
     let mut errors = Vec::new();
     let mut link_up = true;
+    progress(Stage::Reading);
 
     // Reads.
     let mut reads = Vec::new();
@@ -366,6 +475,7 @@ pub async fn inspect<T: Transport>(
         }
     }
     if link_up && !abort.is_set() {
+        progress(Stage::Listening);
         let started = recorder.now_ms();
         let deadline = Instant::now() + options.listen;
         let wake = pump(
@@ -431,12 +541,14 @@ pub async fn inspect<T: Transport>(
         }
     };
 
+    progress(Stage::Closing);
     if link_up && let Err(e) = transport.disconnect().await {
         errors.push(StepError::new("disconnect", e));
     }
 
-    listen.counts = recorder.counts;
-    listen.treadmill_data_length_mismatches = recorder.mismatches;
+    let log = recorder.log;
+    listen.counts = log.counts;
+    listen.treadmill_data_length_mismatches = log.mismatches;
     let classification = classify(
         &ftms,
         gatt.has_service(expand(uuid::RUNNING_SPEED_AND_CADENCE_SERVICE)),
@@ -449,7 +561,12 @@ pub async fn inspect<T: Transport>(
         reads,
         ftms,
         listen,
-        notifications: recorder.packets,
+        notifications: log.packets,
+        packets_dropped: log.dropped,
+        feature: feature_typed,
+        speed_range: speed_typed,
+        inclination_range: incline_typed,
+        link_lost: !link_up,
         control,
         classification,
         errors,

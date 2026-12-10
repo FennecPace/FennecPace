@@ -55,6 +55,8 @@
 //! - `bind`: copies the view into the globals and turns callbacks into intents.
 //! - [`persist`]: the settings file and, next to it, the saved workouts (`workouts.json`).
 //!   [`simulator`]: the simulated treadmill device.
+//! - [`export`]: where an exported check report goes (a file on the desktop; the Android crate
+//!   brings its own).
 //! - [`sound`]: the cue sounds: tone synthesis (always built) and the audio output (cargo
 //!   feature `sound`; without it a silent player).
 
@@ -74,6 +76,7 @@ pub mod ui {
 
 mod bind;
 mod driver;
+pub mod export;
 pub mod model;
 pub mod persist;
 pub mod simulator;
@@ -126,6 +129,9 @@ pub struct Options {
     pub settings_path: Option<std::path::PathBuf>,
     /// Feature overrides as in `FENNECPACE_FEATURES` (`key1,key2`), not persisted.
     pub features: Option<String>,
+    /// Where an exported report goes; `None`: a file in the user's documents or downloads
+    /// folder ([`export::FileExporter`]).
+    pub exporter: Option<std::sync::Arc<dyn export::ReportExporter>>,
 }
 
 impl Options {
@@ -135,6 +141,7 @@ impl Options {
         Self {
             settings_path: persist::settings_path(),
             features: std::env::var(fennecpace_core::features::ENV_VAR).ok(),
+            exporter: None,
         }
     }
 }
@@ -146,6 +153,15 @@ impl Options {
 ///
 /// The driver thread could not be spawned.
 pub fn attach(window: &ui::AppWindow, options: Options) -> std::io::Result<Controller> {
+    let exporter = options.exporter.unwrap_or_else(|| {
+        // The last resort is the folder of the settings file.
+        let fallback = options
+            .settings_path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(std::path::Path::to_path_buf);
+        std::sync::Arc::new(export::FileExporter::platform(fallback))
+    });
     let mut store = Store::new(options.settings_path);
     let (settings, loaded) = store.load();
     match &loaded {
@@ -176,7 +192,7 @@ pub fn attach(window: &ui::AppWindow, options: Options) -> std::io::Result<Contr
     let thread = std::thread::Builder::new()
         .name("fennecpace-controller".to_owned())
         .spawn(move || {
-            if let Err(error) = driver::run(app, store, rx, push, player) {
+            if let Err(error) = driver::run(app, store, rx, push, player, exporter) {
                 eprintln!("fennecpace: controller stopped: {error}");
             }
         })?;

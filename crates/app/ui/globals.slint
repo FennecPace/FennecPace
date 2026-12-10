@@ -20,7 +20,8 @@ import {
     ReconnectConfirm, RunDetail, RunMode, RunPhase, RunStep, RunSummary, ScanState, SettingOption,
     StartConfirm, StepEnd, StepKind, StepState, Support, Targets, TargetKind, Telemetry, UnitSystem,
     WorkoutProgress, WorkoutSummary, EditorRow, EditorRowKind, EditorField, TargetMode, Density, ChartPoint,
-    ChartMarker, ChartMarkerKind, Toast, HrZone, SpeedNote, Volume,
+    ChartMarker, ChartMarkerKind, Toast, HrZone, SpeedNote, Volume, CheckStage, CheckVerdict, Fact,
+    StepMark, TestRow,
 } from "types.slint";
 
 // Navigation outside a run. Run screens replace the whole window while `Run.mode` is not
@@ -682,4 +683,76 @@ export global SimConsole {
     // Simulated heart-rate sensor: skin contact on or off, in range or out (drops its link).
     callback set-sensor-contact(bool);
     callback set-sensor-in-range(bool);
+}
+
+// "Check my treadmill" (feature flag `machine-check`): a read-only check of a treadmill with a
+// verdict and a report file, and an optional control test that moves the belt.
+//
+// The check screen covers the window while `open`. During the control test (`stage` is
+// `testing`) a free run is open (`Run.mode` is `free`) and the check screen stands in for the
+// run screen: its Stop is `Run.stop()`, and the close sheet of `Notices.close` applies.
+export global Check {
+    // The feature is on: the Devices page offers the check.
+    in property <bool> enabled: false;
+    in property <bool> open: false;
+    in property <CheckStage> stage: CheckStage.closed;
+    in property <string> device-name: "Treadmill";
+    // Simulator only: the machine it stands for. 0 full control, 1 incline only, 2 data only.
+    in property <int> sim-profile: 0;
+    // How long the check listens, seconds.
+    in property <int> listen-s: 20;
+    // Listen progress, 0 to 1000, and the seconds left.
+    in property <int> progress: 0;
+    in property <int> seconds-left: 20;
+    // Why the check could not run.
+    in property <string> failure: "";
+    in property <CheckVerdict> verdict: CheckVerdict.should-work;
+    in property <string> verdict-title: "Works with FennecPace";
+    in property <string> verdict-text: "The treadmill reports that it takes speed and incline targets from an app.";
+    in property <[string]> notes: [];
+    in property <[Fact]> facts: [
+        { key: "Speed range", value: "1.0 km/h to 20.0 km/h, step 0.1 km/h" },
+        { key: "Incline range", value: "0 % to 15 %, step 0.5 %" },
+        { key: "Says it takes speed targets", value: "Yes" },
+        { key: "Says it takes incline targets", value: "Yes" },
+        { key: "Control point", value: "Yes" },
+        { key: "Live data", value: "20 packets in 20 s" },
+        { key: "Live values seen", value: "instantaneous speed, total distance, inclination" },
+    ];
+    // What the report file contains, in plain words.
+    in property <string> contents: "The file holds what the treadmill reports and the data packets it sent. The Bluetooth address is removed.";
+    in property <bool> exporting: false;
+    in property <bool> export-ok: false;
+    // Where the report went, or why it could not be written; "" before an export.
+    in property <string> export-message: "";
+    // The control test is offered (the treadmill has a control point).
+    in property <bool> can-test: true;
+    // What the control test will do, for its confirmation.
+    in property <[string]> test-plan: [
+        "The belt starts.",
+        "Speed goes to 1.0 km/h, up to 1.5 km/h and back.",
+        "Incline moves by 1 % and back.",
+        "The belt stops.",
+    ];
+    in property <[TestRow]> test-rows: [];
+    in property <string> test-message: "";
+    in property <int> test-speed: 0;      // 0.01 km/h, measured
+    in property <int> test-incline: 0;    // 0.1 %, measured
+    in property <bool> test-link-lost: false;
+    in property <bool> test-stopping: false;
+    // A control test is over: `test-rows` and `test-summary` are its record.
+    in property <bool> test-done: false;
+    in property <[Fact]> test-summary: [];
+
+    // Run the read-only check of this device (a `Connection.devices` id, or "simulator").
+    callback check-device(string);
+    callback cancel();
+    callback close();
+    callback export-report();
+    // The user wants the control test: connects, then `stage` becomes `test-confirm`.
+    callback start-control-test();
+    // Confirmation: yes, the belt may move / no.
+    callback confirm-control-test();
+    callback cancel-control-test();
+    callback set-sim-profile(int);
 }

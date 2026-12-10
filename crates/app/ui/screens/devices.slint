@@ -6,7 +6,7 @@
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
 import { Capabilities, ControlResult, Device, DeviceKind, DeviceStatus, LinkState, ScanState, Support } from "../types.slint";
-import { Banner, Button, ButtonKind, ButtonSize, Chip, IconName, KeyValue, ListRow, ListRowStyle, Mono, PageHeader, Panel, ScrollColumn, SectionLabel, Small, Stepper, Tone } from "../components/kit.slint";
+import { Banner, Button, ButtonKind, ButtonSize, Chip, IconName, KeyValue, ListRow, ListRowStyle, Mono, PageHeader, Panel, ScrollColumn, SectionLabel, Segmented, Small, Stepper, Tone } from "../components/kit.slint";
 
 // Status of a device as a chip: text and tone. Available devices show no chip.
 global DeviceText {
@@ -236,6 +236,220 @@ component HeartRatePanel inherits Panel {
     }
 }
 
+// "Check my treadmill" (feature `machine-check`): one row per treadmill with its Check action
+// in a fixed slot. The simulator also picks the machine it stands for. With nothing to check
+// the panel says how to get there instead of showing a button that does nothing.
+component CheckPanel inherits Panel {
+    in property <[Device]> devices;
+    // No treadmill in `devices` and no simulator.
+    in property <bool> empty;
+    in property <bool> simulator;
+    in property <int> profile;
+    // Set by a narrow column: the action goes under the text.
+    in property <bool> narrow;
+    callback check(string);
+    callback set-profile(int);
+
+    property <length> action-width: (Theme.dense ? Theme.height-sm * 3.25 : Theme.height-sm * 2.5);
+    property <bool> stacked: Theme.small || root.narrow;
+
+    title: "Check my treadmill";
+    note: "Experimental";
+
+    Small {
+        text: "Finds out what FennecPace can do with a treadmill and writes a report you can share. It only reads and listens for about half a minute; nothing is sent to the belt.";
+        wrap: word-wrap;
+    }
+
+    if root.empty: Small {
+        text: "No treadmill to check yet. Switch the treadmill on, press Scan, then check it here.";
+        color: Theme.text;
+        wrap: word-wrap;
+    }
+
+    VerticalLayout {
+        for d in root.devices: VerticalLayout {
+            if d.kind == DeviceKind.treadmill: ListRow {
+                divider: true;
+                title: d.name;
+                subtitle: d.detail;
+                stacked: root.stacked;
+                trailing-width: root.action-width;
+
+                Button {
+                    min-width: root.stacked ? 0 : root.action-width;
+                    max-width: root.stacked ? 100000px : root.action-width;
+                    fill: root.stacked;
+                    size: ButtonSize.small;
+                    text: "Check";
+                    label: "Check " + d.name;
+                    clicked => {
+                        root.check(d.id);
+                    }
+                }
+            }
+        }
+
+        if root.simulator: ListRow {
+            divider: true;
+            title: "Simulated treadmill";
+            subtitle: "Stands for the machine chosen below";
+            stacked: root.stacked;
+            trailing-width: root.action-width;
+
+            Button {
+                min-width: root.stacked ? 0 : root.action-width;
+                max-width: root.stacked ? 100000px : root.action-width;
+                fill: root.stacked;
+                size: ButtonSize.small;
+                text: "Check";
+                label: "Check the simulated treadmill";
+                clicked => {
+                    root.check("simulator");
+                }
+            }
+        }
+    }
+
+    if root.simulator: Segmented {
+        label: "Simulated machine";
+        size: ButtonSize.small;
+        options: ["Full control", "Incline only", "Data only"];
+        selected: root.profile;
+        activated(i) => {
+            root.set-profile(i);
+        }
+    }
+}
+
+// The device lists: what the scan found, by kind, then the simulated devices in a group of their
+// own, so they never sit between real ones.
+component DeviceSections inherits VerticalLayout {
+    in property <[Device]> devices;
+    in property <bool> narrow;
+    in property <bool> scanning;
+    // Shows "Scanning…" beside the first heading (the wide layout says it in its panel title).
+    in property <bool> scan-note;
+    in property <bool> has-treadmill;
+    in property <bool> has-sensor;
+    in property <bool> sensors;
+    in property <bool> simulator;
+    in property <DeviceStatus> simulator-status;
+    callback connect(id: string);
+    callback disconnect(id: string);
+    callback connect-simulator();
+
+    spacing: Theme.gap;
+
+    SectionLabel {
+        text: "Treadmills";
+        note: root.scan-note && root.scanning ? "Scanning…" : "";
+    }
+
+    if root.has-treadmill: VerticalLayout {
+        for d in root.devices: VerticalLayout {
+            padding-bottom: d.kind == DeviceKind.treadmill && !d.simulated ? Theme.gap : 0;
+
+            if d.kind == DeviceKind.treadmill && !d.simulated: DeviceCard {
+                narrow: root.narrow;
+                icon: IconName.mark;
+                icon-tone: Tone.info;
+                title: d.name;
+                subtitle: d.detail;
+                status: d.status;
+                connect => {
+                    root.connect(d.id);
+                }
+                disconnect => {
+                    root.disconnect(d.id);
+                }
+            }
+        }
+    }
+
+    if !root.has-treadmill: Small {
+        text: root.scanning ? "Looking for treadmills… Switch the treadmill on and stay close to it." : "No treadmill found. Switch it on, then scan again.";
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+
+    if root.sensors: SectionLabel {
+        text: "Heart-rate sensors";
+    }
+
+    if root.sensors && root.has-sensor: VerticalLayout {
+        for d in root.devices: VerticalLayout {
+            padding-bottom: d.kind == DeviceKind.heart-rate && !d.simulated ? Theme.gap : 0;
+
+            if d.kind == DeviceKind.heart-rate && !d.simulated: DeviceCard {
+                narrow: root.narrow;
+                icon: IconName.heart;
+                icon-tone: Tone.danger;
+                title: d.name;
+                subtitle: d.detail;
+                status: d.status;
+                connect => {
+                    root.connect(d.id);
+                }
+                disconnect => {
+                    root.disconnect(d.id);
+                }
+            }
+        }
+    }
+
+    if root.sensors && !root.has-sensor: Small {
+        text: root.scanning ? "Looking for sensors… Put the strap on; most wake up on skin contact. On a watch, switch on heart-rate broadcast." : "No heart-rate sensor found. Optional.";
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+
+    if root.simulator: SectionLabel {
+        text: "Simulated";
+        note: "Nothing is sent over Bluetooth";
+    }
+
+    if root.simulator: VerticalLayout {
+        VerticalLayout {
+            padding-bottom: Theme.gap;
+
+            DeviceCard {
+                narrow: root.narrow;
+                icon: IconName.mark;
+                icon-tone: Tone.warning;
+                title: "Simulated treadmill";
+                subtitle: "Stands in for a treadmill.";
+                status: root.simulator-status;
+                connect => {
+                    root.connect-simulator();
+                }
+                disconnect => {
+                    root.disconnect("simulator");
+                }
+            }
+        }
+
+        for d in root.devices: VerticalLayout {
+            padding-bottom: d.simulated ? Theme.gap : 0;
+
+            if d.simulated: DeviceCard {
+                narrow: root.narrow;
+                icon: d.kind == DeviceKind.heart-rate ? IconName.heart : IconName.mark;
+                icon-tone: Tone.warning;
+                title: d.name;
+                subtitle: d.detail;
+                status: d.status;
+                connect => {
+                    root.connect(d.id);
+                }
+                disconnect => {
+                    root.disconnect(d.id);
+                }
+            }
+        }
+    }
+}
+
 export component DevicesPage inherits Rectangle {
     in property <bool> compact;
 
@@ -257,7 +471,14 @@ export component DevicesPage inherits Rectangle {
     in property <string> control-detail;
     in property <int> cap-speed;
     in property <int> cap-incline;
+    // Feature `machine-check`: offer "Check my treadmill".
+    in property <bool> check-enabled;
+    // The machine the simulator stands for: 0 full control, 1 incline only, 2 data only.
+    in property <int> check-profile;
 
+    // Check the device with this id ("simulator" for the simulator).
+    callback check(string);
+    callback set-check-profile(int);
     callback start-scan();
     callback stop-scan();
     callback connect(string);
@@ -313,25 +534,25 @@ export component DevicesPage inherits Rectangle {
         : root.speed-ok || root.incline-ok ? Tone.info
         : Tone.warning;
 
-    // Whether the scan found a device of this kind (Slint has no filter; the first 16 entries
+    // Whether the scan found a device of this kind, simulated ones aside (Slint has no filter; the first 16 entries
     // are checked, more than that is not expected from one scan).
     pure function has-kind(k: DeviceKind) -> bool {
-        (root.devices.length > 0 && root.devices[0].kind == k)
-            || (root.devices.length > 1 && root.devices[1].kind == k)
-            || (root.devices.length > 2 && root.devices[2].kind == k)
-            || (root.devices.length > 3 && root.devices[3].kind == k)
-            || (root.devices.length > 4 && root.devices[4].kind == k)
-            || (root.devices.length > 5 && root.devices[5].kind == k)
-            || (root.devices.length > 6 && root.devices[6].kind == k)
-            || (root.devices.length > 7 && root.devices[7].kind == k)
-            || (root.devices.length > 8 && root.devices[8].kind == k)
-            || (root.devices.length > 9 && root.devices[9].kind == k)
-            || (root.devices.length > 10 && root.devices[10].kind == k)
-            || (root.devices.length > 11 && root.devices[11].kind == k)
-            || (root.devices.length > 12 && root.devices[12].kind == k)
-            || (root.devices.length > 13 && root.devices[13].kind == k)
-            || (root.devices.length > 14 && root.devices[14].kind == k)
-            || (root.devices.length > 15 && root.devices[15].kind == k)
+        (root.devices.length > 0 && root.devices[0].kind == k && !root.devices[0].simulated)
+            || (root.devices.length > 1 && root.devices[1].kind == k && !root.devices[1].simulated)
+            || (root.devices.length > 2 && root.devices[2].kind == k && !root.devices[2].simulated)
+            || (root.devices.length > 3 && root.devices[3].kind == k && !root.devices[3].simulated)
+            || (root.devices.length > 4 && root.devices[4].kind == k && !root.devices[4].simulated)
+            || (root.devices.length > 5 && root.devices[5].kind == k && !root.devices[5].simulated)
+            || (root.devices.length > 6 && root.devices[6].kind == k && !root.devices[6].simulated)
+            || (root.devices.length > 7 && root.devices[7].kind == k && !root.devices[7].simulated)
+            || (root.devices.length > 8 && root.devices[8].kind == k && !root.devices[8].simulated)
+            || (root.devices.length > 9 && root.devices[9].kind == k && !root.devices[9].simulated)
+            || (root.devices.length > 10 && root.devices[10].kind == k && !root.devices[10].simulated)
+            || (root.devices.length > 11 && root.devices[11].kind == k && !root.devices[11].simulated)
+            || (root.devices.length > 12 && root.devices[12].kind == k && !root.devices[12].simulated)
+            || (root.devices.length > 13 && root.devices[13].kind == k && !root.devices[13].simulated)
+            || (root.devices.length > 14 && root.devices[14].kind == k && !root.devices[14].simulated)
+            || (root.devices.length > 15 && root.devices[15].kind == k && !root.devices[15].simulated)
     }
 
     // ------------------------------------------------------------------ geometry
@@ -395,85 +616,24 @@ export component DevicesPage inherits Rectangle {
                     vertical-stretch: 1;
                     inner-spacing: Theme.gap;
 
-                    SectionLabel {
-                        text: "Treadmills";
-                    }
-
-                    VerticalLayout {
-                        for d in root.devices: VerticalLayout {
-                            padding-bottom: d.kind == DeviceKind.treadmill ? Theme.gap : 0;
-
-                            if d.kind == DeviceKind.treadmill: DeviceCard {
-                                narrow: root.list-w / Theme.zoom < 480px;
-                                icon: IconName.mark;
-                                icon-tone: Tone.info;
-                                title: d.name;
-                                subtitle: d.detail;
-                                status: d.status;
-                                connect => {
-                                    root.connect(d.id);
-                                }
-                                disconnect => {
-                                    root.disconnect(d.id);
-                                }
-                            }
+                    DeviceSections {
+                        devices: root.devices;
+                        narrow: root.list-w / Theme.zoom < 480px;
+                        scanning: root.scanning;
+                        has-treadmill: root.has-kind(DeviceKind.treadmill);
+                        has-sensor: root.has-kind(DeviceKind.heart-rate);
+                        sensors: root.hr-sensors-enabled;
+                        simulator: root.simulator-enabled;
+                        simulator-status: root.simulator-status;
+                        connect(id) => {
+                            root.connect(id);
                         }
-
-                        if root.simulator-enabled: VerticalLayout {
-                            padding-bottom: Theme.gap;
-
-                            DeviceCard {
-                                narrow: root.list-w / Theme.zoom < 480px;
-                                icon: IconName.mark;
-                                icon-tone: Tone.warning;
-                                title: "Simulated treadmill";
-                                subtitle: "Experimental. Nothing is sent over Bluetooth.";
-                                status: root.simulator-status;
-                                connect => {
-                                    root.connect-simulator();
-                                }
-                                disconnect => {
-                                    root.disconnect("simulator");
-                                }
-                            }
+                        disconnect(id) => {
+                            root.disconnect(id);
                         }
-                    }
-
-                    if !root.has-kind(DeviceKind.treadmill) && !root.simulator-enabled: Small {
-                        text: root.scanning ? "Looking for treadmills… Switch the treadmill on and stay close to it." : "No treadmill found. Switch it on, then scan again.";
-                        color: Theme.text-muted;
-                        wrap: word-wrap;
-                    }
-
-                    if root.hr-sensors-enabled: SectionLabel {
-                        text: "Heart-rate sensors";
-                    }
-
-                    if root.hr-sensors-enabled: VerticalLayout {
-                        for d in root.devices: VerticalLayout {
-                            padding-bottom: d.kind == DeviceKind.heart-rate ? Theme.gap : 0;
-
-                            if d.kind == DeviceKind.heart-rate: DeviceCard {
-                                narrow: root.list-w / Theme.zoom < 480px;
-                                icon: IconName.heart;
-                                icon-tone: Tone.danger;
-                                title: d.name;
-                                subtitle: d.detail;
-                                status: d.status;
-                                connect => {
-                                    root.connect(d.id);
-                                }
-                                disconnect => {
-                                    root.disconnect(d.id);
-                                }
-                            }
+                        connect-simulator => {
+                            root.connect-simulator();
                         }
-                    }
-
-                    if root.hr-sensors-enabled && !root.has-kind(DeviceKind.heart-rate): Small {
-                        text: root.scanning ? "Looking for sensors… Put the strap on; most wake up on skin contact. On a watch, switch on heart-rate broadcast." : "No heart-rate sensor found. Optional.";
-                        color: Theme.text-muted;
-                        wrap: word-wrap;
                     }
                 }
 
@@ -563,6 +723,20 @@ export component DevicesPage inherits Rectangle {
                     }
                 }
 
+                if root.check-enabled: CheckPanel {
+                    devices: root.devices;
+                    empty: !root.has-kind(DeviceKind.treadmill) && !root.simulator-enabled;
+                    simulator: root.simulator-enabled;
+                    profile: root.check-profile;
+                    narrow: root.details-w / Theme.zoom < 480px;
+                    check(id) => {
+                        root.check(id);
+                    }
+                    set-profile(i) => {
+                        root.set-check-profile(i);
+                    }
+                }
+
                 GridLayout {
                     spacing: Theme.space-lg;
 
@@ -614,18 +788,6 @@ export component DevicesPage inherits Rectangle {
 
         PageHeader {
             title: "Devices";
-
-            Button {
-                size: ButtonSize.small;
-                text: root.scanning ? "Stop scan" : "Scan";
-                clicked => {
-                    if (root.scanning) {
-                        root.stop-scan();
-                    } else {
-                        root.start-scan();
-                    }
-                }
-            }
         }
 
         ScrollColumn {
@@ -637,83 +799,50 @@ export component DevicesPage inherits Rectangle {
                 text: root.scan-message;
             }
 
-            SectionLabel {
-                text: "Treadmills";
-                note: root.scanning ? "Scanning…" : "";
-            }
-
-            VerticalLayout {
-                for d in root.devices: VerticalLayout {
-                    padding-bottom: d.kind == DeviceKind.treadmill ? Theme.gap : 0;
-
-                    if d.kind == DeviceKind.treadmill: DeviceCard {
-                        icon: IconName.mark;
-                        icon-tone: Tone.info;
-                        title: d.name;
-                        subtitle: d.detail;
-                        status: d.status;
-                        connect => {
-                            root.connect(d.id);
-                        }
-                        disconnect => {
-                            root.disconnect(d.id);
-                        }
-                    }
-                }
-
-                if root.simulator-enabled: VerticalLayout {
-                    padding-bottom: Theme.gap;
-
-                    DeviceCard {
-                        icon: IconName.mark;
-                        icon-tone: Tone.warning;
-                        title: "Simulated treadmill";
-                        subtitle: "Experimental. Nothing is sent over Bluetooth.";
-                        status: root.simulator-status;
-                        connect => {
-                            root.connect-simulator();
-                        }
-                        disconnect => {
-                            root.disconnect("simulator");
-                        }
+            Button {
+                fill: true;
+                text: root.scanning ? "Stop scan" : "Scan for devices";
+                kind: root.linked ? ButtonKind.secondary : ButtonKind.primary;
+                clicked => {
+                    if (root.scanning) {
+                        root.stop-scan();
+                    } else {
+                        root.start-scan();
                     }
                 }
             }
 
-            if !root.has-kind(DeviceKind.treadmill) && !root.simulator-enabled: Small {
-                text: root.scanning ? "Looking for treadmills… Switch the treadmill on and stay close to it." : "No treadmill found. Switch it on, then scan again.";
-                color: Theme.text-muted;
-                wrap: word-wrap;
-            }
-
-            if root.hr-sensors-enabled: SectionLabel {
-                text: "Heart-rate sensors";
-            }
-
-            if root.hr-sensors-enabled: VerticalLayout {
-                for d in root.devices: VerticalLayout {
-                    padding-bottom: d.kind == DeviceKind.heart-rate ? Theme.gap : 0;
-
-                    if d.kind == DeviceKind.heart-rate: DeviceCard {
-                        icon: IconName.heart;
-                        icon-tone: Tone.danger;
-                        title: d.name;
-                        subtitle: d.detail;
-                        status: d.status;
-                        connect => {
-                            root.connect(d.id);
-                        }
-                        disconnect => {
-                            root.disconnect(d.id);
-                        }
-                    }
+            DeviceSections {
+                devices: root.devices;
+                scan-note: true;
+                scanning: root.scanning;
+                has-treadmill: root.has-kind(DeviceKind.treadmill);
+                has-sensor: root.has-kind(DeviceKind.heart-rate);
+                sensors: root.hr-sensors-enabled;
+                simulator: root.simulator-enabled;
+                simulator-status: root.simulator-status;
+                connect(id) => {
+                    root.connect(id);
+                }
+                disconnect(id) => {
+                    root.disconnect(id);
+                }
+                connect-simulator => {
+                    root.connect-simulator();
                 }
             }
 
-            if root.hr-sensors-enabled && !root.has-kind(DeviceKind.heart-rate): Small {
-                text: root.scanning ? "Looking for sensors… Put the strap on; most wake up on skin contact. On a watch, switch on heart-rate broadcast." : "No heart-rate sensor found. Optional.";
-                color: Theme.text-muted;
-                wrap: word-wrap;
+            if root.check-enabled: CheckPanel {
+                devices: root.devices;
+                empty: !root.has-kind(DeviceKind.treadmill) && !root.simulator-enabled;
+                simulator: root.simulator-enabled;
+                profile: root.check-profile;
+                check(id) => {
+                    root.check(id);
+                }
+                set-profile(i) => {
+                    root.set-check-profile(i);
+                }
             }
 
             Panel {

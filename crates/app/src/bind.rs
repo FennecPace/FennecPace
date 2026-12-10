@@ -119,6 +119,11 @@ bridge!(both Units, ui::UnitSystem { Metric, Imperial });
 bridge!(both AutoLapChoice, ui::AutoLap { Off, OneKm, OneMile, Custom });
 bridge!(both Density, ui::Density { Auto, Touch, Compact });
 bridge!(both Volume, ui::Volume { Quiet, Normal, Loud });
+bridge!(one view::CheckStage, ui::CheckStage {
+    Closed, Connecting, Reading, Listening, Failed, Result, TestConnecting, TestConfirm, Testing,
+});
+bridge!(one view::CheckVerdict, ui::CheckVerdict { Unknown, Works, ShouldWork, WorksPartly, ControlFailed, DataOnly, NotFtms });
+bridge!(one view::StepMark, ui::StepMark { Pending, Current, Ok, Warning, Skipped, Failed });
 bridge!(one ui::SettingOption, SettingKey {
     LapSound, AutoLapInWorkouts, CountdownBeeps, Sounds, VoiceCues, KeepScreenOn, GentleStop,
 });
@@ -132,6 +137,7 @@ fn apply(window: &ui::AppWindow, next: &View, previous: Option<&View>) {
     history(window, &next.history, previous.map(|p| &p.history));
     settings(window, &next.settings, previous.map(|p| &p.settings));
     sim(window, &next.sim, previous.map(|p| &p.sim));
+    check(window, &next.check, previous.map(|p| &p.check));
     if previous.is_none_or(|p| p.nav.serial != next.nav.serial) && next.nav.serial != 0 {
         window.global::<ui::Nav>().set_page(next.nav.page.into());
     }
@@ -155,6 +161,7 @@ fn connection(w: &ui::AppWindow, n: &view::ConnectionView, p: Option<&view::Conn
             detail: s(&d.detail),
             kind: d.kind.into(),
             status: d.status.into(),
+            simulated: d.simulated,
         }),
         hr_sensors_enabled => set_hr_sensors_enabled,
         simulator_enabled => set_simulator_enabled,
@@ -494,6 +501,51 @@ fn sim(w: &ui::AppWindow, n: &view::SimConsoleView, p: Option<&view::SimConsoleV
     });
 }
 
+fn fact(f: &view::Fact) -> ui::Fact {
+    ui::Fact {
+        key: s(&f.key),
+        value: s(&f.value),
+    }
+}
+
+fn check(w: &ui::AppWindow, n: &view::CheckView, p: Option<&view::CheckView>) {
+    let g = w.global::<ui::Check>();
+    sync!(p, n, g {
+        enabled => set_enabled,
+        open => set_open,
+        stage => set_stage,
+        device_name => set_device_name,
+        sim_profile => set_sim_profile,
+        listen_s => set_listen_s,
+        progress => set_progress,
+        seconds_left => set_seconds_left,
+        failure => set_failure,
+        verdict => set_verdict,
+        verdict_title => set_verdict_title,
+        verdict_text => set_verdict_text,
+        notes => set_notes via |v: &Vec<String>| model(v, |t| s(t)),
+        facts => set_facts via |v: &Vec<view::Fact>| model(v, fact),
+        contents => set_contents,
+        exporting => set_exporting,
+        export_ok => set_export_ok,
+        export_message => set_export_message,
+        can_test => set_can_test,
+        test_plan => set_test_plan via |v: &Vec<String>| model(v, |t| s(t)),
+        test_rows => set_test_rows via |v: &Vec<view::TestRow>| model(v, |r| ui::TestRow {
+            title: s(&r.title),
+            detail: s(&r.detail),
+            mark: r.mark.into(),
+        }),
+        test_message => set_test_message,
+        test_speed => set_test_speed,
+        test_incline => set_test_incline,
+        test_link_lost => set_test_link_lost,
+        test_stopping => set_test_stopping,
+        test_done => set_test_done,
+        test_summary => set_test_summary via |v: &Vec<view::Fact>| model(v, fact),
+    });
+}
+
 fn chart_point(c: &view::ChartPoint) -> ui::ChartPoint {
     ui::ChartPoint {
         t_s: c.t_s,
@@ -704,6 +756,21 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
         k.to_string(),
         on
     ));
+
+    on!(Check, on_check_device, |id| UiIntent::CheckDevice(
+        id.to_string()
+    ));
+    on!(Check, on_cancel, || UiIntent::CancelCheck);
+    on!(Check, on_close, || UiIntent::CloseCheck);
+    on!(Check, on_export_report, || UiIntent::ExportCheck);
+    on!(Check, on_start_control_test, || UiIntent::StartControlTest);
+    on!(Check, on_confirm_control_test, || {
+        UiIntent::ConfirmControlTest
+    });
+    on!(Check, on_cancel_control_test, || {
+        UiIntent::CancelControlTest
+    });
+    on!(Check, on_set_sim_profile, |i| UiIntent::SetCheckProfile(i));
 
     on!(SimConsole, on_start_belt, || UiIntent::Sim(
         SimOp::StartBelt

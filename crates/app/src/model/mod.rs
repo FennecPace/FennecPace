@@ -63,10 +63,26 @@
 //!   closes with [`CloseOutcome::TimedOut`] recorded. The same happens when a Stop that could
 //!   write nothing expires during the wait.
 //!
+//! # Check my treadmill
+//!
+//! The feature `machine-check` adds a read-only check of a device and, as a second step the
+//! user has to ask for and confirm, a control test ([`check`]). The read-only check runs in
+//! the driver on a link of its own; the app's own link to a treadmill is closed first.
+//!
+//! The control test is an ordinary free run that a script drives instead of the user. The
+//! script lives in [`check`] and can only wish for things ([`check::Ask`]); `App::ask_belt`
+//! turns each wish into the belt controller intent that the run screen's own controls send
+//! (`Intent::Start`, `Intent::SetSpeed`, `Intent::SetIncline`), and its Stop is
+//! `App::stop`, the Stop button's. So caps, ramp, the write gate, the reconnect rule and
+//! the latched Stop apply to the test exactly as to a run, Stop works at every moment, and
+//! closing the window during the test goes through the close sheet. The test's run is not
+//! saved to the history.
+//!
 //! [`App::close_outcome`] records how the window came to close. A kill by the operating system
 //! cannot be intercepted: the belt then keeps whatever the console says.
 
 pub mod chart;
+pub mod check;
 pub mod editor;
 pub mod fields;
 pub mod history;
@@ -106,10 +122,11 @@ use fennecpace_core::workout::target::{PaceTable, TodayOffset};
 use fennecpace_ftms::codec::range::{InclinationRange, SpeedRange};
 use fennecpace_ftms::codec::treadmill_data::TreadmillData;
 use fennecpace_ftms::session::{
-    Capabilities, Characteristic, CommandOutcome, Event, RangeReport, SessionState,
+    Capabilities, Characteristic, CommandOutcome, ControlState, Event, RangeReport, SessionState,
 };
 
 use self::chart::Chart;
+use self::check::{Ask, Belt, BeltEvent, Bounds, Check, Kind, Plan, Wish};
 use self::history::{History, SavedRun};
 use self::sensor::{HrSensor, SensorId};
 use self::settings::{
@@ -289,6 +306,9 @@ pub struct App {
     now: UnixMillis,
     runs_saved: u64,
     closing: Closing,
+    /// "Check my treadmill": the read-only check and the script of its control test. It
+    /// never holds the belt controller; see [`check`].
+    check: Check,
     out: Vec<Command>,
 }
 
@@ -334,6 +354,7 @@ impl App {
             now: UnixMillis(0),
             runs_saved: 0,
             closing: Closing::No,
+            check: Check::default(),
             out: Vec::new(),
         }
     }
@@ -402,6 +423,7 @@ impl App {
                 characteristic,
                 value,
             } => {
+                self.check.packet(characteristic, &value);
                 if let Some(characteristic) = Characteristic::from_uuid(characteristic) {
                     self.feed(BeltInput::Session(Event::Notification {
                         characteristic,
@@ -451,6 +473,10 @@ impl App {
             }
             Input::SensorMeasurement(value) => self.sensor.measurement(&value),
             Input::SensorLocation(value) => self.sensor.location(&value),
+            Input::CheckStage(stage) => self.check.stage(stage),
+            Input::CheckDone(done) => self.check.done(*done),
+            Input::CheckFailed(reason) => self.check.failed(reason),
+            Input::Exported(result) => self.check.exported(result),
         }
         self.settle();
         std::mem::take(&mut self.out)
@@ -506,6 +532,10 @@ impl App {
             Effect::ControlChanged(_) | Effect::Mode(_) | Effect::WaitingForBelt => {}
             Effect::Target(view) => self.targets = view,
             Effect::SpeedResolved(resolved) => {
+                self.check.belt_event(&BeltEvent::Resolved {
+                    kind: Kind::Speed,
+                    sent: i32::from(resolved.target.centi_kmh()),
+                });
                 let units = self.settings.units;
                 self.target_resolved(
                     Axis::Speed,
@@ -514,24 +544,47 @@ impl App {
                     resolved.adjustment,
                 );
             }
-            Effect::InclineResolved(resolved) => self.target_resolved(
-                Axis::Incline,
-                &fields::incline_label(resolved.requested),
-                &fields::incline_label(resolved.target.incline()),
-                resolved.adjustment,
-            ),
+            Effect::InclineResolved(resolved) => {
+                self.check.belt_event(&BeltEvent::Resolved {
+                    kind: Kind::Incline,
+                    sent: i32::from(resolved.target.deci_percent()),
+                });
+                self.target_resolved(
+                    Axis::Incline,
+                    &fields::incline_label(resolved.requested),
+                    &fields::incline_label(resolved.target.incline()),
+                    resolved.adjustment,
+                );
+            }
             Effect::NotWritten { intent, reason } => {
                 let axis = if matches!(intent, Intent::SetIncline(_)) {
                     Axis::Incline
                 } else {
                     Axis::Speed
                 };
-                if let Some(notice) = text::refused(axis, reason) {
+                let notice = text::refused(axis, reason);
+                let kind = match intent {
+                    Intent::SetSpeed(_) => Some(Kind::Speed),
+                    Intent::SetIncline(_) => Some(Kind::Incline),
+                    Intent::Start => Some(Kind::Start),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    self.check.belt_event(&BeltEvent::NotSent {
+                        kind,
+                        why: notice.as_ref().map_or_else(
+                            || "The link was not ready.".to_owned(),
+                            |n| n.message.clone(),
+                        ),
+                    });
+                }
+                if let Some(notice) = notice {
                     self.toast(ToastKey::Refused(axis), &notice, ToastTone::Warning);
                 }
             }
             Effect::CommandFailed { command, outcome } => self.command_failed(command, outcome),
             Effect::Stopped => {
+                self.check.belt_event(&BeltEvent::Stopped);
                 self.start_stop = view::Support::Yes;
                 if let Some(run) = &mut self.run
                     && run.stopping
@@ -539,8 +592,14 @@ impl App {
                     run.stop_confirmed = true;
                 }
             }
-            Effect::StopOnConsole => self.block(text::stop_on_console(), &[]),
-            Effect::StartOnConsole => self.block(text::start_on_console(), &[]),
+            Effect::StopOnConsole => {
+                self.check.belt_event(&BeltEvent::StopOnConsole);
+                self.block(text::stop_on_console(), &[]);
+            }
+            Effect::StartOnConsole => {
+                self.check.belt_event(&BeltEvent::StartOnConsole);
+                self.block(text::start_on_console(), &[]);
+            }
             Effect::PauseHoldsTimerOnly => self.toast(
                 ToastKey::PauseTimerOnly,
                 &text::pause_timer_only(),
@@ -571,6 +630,25 @@ impl App {
     /// The machine did not confirm a command: the blocking notice, and what it teaches about
     /// the machine.
     fn command_failed(&mut self, command: BeltCommand, outcome: CommandOutcome) {
+        let kind = match command {
+            BeltCommand::Speed(_) => Some(Kind::Speed),
+            BeltCommand::Incline(_) => Some(Kind::Incline),
+            BeltCommand::Start => Some(Kind::Start),
+            BeltCommand::Stop => Some(Kind::Stop),
+            BeltCommand::Pause | BeltCommand::RequestControl => None,
+        };
+        // A command replaced or dropped by the app itself is not an answer of the machine.
+        if let Some(kind) = kind
+            && !matches!(
+                outcome,
+                CommandOutcome::Superseded | CommandOutcome::Cancelled
+            )
+        {
+            self.check.belt_event(&BeltEvent::Failed {
+                kind,
+                response: check::response_name(outcome),
+            });
+        }
         if outcome == CommandOutcome::OpCodeNotSupported
             && matches!(
                 command,
@@ -924,6 +1002,7 @@ impl App {
         self.since_data = self.since_data.map(|age| age.saturating_add(elapsed));
         self.reconnect_due(elapsed);
         self.sensor.tick(elapsed, &mut self.out);
+        self.check.tick(elapsed);
         if !self.sensor_restored {
             self.sensor_restored = true;
             self.reconnect_stored_sensor();
@@ -1149,7 +1228,176 @@ impl App {
             self.finish_run(true);
         }
         self.settle_close();
+        self.poll_check();
         self.update_cues();
+    }
+
+    // --- check my treadmill ---------------------------------------------------------------
+
+    /// The belt as the control test's script may see it.
+    fn belt_snapshot(&self) -> Belt {
+        let machine = self.belt.machine();
+        Belt {
+            link_ok: self.link_ok(),
+            in_control: self.belt.control() == ControlState::Granted,
+            link_idle: self.link == Link::Idle,
+            running: machine.belt_running(),
+            speed: machine.measured_speed().map(|s| i32::from(s.centi_kmh())),
+            incline: machine
+                .measured_incline()
+                .map(|i| i32::from(i.deci_percent())),
+            target_speed: self.targets.speed.map(|s| i32::from(s.centi_kmh())),
+            speed_pending: self.targets.speed_goal.is_some(),
+            target_incline: self.targets.incline.map(|i| i32::from(i.deci_percent())),
+            incline_pending: self.targets.incline_goal.is_some(),
+            run_open: self.run.is_some(),
+        }
+    }
+
+    /// What the belt controller would write now on each axis: caps and machine range applied.
+    fn test_plan(&self) -> Plan {
+        Plan {
+            speed: self.belt.speed_bounds().ok().map(|b| Bounds {
+                low: i32::from(b.lowest().centi_kmh()),
+                high: i32::from(b.highest().centi_kmh()),
+                step: i32::from(b.limits().increment().get()),
+            }),
+            incline: self.belt.incline_bounds().ok().map(|b| Bounds {
+                low: i32::from(b.lowest().deci_percent()),
+                high: i32::from(b.highest().deci_percent()),
+                step: i32::from(b.limits().increment().get()),
+            }),
+        }
+    }
+
+    /// Moves the check on after every input.
+    fn poll_check(&mut self) {
+        if !self.check.is_open() {
+            return;
+        }
+        let wishes = self.check.poll(&self.belt_snapshot(), self.test_plan());
+        self.grant(wishes);
+    }
+
+    /// Does what the check asked for.
+    fn grant(&mut self, wishes: Vec<Wish>) {
+        for wish in wishes {
+            match wish {
+                Wish::StartCheck(device) => {
+                    // The check uses a link of its own: the app's is closed first.
+                    if let Some(key) = self.device.as_ref().map(|d| d.key().to_owned()) {
+                        self.disconnect(&key);
+                    }
+                    self.out.push(Command::StartCheck(device));
+                }
+                Wish::CancelCheck => self.out.push(Command::CancelCheck),
+                Wish::Connect(device) => {
+                    if self.device.as_ref() != Some(&device)
+                        && let Some(key) = self.device.as_ref().map(|d| d.key().to_owned())
+                    {
+                        self.disconnect(&key);
+                    }
+                    self.connect(device);
+                }
+                Wish::Disconnect(device) => self.disconnect(device.key()),
+                Wish::OpenRun => self.start_free_run(),
+                Wish::Belt(ask) => self.ask_belt(ask),
+                Wish::Export {
+                    file_name,
+                    contents,
+                } => self.out.push(Command::ExportReport {
+                    file_name,
+                    contents,
+                }),
+                Wish::SimProfile(profile) => self.out.push(Command::SimProfile(profile)),
+            }
+        }
+    }
+
+    /// One step of the control test, as the intent the run screen's own control sends. Only
+    /// during the test's run; the belt controller decides what is written, as for any intent.
+    fn ask_belt(&mut self, ask: Ask) {
+        if self.run.is_none() || !self.check.is_testing() {
+            return;
+        }
+        match ask {
+            Ask::Start => self.intent_to_belt(Intent::Start),
+            Ask::Speed(value) => self.intent_to_belt(Intent::SetSpeed(speed_of(i64::from(value)))),
+            Ask::Incline(value) => {
+                self.intent_to_belt(Intent::SetIncline(incline_of(i64::from(value))));
+            }
+            Ask::Stop => self.stop(),
+        }
+    }
+
+    /// The device with this UI key, if the check may be run on it: the simulator while its
+    /// feature is on, or a treadmill of the last scan. With its name.
+    fn checkable(&self, key: &str) -> Option<(DeviceId, String)> {
+        if key == types::SIMULATOR_KEY {
+            return self
+                .feature(Feature::SimulatedTreadmill)
+                .then(|| (DeviceId::Simulator, "Simulated treadmill".to_owned()));
+        }
+        self.found
+            .iter()
+            .find(|f| f.id == key && f.kind == FoundKind::Treadmill)
+            .map(|f| {
+                (
+                    DeviceId::Ble(f.id.clone()),
+                    f.name.clone().unwrap_or_else(|| "Treadmill".to_owned()),
+                )
+            })
+    }
+
+    fn check_intent(&mut self, intent: UiIntent) {
+        // The entry point is the feature's gate; what is open may always be left.
+        let enabled = self.feature(Feature::MachineCheck);
+        let wishes: Vec<Wish> = match intent {
+            UiIntent::CheckDevice(key) => {
+                if !enabled || self.run.is_some() {
+                    return;
+                }
+                let Some((device, name)) = self.checkable(&key) else {
+                    return;
+                };
+                self.check.start(device, name).into_iter().collect()
+            }
+            UiIntent::CancelCheck => self.check.cancel().into_iter().collect(),
+            UiIntent::CloseCheck => self.check.close(),
+            UiIntent::ExportCheck => {
+                let stamp = fennecpace_scan::time::utc(
+                    std::time::UNIX_EPOCH + Duration::from_millis(self.now.0),
+                )
+                .compact;
+                self.check.export(&stamp).into_iter().collect()
+            }
+            UiIntent::StartControlTest => {
+                if !enabled || self.run.is_some() {
+                    return;
+                }
+                self.check.request_test().into_iter().collect()
+            }
+            UiIntent::ConfirmControlTest => {
+                if self.run.is_some() || !self.link_ok() {
+                    return;
+                }
+                self.check.confirm_test().into_iter().collect()
+            }
+            UiIntent::CancelControlTest => self.check.cancel_test().into_iter().collect(),
+            UiIntent::SetCheckProfile(index) => {
+                if !enabled || self.run.is_some() {
+                    return;
+                }
+                let wish = self.check.set_profile(index);
+                // The simulator changes machine only while nothing is connected to it.
+                if wish.is_some() && self.device == Some(DeviceId::Simulator) {
+                    self.disconnect(types::SIMULATOR_KEY);
+                }
+                wish.into_iter().collect()
+            }
+            _ => return,
+        };
+        self.grant(wishes);
     }
 
     /// Hands the run's state to the cue tracker after every input, and sounds what it returns.
@@ -1464,6 +1712,8 @@ impl App {
         if let Some(lap) = last_lap {
             self.flash(lap);
         }
+        // A control test ends with this Stop, whoever asked for it.
+        self.check.stop_seen();
         self.intent_to_belt(Intent::Stop);
     }
 
@@ -1474,6 +1724,8 @@ impl App {
         };
         self.notice = None;
         let summary = run.recorder.summary();
+        // The run of a control test is not a run of the user's: it is in the report instead.
+        let save = save && !self.check.is_testing();
         if !save || (summary.active_time.is_zero() && summary.distance.metres() == 0) {
             return;
         }
@@ -1523,6 +1775,8 @@ impl App {
                     self.out.push(Command::StopScan);
                 }
             }
+            // The check screen covers the pages: nothing connects under it.
+            UiIntent::Connect(_) | UiIntent::ConnectSimulator if self.check.is_open() => {}
             UiIntent::Connect(id) => match self.found.iter().find(|f| f.id == id).map(|f| f.kind) {
                 Some(FoundKind::Treadmill) => self.connect(DeviceId::Ble(id)),
                 Some(FoundKind::HeartRateSensor) => self.connect_sensor(SensorId::Ble(id)),
@@ -1549,7 +1803,11 @@ impl App {
                     self.intent_to_belt(Intent::RequestControl);
                 }
             }
-            UiIntent::StartFreeRun => self.start_free_run(),
+            UiIntent::StartFreeRun => {
+                if !self.check.is_open() {
+                    self.start_free_run();
+                }
+            }
             UiIntent::RequestSpeed(value) => {
                 if self.can_request() {
                     self.intent_to_belt(Intent::SetSpeed(speed_of(i64::from(value))));
@@ -1593,10 +1851,11 @@ impl App {
                 }
             }
             UiIntent::Pause => {
-                if self
-                    .run
-                    .as_ref()
-                    .is_some_and(|r| !r.stopping && !r.held_by_user)
+                if !self.check.is_testing()
+                    && self
+                        .run
+                        .as_ref()
+                        .is_some_and(|r| !r.stopping && !r.held_by_user)
                 {
                     self.intent_to_belt(Intent::Pause);
                 }
@@ -1672,7 +1931,11 @@ impl App {
             UiIntent::DismissCommandFailure => self.notice = None,
             UiIntent::DismissToast(id) => self.toasts.dismiss(id),
             UiIntent::HoldToast(id, held) => self.toasts.hold(id, held),
-            UiIntent::StartSelected => self.start_selected(),
+            UiIntent::StartSelected => {
+                if !self.check.is_open() {
+                    self.start_selected();
+                }
+            }
             UiIntent::SelectRun(index) => self.history.select(index),
             UiIntent::SetUnits(units) => {
                 self.settings.units = units;
@@ -1739,6 +2002,14 @@ impl App {
             | UiIntent::SetSkipLastRecovery(..)
             | UiIntent::PasteEdited(_)
             | UiIntent::PasteApply(_) => self.workout_intent(intent),
+            UiIntent::CheckDevice(_)
+            | UiIntent::CancelCheck
+            | UiIntent::CloseCheck
+            | UiIntent::ExportCheck
+            | UiIntent::StartControlTest
+            | UiIntent::ConfirmControlTest
+            | UiIntent::CancelControlTest
+            | UiIntent::SetCheckProfile(_) => self.check_intent(intent),
             UiIntent::CloseRequested => self.close_requested(),
             UiIntent::ConfirmClose => self.confirm_close(),
             UiIntent::CancelClose => self.cancel_close(),
@@ -1872,10 +2143,13 @@ impl App {
     }
 
     /// Target requests come from the run screen only, and not while its start sheet is open.
+    /// During a control test the run screen is not shown: its script asks, not the user.
     fn can_request(&self) -> bool {
-        self.run
-            .as_ref()
-            .is_some_and(|r| r.workout.as_ref().is_none_or(|w| w.confirmed))
+        !self.check.is_testing()
+            && self
+                .run
+                .as_ref()
+                .is_some_and(|r| r.workout.as_ref().is_none_or(|w| w.confirmed))
     }
 
     fn answer_reconnect(&mut self, resume: bool) {

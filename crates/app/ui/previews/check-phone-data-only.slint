@@ -1,0 +1,40 @@
+// Preview only: Check my treadmill on the phone, result "live data only", report exported.
+
+import { Theme } from "../theme/tokens.slint";
+import { Check, Connection, Nav, Notices, Run } from "../globals.slint";
+import { CheckStage, CheckVerdict, CloseAsk, LinkState, Page, RunMode, StepMark } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.devices;
+        Check.enabled = true;
+        Check.open = true;
+        Check.stage = CheckStage.result;
+        Check.device-name = "Treadmill";
+        Check.verdict = CheckVerdict.data-only;
+        Check.verdict-title = "Live data only, no control";
+        Check.verdict-text = "The treadmill sends live data but has no control point: an app cannot set speed or incline. FennecPace can show and record a run; you set speed and incline on the console.";
+        Check.notes = ["The treadmill reported no speed range."];
+        Check.facts = [
+            { key: "Speed range", value: "Not reported" },
+            { key: "Incline range", value: "Not reported" },
+            { key: "Says it takes speed targets", value: "No" },
+            { key: "Says it takes incline targets", value: "No" },
+            { key: "Control point", value: "No" },
+            { key: "Live data", value: "20 packets in 20 s" },
+            { key: "Live values seen", value: "instantaneous speed, total distance" },
+        ];
+        Check.can-test = false;
+        Check.export-ok = true;
+        Check.export-message = "Saved as /home/you/Documents/fennecpace-check-20260101-101500.json";
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

@@ -5,7 +5,7 @@
 //   fennecpace.versionName  shown version, e.g. 0.2.0 or 0.2.0-dev.1a2b3c4d   (default 0.0.0-local)
 //   fennecpace.versionCode  Android version code, see android/README.md       (default 1)
 //   fennecpace.dev          true: development build, installed next to the release as
-//                           io.github.dardrai.fennecpace.dev, named "FennecPace Dev"
+//                           io.fennecpace.app.dev, named "FennecPace Dev"
 //   fennecpace.cargo        cargo executable                                    (default cargo)
 // Release signing comes from the environment, see android/README.md: FENNECPACE_KEYSTORE,
 // FENNECPACE_KEYSTORE_PASSWORD, FENNECPACE_KEY_ALIAS, FENNECPACE_KEY_PASSWORD. Without them the
@@ -32,13 +32,13 @@ val cargoExecutable = providers.gradleProperty("fennecpace.cargo").getOrElse("ca
 val dev = providers.gradleProperty("fennecpace.dev").map(String::toBoolean).getOrElse(false)
 
 android {
-    namespace = "io.github.dardrai.fennecpace"
+    namespace = "io.fennecpace.app"
     compileSdk = appSdkLevel
     // r30 or newer: the prebuilt Skia renderer that Slint downloads needs its C++ library.
     ndkVersion = "30.0.16248370"
 
     defaultConfig {
-        applicationId = "io.github.dardrai.fennecpace"
+        applicationId = "io.fennecpace.app"
         minSdk = appMinSdkLevel
         targetSdk = appSdkLevel
         versionCode = providers.gradleProperty("fennecpace.versionCode").getOrElse("1").toInt()
@@ -80,6 +80,16 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    // FileProvider only: hands an exported report to the system share sheet.
+    implementation("androidx.core:core:1.17.0") {
+        // Pulled in for start-up profiles only; they would add a provider and an exported
+        // receiver to the manifest that this app has no use for.
+        exclude(group = "androidx.profileinstaller")
+        exclude(group = "androidx.startup")
     }
 }
 

@@ -1,0 +1,42 @@
+// Preview only: Check my treadmill on the phone, control test over with a failed step.
+
+import { Theme } from "../theme/tokens.slint";
+import { Check, Connection, Nav, Notices, Run } from "../globals.slint";
+import { CheckStage, CheckVerdict, CloseAsk, LinkState, Page, RunMode, StepMark } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.devices;
+        Check.enabled = true;
+        Check.open = true;
+        Check.stage = CheckStage.result;
+        Check.device-name = "Treadmill";
+        Check.verdict = CheckVerdict.control-failed;
+        Check.verdict-title = "Control did not work, live data only";
+        Check.verdict-text = "A step failed. Tested: speed control did not work, incline control was not tested, stop from the app worked.";
+        Check.can-test = true;
+        Check.contents = "The file holds what the treadmill reports (services, features, ranges), its advertised name, the data packets it sent while the check listened and during a control test (speed, incline, distance and, if the treadmill measures it, heart rate), the test's steps, this app's version and your operating system. The Bluetooth address and the serial number are removed.";
+        Check.test-done = true;
+        Check.test-message = "A step failed.";
+        Check.test-summary = [
+            { key: "Speed control", value: "Did not work" },
+            { key: "Incline control", value: "Not tested" },
+            { key: "Stop from the app", value: "Worked" },
+        ];
+        Check.test-rows = [
+            { title: "Start the belt", detail: "accepted · measured 1.0 km/h", mark: StepMark.ok },
+            { title: "Lowest speed", detail: "asked 1.0 km/h · accepted · measured 1.0 km/h", mark: StepMark.ok },
+            { title: "Speed up a little", detail: "asked 1.5 km/h · failed on the treadmill · measured 1.0 km/h · The treadmill did not take the target.", mark: StepMark.failed },
+            { title: "Stop the belt", detail: "accepted · measured 0.0 km/h", mark: StepMark.ok },
+        ];
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

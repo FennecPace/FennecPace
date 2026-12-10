@@ -9,6 +9,9 @@
 //! The simulator's clock is moved by the same tick, in real time, so a simulated belt
 //! accelerates and reports Treadmill Data at 1 Hz as a real one would.
 //!
+//! "Check my treadmill" is a third link with its own task ([`check`]): read-only, on its own
+//! generation, ended by its own abort signal.
+//!
 //! Nothing here builds a GATT operation: [`Command::Gatt`] carries the belt controller's.
 //!
 //! A heart-rate sensor is a second link with its own task ([`sensor`]), its own generation and
@@ -16,20 +19,24 @@
 //! sensor I/O cannot delay a treadmill operation.
 
 mod ble;
+pub(crate) mod check;
 mod link;
 mod sensor;
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use fennecpace_ble::{Adapter, BleTransport};
+use fennecpace_ble::{Adapter, Advertisement, BleTransport};
 use fennecpace_core::session::UnixMillis;
 use fennecpace_ftms::session::{Action, GattFailure};
-use fennecpace_sim::{Effort, SimConfig, SimulatedHeartRateSensor};
+use fennecpace_scan::abort::{Abort, AbortHandle};
+use fennecpace_scan::sim::Profile;
+use fennecpace_sim::{Effort, SimulatedHeartRateSensor};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::export::ReportExporter;
 use crate::model::sensor::SensorId;
 use crate::model::view::View;
 use crate::model::{App, CloseOutcome, Command, DeviceId, GattResult, Input, SimOp, UiIntent};
@@ -59,6 +66,8 @@ enum Event {
     ScanDone(ble::ScanDone),
     /// An input from the heart-rate sensor link of this sensor generation.
     Sensor(u64, Input),
+    /// An input from the check of this check generation.
+    Check(u64, Input),
 }
 
 struct LinkHandle {
@@ -80,8 +89,15 @@ struct Driver<P> {
     sensor_close: Option<oneshot::Sender<()>>,
     sensor_generation: u64,
     adapters: Vec<Adapter>,
-    /// Adapter index of each device the last scan found.
-    seen_on: HashMap<String, usize>,
+    /// The advertisement of each device the last scan found, by id.
+    seen: HashMap<String, Advertisement>,
+    /// The machine the simulator stands for.
+    sim_profile: Profile,
+    /// Raising it ends the running check.
+    check_abort: Option<AbortHandle>,
+    check_generation: u64,
+    /// Where exported reports go.
+    exporter: std::sync::Arc<dyn ReportExporter>,
     scan: Option<JoinHandle<()>>,
     queue: VecDeque<Input>,
     /// Cue sounds; never blocks.
@@ -130,6 +146,7 @@ pub fn run<P: FnMut(View)>(
     messages: UnboundedReceiver<Message>,
     push: P,
     player: Box<dyn CuePlayer>,
+    exporter: std::sync::Arc<dyn ReportExporter>,
 ) -> std::io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -147,7 +164,11 @@ pub fn run<P: FnMut(View)>(
         sensor_close: None,
         sensor_generation: 0,
         adapters: Vec::new(),
-        seen_on: HashMap::new(),
+        seen: HashMap::new(),
+        sim_profile: Profile::FullControl,
+        check_abort: None,
+        check_generation: 0,
+        exporter,
         scan: None,
         queue: VecDeque::new(),
         player,
@@ -204,9 +225,60 @@ impl<P: FnMut(View)> Driver<P> {
         // Dropping the links' senders makes their tasks disconnect.
         self.link = None;
         self.sensor_close = None;
+        if let Some(check) = self.check_abort.take() {
+            check.abort();
+        }
         if let Some(scan) = self.scan.take() {
             scan.abort();
         }
+    }
+
+    /// The adapter that saw this device in the last scan.
+    fn adapter_of(&self, id: &str) -> Option<Adapter> {
+        let index = self.seen.get(id)?.adapter_index;
+        self.adapters.iter().find(|a| a.index() == index).cloned()
+    }
+
+    /// Ends the running check, if any: its link closes and what it still reports is outdated.
+    fn cancel_check(&mut self) {
+        self.check_generation = self.check_generation.wrapping_add(1);
+        if let Some(check) = self.check_abort.take() {
+            check.abort();
+        }
+    }
+
+    /// Starts a check on a link of its own. Never touches the treadmill link.
+    fn start_check(&mut self, device: DeviceId) {
+        self.cancel_check();
+        let generation = self.check_generation;
+        let (handle, abort) = Abort::new();
+        let events = self.events.clone();
+        match device {
+            DeviceId::Simulator => {
+                tokio::spawn(check::run_simulated(
+                    self.sim_profile,
+                    generation,
+                    abort,
+                    events,
+                ));
+            }
+            DeviceId::Ble(id) => {
+                let found = self.adapter_of(&id).zip(self.seen.get(&id).cloned());
+                let Some((adapter, advertisement)) = found else {
+                    self.queue
+                        .push_back(Input::CheckFailed("scan again to find it".to_owned()));
+                    return;
+                };
+                tokio::spawn(check::run_bluetooth(
+                    adapter,
+                    advertisement,
+                    generation,
+                    abort,
+                    events,
+                ));
+            }
+        }
+        self.check_abort = Some(handle);
     }
 
     fn event(&mut self, event: Event) {
@@ -228,18 +300,25 @@ impl<P: FnMut(View)> Driver<P> {
                     self.queue.push_back(input);
                 }
             }
+            Event::Check(generation, input) => {
+                if generation == self.check_generation {
+                    if matches!(input, Input::CheckDone(_) | Input::CheckFailed(_)) {
+                        self.check_abort = None;
+                    }
+                    self.queue.push_back(input);
+                }
+            }
             Event::ScanDone(result) => {
                 self.scan = None;
                 match result {
                     Ok((adapters, found)) => {
                         self.adapters = adapters;
-                        self.seen_on = found
-                            .iter()
-                            .map(|(adapter, f)| (f.id.clone(), *adapter))
+                        let (found, seen): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+                        self.seen = seen
+                            .into_iter()
+                            .map(|ad: Advertisement| (ad.id.clone(), ad))
                             .collect();
-                        self.queue.push_back(Input::ScanResult(
-                            found.into_iter().map(|(_, f)| f).collect(),
-                        ));
+                        self.queue.push_back(Input::ScanResult(found));
                     }
                     Err(failure) => self.queue.push_back(Input::ScanFailed(failure)),
                 }
@@ -268,9 +347,10 @@ impl<P: FnMut(View)> Driver<P> {
             Command::Connect(DeviceId::Simulator) => {
                 self.generation = self.generation.wrapping_add(1);
                 self.link = None;
+                let profile = self.sim_profile;
                 let device = self
                     .sim
-                    .get_or_insert_with(|| SimDevice::new(SimConfig::full_control()));
+                    .get_or_insert_with(|| SimDevice::new(profile.config()));
                 if device.link_blocked {
                     self.queue.push_back(Input::ConnectFailed(
                         "the simulator's link is dropped (restore it on the panel)".to_owned(),
@@ -284,11 +364,7 @@ impl<P: FnMut(View)> Driver<P> {
             Command::Connect(DeviceId::Ble(id)) => {
                 self.generation = self.generation.wrapping_add(1);
                 self.link = None;
-                let adapter = self
-                    .seen_on
-                    .get(&id)
-                    .and_then(|index| self.adapters.iter().find(|a| a.index() == *index))
-                    .cloned();
+                let adapter = self.adapter_of(&id);
                 let Some(adapter) = adapter else {
                     self.queue
                         .push_back(Input::ConnectFailed("scan again to find it".to_owned()));
@@ -351,6 +427,21 @@ impl<P: FnMut(View)> Driver<P> {
                     eprintln!("fennecpace: workouts not saved: {error}");
                 }
             }
+            Command::StartCheck(device) => self.start_check(device),
+            Command::CancelCheck => self.cancel_check(),
+            Command::SimProfile(profile) => {
+                // The model sends this only while nothing is connected to the simulator: the
+                // next connect builds the new machine.
+                self.sim_profile = profile;
+                self.sim = None;
+            }
+            Command::ExportReport {
+                file_name,
+                contents,
+            } => {
+                let result = self.exporter.export(&file_name, &contents);
+                self.queue.push_back(Input::Exported(result));
+            }
         }
     }
 
@@ -371,11 +462,7 @@ impl<P: FnMut(View)> Driver<P> {
                 )),
             },
             SensorId::Ble(id) => {
-                let adapter = self
-                    .seen_on
-                    .get(&id)
-                    .and_then(|index| self.adapters.iter().find(|a| a.index() == *index))
-                    .cloned();
+                let adapter = self.adapter_of(&id);
                 let Some(adapter) = adapter else {
                     self.queue.push_back(Input::SensorConnectFailed(
                         "scan again to find it".to_owned(),

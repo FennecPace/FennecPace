@@ -18,7 +18,7 @@ export component Preview inherits Window {
             { id: "tm-1", name: "Treadmill", detail: "FTMS · −54 dBm", kind: DeviceKind.treadmill, status: DeviceStatus.in-control },
             { id: "hr-1", name: "Chest strap", detail: "Heart rate · −71 dBm", kind: DeviceKind.heart-rate, status: DeviceStatus.connected },
             { id: "hr-2", name: "Watch", detail: "Heart rate · −80 dBm", kind: DeviceKind.heart-rate, status: DeviceStatus.failed },
-            { id: "simulator-hr", name: "Simulated sensor", detail: "Experimental. Nothing is sent over Bluetooth.", kind: DeviceKind.heart-rate, status: DeviceStatus.connecting },
+            { simulated: true, id: "simulator-hr", name: "Simulated sensor", detail: "Experimental. Nothing is sent over Bluetooth.", kind: DeviceKind.heart-rate, status: DeviceStatus.connecting },
         ];
         Connection.heart-rate = 0;
         Connection.heart-rate-source = "";

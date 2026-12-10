@@ -213,6 +213,14 @@ async fn bluetooth(
     if let Some(d) = report.selected_device.as_mut() {
         d.mtu = Some(connection.mtu);
     }
+    if let Some(reason) = &connection.mtu_refused {
+        // Not fatal: the inspection goes on with the default MTU, which the report shows.
+        eprintln!(
+            "the device refused a larger MTU; going on with {} bytes",
+            connection.mtu
+        );
+        report.errors.push(StepError::new("mtu", reason));
+    }
     eprintln!(
         "connected; reading and listening for {} s ...",
         args.listen.as_secs()
@@ -220,6 +228,7 @@ async fn bluetooth(
     let options = InspectOptions {
         listen: args.listen,
         response_timeout: DEFAULT_RESPONSE_TIMEOUT,
+        ..InspectOptions::default()
     };
     let inspection = inspect::inspect(
         &mut connection.transport,

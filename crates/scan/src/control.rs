@@ -103,6 +103,7 @@ impl std::fmt::Display for ConsentRefusal {
 /// # Errors
 ///
 /// [`ConsentRefusal`] unless the word was typed on a terminal.
+#[cfg(feature = "cli")]
 pub fn ask_consent(
     stdin_is_terminal: bool,
     input: &mut impl BufRead,

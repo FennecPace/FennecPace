@@ -680,6 +680,20 @@ export component RunScreen inherits Rectangle {
                     Small { text: root.subtitle; color: Theme.text-muted; overflow: elide; }
                 }
 
+                // Simulated console (developer feature): the tab bar that opens it is hidden
+                // during a run.
+                if root.sim-available: VerticalLayout {
+                    alignment: center;
+
+                    Button {
+                        size: ButtonSize.small;
+                        kind: root.sim-open ? ButtonKind.primary : ButtonKind.secondary;
+                        text: "Sim";
+                        label: root.sim-open ? "Hide the simulated console" : "Show the simulated console";
+                        clicked => { root.toggle-sim(); }
+                    }
+                }
+
                 // Clock over the link chip, both right-aligned.
                 VerticalLayout {
                     alignment: center;

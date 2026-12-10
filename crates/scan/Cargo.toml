@@ -11,6 +11,13 @@ publish.workspace = true
 [[bin]]
 name = "fennecpace-scan"
 path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+# The command-line tool: argument parsing, Ctrl-C handling and the typed consent of `--control`.
+# The app uses this crate as a library without it.
+cli = ["tokio/rt-multi-thread", "tokio/signal"]
 
 [dependencies]
 fennecpace-ftms.workspace = true
@@ -18,7 +25,7 @@ fennecpace-ble.workspace = true
 fennecpace-sim.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
+tokio = { workspace = true, features = ["macros", "time", "sync"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros", "time", "sync", "test-util"] }

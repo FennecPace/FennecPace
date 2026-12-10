@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use fennecpace_ble::{Adapter, BleError, BleTransport, DeviceKind};
+use fennecpace_ble::{Adapter, Advertisement, BleError, BleTransport, DeviceKind};
 
 use crate::model::{Found, FoundKind, ScanFailure};
 
@@ -12,8 +12,8 @@ use crate::model::{Found, FoundKind, ScanFailure};
 pub const SCAN_TIME: Duration = Duration::from_secs(5);
 
 /// A finished scan: the adapters (kept for connecting) and the treadmills and heart-rate
-/// sensors found.
-pub type ScanDone = Result<(Vec<Adapter>, Vec<(usize, Found)>), ScanFailure>;
+/// sensors found, each with its advertisement (kept for the report of a check).
+pub type ScanDone = Result<(Vec<Adapter>, Vec<(Found, Advertisement)>), ScanFailure>;
 
 fn failure(error: &BleError) -> ScanFailure {
     match error {
@@ -36,12 +36,15 @@ pub async fn scan() -> ScanDone {
                     DeviceKind::HeartRateSensor => FoundKind::HeartRateSensor,
                 };
                 Some((
-                    adapter.index(),
                     Found {
-                        id: ad.id,
+                        id: ad.id.clone(),
                         kind,
-                        name: ad.name,
+                        name: ad.name.clone(),
                         rssi: ad.rssi,
+                    },
+                    Advertisement {
+                        adapter_index: adapter.index(),
+                        ..ad
                     },
                 ))
             })),
@@ -58,11 +61,15 @@ pub async fn scan() -> ScanDone {
 }
 
 /// Connects a device seen by `adapter`: a treadmill or a heart-rate sensor. Each call is its
-/// own link; a sensor connect never waits for the treadmill's.
+/// own link; a sensor connect never waits for the treadmill's. A failure comes back in plain
+/// words for the user.
 pub async fn connect(adapter: Adapter, id: String) -> Result<BleTransport, String> {
-    adapter
-        .connect(&id)
-        .await
-        .map(|connection| connection.transport)
-        .map_err(|e| e.to_string())
+    let connection = adapter.connect(&id).await.map_err(|e| e.plain())?;
+    if let Some(reason) = &connection.mtu_refused {
+        eprintln!(
+            "fennecpace: {id} refused a larger MTU ({reason}); using the default of {} bytes",
+            connection.mtu
+        );
+    }
+    Ok(connection.transport)
 }

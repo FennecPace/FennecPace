@@ -1,0 +1,45 @@
+// Preview only: Check my treadmill on the phone, control test passed.
+
+import { Theme } from "../theme/tokens.slint";
+import { Check, Connection, Nav, Notices, Run } from "../globals.slint";
+import { CheckStage, CheckVerdict, CloseAsk, LinkState, Page, RunMode, StepMark } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.devices;
+        Check.enabled = true;
+        Check.open = true;
+        Check.stage = CheckStage.result;
+        Check.device-name = "Treadmill";
+        Check.verdict = CheckVerdict.works;
+        Check.verdict-title = "Works with FennecPace";
+        Check.verdict-text = "Tested: speed control worked, incline control worked, stop from the app worked.";
+        Check.can-test = true;
+        Check.contents = "The file holds what the treadmill reports (services, features, ranges), its advertised name, the data packets it sent while the check listened and during a control test (speed, incline, distance and, if the treadmill measures it, heart rate), the test's steps, this app's version and your operating system. The Bluetooth address and the serial number are removed.";
+        Check.test-done = true;
+        Check.test-message = "The test ran to its end.";
+        Check.test-summary = [
+            { key: "Speed control", value: "Worked" },
+            { key: "Incline control", value: "Worked" },
+            { key: "Stop from the app", value: "Worked" },
+        ];
+        Check.test-rows = [
+            { title: "Start the belt", detail: "accepted · measured 1.0 km/h", mark: StepMark.ok },
+            { title: "Lowest speed", detail: "asked 1.0 km/h · accepted · measured 1.0 km/h", mark: StepMark.ok },
+            { title: "Speed up a little", detail: "asked 1.5 km/h · accepted · measured 1.5 km/h", mark: StepMark.ok },
+            { title: "Speed back down", detail: "asked 1.0 km/h · accepted · measured 1.0 km/h", mark: StepMark.ok },
+            { title: "Incline one step", detail: "asked 1 % · accepted · measured 1 %", mark: StepMark.ok },
+            { title: "Incline back", detail: "asked 0 % · accepted · measured 0 %", mark: StepMark.ok },
+            { title: "Stop the belt", detail: "accepted · measured 0.0 km/h", mark: StepMark.ok },
+        ];
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

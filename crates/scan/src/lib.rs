@@ -95,68 +95,113 @@
 //!
 //! Everything after "connected" is [`inspect::inspect`], generic over
 //! `fennecpace_ftms::transport::Transport`; the GATT table and scan results are passed in. The
-//! btleplug path (in the binary) and [`run_simulated`] both feed it.
+//! btleplug path (in the binary) and `run_simulated` both feed it.
+//!
+//! # As a library: the app's "Check my treadmill"
+//!
+//! The app uses this crate without its default feature `cli` (argument parsing, Ctrl-C, the
+//! typed consent). It calls [`inspect::inspect_read_only`], which never runs [`control`]: a
+//! [`control::ControlConsent`] is made only by `control::ask_consent`, which needs the `cli`
+//! feature and a terminal. The app's own control test goes through the app's belt controller
+//! and is recorded in the report by the app.
+//!
+//! - [`blank_report`], [`record_device`], [`apply_inspection`]: the same [`report::Report`].
+//! - [`verdict`]: the key facts of an inspection and the verdict in plain words.
+//! - [`privacy::redact`]: removes the Bluetooth address before a report leaves the device.
+//! - [`report::AppReport`]: the report plus one top-level key `app`:
+//!
+//! ```text
+//! app                 { verdict "should_work"|"data_only"|"not_ftms"|"unknown", or after a
+//!                       control test "works"|"works_partly"|"control_failed", verdict_reason,
+//!                       notes[], packet_limit, packets_dropped, redacted[], control_test }
+//!   control_test      null, or { ended_by, speed_control, incline_control, stop,
+//!                       steps[] { action, t_ms, duration_ms, asked_raw, sent_raw, unit,
+//!                                 response, measured_raw, reached, note },
+//!                       packet_limit, packets_dropped, packets[] (as notifications[]) }
+//! ```
+//!
+//! Each packet log (`notifications`, `app.control_test.packets`) holds at most
+//! [`inspect::PACKET_LOG_LIMIT`] packets in an app report; later packets are counted in
+//! `packets_dropped`.
 
 pub mod abort;
+#[cfg(feature = "cli")]
 pub mod args;
 pub mod classify;
 pub mod control;
 pub mod decode;
 pub mod inspect;
 pub mod names;
+pub mod privacy;
 pub mod report;
 pub mod select;
 pub mod sim;
 pub mod summary;
 pub mod time;
+pub mod verdict;
 
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "cli")]
 use std::sync::Arc;
 
-use fennecpace_ble::{Advertisement, GattTable};
+use fennecpace_ble::Advertisement;
+#[cfg(feature = "cli")]
+use fennecpace_ble::GattTable;
+#[cfg(feature = "cli")]
 use fennecpace_sim::SimulatedTreadmill;
 
+#[cfg(feature = "cli")]
 use crate::abort::Abort;
+#[cfg(feature = "cli")]
 use crate::args::Args;
+#[cfg(feature = "cli")]
 use crate::control::ControlConsent;
-use crate::inspect::{DEFAULT_RESPONSE_TIMEOUT, InspectOptions, Inspection};
+use crate::inspect::Inspection;
+#[cfg(feature = "cli")]
+use crate::inspect::{DEFAULT_RESPONSE_TIMEOUT, InspectOptions};
 use crate::report::{
     DeviceEntry, FtmsSection, ListenSection, Os, REPORT_VERSION, Report, ScanSection, Settings,
     StepError, Tool,
 };
+#[cfg(feature = "cli")]
 use crate::sim::Profile;
 
-/// A report with the run's settings and nothing found yet.
+/// What a run is, for [`blank_report`].
+#[derive(Debug, Clone)]
+pub struct RunInfo {
+    /// The tool that writes the report.
+    pub tool: Tool,
+    /// The simulator profile name, or `None` for a Bluetooth device.
+    pub simulator_profile: Option<String>,
+    /// Whether the run includes the control test of [`control`].
+    pub control: bool,
+    /// The run's settings.
+    pub settings: Settings,
+}
+
+/// A report with the run's description and nothing found yet.
 #[must_use]
-pub fn new_report(args: &Args, started_at_utc: String) -> Report {
+pub fn blank_report(info: RunInfo, started_at_utc: String) -> Report {
+    let listen_ms = info.settings.listen_ms;
     Report {
         report_version: REPORT_VERSION,
-        tool: Tool {
-            name: "fennecpace-scan",
-            version: env!("CARGO_PKG_VERSION"),
-        },
+        tool: info.tool,
         os: Os {
             family: std::env::consts::OS,
             arch: std::env::consts::ARCH,
         },
-        source: if args.simulate.is_some() {
+        source: if info.simulator_profile.is_some() {
             "simulator"
         } else {
             "bluetooth"
         },
-        simulator_profile: args.simulate.map(|p| p.name().to_owned()),
-        mode: if args.control { "control" } else { "read_only" },
+        simulator_profile: info.simulator_profile,
+        mode: if info.control { "control" } else { "read_only" },
         finished_at_utc: started_at_utc.clone(),
         started_at_utc,
-        settings: Settings {
-            scan_ms: control::millis(args.scan),
-            listen_ms: control::millis(args.listen),
-            response_timeout_ms: control::millis(DEFAULT_RESPONSE_TIMEOUT),
-            device_filter: args.device.clone(),
-            adapter_filter: args.adapter,
-        },
+        settings: info.settings,
         adapters: Vec::new(),
         scan: ScanSection {
             duration_ms: 0,
@@ -167,15 +212,47 @@ pub fn new_report(args: &Args, started_at_utc: String) -> Report {
         reads: Vec::new(),
         ftms: FtmsSection::default(),
         listen: ListenSection {
-            requested_ms: control::millis(args.listen),
+            requested_ms: listen_ms,
             ended_by: "not_run",
             ..ListenSection::default()
         },
         notifications: Vec::new(),
         control: None,
-        classification: classify::not_inspected("not run", !args.control),
+        classification: classify::not_inspected("not run", !info.control),
         errors: Vec::new(),
     }
+}
+
+/// A report with the run's settings and nothing found yet.
+#[cfg(feature = "cli")]
+#[must_use]
+pub fn new_report(args: &Args, started_at_utc: String) -> Report {
+    blank_report(
+        RunInfo {
+            tool: Tool {
+                name: "fennecpace-scan",
+                version: env!("CARGO_PKG_VERSION"),
+            },
+            simulator_profile: args.simulate.map(|p| p.name().to_owned()),
+            control: args.control,
+            settings: Settings {
+                scan_ms: control::millis(args.scan),
+                listen_ms: control::millis(args.listen),
+                response_timeout_ms: control::millis(DEFAULT_RESPONSE_TIMEOUT),
+                device_filter: args.device.clone(),
+                adapter_filter: args.adapter,
+            },
+        },
+        started_at_utc,
+    )
+}
+
+/// Records the one device a caller chose itself (the app's device list), with the link's ATT
+/// MTU if it is known: it becomes the only scan entry and the selected device.
+pub fn record_device(report: &mut Report, device: &Advertisement, mtu: Option<u16>) {
+    let entry = DeviceEntry::new(device);
+    report.scan.devices = vec![entry.clone()];
+    report.selected_device = Some(DeviceEntry { mtu, ..entry });
 }
 
 /// Records the scan results and picks the device. Returns its index in `devices`, or `None`
@@ -231,6 +308,7 @@ pub fn apply_inspection(report: &mut Report, inspection: Inspection) {
 }
 
 /// Inspects the simulator and returns the report and the simulator (for checking its state).
+#[cfg(feature = "cli")]
 pub async fn run_simulated(
     args: &Args,
     profile: Profile,
@@ -248,6 +326,7 @@ pub async fn run_simulated(
         let options = InspectOptions {
             listen: args.listen,
             response_timeout: DEFAULT_RESPONSE_TIMEOUT,
+            ..InspectOptions::default()
         };
         let inspection = inspect::inspect(&mut transport, &gatt, &options, consent, abort).await;
         apply_inspection(&mut report, inspection);

@@ -5,7 +5,9 @@
 -keep class com.nonpolynomial.** { *; }
 -keep class io.github.gedgygedgy.** { *; }
 
-# Called by crates/app-android (setRunActive); the native method is kept by the default rules.
--keepclassmembers class io.github.dardrai.fennecpace.MainActivity {
+# Called by crates/app-android (setRunActive, shareReport); the native method is kept by the
+# default rules.
+-keepclassmembers class io.fennecpace.app.MainActivity {
     public void setRunActive(boolean);
+    public void shareReport(java.lang.String);
 }

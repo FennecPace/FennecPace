@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use fennecpace_core::workout::model::Workout;
 
+use super::check::CheckDone;
 use super::sensor::SensorId;
 use super::settings::Settings;
 use super::view::{EditorField, StepEnd, StepKind, TargetMode};
@@ -318,6 +319,22 @@ pub enum UiIntent {
     ConfirmClose,
     /// Close sheet: back to the run.
     CancelClose,
+    /// Check my treadmill: run the read-only check of the device with this key.
+    CheckDevice(String),
+    /// Check: give up the running check.
+    CancelCheck,
+    /// Check: leave the check screen.
+    CloseCheck,
+    /// Check: write the report file.
+    ExportCheck,
+    /// Check: the user wants the control test (connects; the confirmation follows).
+    StartControlTest,
+    /// Control test confirmation: yes, the belt may move.
+    ConfirmControlTest,
+    /// Control test confirmation: no.
+    CancelControlTest,
+    /// Check: the simulator profile to check and connect, by index.
+    SetCheckProfile(i32),
 }
 
 /// The result of one GATT operation, owned so it can cross threads.
@@ -439,6 +456,15 @@ pub enum Input {
     SensorMeasurement(Vec<u8>),
     /// The sensor's Body Sensor Location, raw.
     SensorLocation(Vec<u8>),
+    /// The check of the last [`Command::StartCheck`] reached this stage.
+    CheckStage(fennecpace_scan::inspect::Stage),
+    /// The check of the last [`Command::StartCheck`] is over.
+    CheckDone(Box<CheckDone>),
+    /// The check of the last [`Command::StartCheck`] could not run: no connection.
+    CheckFailed(String),
+    /// The result of the last [`Command::ExportReport`]: where the report went in plain words,
+    /// or why it could not be written.
+    Exported(Result<String, String>),
 }
 
 /// One thing for the driver to do.
@@ -470,4 +496,19 @@ pub enum Command {
     /// Sound this cue at this volume. Fire and forget: the player never blocks and never fails
     /// the run.
     PlayCue(Cue, Volume),
+    /// Check this device on a link of its own, read-only, and report [`Input::CheckStage`]s,
+    /// then [`Input::CheckDone`] or [`Input::CheckFailed`].
+    StartCheck(DeviceId),
+    /// Give up the running check and close its link. Nothing is reported for it any more.
+    CancelCheck,
+    /// The simulator stands for a machine of this profile from now on (its next connect and
+    /// its next check).
+    SimProfile(fennecpace_scan::sim::Profile),
+    /// Write this report where the user finds it and report [`Input::Exported`].
+    ExportReport {
+        /// File name without directory.
+        file_name: String,
+        /// The file's text.
+        contents: String,
+    },
 }

@@ -23,6 +23,7 @@ fennecpace-core.workspace = true
 fennecpace-ftms.workspace = true
 fennecpace-sim.workspace = true
 fennecpace-ble.workspace = true
+fennecpace-scan.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "time", "sync", "macros"] }
@@ -36,6 +37,8 @@ sound = ["dep:cpal"]
 
 [dev-dependencies]
 i-slint-backend-testing.workspace = true
+# A paused clock: the 20 s listen of a check runs at once in tests.
+tokio = { workspace = true, features = ["test-util"] }
 
 [build-dependencies]
 slint-build.workspace = true

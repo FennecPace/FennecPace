@@ -1,0 +1,22 @@
+// Preview only: phone free run with the simulated console open from the run header.
+
+import { Theme } from "../theme/tokens.slint";
+import { Run, SimConsole } from "../globals.slint";
+import { RunMode } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Run.mode = RunMode.free;
+        SimConsole.visible = true;
+    }
+
+    AppRoot {
+        phone: true;
+        sim-open: true;
+    }
+}

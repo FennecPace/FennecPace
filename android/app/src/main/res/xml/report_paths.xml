@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the FileProvider may hand out: exported reports in files/reports/, nothing else. The
+     folder name is also in crates/app-android/src/android.rs (REPORTS). -->
+<paths>
+    <files-path
+        name="reports"
+        path="reports/" />
+</paths>
