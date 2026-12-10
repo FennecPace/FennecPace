@@ -1,0 +1,25 @@
+// Preview only: free run at 1024 x 640 (density Auto).
+
+import { Run } from "../../globals.slint";
+import { RunMode } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1024px;
+    height: 640px;
+
+    init => {
+        Run.mode = RunMode.free;
+        Run.telemetry.speed = 1100;
+        Run.telemetry.incline = 50;
+        Run.targets.speed = 1100;
+        Run.targets.incline = 50;
+        Run.telemetry.distance-m = 1870;
+        Run.telemetry.elapsed-s = 619;
+        Run.telemetry.heart-rate = 151;
+        Run.lap-flash.serial = 0;
+    }
+
+    AppRoot {
+    }
+}

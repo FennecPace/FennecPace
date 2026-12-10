@@ -1,0 +1,31 @@
+// Preview only: phone free run, the stats box on its chart page (heart rate with zones).
+
+import { Theme } from "../../theme/tokens.slint";
+import { Nav, Run, Settings } from "../../globals.slint";
+import { RunMode } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.run-phone-page = 1;
+        Run.mode = RunMode.free;
+        Run.telemetry.speed = 1100;
+        Run.telemetry.incline = 50;
+        Run.targets.speed = 1100;
+        Run.targets.incline = 50;
+        Run.telemetry.distance-m = 1870;
+        Run.telemetry.elapsed-s = 619;
+        Run.telemetry.heart-rate = 151;
+        Run.lap-flash.serial = 0;
+        Settings.hr-zones-enabled = true;
+        Run.telemetry.hr-zone = 3;
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

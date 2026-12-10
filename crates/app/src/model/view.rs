@@ -1,0 +1,855 @@
+//! The view-state: plain data that maps 1:1 onto the Slint globals in `ui/globals.slint`.
+//!
+//! Numbers use the host units of `ui/types.slint` (speed 0.01 km/h, incline 0.1 %, metres,
+//! seconds, lap times in ms) as `i32`, the Slint `int`. Conversions saturate.
+
+use super::types::{AutoLapChoice, Density, Units, Volume};
+
+/// `ScanState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScanState {
+    /// Not scanning.
+    #[default]
+    Idle,
+    /// Scanning.
+    Scanning,
+}
+
+/// `DeviceKind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DeviceKind {
+    /// A treadmill.
+    #[default]
+    Treadmill,
+    /// A heart-rate sensor: strap, arm band, or a watch that broadcasts heart rate.
+    HeartRate,
+}
+
+/// `DeviceStatus`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DeviceStatus {
+    /// Can be connected.
+    #[default]
+    Available,
+    /// Connecting.
+    Connecting,
+    /// Connected without control.
+    Connected,
+    /// Connected with control.
+    InControl,
+    /// The last attempt failed.
+    Failed,
+}
+
+/// `LinkState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LinkState {
+    /// No treadmill.
+    #[default]
+    Disconnected,
+    /// Connecting.
+    Connecting,
+    /// Connected, no control.
+    Connected,
+    /// Connected and in control.
+    InControl,
+    /// The link dropped; reconnecting.
+    Lost,
+}
+
+/// `Support`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Support {
+    /// Not known yet.
+    #[default]
+    Unknown,
+    /// Yes.
+    Yes,
+    /// No.
+    No,
+}
+
+/// `ControlResult`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ControlResult {
+    /// Not asked.
+    #[default]
+    NotRequested,
+    /// Waiting for the answer.
+    Pending,
+    /// Granted.
+    Granted,
+    /// Refused.
+    Refused,
+    /// No answer.
+    TimedOut,
+}
+
+/// `RunMode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RunMode {
+    /// No run.
+    #[default]
+    None,
+    /// Free run.
+    Free,
+    /// Workout.
+    Workout,
+}
+
+/// `RunPhase`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RunPhase {
+    /// The belt is not running.
+    #[default]
+    WaitingForBelt,
+    /// Running.
+    Running,
+    /// Paused.
+    Paused,
+}
+
+/// `SpeedNote`: a short state of the belt speed next to the measured speed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpeedNote {
+    /// Nothing to say.
+    #[default]
+    None,
+    /// Speeding up for the next step (ramp lead).
+    SpeedingUp,
+    /// The belt just reached the speed it was rising to.
+    AtSpeed,
+}
+
+/// `StepKind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StepKind {
+    /// Warm-up.
+    Warmup,
+    /// Work.
+    #[default]
+    Work,
+    /// Recovery.
+    Recover,
+    /// Cool-down.
+    Cooldown,
+    /// Other.
+    Other,
+}
+
+/// `StepEnd`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StepEnd {
+    /// By time.
+    #[default]
+    Time,
+    /// By distance.
+    Distance,
+    /// Until skipped.
+    Open,
+}
+
+/// `StepState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StepState {
+    /// Done.
+    Done,
+    /// Current.
+    Current,
+    /// Still to come.
+    #[default]
+    Upcoming,
+}
+
+/// `TargetKind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TargetKind {
+    /// Speed.
+    #[default]
+    Speed,
+    /// Incline.
+    Incline,
+}
+
+/// `TargetMode`: how a step's target is given in the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TargetMode {
+    /// A pace.
+    Pace,
+    /// A belt speed.
+    Speed,
+    /// Keep the belt speed.
+    #[default]
+    Keep,
+    /// A named pace.
+    Named,
+}
+
+/// `EditorRowKind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditorRowKind {
+    /// A step.
+    #[default]
+    Step,
+    /// The header of a repeat group.
+    Repeat,
+}
+
+/// `EditorField`: which text field an edit refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EditorField {
+    /// When the step ends.
+    End,
+    /// Pace or speed.
+    Target,
+    /// Incline.
+    Incline,
+    /// Note.
+    Note,
+    /// Rounds of a repeat group.
+    RepeatCount,
+}
+
+/// `ChartMarkerKind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChartMarkerKind {
+    /// End of a lap.
+    #[default]
+    Lap,
+    /// Start of a workout step.
+    Step,
+}
+
+/// `ToastTone`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToastTone {
+    /// Information.
+    #[default]
+    Info,
+    /// Something did not go as asked.
+    Warning,
+}
+
+/// `Page`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    /// Devices.
+    #[default]
+    Devices,
+    /// Workouts.
+    Workouts,
+    /// History.
+    History,
+    /// Settings.
+    Settings,
+}
+
+/// `Device`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Device {
+    /// Host key.
+    pub id: String,
+    /// Name.
+    pub name: String,
+    /// Second line.
+    pub detail: String,
+    /// Kind.
+    pub kind: DeviceKind,
+    /// Status.
+    pub status: DeviceStatus,
+}
+
+/// `Capabilities`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(
+    missing_docs,
+    reason = "fields mirror `Capabilities` in ui/types.slint"
+)]
+pub struct Capabilities {
+    pub known: bool,
+    pub data: Support,
+    pub speed_target: Support,
+    pub incline_target: Support,
+    pub start_stop: Support,
+    pub status_events: Support,
+    pub speed_min: i32,
+    pub speed_max: i32,
+    pub speed_step: i32,
+    pub incline_min: i32,
+    pub incline_max: i32,
+    pub incline_step: i32,
+    pub firmware: String,
+}
+
+/// The `Connection` global.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror the `Connection` global")]
+pub struct ConnectionView {
+    pub scan_state: ScanState,
+    /// Shown when the device list is empty, e.g. "Bluetooth is off". Empty: the default text.
+    pub scan_message: String,
+    pub devices: Vec<Device>,
+    /// Feature `heart-rate-sensor`: the Devices page lists heart-rate sensors.
+    pub hr_sensors_enabled: bool,
+    pub simulator_enabled: bool,
+    pub simulator_status: DeviceStatus,
+    pub link: LinkState,
+    pub treadmill_name: String,
+    pub heart_rate: i32,
+    /// Where `heart_rate` comes from in plain words ("chest strap", "treadmill"); empty without
+    /// a value.
+    pub heart_rate_source: String,
+    /// One sentence on the heart-rate source for the Devices details.
+    pub heart_rate_detail: String,
+    pub capabilities: Capabilities,
+    pub control_result: ControlResult,
+    pub control_detail: String,
+}
+
+/// `Telemetry`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `Telemetry` in ui/types.slint")]
+pub struct Telemetry {
+    pub live: bool,
+    pub data_age_s: i32,
+    pub speed: i32,
+    pub incline: i32,
+    pub distance_m: i32,
+    pub elapsed_s: i32,
+    pub heart_rate: i32,
+    /// Zone of `heart_rate`, 1 to 5; 0 = none (no reading, below zone 1, or zones off).
+    pub hr_zone: i32,
+    pub kcal: i32,
+    pub climb_m: i32,
+    pub lap_number: i32,
+    pub lap_distance_m: i32,
+    pub lap_elapsed_s: i32,
+}
+
+/// `Targets`: only what the machine accepted is shown as set (safety rule: the UI
+/// never shows a target the machine did not accept).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `Targets` in ui/types.slint")]
+pub struct Targets {
+    pub speed: i32,
+    pub speed_accepted: bool,
+    pub incline: i32,
+    pub incline_accepted: bool,
+    pub speed_pending: bool,
+    pub speed_requested: i32,
+    pub incline_pending: bool,
+    pub incline_requested: i32,
+}
+
+/// `QuickButton`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `QuickButton` in ui/types.slint")]
+pub struct QuickButton {
+    pub value: i32,
+    pub label: String,
+    pub locked: bool,
+}
+
+/// `Lap`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `Lap` in ui/types.slint")]
+pub struct Lap {
+    pub number: i32,
+    pub auto: bool,
+    pub distance_m: i32,
+    pub time_ms: i32,
+    pub avg_hr: i32,
+}
+
+/// `LapFlash`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `LapFlash` in ui/types.slint")]
+pub struct LapFlash {
+    pub serial: i32,
+    pub number: i32,
+    pub distance_m: i32,
+    pub time_ms: i32,
+    pub avg_hr: i32,
+}
+
+/// `WorkoutProgress`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(
+    missing_docs,
+    reason = "fields mirror `WorkoutProgress` in ui/types.slint"
+)]
+pub struct WorkoutProgress {
+    pub name: String,
+    pub step_index: i32,
+    pub step_count: i32,
+    pub step_end: StepEnd,
+    pub step_remaining_s: i32,
+    pub step_total_s: i32,
+    pub step_remaining_m: i32,
+    pub step_total_m: i32,
+    pub total_elapsed_s: i32,
+    pub total_s: i32,
+    pub today_offset_s: i32,
+    pub timer_paused: bool,
+    pub in_repeat: bool,
+    pub target_overridden: bool,
+}
+
+/// `RunStep`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `RunStep` in ui/types.slint")]
+pub struct RunStep {
+    pub kind: StepKind,
+    pub end: StepEnd,
+    pub duration_s: i32,
+    pub distance_m: i32,
+    pub speed: i32,
+    pub incline: i32,
+    pub state: StepState,
+}
+
+/// The `Run` global.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror the `Run` global")]
+pub struct RunView {
+    pub mode: RunMode,
+    pub phase: RunPhase,
+    pub telemetry: Telemetry,
+    pub targets: Targets,
+    /// The app can write speed targets to this machine now. When `false` the run screen shows
+    /// speed as console-only.
+    pub speed_writable: bool,
+    /// As `speed_writable`, for incline.
+    pub incline_writable: bool,
+    pub quick_speeds: Vec<QuickButton>,
+    pub quick_inclines: Vec<QuickButton>,
+    pub laps: Vec<Lap>,
+    pub lap_flash: LapFlash,
+    pub workout: WorkoutProgress,
+    pub steps: Vec<RunStep>,
+    /// A Stop is latched: it is sent as soon as the treadmill can be reached again.
+    pub stop_latched: bool,
+    /// Ramp rate of the belt controller in force, 0.01 km/h per second.
+    pub ramp_rate: i32,
+    /// Measured values of the run so far, downsampled, oldest first.
+    pub chart: Vec<ChartPoint>,
+    /// Some chart point has a heart-rate reading.
+    pub chart_has_hr: bool,
+    /// Lap and step markers on the chart, oldest first.
+    pub chart_markers: Vec<ChartMarker>,
+    /// Countdown second before the step changes (3, 2, 1); 0 when not counting down.
+    pub countdown: i32,
+    /// Short state of the speed.
+    pub speed_note: SpeedNote,
+}
+
+/// `ChartPoint`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `ChartPoint` in ui/types.slint")]
+pub struct ChartPoint {
+    pub t_s: i32,
+    pub speed: i32,
+    pub incline: i32,
+    pub heart_rate: i32,
+}
+
+/// `ChartMarker`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `ChartMarker` in ui/types.slint")]
+pub struct ChartMarker {
+    pub t_s: i32,
+    pub kind: ChartMarkerKind,
+    pub label: String,
+}
+
+/// `Toast`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `Toast` in ui/types.slint")]
+pub struct Toast {
+    pub id: i32,
+    pub title: String,
+    pub message: String,
+    pub tone: ToastTone,
+}
+
+/// `StartConfirm`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(
+    missing_docs,
+    reason = "fields mirror `StartConfirm` in ui/types.slint"
+)]
+pub struct StartConfirm {
+    pub visible: bool,
+    pub workout_name: String,
+    pub belt_speed: i32,
+    pub belt_incline: i32,
+    pub first_speed: i32,
+    pub first_incline: i32,
+    pub first_duration_s: i32,
+    pub peak_speed: i32,
+    pub peak_incline: i32,
+    pub cap_speed: i32,
+    pub cap_incline: i32,
+    pub today_offset_s: i32,
+    pub over_cap: bool,
+}
+
+/// `ConsoleOverride`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(
+    missing_docs,
+    reason = "fields mirror `ConsoleOverride` in ui/types.slint"
+)]
+pub struct ConsoleOverride {
+    pub visible: bool,
+    pub target: TargetKind,
+    pub console_value: i32,
+    pub plan_value: i32,
+    pub in_workout: bool,
+}
+
+/// `LinkLost`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `LinkLost` in ui/types.slint")]
+pub struct LinkLost {
+    pub visible: bool,
+    pub attempt: i32,
+    pub data_age_s: i32,
+}
+
+/// `PendingWrite`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(
+    missing_docs,
+    reason = "fields mirror `PendingWrite` in ui/types.slint"
+)]
+pub struct PendingWrite {
+    pub target: TargetKind,
+    pub from: i32,
+    pub to: i32,
+}
+
+/// `ReconnectConfirm`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(
+    missing_docs,
+    reason = "fields mirror `ReconnectConfirm` in ui/types.slint"
+)]
+pub struct ReconnectConfirm {
+    pub visible: bool,
+    pub belt_speed: i32,
+    pub belt_incline: i32,
+    pub step_number: i32,
+    pub step_speed: i32,
+    pub step_incline: i32,
+    pub step_remaining_s: i32,
+    pub writes: Vec<PendingWrite>,
+}
+
+/// `CommandFailure`, also used for other notices about commands (clamps, console prompts).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(
+    missing_docs,
+    reason = "fields mirror `CommandFailure` in ui/types.slint"
+)]
+pub struct CommandFailure {
+    pub visible: bool,
+    /// Banner title; empty shows the UI's default "Command not accepted".
+    pub title: String,
+    pub message: String,
+}
+
+/// `CloseAsk`: what the close sheet asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CloseAsk {
+    /// End the run (stop the belt), then quit.
+    #[default]
+    StopAndQuit,
+    /// Nothing can be sent; the first of two confirmations.
+    NothingSent,
+    /// Nothing can be sent; the second confirmation quits.
+    QuitAnyway,
+}
+
+/// `CloseConfirm`: the close sheet and the "closing" notice.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CloseConfirm {
+    /// The sheet is open.
+    pub visible: bool,
+    /// What it asks.
+    pub ask: CloseAsk,
+    /// Nothing can be sent because the link is down (otherwise: the machine takes nothing).
+    pub link_down: bool,
+    /// The machine is known to have no Stop: the app can only slow the belt.
+    pub slows_only: bool,
+    /// The stop ramps down to a walk first.
+    pub gentle: bool,
+    /// Confirmed: the stop sequence runs and the window closes after it.
+    pub stopping: bool,
+}
+
+/// The `Notices` global.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror the `Notices` global")]
+pub struct NoticesView {
+    pub start_confirm: StartConfirm,
+    pub console_override: ConsoleOverride,
+    pub link_lost: LinkLost,
+    pub reconnect: ReconnectConfirm,
+    pub command_failure: CommandFailure,
+    pub close: CloseConfirm,
+    /// Informational toasts, newest last; shown outside runs too.
+    pub toasts: Vec<Toast>,
+    /// The last informational notices of the session, newest first.
+    pub recent: Vec<Toast>,
+}
+
+/// `ProfileBar`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `ProfileBar` in ui/types.slint")]
+pub struct ProfileBar {
+    pub weight: i32,
+    pub start: i32,
+    pub speed: i32,
+    pub incline: i32,
+    pub keeps_incline: bool,
+    pub kind: StepKind,
+    pub open: bool,
+    pub row: i32,
+    pub block: i32,
+    pub rounds: i32,
+    pub group_weight: i32,
+}
+
+/// `WorkoutSummary`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(
+    missing_docs,
+    reason = "fields mirror `WorkoutSummary` in ui/types.slint"
+)]
+pub struct WorkoutSummary {
+    pub id: String,
+    pub name: String,
+    pub builtin: bool,
+    pub duration_s: i32,
+    pub distance_m: i32,
+    pub peak_speed: i32,
+    pub peak_incline: i32,
+    pub over_cap: bool,
+    pub profile: Vec<ProfileBar>,
+}
+
+/// `EditorRow`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `EditorRow` in ui/types.slint")]
+pub struct EditorRow {
+    pub kind: EditorRowKind,
+    pub block: i32,
+    pub step: i32,
+    pub in_repeat: bool,
+    pub step_kind: StepKind,
+    pub end: StepEnd,
+    pub end_text: String,
+    pub target: TargetMode,
+    pub target_text: String,
+    pub belt_speed: i32,
+    pub belt_pace_s: i32,
+    pub incline_text: String,
+    pub note: String,
+    pub repeat_count: i32,
+    pub skip_last_recovery: bool,
+    pub can_move_up: bool,
+    pub can_move_down: bool,
+    pub error: String,
+    pub over_cap: bool,
+}
+
+/// The `Workouts` global.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror the `Workouts` global")]
+pub struct WorkoutsView {
+    pub workouts: Vec<WorkoutSummary>,
+    pub selected_index: i32,
+    pub selected_builtin: bool,
+    pub selected_name: String,
+    pub editor_rows: Vec<EditorRow>,
+    pub selected_duration_s: i32,
+    pub selected_distance_m: i32,
+    pub selected_peak_speed: i32,
+    pub selected_within_limits: bool,
+    pub cap_message: String,
+    pub can_start: bool,
+    pub name_error: String,
+    pub shorthand: String,
+    pub paste_error: String,
+    pub undo_text: String,
+}
+
+/// `RunSummary`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `RunSummary` in ui/types.slint")]
+pub struct RunSummary {
+    pub id: String,
+    pub date: String,
+    pub name: String,
+    pub distance_m: i32,
+    pub duration_s: i32,
+    pub avg_hr: i32,
+    pub note: String,
+}
+
+/// `RunDetail`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `RunDetail` in ui/types.slint")]
+pub struct RunDetail {
+    pub title: String,
+    pub distance_m: i32,
+    pub duration_s: i32,
+    pub avg_hr: i32,
+    pub max_hr: i32,
+    pub kcal: i32,
+    pub climb_m: i32,
+    pub laps: Vec<Lap>,
+    pub chart: Vec<ChartPoint>,
+    pub markers: Vec<ChartMarker>,
+    pub max_speed: i32,
+    pub max_incline: i32,
+    pub zone_times: Vec<ZoneTime>,
+}
+
+/// `ZoneTime`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `ZoneTime` in ui/types.slint")]
+pub struct ZoneTime {
+    pub number: i32,
+    pub name: String,
+    pub low: i32,
+    pub high: i32,
+    pub time_s: i32,
+    /// Share of the time with a heart-rate reading, 0.1 %.
+    pub share: i32,
+}
+
+/// `HrZone`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `HrZone` in ui/types.slint")]
+pub struct HrZone {
+    pub number: i32,
+    pub name: String,
+    pub low: i32,
+    pub high: i32,
+}
+
+/// The `History` global.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror the `History` global")]
+pub struct HistoryView {
+    pub runs: Vec<RunSummary>,
+    pub selected_index: i32,
+    pub detail: RunDetail,
+}
+
+/// `FeatureFlag`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `FeatureFlag` in ui/types.slint")]
+pub struct FeatureFlag {
+    pub key: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+}
+
+/// The `Settings` global.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror the `Settings` global")]
+pub struct SettingsView {
+    pub units: Units,
+    pub auto_lap: AutoLapChoice,
+    pub auto_lap_custom_m: i32,
+    pub lap_sound: bool,
+    pub auto_lap_in_workouts: bool,
+    pub countdown_beeps: bool,
+    pub sounds: bool,
+    pub volume: Volume,
+    pub voice_cues: bool,
+    pub keep_screen_on: bool,
+    pub gentle_stop: bool,
+    pub density: Density,
+    pub cap_speed: i32,
+    pub cap_incline: i32,
+    pub ramp_rate: i32,
+    pub features: Vec<FeatureFlag>,
+    /// Feature `heart-rate-zones` is on.
+    pub hr_zones_enabled: bool,
+    pub hr_max: i32,
+    /// Always five, lowest first.
+    pub hr_zones: Vec<HrZone>,
+}
+
+/// The `SimConsole` global: the simulator panel.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror the `SimConsole` global")]
+pub struct SimConsoleView {
+    /// Shown only while the simulator is the connected (or reconnecting) device.
+    pub visible: bool,
+    pub running: bool,
+    pub speed: i32,
+    pub target_speed: i32,
+    pub incline: i32,
+    pub safety_key_in: bool,
+    pub link_dropped: bool,
+    /// The simulated heart-rate sensor is the connected (or reconnecting) sensor.
+    pub sensor_available: bool,
+    pub sensor_contact: bool,
+    pub sensor_in_range: bool,
+}
+
+/// A one-shot request to show a page. The binding sets `Nav.page` when `serial` changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NavRequest {
+    /// Changes with every request; 0 = none yet.
+    pub serial: u32,
+    /// The page.
+    pub page: Page,
+}
+
+/// Everything the UI shows.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "one field per Slint global")]
+pub struct View {
+    pub connection: ConnectionView,
+    pub run: RunView,
+    pub notices: NoticesView,
+    pub workouts: WorkoutsView,
+    pub history: HistoryView,
+    pub settings: SettingsView,
+    pub sim: SimConsoleView,
+    pub nav: NavRequest,
+    /// The window may close now. Never set while a run needs the window.
+    pub quit: bool,
+}
+
+/// Saturating conversion for the Slint `int`.
+#[must_use]
+pub fn int<T>(value: T) -> i32
+where
+    T: TryInto<i32> + Copy + PartialOrd + Default,
+{
+    match value.try_into() {
+        Ok(v) => v,
+        Err(_) if value < T::default() => i32::MIN,
+        Err(_) => i32::MAX,
+    }
+}
+
+/// Whole seconds of a duration as a Slint `int`, saturating.
+#[must_use]
+pub fn secs(duration: std::time::Duration) -> i32 {
+    int(duration.as_secs())
+}
+
+/// Milliseconds of a duration as a Slint `int`, saturating.
+#[must_use]
+pub fn millis(duration: std::time::Duration) -> i32 {
+    int(duration.as_millis())
+}

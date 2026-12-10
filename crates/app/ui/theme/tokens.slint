@@ -1,0 +1,212 @@
+// Semantic layer: what each value means. Components and screens read only this global, never
+// `BasePalette`.
+//
+// Rules for screens (the kit itself is described in `components/kit.slint`):
+// - Text: use the text components in `components/text.slint` (`Caption`, `Overline`, `Small`,
+//   `Body`, `Lead`, `Title`, `Heading`, `Numeral`). No `font-size` or `font-weight` literals.
+// - Spacing: the fixed scale `space-xs` .. `space-3xl` (4, 8, 12, 16, 20, 24, 32 px), or the
+//   density-aware `gap`, `inset` and `space-page`.
+// - Corners: `radius-sm`, `radius-md`, `radius-lg`, `radius-pill`. Nested surfaces step down
+//   one radius per level (panel `lg`, control `md`, chip `sm`), so corners stay concentric.
+// - Heights: `height-sm`, `height-md`, `height-lg`, `height-tile` (see "Control heights").
+
+import { BasePalette } from "palette.slint";
+import { Run, Settings } from "../globals.slint";
+import { Density, RunMode } from "../types.slint";
+
+export global Theme {
+    // Set by the host on phone form factors. Switches touch targets to the phone minimum.
+    in-out property <bool> compact: false;
+    // Written by `AppWindow` when the window is narrower than `phone-breakpoint`. The host
+    // never writes it.
+    in-out property <bool> phone-layout: false;
+    // Phone sizes apply when either is set.
+    out property <bool> small: compact || phone-layout;
+
+    // Density. Two token sets: "touch" (the sizes as drawn for the 1536x864 touch screen and
+    // phones) and "compact" (mouse and keyboard on a monitor: 32 px controls, 13 px body text,
+    // tight rows). Slint cannot tell whether a touch screen is present, so Auto picks compact
+    // on a window at least `auto-compact-width` wide and touch otherwise; the user can force
+    // either in Settings. Phones are always touch.
+    //
+    // `window-width` is written by `AppRoot`; the host never writes it.
+    in-out property <length> window-width: 1536px;
+    out property <length> auto-compact-width: 1800px;
+    out property <bool> dense-preferred: !small && (Settings.density == Density.compact
+        || (Settings.density == Density.auto && window-width >= auto-compact-width));
+    // The pages use compact sizes. Never during a run: the run screen keeps its large Stop,
+    // Pause and speed controls in every density (safety: a runner hits them at arm's length).
+    out property <bool> dense: dense-preferred && Run.mode == RunMode.none;
+    // Compact sizes are drawn for a ~1920 px wide window. On a wider one (a 1440p or 4K monitor)
+    // they grow with the window, so a page fills the display instead of sitting in a corner of
+    // it. 1 outside compact density. Width thresholds and width literals in screens are meant
+    // in unzoomed px: compare `width / Theme.zoom`, write `Npx * Theme.zoom`.
+    out property <float> zoom: !dense ? 1 : clamp(window-width / 1920px, 1, 1.4);
+    // Kit controls take keyboard (Tab) focus only outside a run. During a run the run screen's
+    // shortcut scope must keep the focus, or holding S would no longer stop the belt.
+    out property <bool> keyboard-nav: Run.mode == RunMode.none;
+    // Below this window width the desktop sidebar folds to icons.
+    out property <length> rail-breakpoint: 1280px;
+    // Below this window width the phone layout is used.
+    out property <length> phone-breakpoint: 760px;
+
+    // ------------------------------------------------------------------------- colour
+
+    // Surfaces, darkest first.
+    out property <color> background: BasePalette.ink-950;
+    out property <color> surface-sunken: BasePalette.ink-900;   // sidebar, bottom bar, wells
+    out property <color> surface: BasePalette.ink-875;          // panels, sheets, toasts
+    out property <color> border: BasePalette.ink-750;
+    out property <color> scrim: BasePalette.scrim;
+    out property <color> shadow: BasePalette.shadow;
+    out property <color> sidebar: BasePalette.ink-900;
+
+    // Controls
+    out property <color> control: BasePalette.ink-825;
+    out property <color> control-border: BasePalette.ink-700;
+    out property <color> control-selected: BasePalette.ink-725;
+    out property <color> control-disabled-text: BasePalette.ink-450;  // disabled only (exempt)
+    // Keyboard focus ring.
+    out property <color> focus-ring: BasePalette.lime-300;
+
+    // Text. Every text colour below reaches 4.5:1 on every surface and tint it is used on.
+    out property <color> text: BasePalette.ink-100;
+    out property <color> text-secondary: BasePalette.ink-300;
+    out property <color> text-muted: BasePalette.ink-400;
+    out property <color> text-stale: BasePalette.ink-400;  // last known value while the link is down
+
+    // Primary action and speed (brand lime, as in the logo; never orange)
+    out property <color> primary: BasePalette.lime-400;
+    out property <color> on-primary: BasePalette.ink-black;
+    out property <color> primary-text: BasePalette.lime-300;
+    out property <color> primary-tint: BasePalette.lime-tint;
+    out property <color> on-primary-muted: BasePalette.lime-deep;  // small text on a lime fill
+    out property <color> speed: BasePalette.lime-400;
+    out property <color> speed-text: BasePalette.lime-300;
+
+    // Incline (blue)
+    out property <color> incline: BasePalette.blue-500;
+    out property <color> incline-text: BasePalette.blue-300;
+    out property <color> incline-tint: BasePalette.blue-tint;
+
+    // Connection (green)
+    out property <color> connected: BasePalette.green-400;
+    out property <color> connected-tint: BasePalette.green-tint;
+    out property <color> success: BasePalette.green-400;
+
+    // Heart rate and Stop (red)
+    out property <color> heart-rate: BasePalette.red-400;
+    out property <color> stop: BasePalette.red-400;
+    out property <color> stop-tint: BasePalette.red-tint;
+    out property <color> stop-hint: BasePalette.red-muted;
+    out property <color> danger-text: BasePalette.red-200;
+    out property <color> danger-tint: BasePalette.red-deep;
+
+    // Warning (amber). `warning-border` is for borders and stripes only, never text.
+    out property <color> warning: BasePalette.amber-400;
+    out property <color> warning-text: BasePalette.amber-200;
+    out property <color> warning-border: BasePalette.amber-600;
+    out property <color> warning-tint: BasePalette.amber-deep;
+
+    // Lap flash (green)
+    out property <color> lap-flash: BasePalette.green-deep;
+    out property <color> lap-flash-border: BasePalette.green-400;
+    out property <color> lap-flash-fraction: BasePalette.green-muted;
+
+    // Workout step bars, by step kind. Text on them uses `on-primary`.
+    out property <color> step-warmup: BasePalette.blue-500;
+    out property <color> step-work: BasePalette.lime-400;
+    out property <color> step-recover: BasePalette.blue-400;
+    out property <color> step-cooldown: BasePalette.blue-500;
+    out property <color> step-other: BasePalette.ink-400;
+    out property <color> step-current-outline: BasePalette.white;
+
+    // Opacity of finished steps and of controls that are off while the link is down.
+    out property <float> faded: 0.38;
+
+    // ------------------------------------------------------------------------- spacing
+
+    // The scale. Fixed values; density picks a different step, not a different value.
+    out property <length> space-xs: 4px;
+    out property <length> space-sm: 8px;
+    out property <length> space-md: 12px;
+    out property <length> space-lg: 16px;
+    out property <length> space-xl: 20px;
+    out property <length> space-2xl: 24px;
+    out property <length> space-3xl: 32px;
+    // Density-aware steps of the same scale.
+    out property <length> gap: dense ? space-sm * zoom : space-md;                        // between controls
+    out property <length> inset: small ? space-lg : dense ? space-md * zoom : space-xl;  // inside a panel
+    out property <length> space-page: small ? space-lg : dense ? space-xl * zoom : space-2xl;  // page sides
+
+    // ------------------------------------------------------------------------- corners
+
+    // Three steps plus pill. Nested surfaces step down one level (concentric corners).
+    out property <length> radius-sm: dense ? 4px : 8px;    // chips, segments, inner bars
+    out property <length> radius-md: dense ? 6px : 12px;   // buttons, fields, rows
+    out property <length> radius-lg: dense ? 10px : 16px;  // panels, tiles, sheets
+    out property <length> radius-pill: 999px;
+
+    out property <length> border-width: 1px;
+    out property <length> border-width-strong: 2px;
+    out property <length> focus-ring-width: 2px;
+    out property <length> focus-outline: 3px;  // current step outline
+
+    // ------------------------------------------------------------------------- control heights
+
+    // `sm`: tool buttons, inline fields, chip rows. `md`: the default button, stepper,
+    // segmented choice. `lg`: run controls (Pause, Lap, fine +/-) and the main page action.
+    // `tile`: quick speed and incline tiles. Touch density keeps 44 px or more everywhere.
+    out property <length> height-sm: dense ? 28px * zoom : 44px;
+    out property <length> height-md: dense ? 32px * zoom : small ? 48px : 60px;
+    out property <length> height-lg: dense ? 40px * zoom : small ? 64px : 78px;
+    out property <length> height-tile: dense ? 48px * zoom : small ? 52px : 86px;
+    // List and editor rows.
+    out property <length> row-height: dense ? 36px * zoom : 56px;
+
+    // ------------------------------------------------------------------------- fixed layout
+
+    out property <length> sidebar-width: dense ? 196px * zoom : 232px;
+    out property <length> rail-width: dense ? 56px * zoom : 76px;
+    out property <length> step-bar-height: small ? 22px : 28px;
+    out property <length> icon-size: dense ? 18px * zoom : 24px;
+    out property <length> icon-size-small: dense ? 14px * zoom : 18px;
+    out property <length> page-max-width: dense ? 1480px * zoom : 1400px;  // content never wider
+    out property <length> reading-width: dense ? 720px * zoom : 820px;     // a single readable column
+
+    // ------------------------------------------------------------------------- motion
+
+    out property <duration> motion-fast: 150ms;
+    out property <duration> hold-to-stop: 1s;  // Safety rule: Stop needs a 1 s hold.
+    out property <duration> lap-flash-time: 5s; // Lap flash stays 5 s.
+
+    // ------------------------------------------------------------------------- type
+
+    // Text scale, read by the text components (`components/text.slint`). Screens do not set
+    // font sizes; the run screen may multiply one of these by its window scale.
+    out property <length> font-caption: dense ? 11px * zoom : 12px;  // units, hints, timestamps
+    out property <length> font-label: dense ? 11px * zoom : 13px;    // uppercase section labels
+    out property <length> font-small: dense ? 12px * zoom : 14px;    // secondary lines
+    out property <length> font-body: dense ? 13px * zoom : 16px;
+    out property <length> font-lead: dense ? 14px * zoom : small ? 16px : 18px;  // button text, row titles
+    out property <length> font-title: dense ? 16px * zoom : small ? 20px : 22px; // panel and sheet titles
+    out property <length> font-heading: dense ? 20px * zoom : small ? 24px : 30px; // page heading
+    out property <length> font-stat: dense ? 22px * zoom : small ? 22px : 32px;   // stat tiles
+    out property <length> font-tile: dense ? 20px * zoom : small ? 18px : 36px;   // quick tiles
+    // Figures of the run screen (`Numeral`).
+    out property <length> font-target: small ? 20px : 34px;          // current-step target
+    out property <length> font-flash: small ? 40px : 44px;           // lap flash time
+    out property <length> font-readout: small ? 30px : 56px;         // step countdown
+    out property <length> font-unit: 20px;                           // hero units, detail line
+    out property <length> font-hero-secondary: small ? 30px : 112px; // incline
+    out property <length> font-hero: small ? 88px : 190px;           // speed
+
+    // Monospace text: raw values and the quick-entry field.
+    out property <string> font-mono: "monospace";
+
+    // Font weights
+    out property <int> weight-regular: 400;
+    out property <int> weight-medium: 600;
+    out property <int> weight-bold: 700;
+    out property <int> weight-heavy: 800;
+}

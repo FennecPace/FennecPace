@@ -1,0 +1,260 @@
+//! Adapters, scanning and connecting, on top of btleplug.
+//!
+//! This layer only translates between btleplug and the plain types of this crate. It cannot be
+//! tested without a Bluetooth adapter and a peripheral, so it holds no logic worth testing.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use btleplug::api::{Central as _, Manager as _, Peripheral as _, ScanFilter};
+use btleplug::platform::{self, Peripheral};
+
+use crate::error::BleError;
+use crate::gatt::{GattCharacteristic, GattService, GattTable, Properties};
+use crate::transport::BleTransport;
+
+/// How long [`Adapter::connect`] waits for the link.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long [`Adapter::connect`] waits for service discovery.
+pub const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// A local Bluetooth adapter.
+#[derive(Debug, Clone)]
+pub struct Adapter {
+    inner: platform::Adapter,
+    index: usize,
+}
+
+/// What one advertising device looked like during a scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Advertisement {
+    /// Index of the adapter that saw it, as in [`adapters`].
+    pub adapter_index: usize,
+    /// Platform peripheral id: the D-Bus device path on Linux, the address on Windows. Pass it to
+    /// [`Adapter::connect`].
+    pub id: String,
+    /// Bluetooth device address as reported by the platform.
+    pub address: String,
+    /// Advertised local name, if any.
+    pub name: Option<String>,
+    /// Last received signal strength in dBm, if the platform has one.
+    pub rssi: Option<i16>,
+    /// Advertised transmit power level in dBm, if any.
+    pub tx_power: Option<i16>,
+    /// Advertised service UUIDs, sorted.
+    pub services: Vec<u128>,
+    /// Manufacturer specific data by company identifier, sorted.
+    pub manufacturer_data: Vec<(u16, Vec<u8>)>,
+    /// Service data by service UUID, sorted.
+    pub service_data: Vec<(u128, Vec<u8>)>,
+}
+
+impl Advertisement {
+    /// Whether the device advertises this service.
+    #[must_use]
+    pub fn advertises(&self, service: u128) -> bool {
+        self.services.contains(&service)
+    }
+}
+
+/// A connected peripheral: its transport and its GATT table.
+#[derive(Debug)]
+pub struct Connection {
+    /// The link, implementing `fennecpace_ftms::transport::Transport`.
+    pub transport: BleTransport,
+    /// Services found by discovery.
+    pub gatt: GattTable,
+    /// ATT MTU the platform reports for the link. Platforms that do not track it report 23.
+    pub mtu: u16,
+}
+
+/// Every Bluetooth adapter of the system, indexed in platform order.
+///
+/// # Errors
+///
+/// [`BleError::Unavailable`] if the platform Bluetooth service cannot be reached,
+/// [`BleError::NoAdapter`] if it reports no adapter, [`BleError::Platform`] on Android before
+/// [`crate::android::init`] succeeded or while the Bluetooth permission is missing.
+pub async fn adapters() -> Result<Vec<Adapter>, BleError> {
+    // btleplug panics on Android when its Java side was not started.
+    #[cfg(target_os = "android")]
+    crate::android::check_ready()?;
+    let manager = platform::Manager::new()
+        .await
+        .map_err(BleError::Unavailable)?;
+    let list = manager.adapters().await.map_err(BleError::Unavailable)?;
+    if list.is_empty() {
+        return Err(BleError::NoAdapter);
+    }
+    Ok(list
+        .into_iter()
+        .enumerate()
+        .map(|(index, inner)| Adapter { inner, index })
+        .collect())
+}
+
+impl Adapter {
+    /// Position in the list returned by [`adapters`].
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Platform-specific description of the adapter, for logs only.
+    ///
+    /// # Errors
+    ///
+    /// [`BleError::Backend`] if the platform cannot describe it.
+    pub async fn info(&self) -> Result<String, BleError> {
+        self.inner
+            .adapter_info()
+            .await
+            .map_err(BleError::backend("adapter info"))
+    }
+
+    /// Scans without a filter for `duration` and returns every device seen, in platform order.
+    ///
+    /// No filter, so that devices advertising only RSC or Heart Rate show up too.
+    ///
+    /// # Errors
+    ///
+    /// [`BleError::Backend`] if the scan cannot be started or the results cannot be listed.
+    pub async fn scan(&self, duration: Duration) -> Result<Vec<Advertisement>, BleError> {
+        self.inner
+            .start_scan(ScanFilter::default())
+            .await
+            .map_err(BleError::backend("start scan"))?;
+        tokio::time::sleep(duration).await;
+        // A failed stop leaves the adapter scanning, which costs power but no correctness.
+        let stop = self.inner.stop_scan().await;
+        let peripherals = self
+            .inner
+            .peripherals()
+            .await
+            .map_err(BleError::backend("list peripherals"))?;
+        stop.map_err(BleError::backend("stop scan"))?;
+        let mut seen = Vec::with_capacity(peripherals.len());
+        for peripheral in peripherals {
+            seen.push(self.advertisement(&peripheral).await);
+        }
+        Ok(seen)
+    }
+
+    async fn advertisement(&self, peripheral: &Peripheral) -> Advertisement {
+        // A device whose properties cannot be read is still listed, with what is known.
+        let props = peripheral.properties().await.ok().flatten();
+        let mut adv = Advertisement {
+            adapter_index: self.index,
+            id: peripheral.id().to_string(),
+            address: peripheral.address().to_string(),
+            name: None,
+            rssi: None,
+            tx_power: None,
+            services: Vec::new(),
+            manufacturer_data: Vec::new(),
+            service_data: Vec::new(),
+        };
+        if let Some(p) = props {
+            adv.name = p.local_name.or(p.advertisement_name);
+            adv.rssi = p.rssi;
+            adv.tx_power = p.tx_power_level;
+            let services: BTreeSet<u128> = p.services.iter().map(|u| u.as_u128()).collect();
+            adv.services = services.into_iter().collect();
+            adv.manufacturer_data = p.manufacturer_data.into_iter().collect();
+            adv.manufacturer_data.sort();
+            adv.service_data = p
+                .service_data
+                .into_iter()
+                .map(|(u, v)| (u.as_u128(), v))
+                .collect();
+            adv.service_data.sort();
+        }
+        adv
+    }
+
+    /// Connects to a device seen by this adapter, discovers its services and returns the link.
+    ///
+    /// `device` is an [`Advertisement::id`] or an address; addresses compare case-insensitively.
+    ///
+    /// # Errors
+    ///
+    /// [`BleError::DeviceNotFound`] if the adapter has not seen the device,
+    /// [`BleError::TimedOut`] if connecting or discovery takes longer than [`CONNECT_TIMEOUT`] or
+    /// [`DISCOVERY_TIMEOUT`], [`BleError::Backend`] for other failures.
+    pub async fn connect(&self, device: &str) -> Result<Connection, BleError> {
+        let peripherals = self
+            .inner
+            .peripherals()
+            .await
+            .map_err(BleError::backend("list peripherals"))?;
+        let peripheral = peripherals
+            .into_iter()
+            .find(|p| {
+                p.id().to_string() == device || p.address().to_string().eq_ignore_ascii_case(device)
+            })
+            .ok_or_else(|| BleError::DeviceNotFound(device.to_owned()))?;
+        // Subscribe to adapter events before connecting so no disconnect event is missed.
+        let events = self
+            .inner
+            .events()
+            .await
+            .map_err(BleError::backend("adapter events"))?;
+        timed("connect", CONNECT_TIMEOUT, peripheral.connect()).await?;
+        let discovered = timed(
+            "service discovery",
+            DISCOVERY_TIMEOUT,
+            peripheral.discover_services(),
+        )
+        .await;
+        if let Err(error) = discovered {
+            // Best effort: do not leave a half-set-up link open.
+            let _ignored = peripheral.disconnect().await;
+            return Err(error);
+        }
+        let gatt = gatt_table(&peripheral);
+        let mtu = peripheral.mtu();
+        let transport = BleTransport::new(peripheral, events).await?;
+        Ok(Connection {
+            transport,
+            gatt,
+            mtu,
+        })
+    }
+}
+
+async fn timed<F>(what: &'static str, after: Duration, future: F) -> Result<(), BleError>
+where
+    F: Future<Output = btleplug::Result<()>>,
+{
+    match tokio::time::timeout(after, future).await {
+        Ok(result) => result.map_err(BleError::backend(what)),
+        Err(_elapsed) => Err(BleError::TimedOut { what, after }),
+    }
+}
+
+fn gatt_table(peripheral: &Peripheral) -> GattTable {
+    GattTable {
+        services: peripheral
+            .services()
+            .into_iter()
+            .map(|service| GattService {
+                uuid: service.uuid.as_u128(),
+                primary: service.primary,
+                characteristics: service
+                    .characteristics
+                    .into_iter()
+                    .map(|c| GattCharacteristic {
+                        uuid: c.uuid.as_u128(),
+                        properties: Properties::from_bits(c.properties.bits()),
+                        descriptors: c
+                            .descriptors
+                            .into_iter()
+                            .map(|d| d.uuid.as_u128())
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}

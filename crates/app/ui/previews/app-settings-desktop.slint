@@ -1,0 +1,18 @@
+// Preview only: Settings page with the sidebar.
+
+import { Nav } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.settings;
+
+    }
+
+    AppRoot {
+    }
+}

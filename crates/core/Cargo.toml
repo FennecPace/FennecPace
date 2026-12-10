@@ -1,0 +1,18 @@
+[package]
+name = "fennecpace-core"
+description = "FennecPace app core: target control, safety rules, workout model and engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+fennecpace-ftms.workspace = true
+
+[dev-dependencies]
+fennecpace-sim.workspace = true
+
+[lints]
+workspace = true

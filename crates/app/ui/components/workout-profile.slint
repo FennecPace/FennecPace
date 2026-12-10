@@ -1,0 +1,223 @@
+// Planned profile of a workout: one block per step of the expanded plan, placed and sized by its
+// estimated time (`ProfileBar.start` / `.weight`, so time and distance steps are to scale),
+// height by target belt speed, filled with its step colour (`StepColors`). Open steps have a
+// nominal width and a lighter fill.
+//
+// Mini (default): the bars only, for list cards. `detailed`: the editor chart, with
+//   - the user's speed cap as a dashed amber line (value in the axis row); a block above it keeps
+//     its fill and gets an amber band on its top edge; the scale always reaches the highest block,
+//   - a time axis (minute ticks) when every step is timed (`duration-s` > 0),
+//   - a bracket "×10" over each repeat group, the incline of each step as a thin blue line,
+//   - the editor row `highlight` (or the repeat group `highlight-block`, `EditorRow.block + 1`)
+//     outlined, and `hover-row` (out) for the editor row under the pointer.
+//
+//     WorkoutProfile { bars: w.profile; peak: w.peak-speed; }
+//     WorkoutProfile { detailed: true; bars: w.profile; peak: w.peak-speed; peak-incline: w.peak-incline;
+//                      cap-speed: caps; duration-s: w.duration-s; highlight: active; }
+
+import { Theme } from "../theme/tokens.slint";
+import { Format } from "../format.slint";
+import { ProfileBar } from "../types.slint";
+import { StepColors } from "display.slint";
+import { Caption } from "text.slint";
+
+export component WorkoutProfile inherits Rectangle {
+    in property <[ProfileBar]> bars;
+    in property <int> peak: 1;
+    // Steepest incline of the workout (0.1 %): the scale of the incline lines.
+    in property <int> peak-incline;
+    in property <int> cap-speed;
+    in property <int> duration-s;
+    // Editor row to outline, -1 = none; a repeat group (`EditorRow.block + 1`), 0 = none.
+    in property <int> highlight: -1;
+    in property <int> highlight-block;
+    in property <bool> detailed;
+    out property <int> hover-row: -1;
+
+    // Speed scale: the higher of the peak and the cap, plus headroom for the labels.
+    property <float> top: max(100, max(root.peak, root.cap-speed) * (root.detailed ? 1.15 : 1.05));
+    property <length> label-h: Theme.font-caption + Theme.space-sm;
+    property <length> plot-x: root.detailed ? Theme.space-sm : 0;
+    property <length> plot-y: root.detailed ? root.label-h + Theme.space-xs : 0;
+    property <length> plot-w: max(0px, root.width - 2 * root.plot-x);
+    property <length> plot-h: max(0px, root.height - root.plot-y - (root.detailed ? root.label-h : 0));
+    // Estimated seconds of the whole plan.
+    property <float> total: root.bars.length == 0 ? 1
+        : max(1, root.bars[root.bars.length - 1].start + root.bars[root.bars.length - 1].weight);
+    property <float> incline-top: max(50, root.peak-incline * 1.25);
+    property <bool> dimmed: root.detailed && (root.highlight >= 0 || root.highlight-block > 0);
+    // Minute ticks: about eight over the plan.
+    property <int> tick-s: root.duration-s <= 600 ? 60 : root.duration-s <= 1500 ? 180
+        : root.duration-s <= 3000 ? 300 : root.duration-s <= 6000 ? 600 : 1200;
+
+    pure function px(s: float) -> length {
+        root.plot-x + root.plot-w * s / root.total
+    }
+
+    pure function y-of(speed: int) -> length {
+        root.plot-y + root.plot-h * (1 - min(1, max(0.06, speed / root.top)))
+    }
+
+    accessible-role: AccessibleRole.image;
+    accessible-label: "Workout profile";
+
+    // Time axis.
+    if root.detailed && root.duration-s > 0: Rectangle {
+        x: root.plot-x;
+        y: root.plot-y + root.plot-h;
+        width: root.plot-w;
+        height: 1px;
+        background: Theme.border;
+    }
+    if root.detailed && root.duration-s > 0: Rectangle {
+        for k in floor(root.total / root.tick-s): Rectangle {
+            x: root.px((k + 1) * root.tick-s);
+            width: 1px;
+            height: Theme.space-xs;
+            y: root.plot-y + root.plot-h;
+            background: Theme.text-muted;
+
+            // Labels clear of the plan's end and of the cap value.
+            if (k + 1) * root.tick-s < root.total * 0.97 && (root.cap-speed <= 0
+                || root.px((k + 1) * root.tick-s) < root.plot-x + root.plot-w - 8 * Theme.font-caption): Caption {
+                x: -self.preferred-width / 2;
+                y: Theme.space-xs;
+                text: Format.minutes((k + 1) * root.tick-s);
+            }
+        }
+    }
+
+    for b in root.bars: bar := Rectangle {
+        property <length> slot: root.plot-w * b.weight / root.total;
+        property <bool> lit: root.detailed && (b.row == root.highlight || b.row == root.hover-row
+            || (b.block > 0 && b.block == root.highlight-block));
+        property <bool> over: root.cap-speed > 0 && b.speed > root.cap-speed;
+
+        x: root.px(b.start);
+        y: root.y-of(b.speed);
+        // A gap between blocks wide enough to spare one; narrow ones stay filled.
+        width: self.slot >= 4px ? self.slot - (root.detailed ? 2px : 1px) : max(1px, self.slot * 0.75);
+        height: root.plot-y + root.plot-h - self.y;
+
+        Rectangle {
+            border-radius: min(Theme.radius-sm / 2, parent.width / 2);
+            background: StepColors.of(b.kind).with-alpha(b.open ? 0.5 : 1);
+            opacity: root.dimmed && !bar.lit ? 0.55 : 1;
+        }
+
+        // Above the cap: an amber band on the top edge, the fill stays.
+        if bar.over: Rectangle {
+            x: -1px;
+            y: 0;
+            width: parent.width + 2px;
+            height: min(parent.height, root.detailed ? 4px : 2px);
+            border-radius: 1px;
+            background: Theme.warning;
+        }
+
+        // Outline of the highlighted step, outside the block so narrow blocks keep their colour.
+        if bar.lit: Rectangle {
+            x: -Theme.border-width-strong;
+            y: -Theme.border-width-strong;
+            width: parent.width + 2 * Theme.border-width-strong;
+            height: parent.height + Theme.border-width-strong;
+            border-width: Theme.border-width-strong;
+            border-color: Theme.step-current-outline;
+            border-radius: Theme.radius-sm / 2;
+        }
+
+        // Target speed on blocks wide enough to carry it.
+        if root.detailed && b.speed > 0 && bar.width >= 4 * Theme.font-caption: Caption {
+            y: Theme.space-xs + (bar.over ? 2px : 0);
+            width: bar.width;
+            horizontal-alignment: center;
+            text: Format.speed(b.speed);
+            strong: true;
+            color: Theme.on-primary;
+        }
+
+        if root.detailed: TouchArea {
+            changed has-hover => {
+                root.hover-row = self.has-hover ? b.row : (root.hover-row == b.row ? -1 : root.hover-row);
+            }
+        }
+    }
+
+    // Incline of each step as a thin blue line (steps that keep the incline draw none).
+    for b in root.detailed ? root.bars : []: Rectangle {
+        visible: !b.keeps-incline;
+        x: root.px(b.start);
+        y: root.plot-y + root.plot-h * (1 - min(1, max(0, b.incline / root.incline-top))) - 1px;
+        width: max(1px, root.plot-w * b.weight / root.total);
+        height: 3px;
+        border-radius: 1px;
+        background: Theme.incline-text;
+    }
+
+    // One bracket with the round count over each repeat group (on its first bar).
+    for b in root.detailed ? root.bars : []: bracket := Rectangle {
+        property <bool> lit: b.block == root.highlight-block;
+
+        visible: b.rounds > 0;
+        x: root.px(b.start);
+        y: root.plot-y - Theme.space-xs - root.label-h / 2;
+        width: max(2px, root.plot-w * b.group-weight / root.total - 2px);
+        height: root.label-h / 2;
+        border-width: self.lit ? Theme.border-width-strong : Theme.border-width;
+        border-color: self.lit ? Theme.primary-text : Theme.text-muted;
+        border-radius: Theme.radius-sm / 2;
+
+        // Hide the bottom edge: a bracket, not a box.
+        Rectangle {
+            y: parent.height - Theme.border-width-strong;
+            x: Theme.border-width-strong;
+            width: max(0px, parent.width - 2 * Theme.border-width-strong);
+            height: Theme.border-width-strong;
+            background: Theme.surface;
+        }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: -self.height / 2;
+            width: tag.preferred-width + Theme.space-sm;
+            height: tag.preferred-height;
+            background: Theme.surface;
+
+            tag := Caption {
+                text: "×\{b.rounds}";
+                strong: true;
+                color: bracket.lit ? Theme.primary-text : Theme.text-secondary;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    // The user's speed cap: a dashed amber line across the plot, its value in the axis row (right),
+    // where it never covers a block.
+    if root.detailed && root.cap-speed > 0: Rectangle {
+        x: root.plot-x;
+        y: root.y-of(root.cap-speed) - 1px;
+        width: root.plot-w;
+        height: 2px;
+
+        for d in floor(root.plot-w / 12px): Rectangle {
+            x: d * 12px;
+            width: 7px;
+            background: Theme.warning;
+        }
+    }
+    if root.detailed && root.cap-speed > 0: Rectangle {
+        x: root.plot-x + root.plot-w - self.width;
+        y: root.plot-y + root.plot-h + Theme.space-xs;
+        width: cap-label.preferred-width + Theme.space-sm;
+        height: cap-label.preferred-height;
+        background: Theme.surface;
+
+        cap-label := Caption {
+            x: Theme.space-sm;
+            text: "cap " + Format.speed(root.cap-speed) + " " + Format.speed-unit();
+            strong: true;
+            color: Theme.warning;
+        }
+    }
+}

@@ -1,0 +1,29 @@
+// Preview only: phone close sheet during a run, nothing can be sent (first confirmation).
+
+import { Theme } from "../theme/tokens.slint";
+import { Run, Notices, Connection } from "../globals.slint";
+import { CloseAsk, LinkState, RunMode } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Run.mode = RunMode.free;
+        Run.telemetry.speed = 1000;
+        Run.targets.speed = 1000;
+        Run.lap-flash.serial = 0;
+        Run.telemetry.live = false;
+        Connection.link = LinkState.lost;
+        Notices.link-lost.visible = true;
+        Notices.close.visible = true;
+        Notices.close.ask = CloseAsk.nothing-sent;
+        Notices.close.link-down = true;
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

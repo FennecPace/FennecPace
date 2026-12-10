@@ -1,0 +1,90 @@
+// Page scaffolding for the screens outside a run: heading row and a vertical scroll area.
+
+import { Theme } from "../theme/tokens.slint";
+import { Heading, Small } from "text.slint";
+
+// Page title with actions (children, `Button`s) on the right.
+//   title, subtitle
+export component PageHeader {
+    in property <string> title;
+    in property <string> subtitle;
+
+    accessible-role: banner;
+    accessible-label: root.title;
+
+    HorizontalLayout {
+        spacing: Theme.space-lg;
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+
+            Heading {
+                text: root.title;
+                overflow: elide;
+            }
+
+            if root.subtitle != "": Small {
+                text: root.subtitle;
+                color: Theme.text-muted;
+                overflow: elide;
+            }
+        }
+
+        @children
+    }
+}
+
+// Thin thumb on the right edge of a `Flickable` whose content is taller than the view: shows
+// that it scrolls and where the view is (also on touch, where there is no hover). Place it as
+// the last child of the Flickable and pass the Flickable's geometry:
+//
+//     flick := Flickable { ...  ScrollThumb { view-width: flick.width; view-height: flick.height;
+//                                content-height: flick.content-height; content-y: flick.content-y; } }
+export component ScrollThumb inherits Rectangle {
+    in property <length> view-width;
+    in property <length> view-height;
+    in property <length> content-height;
+    in property <length> content-y;
+
+    visible: root.content-height > root.view-height + 1px;
+    // Content coordinates: offset by the scroll position, so it stays in view.
+    x: root.view-width - self.width;
+    y: -root.content-y + (root.view-height - self.height)
+        * clamp(-root.content-y / max(1px, root.content-height - root.view-height), 0, 1);
+    width: Theme.space-xs;
+    height: max(Theme.space-xl, root.view-height * root.view-height / max(1px, root.content-height));
+    border-radius: self.width / 2;
+    background: Theme.text-muted.with-alpha(0.6);
+    accessible-role: none;
+}
+
+// Vertical scroll area for the phone layouts and long desktop panels. Children are stacked.
+// When the content is taller than the area, a thin thumb on the right edge shows that it scrolls
+// and where the view is (also on touch, where there is no hover).
+export component ScrollColumn inherits Flickable {
+    in property <length> inner-spacing: Theme.space-md;
+    in property <length> inner-padding: 0;
+    // Room on the right for the scroll thumb, kept whether or not it shows (no shift).
+    in property <length> thumb-gutter: Theme.space-sm;
+
+    content-height: column.preferred-height;
+    content-width: root.width;
+    accessible-role: AccessibleRole.none;
+
+    column := VerticalLayout {
+        x: 0;
+        width: root.width;
+        padding: root.inner-padding;
+        padding-right: root.inner-padding + root.thumb-gutter;
+        spacing: root.inner-spacing;
+        @children
+    }
+
+    ScrollThumb {
+        view-width: root.width;
+        view-height: root.height;
+        content-height: root.content-height;
+        content-y: root.content-y;
+    }
+}

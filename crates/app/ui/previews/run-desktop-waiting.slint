@@ -1,0 +1,23 @@
+// Preview only: desktop waiting for the belt.
+
+import { Run } from "../globals.slint";
+import { RunMode, RunPhase } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Run.mode = RunMode.free;
+        Run.phase = RunPhase.waiting-for-belt;
+        Run.telemetry.speed = 0;
+        Run.telemetry.incline = 0;
+        Run.telemetry.elapsed-s = 0;
+        Run.telemetry.distance-m = 0;
+        Run.lap-flash.serial = 0;
+    }
+
+    AppRoot {
+    }
+}

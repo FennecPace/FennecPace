@@ -1,0 +1,21 @@
+// Preview only: history on the phone (412 x 915) with no runs yet.
+
+import { Theme } from "../../theme/tokens.slint";
+import { History, Nav } from "../../globals.slint";
+import { Page } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.history;
+        History.runs = [];
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

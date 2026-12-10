@@ -1,0 +1,100 @@
+// The one interaction state machine of the kit. `Button`, `ListRow`, `Switch`, `Segmented`, `Choice`
+// and the toasts place a `Pressable` over their surface (last child, so it gets the pointer) and
+// read its state to colour themselves. Not for screens: they use those components.
+//
+// - Pointer and touch: `activated` on click (release inside), `pressed` while held.
+// - Keyboard: Tab focus (only while `Theme.keyboard-nav`, see there), Enter activates at once,
+//   Space shows the pressed state and activates on release. The focus ring is shown only when
+//   focus came from the keyboard (`focus-visible`), never after a click.
+// - `enabled: false`: no hover, no press, no focus, no activation.
+//
+// `InteractionStyle` holds the shared colour rules, so every pressable surface hovers and
+// presses the same way.
+
+import { Theme } from "../theme/tokens.slint";
+
+export global InteractionStyle {
+    // Fill of a surface in its current state.
+    public pure function fill(base: color, hovered: bool, pressed: bool) -> color {
+        base.alpha == 0 ? (pressed ? Theme.control-selected : hovered ? Theme.control : base)
+            : pressed ? base.darker(0.2)
+            : hovered ? base.brighter(0.12)
+            : base
+    }
+}
+
+// A `Rectangle` (transparent), so it fills the surface it is placed in.
+export component Pressable inherits Rectangle {
+    in property <bool> enabled: true;
+    // Takes Tab focus. Off during a run (see `Theme.keyboard-nav`).
+    in property <bool> focusable: Theme.keyboard-nav;
+    out property <bool> hovered: root.enabled && touch.has-hover;
+    out property <bool> pressed: root.enabled && (touch.pressed || root.key-down);
+    out property <bool> focus-visible: root.enabled && focus.has-focus && root.from-keyboard;
+    callback activated();
+
+    property <bool> key-down;
+    property <bool> from-keyboard;
+
+    focus := FocusScope {
+        enabled: root.enabled && root.focusable;
+        focus-on-click: false;
+
+        focus-gained(reason) => {
+            root.from-keyboard = reason == FocusReason.tab-navigation;
+        }
+        focus-lost => {
+            root.from-keyboard = false;
+            root.key-down = false;
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Return) {
+                if (!event.repeat) {
+                    root.activated();
+                }
+                return accept;
+            }
+            if (event.text == " ") {
+                root.key-down = true;
+                return accept;
+            }
+            reject
+        }
+        key-released(event) => {
+            if (event.text == " " && root.key-down) {
+                root.key-down = false;
+                root.activated();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => {
+            root.activated();
+        }
+    }
+}
+
+// Keyboard focus ring drawn just outside the element it is placed in. Place it outside a layout;
+// it is a `Rectangle`, so it fills its parent (a component with an empty root would be 0 x 0).
+// `radius`: the parent's corner radius, so the ring stays concentric.
+export component FocusRing inherits Rectangle {
+    in property <length> radius;
+    in property <bool> shown;
+
+    property <length> offset: Theme.focus-ring-width + 1px;
+
+    if root.shown: Rectangle {
+        x: -root.offset;
+        y: -root.offset;
+        width: root.width + 2 * root.offset;
+        height: root.height + 2 * root.offset;
+        border-radius: root.radius + root.offset;
+        border-width: Theme.focus-ring-width;
+        border-color: Theme.focus-ring;
+    }
+}

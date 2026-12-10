@@ -1,0 +1,27 @@
+// Preview only: desktop close sheet with the link down, second confirmation, Stop latched.
+
+import { Run, Notices, Connection } from "../globals.slint";
+import { CloseAsk, LinkState, RunMode } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Run.mode = RunMode.free;
+        Run.telemetry.speed = 1000;
+        Run.targets.speed = 1000;
+        Run.lap-flash.serial = 0;
+        Run.telemetry.live = false;
+        Run.stop-latched = true;
+        Connection.link = LinkState.lost;
+        Notices.link-lost.visible = true;
+        Notices.close.visible = true;
+        Notices.close.ask = CloseAsk.quit-anyway;
+        Notices.close.link-down = true;
+    }
+
+    AppRoot {
+    }
+}

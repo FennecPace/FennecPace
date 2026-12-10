@@ -1,0 +1,431 @@
+// Types shared by the host globals (`globals.slint`) and the screens.
+//
+// Unit rule for every number that crosses the host boundary (see `globals.slint`):
+//   speed     int, 0.01 km/h   (FTMS unit: 1050 = 10.50 km/h)
+//   incline   int, 0.1 %       (FTMS unit: 45 = 4.5 %)
+//   distance  int, metres
+//   duration  int, seconds; lap times int, milliseconds
+//   pace      int, seconds per km
+//   heart rate int, bpm, 0 = no reading
+// The UI formats them (`format.slint`). Display units follow `Settings.units`. Free text
+// (names, dates, error messages) crosses as preformatted strings.
+
+export enum UnitSystem { metric, imperial }
+
+// Pages outside a run (sidebar on desktop, bottom bar on the phone).
+export enum Page { devices, workouts, history, settings }
+
+// ---------------------------------------------------------------- devices
+
+export enum ScanState { idle, scanning }
+
+export enum DeviceKind { treadmill, heart-rate }
+
+export enum DeviceStatus { available, connecting, connected, in-control, failed }
+
+export struct Device {
+    // Host key, passed back in `Connection.connect(id)`.
+    id: string,
+    name: string,
+    // Second line, for example "FTMS · −54 dBm".
+    detail: string,
+    kind: DeviceKind,
+    status: DeviceStatus,
+}
+
+// State of the treadmill link as a whole.
+export enum LinkState { disconnected, connecting, connected, in-control, lost }
+
+// A capability bit from the machine. `unknown` until it has been read.
+export enum Support { unknown, yes, no }
+
+// What the machine reports in Fitness Machine Feature and the range characteristics.
+export struct Capabilities {
+    known: bool,
+    data: Support,            // treadmill data notifications
+    speed-target: Support,
+    incline-target: Support,
+    start-stop: Support,      // start / stop from the app
+    status-events: Support,   // machine status notifications
+    speed-min: int,           // 0.01 km/h
+    speed-max: int,
+    speed-step: int,
+    incline-min: int,         // 0.1 %
+    incline-max: int,
+    incline-step: int,
+    firmware: string,         // empty = not reported
+}
+
+// Result of the last Request Control.
+export enum ControlResult { not-requested, pending, granted, refused, timed-out }
+
+// ---------------------------------------------------------------- run
+
+export enum RunMode { none, free, workout }
+
+export enum RunPhase {
+    // Connected and in control, belt not moving yet: "start the belt on the console".
+    waiting-for-belt,
+    running,
+    paused,
+}
+
+// Measured values from the treadmill and the run totals. The hero numbers come from here.
+export struct Telemetry {
+    // False while the link is down: values are the last known ones and shown greyed.
+    live: bool,
+    data-age-s: int,          // seconds since the last data, shown while not live
+    speed: int,               // measured, 0.01 km/h
+    incline: int,             // measured, 0.1 %
+    distance-m: int,
+    elapsed-s: int,
+    heart-rate: int,          // bpm, 0 = none
+    // Heart-rate zone of `heart-rate`, 1 to 5 (index + 1 into `Settings.hr-zones`); 0 = none:
+    // no reading, below zone 1, or the feature `heart-rate-zones` is off.
+    hr-zone: int,
+    kcal: int,
+    climb-m: int,
+    lap-number: int,          // current lap, from 1
+    lap-distance-m: int,
+    lap-elapsed-s: int,
+}
+
+// Targets as far as the machine has confirmed them. The UI shows a target only when its
+// `*-accepted` flag is set (safety rule: every write is acknowledged or
+// surfaced), and a request in flight only as "requested".
+export struct Targets {
+    speed: int,
+    speed-accepted: bool,
+    incline: int,
+    incline-accepted: bool,
+    speed-pending: bool,      // a speed request is in flight
+    speed-requested: int,
+    incline-pending: bool,
+    incline-requested: int,
+}
+
+// One quick speed or incline button. `locked`: above the user cap, decided by the host.
+export struct QuickButton {
+    value: int,               // 0.01 km/h or 0.1 %
+    label: string,            // "easy", may be empty
+    locked: bool,
+}
+
+export struct Lap {
+    number: int,
+    auto: bool,
+    distance-m: int,
+    time-ms: int,
+    avg-hr: int,
+}
+
+// The lap to flash. A new `serial` shows it for `Theme.lap-flash-time`. 0 = nothing.
+export struct LapFlash {
+    serial: int,
+    number: int,
+    distance-m: int,
+    time-ms: int,
+    avg-hr: int,
+}
+
+export enum StepKind { warmup, work, recover, cooldown, other }
+
+// How a step ends.
+export enum StepEnd { time, distance, open }
+
+export enum StepState { done, current, upcoming }
+
+// One step of the flattened workout during a run.
+export struct RunStep {
+    kind: StepKind,
+    end: StepEnd,
+    duration-s: int,
+    distance-m: int,
+    speed: int,               // belt speed after pace conversion, 0.01 km/h
+    incline: int,
+    state: StepState,
+}
+
+// Short state of the belt speed, shown in the speed tile's detail line.
+export enum SpeedNote {
+    none,
+    speeding-up,   // the belt speeds up ahead of the next step (ramp lead)
+    at-speed,      // the belt just reached the speed it was rising to
+}
+
+// Loudness of the cue sounds; every level is audible.
+export enum Volume { quiet, normal, loud }
+
+// Progress of the running workout.
+export struct WorkoutProgress {
+    name: string,
+    step-index: int,          // 0-based
+    step-count: int,
+    step-end: StepEnd,
+    step-remaining-s: int,
+    step-total-s: int,
+    step-remaining-m: int,
+    step-total-m: int,
+    total-elapsed-s: int,
+    total-s: int,             // 0 = open-ended
+    today-offset-s: int,      // pace offset, s/km; negative = faster
+    timer-paused: bool,
+    in-repeat: bool,          // "+1 rep" applies
+    target-overridden: bool,  // console changed the target in this step
+}
+
+// ---------------------------------------------------------------- notices
+
+export enum TargetKind { speed, incline }
+
+// One write the host would send after the user confirms.
+export struct PendingWrite {
+    target: TargetKind,
+    from: int,
+    to: int,
+}
+
+// Sheet before a workout first changes the belt (safety rule: confirm first).
+export struct StartConfirm {
+    visible: bool,
+    workout-name: string,
+    belt-speed: int,
+    belt-incline: int,
+    first-speed: int,
+    first-incline: int,
+    first-duration-s: int,
+    peak-speed: int,
+    peak-incline: int,
+    cap-speed: int,
+    cap-incline: int,
+    today-offset-s: int,
+    // The workout goes above a cap: Start stays off until the cap is raised on purpose.
+    over-cap: bool,
+}
+
+// The console changed a target (machine status event). The machine wins (safety rule).
+export struct ConsoleOverride {
+    visible: bool,
+    target: TargetKind,
+    console-value: int,
+    plan-value: int,          // 0 in a free run: no "back to plan"
+    in-workout: bool,
+}
+
+export struct LinkLost {
+    visible: bool,
+    attempt: int,
+    data-age-s: int,
+}
+
+// After a reconnect: nothing is written until the user confirms (safety rule).
+export struct ReconnectConfirm {
+    visible: bool,
+    belt-speed: int,
+    belt-incline: int,
+    step-number: int,         // 1-based, 0 in a free run
+    step-speed: int,
+    step-incline: int,
+    step-remaining-s: int,
+    writes: [PendingWrite],   // exactly what "send" would write
+}
+
+// What the close sheet asks.
+export enum CloseAsk {
+    // End the run as Stop would, then quit.
+    stop-and-quit,
+    // Nothing can be sent to the belt: first of two confirmations.
+    nothing-sent,
+    // Nothing can be sent: the second confirmation quits.
+    quit-anyway,
+}
+
+// The user asked to close the window during a run. The window closes only after the run was
+// ended, or after two confirmations when nothing can be sent to the belt.
+export struct CloseConfirm {
+    visible: bool,            // the sheet is open
+    ask: CloseAsk,
+    link-down: bool,          // nothing can be sent because the link is down
+    slows-only: bool,         // the treadmill has no Stop for the app: it is only slowed
+    gentle: bool,             // the stop ramps down to a walk first
+    stopping: bool,           // confirmed: the belt is being stopped, the window closes after
+}
+
+// A short informational notice (target limited, console change in a free run, ...). The host
+// expires it on its own clock; it never covers Stop and never moves the layout.
+export enum ToastTone { info, warning }
+
+export struct Toast {
+    id: int,                  // stable while shown; passed back to dismiss or hold it
+    title: string,
+    message: string,          // optional second line, may be ""
+    tone: ToastTone,
+}
+
+// A command was refused or timed out (safety rule: surface every failed write).
+export struct CommandFailure {
+    visible: bool,
+    title: string,            // empty: the generic "Command not accepted"
+    message: string,          // preformatted by the host
+}
+
+// ---------------------------------------------------------------- workouts
+
+// A bar of the workout profile, one per step of the expanded plan (repeat groups unrolled, skip
+// last recovery applied): width by estimated time, height by target speed.
+export struct ProfileBar {
+    weight: int,              // estimated seconds: time steps their time, distance steps at the
+                              // target speed, open steps a nominal width (`open`)
+    start: int,               // sum of the weights of the bars before this one
+    speed: int,               // target belt speed, 0.01 km/h; 0 = keep
+    incline: int,             // 0.1 %; meaningless when `keeps-incline`
+    keeps-incline: bool,      // the step keeps the incline it finds
+    kind: StepKind,
+    open: bool,               // open step: no planned length, nominal width
+    row: int,                 // index of the editor row the bar comes from (`EditorRow`)
+    block: int,               // 0 = not in a repeat; else `EditorRow.block + 1` of its group
+    rounds: int,              // first bar of a repeat group: its round count ("×N"); else 0
+    group-weight: int,        // first bar of a repeat group: the weights of its bars together
+}
+
+export struct WorkoutSummary {
+    id: string,
+    name: string,
+    builtin: bool,
+    duration-s: int,          // 0 = unknown (distance or open steps)
+    distance-m: int,          // 0 = unknown
+    peak-speed: int,
+    peak-incline: int,        // 0.1 %
+    over-cap: bool,
+    profile: [ProfileBar],
+}
+
+// How a step's target is given in the editor.
+export enum TargetMode { pace, speed, keep, named }
+
+export enum EditorRowKind { step, repeat }
+
+// One row of the workout editor. A repeat group is a header row (`kind == repeat`) followed by
+// its steps (`in-repeat`). `block` indexes the workout's blocks; `step` is the index inside a
+// repeat group, -1 for a top-level step and for a repeat header. The texts are preformatted by
+// the host in the display units and are what the fields show; the host parses what comes back.
+export struct EditorRow {
+    kind: EditorRowKind,
+    block: int,
+    step: int,
+    in-repeat: bool,
+    step-kind: StepKind,
+    end: StepEnd,
+    end-text: string,         // "10:00", "1 km", "400 m"; "" for open
+    target: TargetMode,
+    target-text: string,      // pace "5:30" (per km or mi) or speed "12.5" (km/h or mph); "" for keep
+    belt-speed: int,          // what the belt will run, 0.01 km/h, after snapping; 0 = keep
+    belt-pace-s: int,         // the pace that belt speed really gives, s/km; 0 = none
+    incline-text: string,     // "2.5"; "" = keep the incline
+    note: string,
+    repeat-count: int,        // repeat header only
+    skip-last-recovery: bool, // repeat header only
+    can-move-up: bool,
+    can-move-down: bool,
+    error: string,            // validation or last edit problem of this row; "" = fine
+    over-cap: bool,           // the step asks for more than the user's caps
+}
+
+// What an editor field edit refers to.
+export enum EditorField { end, target, incline, note, repeat-count }
+
+// Display density outside a run. Auto: compact on a wide window, touch otherwise.
+export enum Density { auto, touch, compact }
+
+// One point of the live run chart: measured values, downsampled by the host.
+export struct ChartPoint {
+    t-s: int,                 // seconds of active time
+    speed: int,               // 0.01 km/h, measured
+    incline: int,             // 0.1 %, measured
+    heart-rate: int,          // bpm, 0 = none
+}
+
+export enum ChartMarkerKind { lap, step }
+
+// A vertical marker on the run chart.
+export struct ChartMarker {
+    t-s: int,
+    kind: ChartMarkerKind,
+    label: string,            // "Lap 2", "Step 3"
+}
+
+// ---------------------------------------------------------------- history
+
+export struct RunSummary {
+    id: string,
+    date: string,             // preformatted, locale dependent
+    name: string,
+    distance-m: int,
+    duration-s: int,
+    avg-hr: int,
+    note: string,             // for example "link lost 0:40"
+}
+
+// Time spent in one heart-rate zone during a run (history detail).
+export struct ZoneTime {
+    number: int,              // 1 to 5
+    name: string,
+    low: int,                 // bpm
+    high: int,                // bpm
+    time-s: int,
+    // Share of the run's time with a heart-rate reading, 0.1 % (0..=1000). Time below zone 1
+    // counts in no zone, so the five shares may add up to less than 1000.
+    share: int,
+}
+
+export struct RunDetail {
+    title: string,
+    distance-m: int,
+    duration-s: int,
+    avg-hr: int,
+    max-hr: int,              // bpm, 0 = no heart-rate reading in this run
+    kcal: int,
+    climb-m: int,
+    laps: [Lap],
+    // The run's measured values, downsampled like the live chart (at most a few hundred
+    // points), with its lap markers. `heart-rate` 0 = no reading at that point (a gap).
+    chart: [ChartPoint],
+    markers: [ChartMarker],
+    // Highest measured values, for the chart scales; 0 = none.
+    max-speed: int,           // 0.01 km/h
+    max-incline: int,         // 0.1 %
+    // Five rows, lowest zone first, when the feature `heart-rate-zones` is on and the run has
+    // heart-rate readings; empty otherwise.
+    zone-times: [ZoneTime],
+}
+
+// ---------------------------------------------------------------- settings
+
+export enum AutoLap { off, one-km, one-mile, custom }
+
+// On/off settings, one callback for all.
+export enum SettingOption {
+    lap-sound,
+    auto-lap-in-workouts,
+    countdown-beeps,
+    sounds,
+    voice-cues,
+    keep-screen-on,
+    gentle-stop,
+}
+
+export struct FeatureFlag {
+    key: string,
+    name: string,
+    description: string,
+    enabled: bool,
+}
+
+// One heart-rate zone. `low` and `high` are in bpm; a zone covers low..=high and the next zone
+// starts at high + 1. Zone numbers are 1 to 5.
+export struct HrZone {
+    number: int,
+    name: string,
+    low: int,
+    high: int,
+}

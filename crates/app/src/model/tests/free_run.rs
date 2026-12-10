@@ -1,0 +1,279 @@
+//! Free run end to end.
+
+use std::time::Duration;
+
+use fennecpace_ftms::codec::control_point::Request;
+use fennecpace_sim::{BeltState, SimConfig};
+
+use super::{Rig, secs};
+use crate::model::settings::Settings;
+use crate::model::view::{LinkState, RunMode, RunPhase, Support};
+use crate::model::{UiIntent, Units};
+
+#[test]
+fn capabilities_card_is_filled_from_the_machine() {
+    let rig = Rig::connected();
+    let view = rig.view().connection;
+    assert_eq!(view.link, LinkState::InControl);
+    let caps = view.capabilities;
+    assert!(caps.known);
+    assert_eq!(caps.speed_target, Support::Yes);
+    assert_eq!(caps.incline_target, Support::Yes);
+    assert_eq!(caps.status_events, Support::Yes);
+    // Start/stop is learned from the first answer, not assumed.
+    assert_eq!(caps.start_stop, Support::Unknown);
+    assert_eq!(
+        (caps.speed_min, caps.speed_max, caps.speed_step),
+        (100, 2000, 10)
+    );
+    assert_eq!(
+        (caps.incline_min, caps.incline_max, caps.incline_step),
+        (0, 150, 5)
+    );
+}
+
+#[test]
+fn free_run_waits_for_the_belt_and_sends_nothing_by_itself() {
+    let mut rig = Rig::connected();
+    let before = rig.write_count();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.advance(secs(5));
+    let view = rig.view().run;
+    assert_eq!(view.mode, RunMode::Free);
+    assert_eq!(view.phase, RunPhase::WaitingForBelt);
+    assert!(rig.moving_writes_since(before).is_empty());
+    assert_eq!(rig.device.sim.state().belt, BeltState::Stopped);
+}
+
+#[test]
+fn quick_speed_is_ramped_and_shown_accepted_only_when_reached() {
+    let mut rig = Rig::connected();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    assert_eq!(rig.view().run.phase, RunPhase::Running);
+    let before = rig.write_count();
+    rig.ui(UiIntent::RequestSpeed(1000));
+    rig.advance(Duration::from_millis(300));
+    let targets = rig.view().run.targets;
+    assert!(targets.speed_pending);
+    assert_eq!(targets.speed_requested, 1000);
+    assert_ne!(
+        (targets.speed, targets.speed_accepted),
+        (1000, true),
+        "not shown as set while ramping"
+    );
+    rig.advance(secs(30));
+    let targets = rig.view().run.targets;
+    assert_eq!((targets.speed, targets.speed_accepted), (1000, true));
+    assert!(!targets.speed_pending);
+    // Ramp: every speed write is at most one ramp step (1.00 km/h, the default) above the one
+    // before.
+    let speeds: Vec<u16> = rig
+        .writes_since(before)
+        .iter()
+        .filter_map(|r| match r {
+            Request::SetTargetSpeed(v) => Some(*v),
+            _ => None,
+        })
+        .collect();
+    assert!(speeds.len() > 2, "ramped in steps: {speeds:?}");
+    assert!(speeds.windows(2).all(|w| w[1] > w[0] && w[1] - w[0] <= 100));
+    assert_eq!(speeds.last(), Some(&1000));
+    assert_eq!(rig.sim_target(), 1000);
+}
+
+#[test]
+fn quick_speed_above_the_cap_is_locked_and_clamped() {
+    let mut rig = Rig::connected();
+    rig.ui(UiIntent::StartFreeRun);
+    let quick = rig.view().run.quick_speeds;
+    let locked: Vec<i32> = quick.iter().filter(|b| b.locked).map(|b| b.value).collect();
+    // App default cap 12.0 km/h.
+    assert_eq!(locked, vec![1400, 1600]);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(1400));
+    let view = rig.view().notices;
+    assert!(!view.command_failure.visible, "informational, not blocking");
+    let toast = &view.toasts[0];
+    assert_eq!(toast.title, "Target limited");
+    assert!(toast.message.contains("your cap"), "{}", toast.message);
+    rig.advance(secs(40));
+    assert_eq!(rig.sim_target(), 1200);
+    assert_eq!(rig.view().run.targets.speed, 1200);
+}
+
+#[test]
+fn target_limited_toast_reads_in_the_display_units() {
+    for (units, message) in [
+        (
+            Units::Metric,
+            "Asked for 14.0 km/h; 12.0 km/h is sent instead: your cap.",
+        ),
+        (
+            Units::Imperial,
+            "Asked for 8.7 mph; 7.5 mph is sent instead: your cap.",
+        ),
+    ] {
+        let settings = Settings {
+            units,
+            ..Settings::default()
+        };
+        let mut rig = Rig::with(
+            settings,
+            Some("simulated-treadmill"),
+            SimConfig::full_control(),
+        );
+        rig.connect();
+        rig.ui(UiIntent::StartFreeRun);
+        rig.start_belt();
+        rig.ui(UiIntent::RequestSpeed(1400));
+        let toast = &rig.view().notices.toasts[0];
+        assert_eq!(toast.title, "Target limited");
+        assert_eq!(toast.message, message);
+    }
+}
+
+#[test]
+fn incline_limited_toast_drops_a_zero_decimal() {
+    let mut rig = Rig::connected();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    // Default cap 10 %.
+    rig.ui(UiIntent::RequestIncline(125));
+    let toast = &rig.view().notices.toasts[0];
+    assert_eq!(
+        toast.message,
+        "Asked for 12.5 %; 10 % is sent instead: your cap."
+    );
+}
+
+#[test]
+fn quick_incline_above_the_cap_is_locked() {
+    let mut rig = Rig::connected();
+    rig.ui(UiIntent::StartFreeRun);
+    let quick = rig.view().run.quick_inclines;
+    let locked: Vec<i32> = quick.iter().filter(|b| b.locked).map(|b| b.value).collect();
+    // App default cap 10 %, below the machine maximum of 15 %.
+    assert_eq!(locked, vec![120]);
+}
+
+#[test]
+fn quick_buttons_are_held_to_the_machine_maximum_when_the_cap_is_higher() {
+    let settings = Settings {
+        cap_speed: 2500,
+        cap_incline: 400,
+        ..Settings::default()
+    };
+    let mut rig = Rig::with(
+        settings,
+        Some("simulated-treadmill"),
+        SimConfig::full_control(),
+    );
+    // Before connecting no machine range is known: the cap alone decides.
+    let view = rig.view().run;
+    assert!(view.quick_speeds.iter().all(|b| !b.locked));
+    assert!(view.quick_inclines.iter().all(|b| !b.locked));
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    let view = rig.view().run;
+    assert!(
+        view.quick_speeds.iter().all(|b| !b.locked),
+        "20 km/h machine"
+    );
+    assert!(
+        view.quick_inclines.iter().all(|b| !b.locked),
+        "15 % machine"
+    );
+}
+
+#[test]
+fn incline_request_is_written_and_accepted() {
+    let mut rig = Rig::connected();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestIncline(30));
+    rig.advance(secs(2));
+    let targets = rig.view().run.targets;
+    assert_eq!((targets.incline, targets.incline_accepted), (30, true));
+    assert_eq!(rig.device.sim.state().target_incline, 30);
+}
+
+#[test]
+fn auto_lap_and_manual_lap_flash() {
+    let mut rig = Rig::connected();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(1200));
+    // 1 km at up to 12 km/h takes about 5 minutes.
+    rig.advance_by(secs(330), Duration::from_millis(250));
+    let run = rig.view().run;
+    assert_eq!(run.laps.len(), 1);
+    assert!(run.laps[0].auto);
+    assert_eq!(run.laps[0].distance_m, 1000);
+    assert_eq!(run.lap_flash.serial, 1);
+    assert_eq!(run.lap_flash.number, 1);
+    rig.advance(secs(20));
+    rig.ui(UiIntent::Lap);
+    let run = rig.view().run;
+    assert_eq!(run.laps.len(), 2);
+    assert!(!run.laps[1].auto);
+    assert_eq!(run.lap_flash.serial, 2);
+    assert_eq!(run.telemetry.lap_number, 3);
+}
+
+#[test]
+fn pause_then_stop_saves_the_run_to_history() {
+    let mut rig = Rig::connected();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(1000));
+    rig.advance(secs(60));
+    rig.ui(UiIntent::Pause);
+    rig.advance(secs(1));
+    assert_eq!(rig.view().run.phase, RunPhase::Paused);
+    assert_eq!(rig.device.sim.state().belt, BeltState::Paused);
+    let elapsed = rig.view().run.telemetry.elapsed_s;
+    rig.advance(secs(10));
+    assert_eq!(
+        rig.view().run.telemetry.elapsed_s,
+        elapsed,
+        "paused time not counted"
+    );
+    let before = rig.write_count();
+    rig.ui(UiIntent::Stop);
+    rig.advance(secs(15));
+    assert!(rig.stopped_by_app(before));
+    assert_eq!(rig.device.sim.state().belt, BeltState::Stopped);
+    let view = rig.view();
+    assert_eq!(view.run.mode, RunMode::None);
+    assert_eq!(view.history.runs.len(), 1);
+    let saved = &view.history.runs[0];
+    assert_eq!(saved.name, "Free run");
+    assert!(saved.distance_m > 0);
+    assert_eq!(saved.date, "Wed 9 Dec");
+    assert_eq!(rig.app.history().runs().len(), 1);
+}
+
+#[test]
+fn stop_with_gentle_stop_ramps_down_before_stopping() {
+    let mut rig = Rig::connected();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(1000));
+    rig.advance(secs(30));
+    let before = rig.write_count();
+    rig.ui(UiIntent::Stop);
+    rig.advance(secs(30));
+    let writes = rig.writes_since(before);
+    let first_stop = writes
+        .iter()
+        .position(|r| matches!(r, Request::StopOrPause(_)))
+        .expect("stop sent");
+    assert!(
+        writes[..first_stop]
+            .iter()
+            .any(|r| matches!(r, Request::SetTargetSpeed(v) if *v <= 400)),
+        "ramped to walking pace first: {writes:?}"
+    );
+    assert_eq!(rig.view().run.mode, RunMode::None);
+}

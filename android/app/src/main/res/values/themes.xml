@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- No action bar: Slint draws the whole window. The background is the app's background
+         colour (Theme.background), shown until the first frame. -->
+    <style name="Theme.FennecPace" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/background</item>
+    </style>
+
+    <color name="background">#0b0e12</color>
+</resources>

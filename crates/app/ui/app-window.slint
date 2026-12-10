@@ -1,0 +1,59 @@
+// UI entry point compiled by build.rs. Everything the host (Rust) reads or writes is exported
+// from this file: the globals in `globals.slint` (documented there), their types, and
+// `AppWindow`.
+//
+// `AppRoot` (`app-root.slint`) is the only place that reads the host globals.
+
+import { Theme } from "theme/tokens.slint";
+import { Connection, History, Nav, Notices, Run, Settings, SimConsole, Workouts } from "globals.slint";
+import { Format } from "format.slint";
+import {
+    AutoLap, Capabilities, CloseAsk, CloseConfirm, CommandFailure, ConsoleOverride, ControlResult,
+    Device, DeviceKind, DeviceStatus, FeatureFlag, Lap, LapFlash, LinkLost, LinkState, Page,
+    PendingWrite, ProfileBar, QuickButton, ReconnectConfirm, RunDetail, RunMode, RunPhase,
+    RunStep, RunSummary, ScanState, SettingOption, StartConfirm, StepEnd, StepKind, StepState,
+    Support, Targets, TargetKind, Telemetry, UnitSystem, WorkoutProgress, WorkoutSummary,
+    EditorRow, EditorRowKind, EditorField, TargetMode, Density, ChartPoint, ChartMarker, ChartMarkerKind,
+    Toast, ToastTone, SpeedNote, Volume,
+} from "types.slint";
+import { AppRoot } from "app-root.slint";
+
+export { Theme, Connection, History, Nav, Notices, Run, Settings, SimConsole, Workouts, Format }
+export {
+    AutoLap, Capabilities, CloseAsk, CloseConfirm, CommandFailure, ConsoleOverride, ControlResult,
+    Device, DeviceKind, DeviceStatus, FeatureFlag, Lap, LapFlash, LinkLost, LinkState, Page,
+    PendingWrite, ProfileBar, QuickButton, ReconnectConfirm, RunDetail, RunMode, RunPhase,
+    RunStep, RunSummary, ScanState, SettingOption, StartConfirm, StepEnd, StepKind, StepState,
+    Support, Targets, TargetKind, Telemetry, UnitSystem, WorkoutProgress, WorkoutSummary,
+    EditorRow, EditorRowKind, EditorField, TargetMode, Density, ChartPoint, ChartMarker, ChartMarkerKind,
+    Toast, ToastTone,
+}
+
+export component AppWindow inherits Window {
+    title: "FennecPace";
+    preferred-width: 1536px;
+    preferred-height: 864px;
+    min-width: 360px;
+    min-height: 600px;
+    background: Theme.background;
+    // Full screen during a desktop run (no sidebar), unless the user left it.
+    full-screen: Run.mode != RunMode.none && !Theme.phone-layout && !Theme.compact && Nav.run-full-screen;
+
+    changed width => {
+        Theme.phone-layout = self.width < Theme.phone-breakpoint;
+    }
+
+    init => {
+        Theme.phone-layout = self.width < Theme.phone-breakpoint;
+    }
+
+    // Kept inside the safe area: on a phone the status bar, the navigation bar and display
+    // cut-outs must not cover Stop or any other control. The insets are 0 on desktops.
+    AppRoot {
+        x: root.safe-area-insets.left;
+        y: root.safe-area-insets.top;
+        width: max(0px, root.width - root.safe-area-insets.left - root.safe-area-insets.right);
+        height: max(0px, root.height - root.safe-area-insets.top - root.safe-area-insets.bottom);
+        phone: Theme.compact || Theme.phone-layout;
+    }
+}

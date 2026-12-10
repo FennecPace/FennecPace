@@ -1,0 +1,28 @@
+// Preview only: Devices at 1536 x 864 with Bluetooth off, nothing found, nothing connected,
+// and the simulated treadmill flag on.
+
+import { Connection, Nav } from "../../globals.slint";
+import { LinkState, Page, ScanState, ControlResult } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.devices;
+        Connection.scan-state = ScanState.idle;
+        Connection.scan-message = "Bluetooth is off. Switch it on in the system settings.";
+        Connection.devices = [];
+        Connection.simulator-enabled = true;
+        Connection.link = LinkState.disconnected;
+        Connection.treadmill-name = "";
+        Connection.capabilities = { known: false };
+        Connection.control-result = ControlResult.not-requested;
+        Connection.control-detail = "";
+        Connection.heart-rate = 0;
+    }
+
+    AppRoot {
+    }
+}

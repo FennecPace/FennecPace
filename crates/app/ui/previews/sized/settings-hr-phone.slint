@@ -1,0 +1,21 @@
+// Preview only: settings on the phone with heart-rate zones on.
+
+import { Theme } from "../../theme/tokens.slint";
+import { Nav, Settings } from "../../globals.slint";
+import { Page } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.settings;
+        Settings.hr-zones-enabled = true;
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

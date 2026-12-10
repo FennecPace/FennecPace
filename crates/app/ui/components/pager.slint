@@ -1,0 +1,60 @@
+// Pages of display content in one fixed box, one shown at a time, with page dots under it.
+// Tapping (or clicking) the content or the dots shows the next page; the last wraps to the
+// first. For content without controls only (stats, a chart): the whole box is the tap target,
+// so nothing inside it may be a button. The box never changes size with the page, so nothing
+// around it moves.
+//
+//     Pager {
+//         count: 2;
+//         label: "Stats or chart";
+//         if self.current == 0: StatGrid { width: parent.width; height: parent.content-height; }
+//         if self.current == 1: RunChart { width: parent.width; height: parent.content-height; }
+//     }
+//
+//   count, current      number of pages and the page shown (in-out: the owner may set it).
+//   label               accessible name; the dots read "page 1 of 2".
+//   content-height      height left for the page above the dots (out).
+
+import { Theme } from "../theme/tokens.slint";
+import { Pressable } from "pressable.slint";
+
+export component Pager inherits Rectangle {
+    in property <int> count: 2;
+    in-out property <int> current: 0;
+    in property <string> label;
+    out property <length> dots-height: Theme.space-md;
+    out property <length> content-height: root.height - root.dots-height - Theme.space-xs;
+
+    accessible-role: AccessibleRole.tab-list;
+    accessible-label: root.label;
+
+    // Children are placed over the content box by their owner (x/y 0, `content-height`).
+    @children
+
+    // The dots, centred under the content.
+    HorizontalLayout {
+        y: root.height - root.dots-height;
+        height: root.dots-height;
+        alignment: center;
+        spacing: Theme.space-sm;
+
+        for i in root.count: Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: Theme.space-sm;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: i == root.current ? Theme.text : Theme.text-muted.with-alpha(0.4);
+        }
+    }
+
+    // Over everything: the whole box turns the page.
+    Pressable {
+        focusable: false;
+        accessible-role: AccessibleRole.button;
+        accessible-label: "Next page";
+        accessible-description: "page \{root.current + 1} of \{root.count}";
+        activated => {
+            root.current = mod(root.current + 1, max(1, root.count));
+        }
+    }
+}

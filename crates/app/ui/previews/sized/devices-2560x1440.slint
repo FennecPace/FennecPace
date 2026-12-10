@@ -1,0 +1,17 @@
+// Preview only: devices at 2560 x 1440 (density Auto).
+
+import { Nav } from "../../globals.slint";
+import { Page } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 2560px;
+    height: 1440px;
+
+    init => {
+        Nav.page = Page.devices;
+    }
+
+    AppRoot {
+    }
+}

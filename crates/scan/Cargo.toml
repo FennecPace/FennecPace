@@ -1,0 +1,27 @@
+[package]
+name = "fennecpace-scan"
+description = "Inspects a Bluetooth fitness machine and writes a versioned JSON report of everything it exposes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fennecpace-scan"
+path = "src/main.rs"
+
+[dependencies]
+fennecpace-ftms.workspace = true
+fennecpace-ble.workspace = true
+fennecpace-sim.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "time", "sync", "test-util"] }
+
+[lints]
+workspace = true

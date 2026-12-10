@@ -1,0 +1,16 @@
+// Preview only: the kit gallery (`components.slint`) with phone sizes (`Theme.compact`).
+
+import { Theme } from "../theme/tokens.slint";
+import { Gallery } from "components.slint";
+
+export component ComponentsPhonePreview inherits Window {
+    width: 2080px;
+    height: 1500px;
+    background: Theme.background;
+
+    init => {
+        Theme.compact = true;
+    }
+
+    Gallery { }
+}

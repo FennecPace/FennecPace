@@ -1,0 +1,732 @@
+//! The thin Slint binding: copies a [`View`] into the globals and turns callbacks into
+//! [`UiIntent`]s. No decisions are made here.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::driver::Message;
+use crate::model::view::{self, View};
+use crate::model::{AutoLapChoice, Density, SettingKey, SimOp, UiIntent, Units, Volume};
+use crate::ui;
+
+/// Views waiting for the UI thread, and the last one applied.
+#[derive(Default)]
+struct Slot {
+    pending: Option<View>,
+    applied: Option<View>,
+}
+
+/// Returns the push function for the driver. It keeps only the newest view and wakes the UI
+/// thread once per batch, so a slow UI never queues stale views.
+pub fn pusher(window: Weak<ui::AppWindow>) -> impl FnMut(View) + Send + 'static {
+    let slot = Arc::new(Mutex::new(Slot::default()));
+    move |next: View| {
+        let wake = {
+            let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            let wake = guard.pending.is_none();
+            guard.pending = Some(next);
+            wake
+        };
+        if !wake {
+            return;
+        }
+        let slot = Arc::clone(&slot);
+        let window = window.clone();
+        // Fails only once the event loop has quit; then nothing needs showing.
+        let _ = slint::invoke_from_event_loop(move || {
+            let (next, previous) = {
+                let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+                (guard.pending.take(), guard.applied.take())
+            };
+            let Some(next) = next else { return };
+            if let Some(window) = window.upgrade() {
+                apply(&window, &next, previous.as_ref());
+            }
+            slot.lock().unwrap_or_else(PoisonError::into_inner).applied = Some(next);
+        });
+    }
+}
+
+fn s(text: &str) -> SharedString {
+    SharedString::from(text)
+}
+
+fn model<T: Clone + 'static, U>(items: &[U], f: impl Fn(&U) -> T) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(items.iter().map(f).collect::<Vec<_>>()))
+}
+
+/// Sets each listed global property when its field differs from the previous view:
+/// `field => setter` converts with `Into` (Copy values, enums bridged below, `String`);
+/// `field => setter via convert` calls `convert(&field)`.
+macro_rules! sync {
+    ($prev:expr, $new:expr, $g:ident { $($field:ident => $set:ident $(via $convert:expr)?),+ $(,)? }) => {
+        $(
+            if $prev.is_none_or(|p| p.$field != $new.$field) {
+                $g.$set(sync!(@convert $new.$field $(, $convert)?));
+            }
+        )+
+    };
+    (@convert $value:expr) => {
+        $value.clone().into()
+    };
+    (@convert $value:expr, $convert:expr) => {
+        $convert(&$value)
+    };
+}
+
+/// `From` between a model enum and its Slint twin with the same variant names: `one` converts
+/// the first into the second, `both` adds the reverse.
+macro_rules! bridge {
+    (one $from:ty, $to:ty { $($variant:ident),+ $(,)? }) => {
+        impl From<$from> for $to {
+            fn from(value: $from) -> Self {
+                type From = $from;
+                match value {
+                    $(From::$variant => Self::$variant,)+
+                }
+            }
+        }
+    };
+    (both $a:ty, $b:ty { $($variant:ident),+ $(,)? }) => {
+        bridge!(one $a, $b { $($variant),+ });
+        bridge!(one $b, $a { $($variant),+ });
+    };
+}
+
+bridge!(one view::ScanState, ui::ScanState { Idle, Scanning });
+bridge!(one view::DeviceKind, ui::DeviceKind { Treadmill, HeartRate });
+bridge!(one view::DeviceStatus, ui::DeviceStatus { Available, Connecting, Connected, InControl, Failed });
+bridge!(one view::LinkState, ui::LinkState { Disconnected, Connecting, Connected, InControl, Lost });
+bridge!(one view::Support, ui::Support { Unknown, Yes, No });
+bridge!(one view::ControlResult, ui::ControlResult { NotRequested, Pending, Granted, Refused, TimedOut });
+bridge!(one view::RunMode, ui::RunMode { None, Free, Workout });
+bridge!(one view::RunPhase, ui::RunPhase { WaitingForBelt, Running, Paused });
+bridge!(one view::SpeedNote, ui::SpeedNote { None, SpeedingUp, AtSpeed });
+bridge!(one view::StepState, ui::StepState { Done, Current, Upcoming });
+bridge!(one view::TargetKind, ui::TargetKind { Speed, Incline });
+bridge!(one view::ChartMarkerKind, ui::ChartMarkerKind { Lap, Step });
+bridge!(one view::CloseAsk, ui::CloseAsk { StopAndQuit, NothingSent, QuitAnyway });
+bridge!(one view::ToastTone, ui::ToastTone { Info, Warning });
+bridge!(one view::Page, ui::Page { Devices, Workouts, History, Settings });
+bridge!(one view::EditorRowKind, ui::EditorRowKind { Step, Repeat });
+bridge!(both view::StepKind, ui::StepKind { Warmup, Work, Recover, Cooldown, Other });
+bridge!(both view::StepEnd, ui::StepEnd { Time, Distance, Open });
+bridge!(both view::TargetMode, ui::TargetMode { Pace, Speed, Keep, Named });
+bridge!(one ui::EditorField, view::EditorField { End, Target, Incline, Note, RepeatCount });
+bridge!(both Units, ui::UnitSystem { Metric, Imperial });
+bridge!(both AutoLapChoice, ui::AutoLap { Off, OneKm, OneMile, Custom });
+bridge!(both Density, ui::Density { Auto, Touch, Compact });
+bridge!(both Volume, ui::Volume { Quiet, Normal, Loud });
+bridge!(one ui::SettingOption, SettingKey {
+    LapSound, AutoLapInWorkouts, CountdownBeeps, Sounds, VoiceCues, KeepScreenOn, GentleStop,
+});
+
+/// Copies `next` into the globals, skipping what did not change since `previous`.
+fn apply(window: &ui::AppWindow, next: &View, previous: Option<&View>) {
+    connection(window, &next.connection, previous.map(|p| &p.connection));
+    run(window, &next.run, previous.map(|p| &p.run));
+    notices(window, &next.notices, previous.map(|p| &p.notices));
+    workouts(window, &next.workouts, previous.map(|p| &p.workouts));
+    history(window, &next.history, previous.map(|p| &p.history));
+    settings(window, &next.settings, previous.map(|p| &p.settings));
+    sim(window, &next.sim, previous.map(|p| &p.sim));
+    if previous.is_none_or(|p| p.nav.serial != next.nav.serial) && next.nav.serial != 0 {
+        window.global::<ui::Nav>().set_page(next.nav.page.into());
+    }
+    if next.quit && previous.is_none_or(|p| !p.quit) {
+        // The model allows the window to close: no run is open, or the run was ended first.
+        // Hiding the last window ends the event loop.
+        if let Err(error) = window.hide() {
+            eprintln!("fennecpace: the window could not be closed: {error}");
+        }
+    }
+}
+
+fn connection(w: &ui::AppWindow, n: &view::ConnectionView, p: Option<&view::ConnectionView>) {
+    let g = w.global::<ui::Connection>();
+    sync!(p, n, g {
+        scan_state => set_scan_state,
+        scan_message => set_scan_message,
+        devices => set_devices via |v: &Vec<view::Device>| model(v, |d| ui::Device {
+            id: s(&d.id),
+            name: s(&d.name),
+            detail: s(&d.detail),
+            kind: d.kind.into(),
+            status: d.status.into(),
+        }),
+        hr_sensors_enabled => set_hr_sensors_enabled,
+        simulator_enabled => set_simulator_enabled,
+        simulator_status => set_simulator_status,
+        link => set_link,
+        treadmill_name => set_treadmill_name,
+        heart_rate => set_heart_rate,
+        heart_rate_source => set_heart_rate_source via s,
+        heart_rate_detail => set_heart_rate_detail via s,
+        capabilities => set_capabilities via |c: &view::Capabilities| ui::Capabilities {
+            known: c.known,
+            data: c.data.into(),
+            speed_target: c.speed_target.into(),
+            incline_target: c.incline_target.into(),
+            start_stop: c.start_stop.into(),
+            status_events: c.status_events.into(),
+            speed_min: c.speed_min,
+            speed_max: c.speed_max,
+            speed_step: c.speed_step,
+            incline_min: c.incline_min,
+            incline_max: c.incline_max,
+            incline_step: c.incline_step,
+            firmware: s(&c.firmware),
+        },
+        control_result => set_control_result,
+        control_detail => set_control_detail,
+    });
+}
+
+fn run(w: &ui::AppWindow, n: &view::RunView, p: Option<&view::RunView>) {
+    let g = w.global::<ui::Run>();
+    sync!(p, n, g {
+        mode => set_mode,
+        phase => set_phase,
+        telemetry => set_telemetry via |t: &view::Telemetry| ui::Telemetry {
+            live: t.live,
+            data_age_s: t.data_age_s,
+            speed: t.speed,
+            incline: t.incline,
+            distance_m: t.distance_m,
+            elapsed_s: t.elapsed_s,
+            heart_rate: t.heart_rate,
+            hr_zone: t.hr_zone,
+            kcal: t.kcal,
+            climb_m: t.climb_m,
+            lap_number: t.lap_number,
+            lap_distance_m: t.lap_distance_m,
+            lap_elapsed_s: t.lap_elapsed_s,
+        },
+        targets => set_targets via |t: &view::Targets| ui::Targets {
+            speed: t.speed,
+            speed_accepted: t.speed_accepted,
+            incline: t.incline,
+            incline_accepted: t.incline_accepted,
+            speed_pending: t.speed_pending,
+            speed_requested: t.speed_requested,
+            incline_pending: t.incline_pending,
+            incline_requested: t.incline_requested,
+        },
+        speed_writable => set_speed_writable,
+        incline_writable => set_incline_writable,
+        stop_latched => set_stop_latched,
+        ramp_rate => set_ramp_rate,
+        chart => set_chart via |v: &Vec<view::ChartPoint>| model(v, chart_point),
+        chart_has_hr => set_chart_has_hr,
+        chart_markers => set_chart_markers via |v: &Vec<view::ChartMarker>| model(v, chart_marker),
+        countdown => set_countdown,
+        speed_note => set_speed_note,
+        quick_speeds => set_quick_speeds via |v: &Vec<view::QuickButton>| model(v, quick),
+        quick_inclines => set_quick_inclines via |v: &Vec<view::QuickButton>| model(v, quick),
+        laps => set_laps via |v: &Vec<view::Lap>| model(v, lap),
+        lap_flash => set_lap_flash via |f: &view::LapFlash| ui::LapFlash {
+            serial: f.serial,
+            number: f.number,
+            distance_m: f.distance_m,
+            time_ms: f.time_ms,
+            avg_hr: f.avg_hr,
+        },
+        workout => set_workout via |w: &view::WorkoutProgress| ui::WorkoutProgress {
+            name: s(&w.name),
+            step_index: w.step_index,
+            step_count: w.step_count,
+            step_end: w.step_end.into(),
+            step_remaining_s: w.step_remaining_s,
+            step_total_s: w.step_total_s,
+            step_remaining_m: w.step_remaining_m,
+            step_total_m: w.step_total_m,
+            total_elapsed_s: w.total_elapsed_s,
+            total_s: w.total_s,
+            today_offset_s: w.today_offset_s,
+            timer_paused: w.timer_paused,
+            in_repeat: w.in_repeat,
+            target_overridden: w.target_overridden,
+        },
+        steps => set_steps via |v: &Vec<view::RunStep>| model(v, |r| ui::RunStep {
+            kind: r.kind.into(),
+            end: r.end.into(),
+            duration_s: r.duration_s,
+            distance_m: r.distance_m,
+            speed: r.speed,
+            incline: r.incline,
+            state: r.state.into(),
+        }),
+    });
+}
+
+fn notices(w: &ui::AppWindow, n: &view::NoticesView, p: Option<&view::NoticesView>) {
+    let g = w.global::<ui::Notices>();
+    sync!(p, n, g {
+        start_confirm => set_start_confirm via |c: &view::StartConfirm| ui::StartConfirm {
+            visible: c.visible,
+            workout_name: s(&c.workout_name),
+            belt_speed: c.belt_speed,
+            belt_incline: c.belt_incline,
+            first_speed: c.first_speed,
+            first_incline: c.first_incline,
+            first_duration_s: c.first_duration_s,
+            peak_speed: c.peak_speed,
+            peak_incline: c.peak_incline,
+            cap_speed: c.cap_speed,
+            cap_incline: c.cap_incline,
+            today_offset_s: c.today_offset_s,
+            over_cap: c.over_cap,
+        },
+        console_override => set_console_override via |c: &view::ConsoleOverride| {
+            ui::ConsoleOverride {
+                visible: c.visible,
+                target: c.target.into(),
+                console_value: c.console_value,
+                plan_value: c.plan_value,
+                in_workout: c.in_workout,
+            }
+        },
+        link_lost => set_link_lost via |l: &view::LinkLost| ui::LinkLost {
+            visible: l.visible,
+            attempt: l.attempt,
+            data_age_s: l.data_age_s,
+        },
+        reconnect => set_reconnect via |r: &view::ReconnectConfirm| ui::ReconnectConfirm {
+            visible: r.visible,
+            belt_speed: r.belt_speed,
+            belt_incline: r.belt_incline,
+            step_number: r.step_number,
+            step_speed: r.step_speed,
+            step_incline: r.step_incline,
+            step_remaining_s: r.step_remaining_s,
+            writes: model(&r.writes, |w| ui::PendingWrite {
+                target: w.target.into(),
+                from: w.from,
+                to: w.to,
+            }),
+        },
+        command_failure => set_command_failure via |f: &view::CommandFailure| {
+            ui::CommandFailure {
+                visible: f.visible,
+                title: s(&f.title),
+                message: s(&f.message),
+            }
+        },
+        close => set_close via |c: &view::CloseConfirm| ui::CloseConfirm {
+            visible: c.visible,
+            ask: c.ask.into(),
+            link_down: c.link_down,
+            slows_only: c.slows_only,
+            gentle: c.gentle,
+            stopping: c.stopping,
+        },
+        toasts => set_toasts via |v: &Vec<view::Toast>| model(v, toast),
+        recent => set_recent via |v: &Vec<view::Toast>| model(v, toast),
+    });
+}
+
+fn toast(t: &view::Toast) -> ui::Toast {
+    ui::Toast {
+        id: t.id,
+        title: s(&t.title),
+        message: s(&t.message),
+        tone: t.tone.into(),
+    }
+}
+
+fn workouts(w: &ui::AppWindow, n: &view::WorkoutsView, p: Option<&view::WorkoutsView>) {
+    let g = w.global::<ui::Workouts>();
+    sync!(p, n, g {
+        workouts => set_workouts via |v: &Vec<view::WorkoutSummary>| model(v, |w| {
+            ui::WorkoutSummary {
+                id: s(&w.id),
+                name: s(&w.name),
+                builtin: w.builtin,
+                duration_s: w.duration_s,
+                distance_m: w.distance_m,
+                peak_speed: w.peak_speed,
+                peak_incline: w.peak_incline,
+                over_cap: w.over_cap,
+                profile: model(&w.profile, |b| ui::ProfileBar {
+                    weight: b.weight,
+                    start: b.start,
+                    speed: b.speed,
+                    incline: b.incline,
+                    keeps_incline: b.keeps_incline,
+                    kind: b.kind.into(),
+                    open: b.open,
+                    row: b.row,
+                    block: b.block,
+                    rounds: b.rounds,
+                    group_weight: b.group_weight,
+                }),
+            }
+        }),
+        selected_index => set_selected_index,
+        selected_builtin => set_selected_builtin,
+        editor_rows => set_editor_rows via |v: &Vec<view::EditorRow>| model(v, editor_row),
+        selected_name => set_selected_name,
+        selected_duration_s => set_selected_duration_s,
+        selected_distance_m => set_selected_distance_m,
+        selected_peak_speed => set_selected_peak_speed,
+        selected_within_limits => set_selected_within_limits,
+        cap_message => set_cap_message,
+        can_start => set_can_start,
+        name_error => set_name_error,
+        shorthand => set_shorthand,
+        paste_error => set_paste_error,
+        undo_text => set_undo_text,
+    });
+}
+
+fn editor_row(r: &view::EditorRow) -> ui::EditorRow {
+    ui::EditorRow {
+        kind: r.kind.into(),
+        block: r.block,
+        step: r.step,
+        in_repeat: r.in_repeat,
+        step_kind: r.step_kind.into(),
+        end: r.end.into(),
+        end_text: s(&r.end_text),
+        target: r.target.into(),
+        target_text: s(&r.target_text),
+        belt_speed: r.belt_speed,
+        belt_pace_s: r.belt_pace_s,
+        incline_text: s(&r.incline_text),
+        note: s(&r.note),
+        repeat_count: r.repeat_count,
+        skip_last_recovery: r.skip_last_recovery,
+        can_move_up: r.can_move_up,
+        can_move_down: r.can_move_down,
+        error: s(&r.error),
+        over_cap: r.over_cap,
+    }
+}
+
+fn history(w: &ui::AppWindow, n: &view::HistoryView, p: Option<&view::HistoryView>) {
+    let g = w.global::<ui::History>();
+    sync!(p, n, g {
+        runs => set_runs via |v: &Vec<view::RunSummary>| model(v, |r| ui::RunSummary {
+            id: s(&r.id),
+            date: s(&r.date),
+            name: s(&r.name),
+            distance_m: r.distance_m,
+            duration_s: r.duration_s,
+            avg_hr: r.avg_hr,
+            note: s(&r.note),
+        }),
+        selected_index => set_selected_index,
+        detail => set_detail via |d: &view::RunDetail| ui::RunDetail {
+            title: s(&d.title),
+            distance_m: d.distance_m,
+            duration_s: d.duration_s,
+            avg_hr: d.avg_hr,
+            max_hr: d.max_hr,
+            kcal: d.kcal,
+            climb_m: d.climb_m,
+            laps: model(&d.laps, lap),
+            chart: model(&d.chart, chart_point),
+            markers: model(&d.markers, chart_marker),
+            max_speed: d.max_speed,
+            max_incline: d.max_incline,
+            zone_times: model(&d.zone_times, |z| ui::ZoneTime {
+                number: z.number,
+                name: s(&z.name),
+                low: z.low,
+                high: z.high,
+                time_s: z.time_s,
+                share: z.share,
+            }),
+        },
+    });
+}
+
+fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::SettingsView>) {
+    let g = w.global::<ui::Settings>();
+    sync!(p, n, g {
+        units => set_units,
+        auto_lap => set_auto_lap,
+        auto_lap_custom_m => set_auto_lap_custom_m,
+        lap_sound => set_lap_sound,
+        auto_lap_in_workouts => set_auto_lap_in_workouts,
+        countdown_beeps => set_countdown_beeps,
+        sounds => set_sounds,
+        volume => set_volume,
+        voice_cues => set_voice_cues,
+        keep_screen_on => set_keep_screen_on,
+        gentle_stop => set_gentle_stop,
+        density => set_density,
+        cap_speed => set_cap_speed,
+        cap_incline => set_cap_incline,
+        ramp_rate => set_ramp_rate,
+        features => set_features via |v: &Vec<view::FeatureFlag>| model(v, |f| ui::FeatureFlag {
+            key: s(&f.key),
+            name: s(&f.name),
+            description: s(&f.description),
+            enabled: f.enabled,
+        }),
+        hr_zones_enabled => set_hr_zones_enabled,
+        hr_max => set_hr_max,
+        hr_zones => set_hr_zones via |v: &Vec<view::HrZone>| model(v, |z| ui::HrZone {
+            number: z.number,
+            name: s(&z.name),
+            low: z.low,
+            high: z.high,
+        }),
+    });
+}
+
+fn sim(w: &ui::AppWindow, n: &view::SimConsoleView, p: Option<&view::SimConsoleView>) {
+    let g = w.global::<ui::SimConsole>();
+    sync!(p, n, g {
+        visible => set_visible,
+        running => set_running,
+        speed => set_speed,
+        target_speed => set_target_speed,
+        incline => set_incline,
+        safety_key_in => set_safety_key_in,
+        link_dropped => set_link_dropped,
+        sensor_available => set_sensor_available,
+        sensor_contact => set_sensor_contact,
+        sensor_in_range => set_sensor_in_range,
+    });
+}
+
+fn chart_point(c: &view::ChartPoint) -> ui::ChartPoint {
+    ui::ChartPoint {
+        t_s: c.t_s,
+        speed: c.speed,
+        incline: c.incline,
+        heart_rate: c.heart_rate,
+    }
+}
+
+fn chart_marker(m: &view::ChartMarker) -> ui::ChartMarker {
+    ui::ChartMarker {
+        t_s: m.t_s,
+        kind: m.kind.into(),
+        label: s(&m.label),
+    }
+}
+
+fn quick(b: &view::QuickButton) -> ui::QuickButton {
+    ui::QuickButton {
+        value: b.value,
+        label: s(&b.label),
+        locked: b.locked,
+    }
+}
+
+fn lap(l: &view::Lap) -> ui::Lap {
+    ui::Lap {
+        number: l.number,
+        auto: l.auto,
+        distance_m: l.distance_m,
+        time_ms: l.time_ms,
+        avg_hr: l.avg_hr,
+    }
+}
+
+/// Wires every callback of the globals to `send`. Callbacks only forward; the model decides.
+pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
+    // Fixed for the build: whether cue sounds can be played at all (cargo feature `sound`).
+    window
+        .global::<ui::Settings>()
+        .set_sound_available(crate::sound::AVAILABLE);
+    let send = {
+        let tx = tx.clone();
+        move |intent: UiIntent| {
+            // Fails only after the driver quit; the window is closing then.
+            let _ = tx.send(Message::Ui(intent));
+        }
+    };
+    macro_rules! on {
+        ($global:ident, $callback:ident, || $intent:expr) => {{
+            let send = send.clone();
+            window.global::<ui::$global>().$callback(move || send($intent));
+        }};
+        ($global:ident, $callback:ident, |$($arg:ident),+| $intent:expr) => {{
+            let send = send.clone();
+            window.global::<ui::$global>().$callback(move |$($arg),+| send($intent));
+        }};
+    }
+
+    on!(Connection, on_start_scan, || UiIntent::StartScan);
+    on!(Connection, on_stop_scan, || UiIntent::StopScan);
+    on!(Connection, on_connect, |id| UiIntent::Connect(
+        id.to_string()
+    ));
+    on!(Connection, on_connect_simulator, || {
+        UiIntent::ConnectSimulator
+    });
+    on!(Connection, on_disconnect, |id| UiIntent::Disconnect(
+        id.to_string()
+    ));
+    on!(Connection, on_request_control, || UiIntent::RequestControl);
+
+    on!(Run, on_start_free_run, || UiIntent::StartFreeRun);
+    on!(Run, on_request_speed, |v| UiIntent::RequestSpeed(v));
+    on!(
+        Run,
+        on_request_speed_delta,
+        |v| UiIntent::RequestSpeedDelta(v)
+    );
+    on!(Run, on_request_incline, |v| UiIntent::RequestIncline(v));
+    on!(Run, on_request_incline_delta, |v| {
+        UiIntent::RequestInclineDelta(v)
+    });
+    on!(Run, on_lap, || UiIntent::Lap);
+    on!(Run, on_pause, || UiIntent::Pause);
+    on!(Run, on_resume, || UiIntent::Resume);
+    on!(Run, on_stop, || UiIntent::Stop);
+    on!(Run, on_skip_step, || UiIntent::SkipStep);
+    on!(Run, on_extend_step, |v| UiIntent::ExtendStep(v));
+    on!(Run, on_add_rep, || UiIntent::AddRep);
+    on!(Run, on_set_today_offset, |v| UiIntent::SetTodayOffset(v));
+
+    on!(Notices, on_confirm_start, || UiIntent::ConfirmStart);
+    on!(Notices, on_cancel_start, || UiIntent::CancelStart);
+    on!(Notices, on_keep_console_value, || {
+        UiIntent::KeepConsoleValue
+    });
+    on!(Notices, on_back_to_plan, || UiIntent::BackToPlan);
+    on!(Notices, on_dismiss_console_override, || {
+        UiIntent::DismissConsoleOverride
+    });
+    on!(Notices, on_retry_link, || UiIntent::RetryLink);
+    on!(Notices, on_end_run_and_save, || UiIntent::EndRunAndSave);
+    on!(Notices, on_send_and_resume, || UiIntent::SendAndResume);
+    on!(Notices, on_keep_belt_as_is, || UiIntent::KeepBeltAsIs);
+    on!(Notices, on_dismiss_command_failure, || {
+        UiIntent::DismissCommandFailure
+    });
+    on!(Notices, on_confirm_close, || UiIntent::ConfirmClose);
+    on!(Notices, on_dismiss_toast, |id| UiIntent::DismissToast(id));
+    on!(Notices, on_hold_toast, |id, held| UiIntent::HoldToast(
+        id, held
+    ));
+    on!(Notices, on_cancel_close, || UiIntent::CancelClose);
+
+    on!(Workouts, on_select, |i| UiIntent::SelectWorkout(i));
+    on!(Workouts, on_new_workout, || UiIntent::NewWorkout);
+    on!(Workouts, on_duplicate, |i| UiIntent::DuplicateWorkout(i));
+    on!(Workouts, on_rename, |i, name| UiIntent::RenameWorkout(
+        i,
+        name.to_string()
+    ));
+    on!(Workouts, on_delete, |i| UiIntent::DeleteWorkout(i));
+    on!(Workouts, on_undo_delete, || UiIntent::UndoDelete);
+    on!(Workouts, on_dismiss_undo, || UiIntent::DismissUndo);
+    on!(Workouts, on_add_step, || UiIntent::AddStep);
+    on!(Workouts, on_add_repeat, || UiIntent::AddRepeat);
+    on!(Workouts, on_add_step_to_repeat, |block| {
+        UiIntent::AddStepToRepeat(block)
+    });
+    on!(Workouts, on_remove, |block, step| UiIntent::RemoveRow {
+        block,
+        step
+    });
+    on!(Workouts, on_move, |block, step, delta| UiIntent::MoveRow {
+        block,
+        step,
+        delta
+    });
+    on!(Workouts, on_set_kind, |block, step, kind| {
+        UiIntent::SetStepKind {
+            block,
+            step,
+            kind: kind.into(),
+        }
+    });
+    on!(Workouts, on_set_end, |block, step, end| {
+        UiIntent::SetStepEnd {
+            block,
+            step,
+            end: end.into(),
+        }
+    });
+    on!(Workouts, on_set_target, |block, step, mode| {
+        UiIntent::SetTargetMode {
+            block,
+            step,
+            mode: mode.into(),
+        }
+    });
+    on!(Workouts, on_set_field, |block, step, field, text| {
+        UiIntent::SetField {
+            block,
+            step,
+            field: field.into(),
+            text: text.to_string(),
+        }
+    });
+    on!(Workouts, on_set_skip_last_recovery, |block, on| {
+        UiIntent::SetSkipLastRecovery(block, on)
+    });
+    on!(Workouts, on_paste_edited, |t| UiIntent::PasteEdited(
+        t.to_string()
+    ));
+    on!(Workouts, on_paste_apply, |t| UiIntent::PasteApply(
+        t.to_string()
+    ));
+    on!(Workouts, on_start_selected, || UiIntent::StartSelected);
+
+    on!(History, on_select, |i| UiIntent::SelectRun(i));
+
+    on!(Settings, on_set_units, |u| UiIntent::SetUnits(u.into()));
+    on!(Settings, on_set_auto_lap, |a| UiIntent::SetAutoLap(
+        a.into()
+    ));
+    on!(Settings, on_set_option, |o, on| UiIntent::SetOption(
+        o.into(),
+        on
+    ));
+    on!(Settings, on_change_cap_speed, |d| UiIntent::ChangeCapSpeed(
+        d
+    ));
+    on!(Settings, on_change_cap_incline, |d| {
+        UiIntent::ChangeCapIncline(d)
+    });
+    on!(Settings, on_change_ramp_rate, |d| UiIntent::ChangeRampRate(
+        d
+    ));
+    on!(Settings, on_set_density, |d| UiIntent::SetDensity(d.into()));
+    on!(Settings, on_set_volume, |v| UiIntent::SetVolume(v.into()));
+    on!(Settings, on_test_sound, || UiIntent::TestSound);
+    on!(Settings, on_change_hr_max, |d| UiIntent::ChangeHrMax(d));
+    on!(Settings, on_change_hr_zone_upper, |zone, d| {
+        UiIntent::ChangeHrZoneUpper(zone, d)
+    });
+    on!(Settings, on_reset_hr_zones, || UiIntent::ResetHrZones);
+    on!(Settings, on_set_feature, |k, on| UiIntent::SetFeature(
+        k.to_string(),
+        on
+    ));
+
+    on!(SimConsole, on_start_belt, || UiIntent::Sim(
+        SimOp::StartBelt
+    ));
+    on!(SimConsole, on_stop_belt, || UiIntent::Sim(SimOp::StopBelt));
+    on!(SimConsole, on_change_speed, |d| UiIntent::Sim(
+        SimOp::ChangeSpeed(d)
+    ));
+    on!(SimConsole, on_change_incline, |d| UiIntent::Sim(
+        SimOp::ChangeIncline(d)
+    ));
+    on!(SimConsole, on_pull_key, || UiIntent::Sim(SimOp::PullKey));
+    on!(SimConsole, on_insert_key, || UiIntent::Sim(
+        SimOp::InsertKey
+    ));
+    on!(SimConsole, on_drop_link, || UiIntent::Sim(SimOp::DropLink));
+    on!(SimConsole, on_restore_link, || UiIntent::Sim(
+        SimOp::RestoreLink
+    ));
+    on!(SimConsole, on_set_sensor_contact, |on| UiIntent::Sim(
+        SimOp::SensorContact(on)
+    ));
+    on!(SimConsole, on_set_sensor_in_range, |on| UiIntent::Sim(
+        SimOp::SensorInRange(on)
+    ));
+}

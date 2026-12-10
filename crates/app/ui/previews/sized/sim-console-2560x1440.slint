@@ -1,0 +1,25 @@
+// Preview only: the simulated console open on the Devices page at 2560 x 1440 (dense), its
+// toggle in the sidebar.
+
+import { Nav, SimConsole } from "../../globals.slint";
+import { Page } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 2560px;
+    height: 1440px;
+
+    init => {
+        Nav.page = Page.devices;
+        SimConsole.visible = true;
+        SimConsole.running = true;
+        SimConsole.speed = 820;
+        SimConsole.target-speed = 1000;
+        SimConsole.incline = 15;
+        root-app.sim-open = true;
+    }
+
+    root-app := AppRoot {
+
+    }
+}

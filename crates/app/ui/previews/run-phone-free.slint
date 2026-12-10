@@ -1,0 +1,20 @@
+// Preview only: phone free run with the lap flash.
+
+import { Theme } from "../theme/tokens.slint";
+import { Run } from "../globals.slint";
+import { RunMode } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Run.mode = RunMode.free;
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

@@ -1,0 +1,229 @@
+// Choice controls: `Segmented`, `Switch`, `Stepper`. Built from `Pressable` and `Button`, so
+// hover, press, focus and disabled look the same as everywhere else.
+
+import { Theme } from "../theme/tokens.slint";
+import { IconName } from "icon.slint";
+import { Pressable, FocusRing, InteractionStyle } from "pressable.slint";
+import { Button, ButtonSize, ButtonMetrics } from "button.slint";
+import { Numeral } from "text.slint";
+
+// One choice out of a few (units, density, auto lap, today offset). Segments share the width
+// equally whatever their text; the selected one is raised.
+//   options   segment texts.
+//   selected  index of the chosen segment (-1: none).
+//   size      ButtonSize.small or .regular (the height of `Button` of that size).
+//   enabled, label (accessible name of the group).
+//   activated(index)
+//
+//     Segmented { label: "Units"; options: ["km", "mi"]; selected: 0; activated(i) => { ... } }
+export component Segmented {
+    in property <[string]> options;
+    in property <int> selected;
+    in property <bool> enabled: true;
+    in property <string> label;
+    in property <ButtonSize> size: ButtonSize.regular;
+    callback activated(int);
+
+    property <length> inner: 3px;
+    property <length> radius: ButtonMetrics.radius(root.size);
+
+    min-height: ButtonMetrics.height(root.size);
+    preferred-height: self.min-height;
+    vertical-stretch: 0;
+    // Never narrower than a square per segment; otherwise the width is the layout's share.
+    min-width: root.options.length * ButtonMetrics.height(root.size);
+    preferred-width: self.min-width;
+    horizontal-stretch: 1;
+    accessible-role: radio-group;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+
+    Rectangle {
+        border-radius: root.radius;
+        border-width: Theme.border-width;
+        border-color: Theme.border;
+        background: Theme.surface-sunken;
+        opacity: root.enabled ? 1 : Theme.faded;
+    }
+
+    HorizontalLayout {
+        padding: root.inner;
+        spacing: root.inner;
+
+        for option[index] in root.options: Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0;
+            preferred-width: 0;
+            border-radius: root.radius - root.inner;
+            background: index == root.selected ? Theme.control-selected
+                : InteractionStyle.fill(transparent, seg.hovered, seg.pressed);
+            accessible-role: radio-button;
+            accessible-label: option;
+            accessible-checked: index == root.selected;
+            accessible-enabled: root.enabled;
+            accessible-action-default => {
+                if (root.enabled) {
+                    root.activated(index);
+                }
+            }
+
+            HorizontalLayout {
+                padding-left: Theme.space-sm;
+                padding-right: Theme.space-sm;
+
+                Text {
+                    text: option;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                    font-size: root.size == ButtonSize.small ? Theme.font-small : Theme.font-body;
+                    font-weight: Theme.weight-bold;
+                    overflow: elide;
+                    color: !root.enabled ? Theme.control-disabled-text
+                        : index == root.selected ? Theme.text : Theme.text-secondary;
+                }
+            }
+
+            FocusRing {
+                radius: root.radius - root.inner;
+                shown: seg.focus-visible;
+            }
+
+            seg := Pressable {
+                enabled: root.enabled;
+                activated => {
+                    root.activated(index);
+                }
+            }
+        }
+    }
+}
+
+// On/off switch. The label lives in the surrounding `ListRow`; `label` names it for assistive
+// technology. The hit area is at least `Theme.height-sm` high.
+//   checked, enabled, label; toggled(new-value)
+//
+//     ListRow { title: "Voice cues"; Switch { label: "Voice cues"; checked: on; toggled(v) => { ... } } }
+export component Switch {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback toggled(bool);
+
+    property <length> track-w: Theme.dense ? 36px : 48px;
+    property <length> track-h: Theme.dense ? 20px : 28px;
+    property <length> knob-gap: 3px;
+
+    min-width: root.track-w;
+    preferred-width: root.track-w;
+    horizontal-stretch: 0;
+    min-height: Theme.height-sm;
+    vertical-stretch: 0;
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.toggled(!root.checked);
+        }
+    }
+
+    track := Rectangle {
+        x: 0;
+        y: (root.height - self.height) / 2;
+        width: root.track-w;
+        height: root.track-h;
+        border-radius: self.height / 2;
+        background: InteractionStyle.fill(root.checked ? Theme.primary : Theme.control-border, press.hovered, press.pressed);
+        opacity: root.enabled ? 1 : Theme.faded;
+        animate background { duration: Theme.motion-fast; }
+
+        Rectangle {
+            width: parent.height - 2 * root.knob-gap;
+            height: self.width;
+            y: root.knob-gap;
+            x: root.checked ? parent.width - self.width - root.knob-gap : root.knob-gap;
+            border-radius: self.height / 2;
+            background: root.checked ? Theme.on-primary : Theme.text;
+            animate x { duration: Theme.motion-fast; }
+        }
+
+        FocusRing {
+            radius: track.height / 2;
+            shown: press.focus-visible;
+        }
+    }
+
+    press := Pressable {
+        enabled: root.enabled;
+        activated => {
+            root.toggled(!root.checked);
+        }
+    }
+}
+
+// A value between a round - and + button. The buttons only request a change; the host decides
+// the new value. The value sits in a fixed slot, so a changing value never moves the buttons.
+//   value        shown text, for example "12.0 km/h".
+//   label        what is changed, for the buttons' accessible names ("Decrease Max speed").
+//   value-color  a Theme colour (speed-text, incline-text, text).
+//   value-width  width of the value slot (default fits "24.0 km/h").
+//   size         ButtonSize.small or .regular.
+//   can-decrease, can-increase, enabled
+//   decrement(), increment()
+//
+//     Stepper { label: "Max speed"; value: "12.0 km/h"; value-color: Theme.speed-text;
+//               decrement => { ... } increment => { ... } }
+export component Stepper {
+    in property <string> value;
+    in property <string> label;
+    in property <color> value-color: Theme.text;
+    in property <length> value-width: Theme.dense ? 96px * Theme.zoom : 140px;
+    in property <ButtonSize> size: ButtonSize.regular;
+    in property <bool> enabled: true;
+    in property <bool> can-decrease: true;
+    in property <bool> can-increase: true;
+    callback decrement();
+    callback increment();
+
+    horizontal-stretch: 0;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: root.label;
+
+    HorizontalLayout {
+        spacing: Theme.gap;
+
+        Button {
+            round: true;
+            size: root.size;
+            icon: IconName.minus;
+            label: "Decrease " + root.label;
+            enabled: root.enabled && root.can-decrease;
+            clicked => {
+                root.decrement();
+            }
+        }
+
+        Numeral {
+            width: root.value-width;
+            text: root.value;
+            font-size: root.size == ButtonSize.small ? Theme.font-body : Theme.font-lead;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: root.enabled ? root.value-color : Theme.control-disabled-text;
+            accessible-label: root.label;
+            accessible-value: root.value;
+        }
+
+        Button {
+            round: true;
+            size: root.size;
+            icon: IconName.plus;
+            label: "Increase " + root.label;
+            enabled: root.enabled && root.can-increase;
+            clicked => {
+                root.increment();
+            }
+        }
+    }
+}

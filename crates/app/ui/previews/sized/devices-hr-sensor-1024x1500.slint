@@ -1,0 +1,31 @@
+// Preview only: Devices at 1024 wide, scrolled out to its full height, with a heart-rate sensor
+// that lost skin contact (no value: a dash) and a second sensor whose connect failed.
+
+import { Theme } from "../../theme/tokens.slint";
+import { Connection, Nav } from "../../globals.slint";
+import { DeviceKind, DeviceStatus, Page, ScanState } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1024px;
+    height: 1500px;
+
+    init => {
+        
+        Nav.page = Page.devices;
+        Connection.scan-state = ScanState.idle;
+        Connection.devices = [
+            { id: "tm-1", name: "Treadmill", detail: "FTMS · −54 dBm", kind: DeviceKind.treadmill, status: DeviceStatus.in-control },
+            { id: "hr-1", name: "Chest strap", detail: "Heart rate · −71 dBm", kind: DeviceKind.heart-rate, status: DeviceStatus.connected },
+            { id: "hr-2", name: "Watch", detail: "Heart rate · −80 dBm", kind: DeviceKind.heart-rate, status: DeviceStatus.failed },
+            { id: "simulator-hr", name: "Simulated sensor", detail: "Experimental. Nothing is sent over Bluetooth.", kind: DeviceKind.heart-rate, status: DeviceStatus.connecting },
+        ];
+        Connection.heart-rate = 0;
+        Connection.heart-rate-source = "";
+        Connection.heart-rate-detail = "Chest strap: no skin contact.";
+    }
+
+    AppRoot {
+        
+    }
+}

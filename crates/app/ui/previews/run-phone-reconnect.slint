@@ -1,0 +1,31 @@
+// Preview only: phone reconnect confirmation.
+
+import { Theme } from "../theme/tokens.slint";
+import { Run, Notices } from "../globals.slint";
+import { RunMode, RunPhase } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Run.mode = RunMode.workout;
+        Run.telemetry.speed = 1100;
+        Run.telemetry.incline = 50;
+        Run.targets.speed = 1100;
+        Run.targets.incline = 50;
+        Run.telemetry.distance-m = 1870;
+        Run.telemetry.elapsed-s = 619;
+        Run.telemetry.heart-rate = 151;
+        Run.lap-flash.serial = 0;
+        Run.phase = RunPhase.paused;
+        Run.workout.timer-paused = true;
+        Notices.reconnect.visible = true;
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

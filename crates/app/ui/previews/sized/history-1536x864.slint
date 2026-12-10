@@ -1,0 +1,18 @@
+// Preview only: history at 1536 x 864 (density Auto), heart rate with the zones feature on.
+
+import { Nav, Settings } from "../../globals.slint";
+import { Page } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.history;
+        Settings.hr-zones-enabled = true;
+    }
+
+    AppRoot {
+    }
+}

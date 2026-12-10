@@ -1,0 +1,26 @@
+[package]
+name = "fennecpace-android"
+description = "FennecPace for Android: the native library loaded by the Android app in android/."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The Android app loads `libfennecpace_android.so` (see `android.app.lib_name` in
+# android/app/src/main/AndroidManifest.xml). On every other target the library is empty, so
+# host builds and checks of the workspace are not affected.
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# `sound`: cue tones through AAudio (Android 8.0, API 26, the app's minimum).
+fennecpace = { workspace = true, features = ["sound"] }
+fennecpace-ble.workspace = true
+slint = { workspace = true, features = ["backend-android-activity-06"] }
+jni.workspace = true
+
+[lints]
+workspace = true

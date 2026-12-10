@@ -1,0 +1,23 @@
+// Preview only: free run at 1536 x 864 with the simulator console open in its default place.
+
+import { Run, SimConsole } from "../../globals.slint";
+import { RunMode } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Run.mode = RunMode.free;
+        Run.lap-flash.serial = 0;
+        SimConsole.visible = true;
+        SimConsole.running = true;
+        SimConsole.speed = 1100;
+        SimConsole.target-speed = 1100;
+    }
+
+    AppRoot {
+        sim-open: true;
+    }
+}

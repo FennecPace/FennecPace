@@ -1,0 +1,125 @@
+// Stop for a run (safety rule: Stop is always on screen and needs a 1 s hold). Hold for `Theme.hold-to-stop`; a red fill shows the
+// progress. `stop-requested` fires once, only after a full hold. Releasing earlier cancels and
+// the fill runs back.
+//
+// The hold timing lives here, not in the host, so a slow host cannot shorten it. Keyboard
+// holds come in through `key-held` (the run screen sets it while S is down).
+//
+// Assistive technology: the default accessible action stops at once. A screen reader user
+// cannot hold, and the action is a deliberate one, not a stray touch.
+
+import { Theme } from "../theme/tokens.slint";
+import { Icon, IconName } from "icon.slint";
+
+export component HoldStopButton {
+    in property <bool> enabled: true;
+    in property <string> text: "Stop";
+    in property <string> hint: "hold 1 s";
+    // Shown instead of the hint when `enabled` is false.
+    in property <string> disabled-hint: "use the console or the safety key";
+    in property <bool> key-held;
+    in property <length> target-height: Theme.height-lg;
+    in property <length> font-size: Theme.font-lead;
+    // Run screen only: grows the icon, the hint and the padding with the window (never below
+    // 1). Visual only: the hold time and behaviour do not change.
+    in property <float> scale: 1;
+    property <float> s: max(1, root.scale);
+    callback stop-requested();
+
+    // True while a finger, the mouse or the S key holds the button.
+    out property <bool> holding: root.enabled && (touch.pressed || root.key-held);
+    // Set when the hold completed; cleared on release so the next hold starts over.
+    property <bool> fired;
+
+    changed holding => {
+        if (!self.holding) {
+            root.fired = false;
+        }
+    }
+
+    min-height: root.target-height;
+    min-width: root.target-height;
+    horizontal-stretch: 1;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-description: root.enabled ? "Hold for one second to stop" : root.disabled-hint;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.stop-requested();
+        }
+    }
+
+    Timer {
+        interval: Theme.hold-to-stop;
+        running: root.holding && !root.fired;
+        triggered => {
+            root.fired = true;
+            root.stop-requested();
+        }
+    }
+
+    frame := Rectangle {
+        border-radius: Theme.radius-lg;
+        border-width: Theme.border-width-strong;
+        border-color: root.enabled ? Theme.stop : Theme.border;
+        background: root.enabled ? Theme.stop-tint : Theme.control;
+        clip: true;
+
+        // Hold progress, left to right.
+        Rectangle {
+            x: 0;
+            y: 0;
+            height: parent.height;
+            width: root.holding ? parent.width : 0;
+            background: Theme.stop.with-alpha(0.45);
+            animate width {
+                duration: root.holding ? Theme.hold-to-stop : Theme.motion-fast;
+                easing: linear;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-md * root.s;
+        padding-right: Theme.space-md * root.s;
+        spacing: Theme.space-sm * root.s;
+        alignment: center;
+
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                name: IconName.stop;
+                color: root.enabled ? Theme.stop : Theme.control-disabled-text;
+                size: Theme.icon-size-small * root.s;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            Text {
+                text: root.text;
+                font-size: root.font-size;
+                font-weight: Theme.weight-heavy;
+                color: root.enabled ? Theme.stop : Theme.control-disabled-text;
+                horizontal-alignment: center;
+            }
+
+            Text {
+                text: root.enabled ? root.hint : root.disabled-hint;
+                font-size: Theme.font-caption * root.s;
+                font-weight: Theme.weight-medium;
+                color: root.enabled ? Theme.stop-hint : Theme.text-muted;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+    }
+}

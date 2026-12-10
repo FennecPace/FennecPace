@@ -1,0 +1,630 @@
+// Settings: titled panels of `ListRow`s (title and helper on the left, the control on the
+// right: steppers and segmented controls in a fixed-width trailing slot so they line up,
+// switches flush right). The panels flow into one,
+// two or three columns by the available width, each panel in a fixed column per layout so
+// nothing jumps when a value changes. Options that are stored but do nothing yet are gathered
+// in a "Planned" panel, switched off; data export and sync are not listed.
+//
+// Cues: the switches here govern the optional sounds only. The countdown before a faster step,
+// the tone when the belt speeds up early and the warnings always sound (the system volume still
+// applies); the panel says so.
+
+import { Theme } from "../theme/tokens.slint";
+import { Format } from "../format.slint";
+import { AutoLap, Density, FeatureFlag, HrZone, QuickButton, SettingOption, UnitSystem, Volume } from "../types.slint";
+import { Button, ButtonKind, ButtonSize, Chip, IconName, ListRow, PageHeader, Panel, ScrollThumb, Segmented, Small, Stepper, Switch, Tone, ToneStyle, Caption } from "../components/kit.slint";
+
+export component SettingsPage inherits Rectangle {
+    in property <bool> compact;
+
+    in property <UnitSystem> units;
+    in property <AutoLap> auto-lap;
+    in property <int> auto-lap-custom-m;
+    in property <bool> lap-sound;
+    in property <bool> auto-lap-in-workouts;
+    in property <bool> countdown-beeps;
+    in property <bool> sounds;
+    in property <Volume> volume;
+    in property <bool> sound-available;
+    in property <bool> voice-cues;
+    in property <bool> keep-screen-on;
+    in property <bool> gentle-stop;
+    in property <Density> density;
+    in property <int> cap-speed;
+    in property <int> cap-incline;
+    in property <int> ramp-rate;
+    in property <int> machine-max-speed;
+    in property <int> machine-max-incline;
+    in property <[QuickButton]> quick-speeds;
+    in property <[QuickButton]> quick-inclines;
+    in property <[FeatureFlag]> features;
+    // Heart-rate zones (experimental feature `heart-rate-zones`).
+    in property <bool> hr-zones-enabled;
+    in property <int> hr-max;
+    in property <[HrZone]> hr-zones;
+
+    callback set-units(UnitSystem);
+    callback set-auto-lap(AutoLap);
+    callback set-option(SettingOption, bool);
+    callback set-density(Density);
+    callback set-volume(Volume);
+    callback test-sound();
+    callback change-cap-speed(int);
+    callback change-cap-incline(int);
+    callback change-ramp-rate(int);
+    callback set-feature(string, bool);
+    callback change-hr-max(int);
+    callback change-hr-zone-upper(int, int);
+    callback reset-hr-zones();
+
+    // ------------------------------------------------------------------ geometry
+    //
+    // From the window width, not from this element (that would loop through the layout).
+    property <length> page-width: root.compact ? Theme.window-width
+        : Theme.window-width - (Theme.window-width < Theme.rail-breakpoint ? Theme.rail-width : Theme.sidebar-width);
+    property <length> avail: root.page-width - 2 * Theme.space-page;
+    property <int> cols: root.compact ? 1 : root.avail / Theme.zoom >= 2000px ? 3 : root.avail / Theme.zoom >= 1200px ? 2 : 1;
+    property <length> col-gap: Theme.space-lg;
+    // A column never gets wider than a comfortable reading width; extra room becomes margin.
+    property <length> col-w: min(Theme.reading-width, (root.avail - (root.cols - 1) * root.col-gap) / root.cols);
+    property <length> content-w: root.cols * root.col-w + (root.cols - 1) * root.col-gap;
+    property <length> margin: (root.page-width - root.content-w) / 2;
+    // Trailing control slot: fits a small stepper and a four-option segmented control.
+    property <length> control-width: Theme.dense ? 260px * Theme.zoom : 300px;
+    // Narrow column (phone): wide controls go under their text.
+    property <bool> stack: root.col-w - 2 * Theme.inset < 1.8 * root.control-width;
+    property <length> slot: root.stack ? 0 : root.control-width;
+    // Value slot of a small stepper so the stepper fills the control slot (or the row, stacked).
+    property <length> stepper-value: (root.stack ? root.col-w - 2 * Theme.inset : root.control-width) - 2 * Theme.height-sm - 2 * Theme.gap;
+
+    // Panels in reading order; each sits in a fixed column per layout:
+    //   0 Belt and limits, 1 Display, 2 Laps, 3 Cues, 4 Heart rate, 5 Experimental, 6 Planned.
+    property <bool> hr: root.hr-zones-enabled;
+    pure function col-of(i: int) -> int {
+        root.cols == 3 ? (root.hr ? [0, 0, 1, 1, 2, 1, 0][i] : [0, 0, 1, 1, 1, 2, 2][i])
+            : root.cols == 2 ? (root.hr ? [0, 0, 0, 0, 1, 1, 1][i] : [0, 0, 0, 1, 1, 1, 1][i])
+            : 0
+    }
+    // Height a panel takes in its column, gap included (0 when hidden).
+    property <[length]> spans: [
+        belt.preferred-height + root.col-gap,
+        display.preferred-height + root.col-gap,
+        laps.preferred-height + root.col-gap,
+        cues.preferred-height + root.col-gap,
+        root.hr ? heart.preferred-height + root.col-gap : 0,
+        experimental.preferred-height + root.col-gap,
+        planned.preferred-height + root.col-gap,
+    ];
+    pure function top-of(i: int) -> length {
+        (i > 0 && root.col-of(0) == root.col-of(i) ? root.spans[0] : 0)
+            + (i > 1 && root.col-of(1) == root.col-of(i) ? root.spans[1] : 0)
+            + (i > 2 && root.col-of(2) == root.col-of(i) ? root.spans[2] : 0)
+            + (i > 3 && root.col-of(3) == root.col-of(i) ? root.spans[3] : 0)
+            + (i > 4 && root.col-of(4) == root.col-of(i) ? root.spans[4] : 0)
+            + (i > 5 && root.col-of(5) == root.col-of(i) ? root.spans[5] : 0)
+    }
+    pure function x-of(i: int) -> length {
+        root.margin + root.col-of(i) * (root.col-w + root.col-gap)
+    }
+    pure function bottom-of(i: int) -> length {
+        root.top-of(i) + root.spans[i]
+    }
+    property <length> content-h: max(max(root.bottom-of(0), root.bottom-of(1), root.bottom-of(2), root.bottom-of(3)),
+        max(root.bottom-of(4), root.bottom-of(5), root.bottom-of(6)));
+
+    accessible-role: main;
+    accessible-label: "Settings";
+
+    VerticalLayout {
+        padding-top: root.compact ? Theme.space-md : Theme.space-xl;
+
+        HorizontalLayout {
+            padding-left: root.margin;
+            padding-right: root.margin;
+            padding-bottom: Theme.space-lg;
+
+            PageHeader {
+                title: "Settings";
+                subtitle: root.compact ? "" : "Saved on this device. Changes apply at once.";
+            }
+        }
+
+        flick := Flickable {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: root.content-h + Theme.space-xl;
+
+            // In the right margin, clear of the panels.
+            ScrollThumb {
+                view-width: flick.width - (root.margin - Theme.space-xs) / 2;
+                view-height: flick.height;
+                content-height: flick.content-height;
+                content-y: flick.content-y;
+            }
+
+            // ---------------------------------------------------- 0 Belt and limits
+            belt := Panel {
+                x: root.x-of(0);
+                y: root.top-of(0);
+                width: root.col-w;
+                height: self.preferred-height;
+                title: "Belt and limits";
+                inner-spacing: Theme.space-xs;
+
+                ListRow {
+                    title: "Max speed";
+                    subtitle: "Never sent above this." + (root.machine-max-speed > 0 ? " Machine max " + Format.speed(root.machine-max-speed) + " " + Format.speed-unit() + "." : "");
+                    subtitle-lines: 0;
+                    trailing-width: root.slot;
+                    stacked: root.stack;
+
+                    Stepper {
+                        size: ButtonSize.small;
+                        label: "Max speed";
+                        value: Format.speed(root.cap-speed) + " " + Format.speed-unit();
+                        value-color: Theme.speed-text;
+                        value-width: root.stepper-value;
+                        decrement => {
+                            root.change-cap-speed(-50);
+                        }
+                        increment => {
+                            root.change-cap-speed(50);
+                        }
+                    }
+                }
+
+                ListRow {
+                    title: "Max incline";
+                    subtitle: "Never sent above this." + (root.machine-max-incline > 0 ? " Machine max " + Format.incline-short(root.machine-max-incline) + " %." : "");
+                    subtitle-lines: 0;
+                    trailing-width: root.slot;
+                    stacked: root.stack;
+
+                    Stepper {
+                        size: ButtonSize.small;
+                        label: "Max incline";
+                        value: Format.incline-short(root.cap-incline) + " %";
+                        value-color: Theme.incline-text;
+                        value-width: root.stepper-value;
+                        decrement => {
+                            root.change-cap-incline(-5);
+                        }
+                        increment => {
+                            root.change-cap-incline(5);
+                        }
+                    }
+                }
+
+                ListRow {
+                    title: "Ramp rate";
+                    subtitle: "How fast the belt changes speed. Applies immediately, also during a run.";
+                    subtitle-lines: 0;
+                    trailing-width: root.slot;
+                    stacked: root.stack;
+
+                    Stepper {
+                        size: ButtonSize.small;
+                        label: "Ramp rate";
+                        value: Format.speed(root.ramp-rate) + " " + Format.speed-unit() + "/s";
+                        value-width: root.stepper-value;
+                        decrement => {
+                            root.change-ramp-rate(-10);
+                        }
+                        increment => {
+                            root.change-ramp-rate(10);
+                        }
+                    }
+                }
+
+                ListRow {
+                    title: "Gentle stop";
+                    subtitle: "Stop ramps the belt down to a walk first.";
+                    subtitle-lines: 0;
+
+                    Switch {
+                        label: "Gentle stop";
+                        checked: root.gentle-stop;
+                        toggled(on) => {
+                            root.set-option(SettingOption.gentle-stop, on);
+                        }
+                    }
+                }
+            }
+
+            // ---------------------------------------------------- 1 Display
+            display := Panel {
+                x: root.x-of(1);
+                y: root.top-of(1);
+                width: root.col-w;
+                height: self.preferred-height;
+                title: "Display";
+                inner-spacing: Theme.space-xs;
+
+                ListRow {
+                    title: "Units";
+                    subtitle: "Display only. The treadmill always gets km/h.";
+                    subtitle-lines: 0;
+                    trailing-width: root.slot;
+                    stacked: root.stack;
+
+                    Segmented {
+                        width: root.stack ? root.col-w - 2 * Theme.inset : root.control-width;
+                        size: ButtonSize.small;
+                        label: "Units";
+                        options: ["Metric", "Imperial"];
+                        selected: root.units == UnitSystem.imperial ? 1 : 0;
+                        activated(i) => {
+                            root.set-units(i == 1 ? UnitSystem.imperial : UnitSystem.metric);
+                        }
+                    }
+                }
+
+                if !root.compact: ListRow {
+                    title: "Density";
+                    subtitle: "Auto: compact on wide windows. Runs keep large controls.";
+                    subtitle-lines: 0;
+                    trailing-width: root.slot;
+                    stacked: root.stack;
+
+                    Segmented {
+                        width: root.control-width;
+                        size: ButtonSize.small;
+                        label: "Density";
+                        options: ["Auto", "Touch", "Compact"];
+                        selected: root.density == Density.touch ? 1 : root.density == Density.compact ? 2 : 0;
+                        activated(i) => {
+                            root.set-density(i == 1 ? Density.touch : i == 2 ? Density.compact : Density.auto);
+                        }
+                    }
+                }
+            }
+
+            // ---------------------------------------------------- 2 Laps
+            laps := Panel {
+                x: root.x-of(2);
+                y: root.top-of(2);
+                width: root.col-w;
+                height: self.preferred-height;
+                title: "Laps";
+                inner-spacing: Theme.space-xs;
+
+                ListRow {
+                    title: "Auto lap";
+                    subtitle: root.auto-lap == AutoLap.custom ? "Custom distance: " + Format.length(root.auto-lap-custom-m) + "." : "Marks a lap every this distance.";
+                    subtitle-lines: 0;
+                    trailing-width: root.slot;
+                    stacked: root.stack;
+
+                    Segmented {
+                        width: root.stack ? root.col-w - 2 * Theme.inset : root.control-width;
+                        size: ButtonSize.small;
+                        label: "Auto lap";
+                        options: ["Off", "1 km", "1 mi", "Custom"];
+                        selected: root.auto-lap == AutoLap.one-km ? 1 : root.auto-lap == AutoLap.one-mile ? 2 : root.auto-lap == AutoLap.custom ? 3 : 0;
+                        activated(i) => {
+                            root.set-auto-lap(i == 1 ? AutoLap.one-km : i == 2 ? AutoLap.one-mile : i == 3 ? AutoLap.custom : AutoLap.off);
+                        }
+                    }
+                }
+
+                ListRow {
+                    title: "Auto lap in workouts";
+                    subtitle: "Every step is a lap already. Manual Lap (L) always works.";
+                    subtitle-lines: 0;
+
+                    Switch {
+                        label: "Auto lap in workouts";
+                        checked: root.auto-lap-in-workouts;
+                        toggled(on) => {
+                            root.set-option(SettingOption.auto-lap-in-workouts, on);
+                        }
+                    }
+                }
+            }
+
+            // ---------------------------------------------------- 3 Cues
+            cues := Panel {
+                x: root.x-of(3);
+                y: root.top-of(3);
+                width: root.col-w;
+                height: self.preferred-height;
+                title: "Cues";
+                note: root.sound-available ? "" : "On screen only";
+                inner-spacing: Theme.space-xs;
+
+                ListRow {
+                    title: "Sounds";
+                    subtitle: root.sound-available ? "Beeps at step changes, laps and when the belt reaches its speed."
+                        : "This build has no sound output. The countdown and speed states show on screen.";
+                    subtitle-lines: 0;
+
+                    Switch {
+                        label: "Sounds";
+                        checked: root.sounds;
+                        toggled(on) => {
+                            root.set-option(SettingOption.sounds, on);
+                        }
+                    }
+                }
+
+                ListRow {
+                    title: "Volume";
+                    subtitle: "Every level is audible. The system volume applies on top.";
+                    subtitle-lines: 0;
+                    trailing-width: root.slot;
+                    stacked: root.stack;
+
+                    Segmented {
+                        width: root.stack ? root.col-w - 2 * Theme.inset : root.control-width;
+                        size: ButtonSize.small;
+                        label: "Volume";
+                        options: ["Quiet", "Normal", "Loud"];
+                        selected: root.volume == Volume.quiet ? 0 : root.volume == Volume.loud ? 2 : 1;
+                        activated(i) => {
+                            root.set-volume(i == 0 ? Volume.quiet : i == 2 ? Volume.loud : Volume.normal);
+                        }
+                    }
+                }
+
+                ListRow {
+                    title: "Countdown beeps";
+                    subtitle: "3-2-1 and a tone at every step change.";
+                    subtitle-lines: 0;
+
+                    Switch {
+                        label: "Countdown beeps";
+                        checked: root.countdown-beeps;
+                        toggled(on) => {
+                            root.set-option(SettingOption.countdown-beeps, on);
+                        }
+                    }
+                }
+
+                ListRow {
+                    title: "Sound on lap";
+                    subtitle: "Manual and auto laps. The lap flash always shows.";
+                    subtitle-lines: 0;
+
+                    Switch {
+                        label: "Sound on lap";
+                        checked: root.lap-sound;
+                        toggled(on) => {
+                            root.set-option(SettingOption.lap-sound, on);
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-top: Theme.space-sm;
+                    spacing: Theme.space-md;
+
+                    Small {
+                        text: "Always on: the countdown before a faster step, the tone when the belt speeds up early, and warnings (link lost, console change).";
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        Button {
+                            text: "Test";
+                            icon: IconName.play;
+                            size: ButtonSize.small;
+                            enabled: root.sound-available;
+                            clicked => {
+                                root.test-sound();
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------------------------------------------------- 4 Heart rate
+            heart := Panel {
+                x: root.x-of(4);
+                y: root.top-of(4);
+                width: root.col-w;
+                height: self.preferred-height;
+                visible: root.hr;
+                title: "Heart rate";
+                note: "Preview";
+                inner-spacing: Theme.space-xs;
+
+                ListRow {
+                    title: "Max heart rate";
+                    subtitle: "The zones follow it until you move a boundary.";
+                    subtitle-lines: 0;
+                    trailing-width: root.slot;
+                    stacked: root.stack;
+
+                    Stepper {
+                        size: ButtonSize.small;
+                        label: "Max heart rate";
+                        value: "\{root.hr-max} bpm";
+                        value-color: Theme.heart-rate;
+                        value-width: root.stepper-value;
+                        decrement => {
+                            root.change-hr-max(-1);
+                        }
+                        increment => {
+                            root.change-hr-max(1);
+                        }
+                    }
+                }
+
+                // The five ranges side by side, widths by their bpm span.
+                VerticalLayout {
+                    padding-top: Theme.space-sm;
+                    padding-bottom: Theme.space-sm;
+                    spacing: Theme.space-xs;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: "Zone ranges";
+
+                    HorizontalLayout {
+                        spacing: Theme.space-xs;
+                        height: Theme.space-2xl;
+
+                        for z in root.hr-zones: Rectangle {
+                            horizontal-stretch: max(1, z.high - z.low + 1);
+                            min-width: 0;
+                            preferred-width: 0;
+                            border-radius: Theme.radius-sm;
+                            background: ToneStyle.solid(root.zone-tone(z.number));
+
+                            Caption {
+                                text: "Z\{z.number}";
+                                strong: true;
+                                color: Theme.on-primary;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        Caption {
+                            text: root.hr-zones.length > 0 ? "\{root.hr-zones[0].low} bpm" : "";
+                            color: Theme.text-muted;
+                        }
+
+                        Caption {
+                            text: "\{root.hr-max} bpm";
+                            color: Theme.text-muted;
+                            horizontal-alignment: right;
+                        }
+                    }
+                }
+
+                for z in root.hr-zones: ListRow {
+                    icon: IconName.heart;
+                    icon-tone: root.zone-tone(z.number);
+                    title: "Z\{z.number} \{z.name}";
+                    subtitle: "\{z.low}–\{z.high} bpm";
+                    subtitle-lines: 0;
+                    trailing-width: root.stack ? 0 : root.slot;
+
+                    if z.number < 5: Stepper {
+                        size: ButtonSize.small;
+                        label: "Upper limit of zone \{z.number}";
+                        value: "\{z.high}";
+                        value-width: root.stack ? Theme.height-md : root.stepper-value;
+                        decrement => {
+                            root.change-hr-zone-upper(z.number, -1);
+                        }
+                        increment => {
+                            root.change-hr-zone-upper(z.number, 1);
+                        }
+                    }
+
+                    if z.number >= 5: Small {
+                        text: "up to max";
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-top: Theme.space-sm;
+                    alignment: end;
+
+                    Button {
+                        text: "Reset zones";
+                        kind: ButtonKind.ghost;
+                        size: ButtonSize.small;
+                        clicked => {
+                            root.reset-hr-zones();
+                        }
+                    }
+                }
+            }
+
+            // ---------------------------------------------------- 5 Experimental
+            experimental := Panel {
+                x: root.x-of(5);
+                y: root.top-of(5);
+                width: root.col-w;
+                height: self.preferred-height;
+                title: "Experimental";
+                inner-spacing: Theme.space-xs;
+
+                Small {
+                    text: "Features not yet proven on a real treadmill. New ones start off; preview ones start on and can be switched off here. None of them changes the safety rules: caps, hold-to-stop and the reconnect confirmation always apply.";
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+
+                for f in root.features: ListRow {
+                    title: f.name;
+                    subtitle: f.description;
+                    subtitle-lines: 0;
+
+                    Switch {
+                        label: f.name;
+                        checked: f.enabled;
+                        toggled(on) => {
+                            root.set-feature(f.key, on);
+                        }
+                    }
+                }
+
+                if root.features.length == 0: Small {
+                    text: "No experimental features in this version.";
+                    color: Theme.text-muted;
+                }
+            }
+
+            // ---------------------------------------------------- 6 Planned
+            planned := Panel {
+                x: root.x-of(6);
+                y: root.top-of(6);
+                width: root.col-w;
+                height: self.preferred-height;
+                title: "Planned";
+                note: "Not built yet";
+                inner-spacing: Theme.space-xs;
+
+                for p in [
+                    { title: "Keep the screen on", subtitle: "During a run." },
+                    { title: "Voice cues", subtitle: "\"Next, 1 minute at 4:30.\"" },
+                ]: ListRow {
+                    title: p.title;
+                    subtitle: p.subtitle;
+                    subtitle-lines: 0;
+
+                    Switch {
+                        label: p.title;
+                        enabled: false;
+                    }
+                }
+
+                for q[i] in [
+                    { title: "Quick speed buttons", incline: false },
+                    { title: "Quick incline buttons", incline: true },
+                ]: ListRow {
+                    title: q.title;
+                    subtitle: (q.incline ? "Incline in %" : "Speed in " + Format.speed-unit()) + ". Editing comes later; a lock marks a value above your cap.";
+                    subtitle-lines: 0;
+                    stacked: true;
+
+                    HorizontalLayout {
+                        spacing: Theme.space-xs;
+                        alignment: start;
+
+                        for b in (q.incline ? root.quick-inclines : root.quick-speeds): Chip {
+                            text: q.incline ? Format.incline-short(b.value) : Format.speed-short(b.value);
+                            icon: b.locked ? IconName.lock : IconName.none;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Zone colours from the semantic tones, coolest to hottest.
+    pure function zone-tone(n: int) -> Tone {
+        n <= 1 ? Tone.neutral : n == 2 ? Tone.info : n == 3 ? Tone.ok : n == 4 ? Tone.warning : Tone.danger
+    }
+}

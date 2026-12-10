@@ -1,0 +1,509 @@
+//! The workout list and editor through the model: names, delete and undo, edits, paste, what is
+//! stored, and that a running workout never changes under the editor.
+
+use std::time::Duration;
+
+use fennecpace_core::workout::model::{Block, Step, StepEnd, StepKind, Target, Workout, WorkoutId};
+use fennecpace_sim::SimConfig;
+
+use super::Rig;
+use crate::model::settings::Settings;
+use crate::model::types::Units;
+use crate::model::view::{self, EditorField, EditorRowKind, RunMode, TargetMode};
+use crate::model::workouts::NAME_REQUIRED;
+use crate::model::{App, Command, UiIntent};
+
+fn saved(id: u128, name: &str) -> Workout {
+    Workout {
+        id: WorkoutId::from_u128(id),
+        name: name.to_owned(),
+        blocks: vec![Block::Step(Step::new(
+            StepKind::Work,
+            StepEnd::Time(Duration::from_secs(60)),
+            Target::Keep,
+        ))],
+    }
+}
+
+/// A rig whose model starts with these saved workouts.
+fn rig_with(list: Vec<Workout>) -> Rig {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.app = App::new(Settings::default(), Some("simulated-treadmill")).with_workouts(list);
+    rig
+}
+
+/// The workouts stored by the last save command.
+fn last_save(rig: &Rig) -> Option<Vec<Workout>> {
+    rig.commands.iter().rev().find_map(|c| match c {
+        Command::SaveWorkouts(list) => Some(list.clone()),
+        _ => None,
+    })
+}
+
+fn saves(rig: &Rig) -> usize {
+    rig.commands
+        .iter()
+        .filter(|c| matches!(c, Command::SaveWorkouts(_)))
+        .count()
+}
+
+fn names(rig: &Rig) -> Vec<String> {
+    rig.view()
+        .workouts
+        .workouts
+        .iter()
+        .map(|w| w.name.clone())
+        .collect()
+}
+
+fn field(block: i32, step: i32, field: EditorField, text: &str) -> UiIntent {
+    UiIntent::SetField {
+        block,
+        step,
+        field,
+        text: text.to_owned(),
+    }
+}
+
+#[test]
+fn saved_workouts_come_first_and_the_first_is_selected() {
+    let rig = rig_with(vec![saved(0x100, "Mine"), saved(0x101, "Other")]);
+    let view = rig.view().workouts;
+    assert_eq!(view.workouts.len(), 7);
+    assert_eq!(view.selected_index, 0);
+    assert_eq!(view.selected_name, "Mine");
+    assert!(!view.selected_builtin);
+    assert_eq!(view.workouts[0].id, "00000000000000000000000000000100");
+    assert!(!view.workouts[1].builtin);
+    assert!(view.workouts[2].builtin);
+    assert_eq!(view.workouts[2].id, "reference");
+}
+
+#[test]
+fn without_saved_workouts_the_first_template_is_selected() {
+    let view = Rig::new(SimConfig::full_control()).view().workouts;
+    assert_eq!(view.selected_index, 0);
+    assert!(view.selected_builtin);
+    assert_eq!(view.selected_name, "Anaerobic intervals");
+    assert!(!view.can_start, "above the default cap");
+    assert_eq!(
+        view.cap_message,
+        "Step 2 (Run) asks 16.7 km/h; your speed cap is 12.0 km/h."
+    );
+    assert_eq!(
+        view.shorthand,
+        "15:00@5:30 + 10x(0:40@3:35 + 3:00@6:35) + 10:00@5:30"
+    );
+}
+
+#[test]
+fn every_edit_of_a_template_is_ignored() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    let before = rig.view();
+    for intent in [
+        UiIntent::RenameWorkout(0, "Mine".to_owned()),
+        UiIntent::DeleteWorkout(0),
+        UiIntent::AddStep,
+        UiIntent::AddRepeat,
+        UiIntent::AddStepToRepeat(1),
+        UiIntent::RemoveRow { block: 0, step: -1 },
+        UiIntent::MoveRow {
+            block: 1,
+            step: -1,
+            delta: 1,
+        },
+        UiIntent::SetStepKind {
+            block: 0,
+            step: -1,
+            kind: view::StepKind::Other,
+        },
+        UiIntent::SetStepEnd {
+            block: 0,
+            step: -1,
+            end: view::StepEnd::Open,
+        },
+        UiIntent::SetTargetMode {
+            block: 0,
+            step: -1,
+            mode: TargetMode::Keep,
+        },
+        field(0, -1, EditorField::End, "junk"),
+        field(1, -1, EditorField::RepeatCount, "0"),
+        UiIntent::SetSkipLastRecovery(1, false),
+    ] {
+        rig.ui(intent.clone());
+        assert_eq!(rig.view(), before, "{intent:?} changed a template");
+    }
+    assert_eq!(saves(&rig), 0);
+}
+
+#[test]
+fn new_workouts_get_unique_names_and_one_default_step() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::NewWorkout);
+    rig.ui(UiIntent::NewWorkout);
+    let view = rig.view().workouts;
+    assert_eq!(view.workouts[0].name, "New workout");
+    assert_eq!(view.workouts[1].name, "New workout 2");
+    assert_eq!(view.selected_index, 1);
+    assert_eq!(view.editor_rows.len(), 1);
+    let row = &view.editor_rows[0];
+    assert_eq!(row.step_kind, view::StepKind::Work);
+    assert_eq!(row.end_text, "5:00");
+    assert_eq!(row.target, TargetMode::Keep);
+    assert_eq!(row.incline_text, "");
+    assert!(view.can_start);
+    assert_eq!(last_save(&rig).map(|l| l.len()), Some(2));
+}
+
+#[test]
+fn duplicate_copies_a_template_as_a_saved_workout() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::DuplicateWorkout(1));
+    rig.ui(UiIntent::DuplicateWorkout(2));
+    let view = rig.view().workouts;
+    assert_eq!(view.workouts[0].name, "Hill pyramid copy");
+    // Index 2 is the template again (one saved workout in front of it now).
+    assert_eq!(view.workouts[1].name, "Hill pyramid copy 2");
+    assert_eq!(view.selected_index, 1);
+    assert!(!view.selected_builtin);
+    let list = last_save(&rig).unwrap();
+    assert_eq!(list.len(), 2);
+    assert_ne!(list[0].id, list[1].id);
+}
+
+#[test]
+fn rename_trims_cuts_and_allows_duplicates() {
+    let mut rig = rig_with(vec![saved(0x100, "A"), saved(0x101, "B")]);
+    rig.ui(UiIntent::RenameWorkout(1, "  A  ".to_owned()));
+    assert_eq!(
+        names(&rig)[1],
+        "A",
+        "trimmed; the same name twice is allowed"
+    );
+    let long = "ü".repeat(61);
+    rig.ui(UiIntent::RenameWorkout(0, long));
+    assert_eq!(names(&rig)[0], "ü".repeat(60));
+    rig.ui(UiIntent::RenameWorkout(0, "x".repeat(60)));
+    assert_eq!(names(&rig)[0], "x".repeat(60), "60 characters are kept");
+    assert_eq!(saves(&rig), 3);
+}
+
+#[test]
+fn empty_name_is_refused_with_a_message() {
+    let mut rig = rig_with(vec![saved(0x100, "Mine")]);
+    rig.ui(UiIntent::RenameWorkout(0, "   ".to_owned()));
+    let view = rig.view().workouts;
+    assert_eq!(view.workouts[0].name, "Mine");
+    assert_eq!(view.name_error, NAME_REQUIRED);
+    assert_eq!(saves(&rig), 0);
+    rig.ui(UiIntent::RenameWorkout(0, "Fine".to_owned()));
+    assert_eq!(rig.view().workouts.name_error, "");
+}
+
+#[test]
+fn delete_saves_at_once_and_undo_restores_at_the_old_place() {
+    let mut rig = rig_with(vec![
+        saved(0x100, "A"),
+        saved(0x101, "B"),
+        saved(0x102, "C"),
+    ]);
+    rig.ui(UiIntent::DeleteWorkout(1));
+    let view = rig.view().workouts;
+    assert_eq!(view.undo_text, "Deleted “B”");
+    assert_eq!(last_save(&rig).map(|l| l.len()), Some(2));
+    rig.ui(UiIntent::UndoDelete);
+    let view = rig.view().workouts;
+    assert_eq!(&names(&rig)[..3], ["A", "B", "C"]);
+    assert_eq!(view.selected_index, 1);
+    assert_eq!(view.undo_text, "");
+    assert_eq!(last_save(&rig).map(|l| l.len()), Some(3));
+    // Nothing more to undo.
+    let before = saves(&rig);
+    rig.ui(UiIntent::UndoDelete);
+    assert_eq!(saves(&rig), before);
+}
+
+#[test]
+fn a_new_delete_replaces_the_undo_and_dismiss_clears_it() {
+    let mut rig = rig_with(vec![saved(0x100, "A"), saved(0x101, "B")]);
+    rig.ui(UiIntent::DeleteWorkout(0));
+    rig.ui(UiIntent::DeleteWorkout(0));
+    assert_eq!(rig.view().workouts.undo_text, "Deleted “B”");
+    rig.ui(UiIntent::UndoDelete);
+    assert_eq!(&names(&rig)[..2], ["B", "Anaerobic intervals"]);
+    rig.ui(UiIntent::DeleteWorkout(0));
+    rig.ui(UiIntent::DismissUndo);
+    assert_eq!(rig.view().workouts.undo_text, "");
+    rig.ui(UiIntent::UndoDelete);
+    assert_eq!(names(&rig)[0], "Anaerobic intervals");
+}
+
+#[test]
+fn templates_cannot_be_deleted() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::DeleteWorkout(0));
+    rig.ui(UiIntent::DeleteWorkout(4));
+    rig.ui(UiIntent::DeleteWorkout(5));
+    rig.ui(UiIntent::DeleteWorkout(-1));
+    assert_eq!(names(&rig).len(), 5);
+    assert_eq!(rig.view().workouts.undo_text, "");
+}
+
+#[test]
+fn deleting_the_selection_moves_to_the_same_index_if_saved() {
+    let mut rig = rig_with(vec![
+        saved(0x100, "A"),
+        saved(0x101, "B"),
+        saved(0x102, "C"),
+    ]);
+    rig.ui(UiIntent::SelectWorkout(1));
+    rig.ui(UiIntent::DeleteWorkout(1));
+    let view = rig.view().workouts;
+    assert_eq!((view.selected_index, view.selected_name.as_str()), (1, "C"));
+}
+
+#[test]
+fn deleting_the_last_saved_selection_moves_to_the_previous_saved() {
+    let mut rig = rig_with(vec![saved(0x100, "A"), saved(0x101, "B")]);
+    rig.ui(UiIntent::SelectWorkout(1));
+    rig.ui(UiIntent::DeleteWorkout(1));
+    let view = rig.view().workouts;
+    assert_eq!((view.selected_index, view.selected_name.as_str()), (0, "A"));
+}
+
+#[test]
+fn deleting_the_only_saved_workout_selects_the_first_template() {
+    let mut rig = rig_with(vec![saved(0x100, "A")]);
+    rig.ui(UiIntent::DeleteWorkout(0));
+    let view = rig.view().workouts;
+    assert_eq!(view.selected_index, 0);
+    assert!(view.selected_builtin);
+    assert_eq!(view.selected_name, "Anaerobic intervals");
+}
+
+#[test]
+fn deleting_another_workout_keeps_the_selection_on_its_workout() {
+    let mut rig = rig_with(vec![saved(0x100, "A"), saved(0x101, "B")]);
+    rig.ui(UiIntent::SelectWorkout(1));
+    rig.ui(UiIntent::DeleteWorkout(0));
+    let view = rig.view().workouts;
+    assert_eq!((view.selected_index, view.selected_name.as_str()), (0, "B"));
+}
+
+#[test]
+fn refused_field_edit_keeps_the_step_and_marks_the_row_until_fixed() {
+    let mut rig = rig_with(vec![saved(0x100, "A")]);
+    let saves_before = saves(&rig);
+    rig.ui(field(0, -1, EditorField::End, "five minutes"));
+    let row = &rig.view().workouts.editor_rows[0];
+    assert_eq!(row.end_text, "1:00", "unchanged");
+    assert!(row.error.starts_with("End:"), "{}", row.error);
+    assert_eq!(saves(&rig), saves_before);
+    rig.ui(field(0, -1, EditorField::End, "2:30"));
+    let row = &rig.view().workouts.editor_rows[0];
+    assert_eq!(row.end_text, "2:30");
+    assert_eq!(row.error, "");
+    assert_eq!(saves(&rig), saves_before + 1);
+}
+
+#[test]
+fn selection_change_clears_a_field_error() {
+    let mut rig = rig_with(vec![saved(0x100, "A")]);
+    rig.ui(field(0, -1, EditorField::Incline, "steep"));
+    assert!(
+        rig.view().workouts.editor_rows[0]
+            .error
+            .starts_with("Incline:")
+    );
+    rig.ui(UiIntent::SelectWorkout(1));
+    rig.ui(UiIntent::SelectWorkout(0));
+    assert_eq!(rig.view().workouts.editor_rows[0].error, "");
+}
+
+#[test]
+fn edits_through_intents_reach_the_rows_in_display_units() {
+    let settings = Settings {
+        units: Units::Imperial,
+        ..Settings::default()
+    };
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.app = App::new(settings, None).with_workouts(vec![saved(0x100, "A")]);
+    rig.ui(UiIntent::SetTargetMode {
+        block: 0,
+        step: -1,
+        mode: TargetMode::Speed,
+    });
+    let row = &rig.view().workouts.editor_rows[0];
+    // 10.0 km/h is 6.21 mph.
+    assert_eq!(row.target_text, "6.21");
+    rig.ui(field(0, -1, EditorField::Target, "6"));
+    let row = &rig.view().workouts.editor_rows[0];
+    assert_eq!(row.target_text, "6");
+    assert_eq!(row.belt_speed, 970, "6 mph = 9.66 km/h, on the 0.1 grid");
+    rig.ui(UiIntent::SetStepEnd {
+        block: 0,
+        step: -1,
+        end: view::StepEnd::Distance,
+    });
+    rig.ui(field(0, -1, EditorField::End, "1 mi"));
+    assert_eq!(rig.view().workouts.editor_rows[0].end_text, "1.609 km");
+    rig.ui(UiIntent::SetStepKind {
+        block: 0,
+        step: -1,
+        kind: view::StepKind::Cooldown,
+    });
+    rig.ui(field(0, -1, EditorField::Note, "  easy  "));
+    let row = &rig.view().workouts.editor_rows[0];
+    assert_eq!(row.step_kind, view::StepKind::Cooldown);
+    assert_eq!(row.note, "easy");
+}
+
+#[test]
+fn repeat_groups_are_edited_from_their_header() {
+    let mut rig = rig_with(vec![saved(0x100, "A")]);
+    rig.ui(UiIntent::AddRepeat);
+    rig.ui(UiIntent::AddStepToRepeat(1));
+    rig.ui(field(1, -1, EditorField::RepeatCount, "0"));
+    let rows = rig.view().workouts.editor_rows;
+    assert_eq!(rows[1].kind, EditorRowKind::Repeat);
+    assert_eq!(rows[1].repeat_count, 4);
+    assert_eq!(rows[1].error, "At least 1 round.");
+    rig.ui(field(1, -1, EditorField::RepeatCount, "65536"));
+    assert_eq!(
+        rig.view().workouts.editor_rows[1].error,
+        "At most 65535 rounds."
+    );
+    rig.ui(field(1, -1, EditorField::RepeatCount, "6"));
+    rig.ui(UiIntent::SetSkipLastRecovery(1, false));
+    let rows = rig.view().workouts.editor_rows;
+    assert_eq!(
+        (rows[1].repeat_count, rows[1].skip_last_recovery),
+        (6, false)
+    );
+    assert_eq!(rows[1].error, "");
+    assert_eq!(rows.len(), 5, "step, header, three group steps");
+    // Removing the header removes the group.
+    rig.ui(UiIntent::RemoveRow { block: 1, step: -1 });
+    assert_eq!(rig.view().workouts.editor_rows.len(), 1);
+}
+
+#[test]
+fn an_empty_workout_cannot_start() {
+    let mut rig = rig_with(vec![saved(0x100, "A")]);
+    rig.ui(UiIntent::RemoveRow { block: 0, step: -1 });
+    let view = rig.view().workouts;
+    assert!(view.editor_rows.is_empty());
+    assert!(!view.can_start);
+    assert_eq!(last_save(&rig).map(|l| l[0].blocks.len()), Some(0));
+}
+
+#[test]
+fn moves_reach_the_stored_workout() {
+    let mut rig = rig_with(vec![saved(0x100, "A")]);
+    rig.ui(UiIntent::AddRepeat);
+    rig.ui(UiIntent::MoveRow {
+        block: 1,
+        step: 0,
+        delta: -1,
+    });
+    let rows = rig.view().workouts.editor_rows;
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[1].kind, EditorRowKind::Step);
+    assert!(!rows[1].in_repeat, "the first group step left the group");
+    let stored = last_save(&rig).unwrap();
+    assert_eq!(stored[0].blocks.len(), 3);
+}
+
+#[test]
+fn paste_on_a_saved_workout_replaces_its_steps_and_keeps_the_name() {
+    let mut rig = rig_with(vec![saved(0x100, "Mine")]);
+    rig.ui(UiIntent::PasteApply("10:00@6:00 + 5:00@keep".to_owned()));
+    let view = rig.view().workouts;
+    assert_eq!(view.selected_name, "Mine");
+    assert_eq!(view.shorthand, "10:00@6:00 + 5:00@keep");
+    assert_eq!(view.workouts.len(), 6, "no new workout");
+    assert_eq!(last_save(&rig).map(|l| l[0].blocks.len()), Some(2));
+}
+
+#[test]
+fn empty_paste_is_no_error_and_does_nothing() {
+    let mut rig = rig_with(vec![saved(0x100, "Mine")]);
+    rig.ui(UiIntent::PasteEdited("bad".to_owned()));
+    assert_ne!(rig.view().workouts.paste_error, "");
+    rig.ui(UiIntent::PasteEdited("   ".to_owned()));
+    assert_eq!(rig.view().workouts.paste_error, "");
+    let before = rig.view();
+    rig.ui(UiIntent::PasteApply(String::new()));
+    assert_eq!(rig.view(), before);
+    assert_eq!(saves(&rig), 0);
+}
+
+#[test]
+fn invalid_paste_is_not_applied() {
+    let mut rig = rig_with(vec![saved(0x100, "Mine")]);
+    let before = rig.view().workouts.editor_rows;
+    rig.ui(UiIntent::PasteApply("5:00@".to_owned()));
+    let view = rig.view().workouts;
+    assert!(
+        view.paste_error.starts_with("Expected"),
+        "{}",
+        view.paste_error
+    );
+    assert_eq!(view.editor_rows, before);
+    assert_eq!(saves(&rig), 0);
+}
+
+#[test]
+fn only_saved_workouts_are_stored() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::NewWorkout);
+    let list = last_save(&rig).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, "New workout");
+}
+
+/// Connected with a saved one-step workout (8 km/h for 10 minutes) running and confirmed.
+fn running_saved() -> Rig {
+    let mut list = vec![saved(0x100, "Steady")];
+    list[0].blocks = vec![Block::Step(Step::new(
+        StepKind::Work,
+        StepEnd::Time(Duration::from_secs(600)),
+        Target::Speed(fennecpace_core::units::Speed::from_centi_kmh(800)),
+    ))];
+    let mut rig = rig_with(list);
+    rig.connect();
+    rig.start_belt();
+    rig.ui(UiIntent::StartSelected);
+    rig.ui(UiIntent::ConfirmStart);
+    rig.advance(Duration::from_secs(5));
+    assert_eq!(rig.view().run.mode, RunMode::Workout);
+    rig
+}
+
+#[test]
+fn editing_the_running_workout_does_not_change_the_run() {
+    let mut rig = running_saved();
+    rig.ui(field(0, -1, EditorField::Target, "11"));
+    rig.ui(field(0, -1, EditorField::End, "1:00"));
+    rig.ui(UiIntent::AddStep);
+    assert_eq!(rig.view().workouts.editor_rows.len(), 2);
+    rig.advance(Duration::from_secs(60));
+    let run = rig.view().run;
+    assert_eq!(run.steps.len(), 1);
+    assert_eq!(run.steps[0].speed, 800);
+    assert_eq!(run.steps[0].duration_s, 600);
+    assert_eq!(rig.sim_target(), 800);
+}
+
+#[test]
+fn deleting_the_running_workout_does_not_end_the_run() {
+    let mut rig = running_saved();
+    rig.ui(UiIntent::DeleteWorkout(0));
+    rig.advance(Duration::from_secs(60));
+    let view = rig.view();
+    assert_eq!(view.run.mode, RunMode::Workout);
+    assert_eq!(view.run.workout.name, "Steady");
+    assert_eq!(view.run.steps.len(), 1);
+    assert_eq!(rig.sim_target(), 800);
+}

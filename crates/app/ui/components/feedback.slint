@@ -1,0 +1,186 @@
+// Notices: `Banner`, `Sheet` with its `Scrim`, and the `LapFlashCard`. Toasts are in
+// `toasts.slint`.
+
+import { Theme } from "../theme/tokens.slint";
+import { Tone, ToneStyle } from "display.slint";
+import { Body, Lead, Small, Title, Overline, Numeral, Figure } from "text.slint";
+
+// Blocking notice inside a page or the run screen: bold first line, body text, optional
+// actions (children, `Button`s). Desktop: actions on the right; phone: under the text, full
+// width. Not a toast: it stays until its cause is gone.
+//   title, text, tone (warning default; danger draws a strong red border; ok green; info blue)
+//   scale  run screen only: multiplies text and padding with the window (never below 1)
+//
+//     Banner { title: "Connection lost"; text: "Stop on the console."; tone: Tone.danger;
+//              Button { text: "Retry now"; } }
+export component Banner inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    in property <Tone> tone: Tone.warning;
+    in property <float> scale: 1;
+    property <float> s: max(1, root.scale);
+
+    background: ToneStyle.tint(root.tone);
+    border-width: root.tone == Tone.danger ? Theme.border-width-strong : Theme.border-width;
+    border-color: root.tone == Tone.danger ? Theme.stop
+        : root.tone == Tone.warning ? Theme.warning-border
+        : ToneStyle.solid(root.tone);
+    border-radius: Theme.radius-md;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    accessible-description: root.text;
+
+    property <bool> beside: !Theme.small;
+
+    GridLayout {
+        padding: (Theme.small ? Theme.space-md : Theme.space-lg) * root.s;
+        // No actions: no gap for the empty actions cell (it would leave a strip on phones).
+        spacing: actions.preferred-width > 0 ? Theme.gap : 0;
+
+        VerticalLayout {
+            row: 0;
+            col: 0;
+            spacing: Theme.space-xs;
+            horizontal-stretch: 1;
+            alignment: center;
+
+            Lead {
+                text: root.title;
+                font-size: Theme.font-lead * root.s;
+                wrap: word-wrap;
+            }
+
+            if root.text != "": Small {
+                text: root.text;
+                font-size: Theme.font-small * root.s;
+                color: root.tone == Tone.danger ? Theme.danger-text
+                    : root.tone == Tone.warning ? Theme.warning-text
+                    : Theme.text-secondary;
+                wrap: word-wrap;
+            }
+        }
+
+        actions := HorizontalLayout {
+            row: root.beside ? 0 : 1;
+            col: root.beside ? 1 : 0;
+            spacing: Theme.space-sm;
+            alignment: root.beside ? end : stretch;
+            horizontal-stretch: root.beside ? 0 : 1;
+            // An empty layout would cap the shared column at 0 px and squeeze the text.
+            max-width: 100000px;
+            @children
+        }
+    }
+}
+
+// Dims everything behind a sheet and swallows its input. Safety sheets do not close on a tap
+// outside: the user has to choose.
+export component Scrim inherits Rectangle {
+    background: Theme.scrim;
+    accessible-role: none;
+
+    TouchArea { }
+}
+
+// Bottom sheet (phone) or centred dialog (desktop) body. Children (actions, key-value lines)
+// go below the text. The caller places it over a `Scrim`.
+//   title, text
+//   scale  run screen only: multiplies text and padding with the window (never below 1)
+//
+//     Scrim { } Sheet { title: "Start the belt?"; text: "..."; HorizontalLayout { Button { ... } } }
+export component Sheet inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    in property <float> scale: 1;
+    property <float> s: max(1, root.scale);
+
+    background: Theme.surface;
+    border-width: Theme.border-width;
+    border-color: Theme.control-border;
+    border-radius: Theme.radius-lg;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    accessible-description: root.text;
+
+    VerticalLayout {
+        padding: (Theme.small ? Theme.space-lg : Theme.space-2xl) * root.s;
+        spacing: Theme.gap * root.s;
+
+        Title {
+            text: root.title;
+            font-size: Theme.font-title * root.s;
+            wrap: word-wrap;
+        }
+
+        if root.text != "": Body {
+            text: root.text;
+            font-size: Theme.font-body * root.s;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+
+        @children
+    }
+}
+
+// Big lap time, shown for a few seconds after a lap closes.
+//   title ("LAP 2 · 1 km"), main ("5:54"), fraction (".37"), note ("avg 140 bpm")
+//   scale  run screen only: multiplies the time with the window (title and note grow at half
+//          that rate, never below their tokens).
+export component LapFlashCard inherits Rectangle {
+    in property <string> title;
+    in property <string> main;
+    in property <string> fraction;
+    in property <string> note;
+    in property <float> scale: 1;
+
+    background: Theme.lap-flash;
+    border-width: Theme.border-width-strong;
+    border-color: Theme.lap-flash-border;
+    border-radius: Theme.radius-lg;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.title;
+    accessible-value: root.main + root.fraction;
+
+    VerticalLayout {
+        padding-top: Theme.space-sm;
+        padding-bottom: Theme.space-sm;
+        padding-left: Theme.space-lg;
+        padding-right: Theme.space-lg;
+        alignment: center;
+
+        Overline {
+            text: root.title.to-uppercase();
+            font-size: Theme.font-label * max(1, root.scale / 2);
+            horizontal-alignment: center;
+            color: Theme.lap-flash-border;
+        }
+
+        HorizontalLayout {
+            alignment: center;
+
+            Numeral {
+                figure: Figure.flash;
+                font-size: Theme.font-flash * root.scale;
+                text: root.main;
+                overflow: clip;
+            }
+
+            Numeral {
+                figure: Figure.flash;
+                font-size: Theme.font-flash * root.scale * 0.55;
+                text: root.fraction;
+                color: Theme.lap-flash-fraction;
+                vertical-alignment: bottom;
+                overflow: clip;
+            }
+        }
+
+        if root.note != "": Small {
+            text: root.note;
+            font-size: Theme.font-small * max(1, root.scale / 2);
+            horizontal-alignment: center;
+            color: Theme.text-muted;
+        }
+    }
+}

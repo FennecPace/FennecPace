@@ -1,0 +1,656 @@
+//! Settings and saved workouts on disk: two small JSON files in the platform config directory,
+//! `settings.json` and [`workouts::FILE_NAME`] next to it (see [`workouts`] for its format).
+//!
+//! - Linux and other Unix: `$XDG_CONFIG_HOME/fennecpace/settings.json`, else
+//!   `$HOME/.config/fennecpace/settings.json`.
+//! - Windows: `%APPDATA%\FennecPace\settings.json`.
+//! - macOS: `$HOME/Library/Application Support/FennecPace/settings.json`.
+//! - [`DIR_ENV`] overrides the directory on every platform.
+//!
+//! A missing file gives the defaults (no saved workouts). A file that cannot be parsed is renamed
+//! to `<name>.corrupt` (or `.corrupt-2`, `-3`, ...) before anything is written, so it is never
+//! overwritten without a copy; if it cannot be moved aside, or cannot be read, that file is not
+//! saved this session. A workouts file from a newer version is not loaded and not overwritten
+//! this session either. Writes go to a temporary file that is then renamed over the old one.
+//! Each file is guarded on its own: a corrupt settings file does not stop workouts from being
+//! saved.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use fennecpace_core::workout::model::Workout;
+
+use crate::model::settings::Settings;
+
+pub mod workouts;
+
+/// Overrides the settings directory, for example `FENNECPACE_CONFIG_DIR=/tmp/fennecpace`.
+pub const DIR_ENV: &str = "FENNECPACE_CONFIG_DIR";
+
+/// File name inside the directory.
+pub const FILE_NAME: &str = "settings.json";
+
+/// The settings file path for this platform, or `None` if no home or config directory is set.
+#[must_use]
+pub fn settings_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join(FILE_NAME))
+}
+
+fn env_dir(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+fn config_dir() -> Option<PathBuf> {
+    if let Some(dir) = env_dir(DIR_ENV) {
+        return Some(dir);
+    }
+    if cfg!(windows) {
+        env_dir("APPDATA").map(|d| d.join("FennecPace"))
+    } else if cfg!(target_os = "macos") {
+        env_dir("HOME").map(|d| d.join("Library/Application Support/FennecPace"))
+    } else {
+        env_dir("XDG_CONFIG_HOME")
+            .or_else(|| env_dir("HOME").map(|d| d.join(".config")))
+            .map(|d| d.join("fennecpace"))
+    }
+}
+
+/// What loading found.
+#[derive(Debug)]
+pub enum Loaded {
+    /// The file was read.
+    Read(Settings),
+    /// There is no file yet: defaults.
+    Missing,
+    /// The file could not be parsed: defaults. It was moved to `backup`, or, if `backup` is
+    /// `None`, it could not be moved and must not be overwritten.
+    Corrupt {
+        /// Why it could not be parsed.
+        error: String,
+        /// Where the original now is.
+        backup: Option<PathBuf>,
+    },
+    /// The file exists but could not be read (permissions): defaults, and it must not be
+    /// overwritten.
+    Unreadable(io::Error),
+}
+
+/// The settings and workouts store. The workouts file lives next to the settings file.
+#[derive(Debug, Clone)]
+pub struct Store {
+    path: Option<PathBuf>,
+    /// Whether saving settings is allowed (not after a corrupt file that could not be moved
+    /// aside).
+    writable: bool,
+    /// Whether saving workouts is allowed (not after an unreadable file, one that could not be
+    /// moved aside, or one from a newer version).
+    workouts_writable: bool,
+}
+
+impl Store {
+    /// A store at `path` (the settings file); `None` keeps everything in memory only.
+    #[must_use]
+    pub const fn new(path: Option<PathBuf>) -> Self {
+        Self {
+            path,
+            writable: true,
+            workouts_writable: true,
+        }
+    }
+
+    /// The workouts file: [`workouts::FILE_NAME`] in the settings file's directory.
+    #[must_use]
+    pub fn workouts_path(&self) -> Option<PathBuf> {
+        self.path
+            .as_ref()
+            .map(|p| p.with_file_name(workouts::FILE_NAME))
+    }
+
+    /// Loads the saved workouts; none when the file is missing or cannot be used. Never fails.
+    pub fn load_workouts(&mut self) -> (Vec<Workout>, workouts::Loaded) {
+        let Some(path) = self.workouts_path() else {
+            return (Vec::new(), workouts::Loaded::Missing);
+        };
+        let loaded = workouts::load(&path);
+        match &loaded {
+            workouts::Loaded::Read(list) => return (list.clone(), loaded),
+            workouts::Loaded::Corrupt { backup: None, .. }
+            | workouts::Loaded::Newer { .. }
+            | workouts::Loaded::Unreadable(_) => self.workouts_writable = false,
+            workouts::Loaded::Missing | workouts::Loaded::Corrupt { .. } => {}
+        }
+        (Vec::new(), loaded)
+    }
+
+    /// Saves the workouts.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error, or `PermissionDenied` when saving is blocked to protect a file that
+    /// could not be read or moved aside, or that comes from a newer version.
+    pub fn save_workouts(&self, list: &[Workout]) -> io::Result<()> {
+        let Some(path) = self.workouts_path() else {
+            return Ok(());
+        };
+        if !self.workouts_writable {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the workouts file could not be used; not overwriting it",
+            ));
+        }
+        workouts::save(&path, list)
+    }
+
+    /// The file path.
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Loads the settings, falling back to the defaults. Never fails.
+    pub fn load(&mut self) -> (Settings, Loaded) {
+        let Some(path) = self.path.clone() else {
+            return (Settings::default(), Loaded::Missing);
+        };
+        let loaded = load(&path);
+        if matches!(
+            loaded,
+            Loaded::Corrupt { backup: None, .. } | Loaded::Unreadable(_)
+        ) {
+            self.writable = false;
+        }
+        let settings = match &loaded {
+            Loaded::Read(settings) => settings.clone(),
+            Loaded::Missing | Loaded::Corrupt { .. } | Loaded::Unreadable(_) => Settings::default(),
+        };
+        (settings, loaded)
+    }
+
+    /// Saves the settings.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error, or `PermissionDenied` when saving is blocked to protect an unreadable or
+    /// corrupt file that could not be moved aside.
+    pub fn save(&self, settings: &Settings) -> io::Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        if !self.writable {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the settings file could not be read or moved aside; not overwriting it",
+            ));
+        }
+        save(path, settings)
+    }
+}
+
+/// Reads and parses the file at `path`.
+#[must_use]
+pub fn load(path: &Path) -> Loaded {
+    let text = match read_text(path) {
+        Ok(text) => text,
+        Err(unread) => return unread.into(),
+    };
+    match serde_json::from_str::<Settings>(&text) {
+        Ok(settings) => Loaded::Read(settings.sanitized()),
+        Err(e) => Unread::corrupt(path, e.to_string()).into(),
+    }
+}
+
+impl From<Unread> for Loaded {
+    fn from(unread: Unread) -> Self {
+        match unread {
+            Unread::Missing => Self::Missing,
+            Unread::Corrupt { error, backup } => Self::Corrupt { error, backup },
+            Unread::Unreadable(e) => Self::Unreadable(e),
+        }
+    }
+}
+
+/// Why a file gave no text to parse, or (through [`Unread::corrupt`]) no usable content.
+#[derive(Debug)]
+enum Unread {
+    /// There is no file yet.
+    Missing,
+    /// The content is unusable; the file was moved to `backup`, or, if `None`, could not be
+    /// moved and must not be overwritten.
+    Corrupt {
+        error: String,
+        backup: Option<PathBuf>,
+    },
+    /// The file exists but could not be read: must not be overwritten.
+    Unreadable(io::Error),
+}
+
+impl Unread {
+    /// The file at `path` holds unusable content: moved aside.
+    fn corrupt(path: &Path, error: String) -> Self {
+        Self::Corrupt {
+            error,
+            backup: move_aside(path),
+        }
+    }
+}
+
+/// The text of the file at `path`. Text that is not UTF-8 is as corrupt as unparsable content
+/// and is moved aside.
+fn read_text(path: &Path) -> Result<String, Unread> {
+    fs::read_to_string(path).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => Unread::Missing,
+        io::ErrorKind::InvalidData => Unread::corrupt(path, e.to_string()),
+        _ => Unread::Unreadable(e),
+    })
+}
+
+/// Renames a corrupt file to the first free `<name>.corrupt[-n]`.
+fn move_aside(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    (1..=100).find_map(|n| {
+        let suffix = if n == 1 {
+            ".corrupt".to_owned()
+        } else {
+            format!(".corrupt-{n}")
+        };
+        let backup = path.with_file_name(format!("{name}{suffix}"));
+        if backup.exists() {
+            return None;
+        }
+        fs::rename(path, &backup).ok().map(|()| backup)
+    })
+}
+
+/// Writes `text` to `path`: the directory is created, then a temporary file next to it is
+/// written and renamed over the old one.
+///
+/// # Errors
+///
+/// Any I/O error; the old file is then left as it was.
+fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, text)?;
+    fs::rename(&temp, path)
+}
+
+/// Writes the settings: temporary file, then rename.
+///
+/// # Errors
+///
+/// Any I/O error; the old file is then left as it was.
+pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
+    let text = serde_json::to_string_pretty(settings).map_err(io::Error::other)?;
+    write_atomic(path, &text)
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::expect_used,
+        clippy::panic,
+        reason = "test code: a failed expectation is a failed test"
+    )]
+
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+    use crate::model::types::Units;
+    use crate::model::zones::HrZones;
+
+    /// A fresh directory under the system temp dir.
+    pub(super) fn temp_dir() -> PathBuf {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("fennecpace-persist-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let mut store = Store::new(Some(temp_dir().join(FILE_NAME)));
+        let (settings, loaded) = store.load();
+        assert!(matches!(loaded, Loaded::Missing));
+        assert_eq!(settings, Settings::default());
+        assert_eq!(settings.cap_speed, 1200);
+        assert_eq!(settings.cap_incline, 100);
+    }
+
+    #[test]
+    fn saved_settings_load_back() {
+        let path = temp_dir().join("sub").join(FILE_NAME);
+        let settings = Settings {
+            units: Units::Imperial,
+            cap_speed: 1500,
+            ramp_rate: 250,
+            density: crate::model::types::Density::Touch,
+            features: vec!["simulated-treadmill".to_owned()],
+            ..Settings::default()
+        };
+        save(&path, &settings).expect("saved");
+        assert!(matches!(load(&path), Loaded::Read(s) if s == settings));
+    }
+
+    #[test]
+    fn corrupt_file_is_kept_as_backup_and_defaults_are_used() {
+        let dir = temp_dir();
+        let path = dir.join(FILE_NAME);
+        fs::write(&path, "{ not json").expect("written");
+        let mut store = Store::new(Some(path.clone()));
+        let (settings, loaded) = store.load();
+        assert_eq!(settings, Settings::default());
+        let Loaded::Corrupt {
+            backup: Some(backup),
+            ..
+        } = loaded
+        else {
+            panic!("corrupt with backup expected, got {loaded:?}");
+        };
+        assert_eq!(fs::read_to_string(&backup).expect("backup"), "{ not json");
+        assert!(!path.exists());
+        // A second corrupt file gets its own backup name.
+        fs::write(&path, "{ \"units\": 7 }").expect("written");
+        assert!(matches!(
+            load(&path),
+            Loaded::Corrupt { backup: Some(b), .. } if b.ends_with("settings.json.corrupt-2")
+        ));
+        // Saving afterwards is allowed: the original is safe.
+        store.save(&settings).expect("saved");
+    }
+
+    #[test]
+    fn non_utf8_file_counts_as_corrupt() {
+        let path = temp_dir().join(FILE_NAME);
+        fs::write(&path, [0xFF, 0xFE, 0x00]).expect("written");
+        assert!(matches!(
+            load(&path),
+            Loaded::Corrupt {
+                backup: Some(_),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn empty_file_counts_as_corrupt() {
+        let path = temp_dir().join(FILE_NAME);
+        fs::write(&path, "").expect("written");
+        assert!(matches!(load(&path), Loaded::Corrupt { .. }));
+    }
+
+    #[test]
+    fn partial_file_keeps_defaults_and_unknown_feature_keys() {
+        let path = temp_dir().join(FILE_NAME);
+        fs::write(
+            &path,
+            r#"{"units":"imperial","features":["from-the-future"],"extra":1}"#,
+        )
+        .expect("written");
+        let Loaded::Read(settings) = load(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(settings.units, Units::Imperial);
+        assert_eq!(settings.cap_speed, Settings::default().cap_speed);
+        assert_eq!(settings.features, ["from-the-future"]);
+    }
+
+    #[test]
+    fn an_older_file_without_cue_settings_loads_with_sounds_on() {
+        let path = temp_dir().join(FILE_NAME);
+        // Written before the cue sounds existed; the two switches were stored already.
+        fs::write(
+            &path,
+            r#"{"units":"metric","lap-sound":false,"countdown-beeps":false}"#,
+        )
+        .expect("written");
+        let Loaded::Read(settings) = load(&path) else {
+            panic!("readable");
+        };
+        assert!(settings.sounds);
+        assert_eq!(settings.volume, crate::model::Volume::Normal);
+        assert!(!settings.lap_sound);
+        assert!(!settings.countdown_beeps);
+    }
+
+    #[test]
+    fn cue_settings_load_back() {
+        let path = temp_dir().join(FILE_NAME);
+        let settings = Settings {
+            sounds: false,
+            volume: crate::model::Volume::Loud,
+            ..Settings::default()
+        };
+        save(&path, &settings).expect("saved");
+        let text = fs::read_to_string(&path).expect("read");
+        assert!(text.contains("\"volume\": \"loud\""), "{text}");
+        assert!(text.contains("\"sounds\": false"), "{text}");
+        let Loaded::Read(loaded) = load(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(loaded, settings);
+    }
+
+    #[test]
+    fn an_older_file_without_sensor_or_switched_off_features_loads() {
+        use fennecpace_core::features::Feature;
+        let path = temp_dir().join(FILE_NAME);
+        // Written when the zones were experimental and switched on by hand.
+        fs::write(
+            &path,
+            r#"{"units":"metric","features":["simulated-treadmill","heart-rate-zones"]}"#,
+        )
+        .expect("written");
+        let Loaded::Read(settings) = load(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(settings.hr_sensor, None);
+        assert!(settings.features_off.is_empty());
+        let flags = settings.flags();
+        assert!(flags.is_enabled(Feature::HeartRateZones));
+        assert!(flags.is_enabled(Feature::HeartRateSensor));
+        assert!(flags.is_enabled(Feature::SimulatedTreadmill));
+    }
+
+    #[test]
+    fn sensor_and_switched_off_features_load_back() {
+        use fennecpace_core::features::Feature;
+        let path = temp_dir().join(FILE_NAME);
+        let settings = Settings {
+            hr_sensor: Some("AA:BB:CC:DD:EE:FF".to_owned()),
+            features_off: vec!["heart-rate-zones".to_owned(), "from-the-future".to_owned()],
+            ..Settings::default()
+        };
+        save(&path, &settings).expect("saved");
+        let text = fs::read_to_string(&path).expect("read");
+        assert!(text.contains("\"hr-sensor\""), "{text}");
+        assert!(text.contains("\"features-off\""), "{text}");
+        let Loaded::Read(mut loaded) = load(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(loaded, settings);
+        assert!(!loaded.flags().is_enabled(Feature::HeartRateZones));
+        // Switching a feature keeps the unknown off-key.
+        assert!(loaded.set_feature("heart-rate-zones", true));
+        assert_eq!(loaded.features_off, ["from-the-future"]);
+        assert!(loaded.set_feature("heart-rate-sensor", false));
+        assert_eq!(
+            loaded.features_off,
+            ["from-the-future", "heart-rate-sensor"]
+        );
+        assert!(loaded.features.is_empty());
+    }
+
+    #[test]
+    fn a_null_or_empty_sensor_key_loads() {
+        let path = temp_dir().join(FILE_NAME);
+        fs::write(&path, r#"{"hr-sensor":null,"features-off":[]}"#).expect("written");
+        let Loaded::Read(settings) = load(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(settings.hr_sensor, None);
+        fs::write(&path, r#"{"hr-sensor":""}"#).expect("written");
+        let Loaded::Read(settings) = load(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(
+            settings.sanitized().hr_sensor,
+            None,
+            "an empty key is no sensor"
+        );
+    }
+
+    #[test]
+    fn a_file_without_heart_rate_zones_loads_the_defaults() {
+        let path = temp_dir().join(FILE_NAME);
+        fs::write(&path, r#"{"units":"metric","cap-speed":1500}"#).expect("written");
+        let Loaded::Read(settings) = load(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(settings.hr_zones, HrZones::default());
+        assert_eq!(settings.hr_zones.max, 190);
+    }
+
+    #[test]
+    fn custom_heart_rate_zones_load_back() {
+        let path = temp_dir().join(FILE_NAME);
+        let settings = Settings {
+            hr_zones: HrZones {
+                max: 201,
+                custom: Some([90, 110, 130, 150, 201]),
+            },
+            ..Settings::default()
+        };
+        save(&path, &settings).expect("saved");
+        let text = fs::read_to_string(&path).expect("read");
+        assert!(text.contains("\"hr-zones\""), "{text}");
+        assert!(matches!(load(&path), Loaded::Read(s) if s == settings));
+    }
+
+    #[test]
+    fn heart_rate_zones_out_of_range_are_repaired_on_load() {
+        let path = temp_dir().join(FILE_NAME);
+        for (text, max) in [
+            (r#"{"hr-zones":{"max":99}}"#, 100),
+            (r#"{"hr-zones":{"max":231}}"#, 230),
+            (r#"{"hr-zones":{"max":0}}"#, 100),
+        ] {
+            fs::write(&path, text).expect("written");
+            let Loaded::Read(settings) = load(&path) else {
+                panic!("readable: {text}");
+            };
+            assert_eq!(settings.hr_zones.max, max, "{text}");
+        }
+        // Zone 5 above the maximum: not valid, back to the defaults.
+        fs::write(
+            &path,
+            r#"{"hr-zones":{"max":150,"custom":[90,100,110,120,151]}}"#,
+        )
+        .expect("written");
+        let Loaded::Read(settings) = load(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(
+            settings.hr_zones,
+            HrZones {
+                max: 150,
+                custom: None
+            }
+        );
+    }
+
+    #[test]
+    fn out_of_range_values_are_clamped_on_load() {
+        let path = temp_dir().join(FILE_NAME);
+        fs::write(
+            &path,
+            r#"{"cap-speed":65535,"cap-incline":-32768,"ramp-rate":0,"auto-lap-custom-m":0}"#,
+        )
+        .expect("written");
+        let Loaded::Read(settings) = load(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(settings.cap_speed, 2500);
+        assert_eq!(settings.cap_incline, 0);
+        assert_eq!(settings.ramp_rate, 20);
+        assert_eq!(settings.auto_lap_custom_m, 100);
+        fs::write(&path, r#"{"ramp-rate":65535}"#).expect("written");
+        let Loaded::Read(settings) = load(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(settings.ramp_rate, 300);
+    }
+
+    #[test]
+    fn workouts_live_next_to_the_settings() {
+        let dir = temp_dir();
+        let store = Store::new(Some(dir.join(FILE_NAME)));
+        assert_eq!(store.workouts_path(), Some(dir.join("workouts.json")));
+    }
+
+    #[test]
+    fn store_round_trips_workouts() {
+        let dir = temp_dir();
+        let mut store = Store::new(Some(dir.join(FILE_NAME)));
+        let (list, loaded) = store.load_workouts();
+        assert!(list.is_empty());
+        assert!(matches!(loaded, workouts::Loaded::Missing));
+        let saved = vec![Workout {
+            id: fennecpace_core::workout::model::WorkoutId::from_u128(0x100),
+            name: "Mine".to_owned(),
+            blocks: Vec::new(),
+        }];
+        store.save_workouts(&saved).expect("saved");
+        let (list, _) = Store::new(Some(dir.join(FILE_NAME))).load_workouts();
+        assert_eq!(list, saved);
+    }
+
+    #[test]
+    fn a_newer_workouts_file_is_never_overwritten() {
+        let dir = temp_dir();
+        let path = dir.join("workouts.json");
+        let text = r#"{"version":7,"workouts":[]}"#;
+        fs::write(&path, text).expect("written");
+        let mut store = Store::new(Some(dir.join(FILE_NAME)));
+        let (list, loaded) = store.load_workouts();
+        assert!(list.is_empty());
+        assert!(matches!(loaded, workouts::Loaded::Newer { version: 7 }));
+        let error = store.save_workouts(&[]).expect_err("blocked");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_to_string(&path).expect("kept"), text);
+        // Settings are still saved.
+        store.save(&Settings::default()).expect("settings saved");
+    }
+
+    #[test]
+    fn a_corrupt_workouts_file_moved_aside_allows_saving() {
+        let dir = temp_dir();
+        fs::write(dir.join("workouts.json"), "[").expect("written");
+        let mut store = Store::new(Some(dir.join(FILE_NAME)));
+        let (list, loaded) = store.load_workouts();
+        assert!(list.is_empty());
+        assert!(matches!(
+            loaded,
+            workouts::Loaded::Corrupt {
+                backup: Some(_),
+                ..
+            }
+        ));
+        store.save_workouts(&[]).expect("saved");
+        assert!(dir.join("workouts.json.corrupt").exists());
+    }
+
+    #[test]
+    fn store_without_path_keeps_settings_in_memory() {
+        let mut store = Store::new(None);
+        assert!(matches!(store.load().1, Loaded::Missing));
+        store.save(&Settings::default()).expect("nothing to do");
+    }
+}

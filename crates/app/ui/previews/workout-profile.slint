@@ -1,0 +1,55 @@
+// Preview only: the workout profile chart (`components/workout-profile.slint`): detailed (bracket,
+// incline, cap line, a highlighted row), detailed with distance steps (estimated time) and the
+// mini form of the list cards.
+
+import { Theme } from "../theme/tokens.slint";
+import { Workouts } from "../globals.slint";
+import { Panel } from "../components/kit.slint";
+import { WorkoutProfile } from "../components/workout-profile.slint";
+
+export component Preview inherits Window {
+    width: 1200px;
+    height: 760px;
+    background: Theme.background;
+
+    VerticalLayout {
+        padding: Theme.space-2xl;
+        spacing: Theme.space-lg;
+
+        Panel {
+            title: "Detailed, editor row 2 highlighted";
+            WorkoutProfile {
+                height: 300px;
+                detailed: true;
+                bars: Workouts.workouts[0].profile;
+                peak: Workouts.workouts[0].peak-speed;
+                peak-incline: Workouts.workouts[0].peak-incline;
+                duration-s: Workouts.workouts[0].duration-s;
+                cap-speed: 1200;
+                highlight: 2;
+            }
+        }
+
+        Panel {
+            title: "Detailed, distance steps at their estimated time, repeat group highlighted";
+            WorkoutProfile {
+                height: 160px;
+                detailed: true;
+                bars: Workouts.workouts[3].profile;
+                peak: Workouts.workouts[3].peak-speed;
+                duration-s: Workouts.workouts[3].duration-s;
+                cap-speed: 1200;
+                highlight-block: 2;
+            }
+        }
+
+        Panel {
+            title: "Mini";
+            WorkoutProfile {
+                height: 32px;
+                bars: Workouts.workouts[3].profile;
+                peak: Workouts.workouts[3].peak-speed;
+            }
+        }
+    }
+}

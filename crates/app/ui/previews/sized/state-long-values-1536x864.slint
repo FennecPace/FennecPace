@@ -1,0 +1,31 @@
+// Preview only: state long values 1536x864 (density Auto).
+
+import { Run } from "../../globals.slint";
+import { RunMode } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Run.mode = RunMode.free;
+        Run.telemetry.speed = 1100;
+        Run.telemetry.incline = 50;
+        Run.targets.speed = 1100;
+        Run.targets.incline = 50;
+        Run.telemetry.distance-m = 1870;
+        Run.telemetry.elapsed-s = 619;
+        Run.telemetry.heart-rate = 151;
+        Run.lap-flash.serial = 0;
+        Run.telemetry.distance-m = 12480;
+        Run.telemetry.elapsed-s = 5918;
+        Run.telemetry.lap-elapsed-s = 5918;
+        Run.telemetry.heart-rate = 182;
+        Run.telemetry.kcal = 1234;
+        Run.telemetry.climb-m = 1182;
+    }
+
+    AppRoot {
+    }
+}

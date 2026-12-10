@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Between the two stops of the dark tile in assets/logo/fennecpace-icon.svg. -->
+    <color name="ic_launcher_background">#121416</color>
+</resources>

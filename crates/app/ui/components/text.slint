@@ -1,0 +1,133 @@
+// Text styles. The only place that sets font sizes and weights for ordinary text: screens use
+// these components instead of a bare `Text` with `font-size`/`font-weight`. Each one inherits
+// `Text`, so `text`, `color`, `wrap`, `overflow`, alignment and `max-lines` work as usual.
+//
+// | Component  | Size token     | Weight        | Default colour   | Use                            |
+// |------------|----------------|---------------|------------------|--------------------------------|
+// | `Caption`  | `font-caption` | regular       | `text-muted`     | units, hints, timestamps       |
+// | `Overline` | `font-label`   | medium, +8 %  | `text-muted`     | uppercase labels (pass caps)   |
+// | `Small`    | `font-small`   | regular       | `text-secondary` | secondary lines, helpers       |
+// | `Body`     | `font-body`    | regular       | `text`           | running text, values in rows   |
+// | `Lead`     | `font-lead`    | bold          | `text`           | row titles, emphasised lines   |
+// | `Title`    | `font-title`   | heavy         | `text`           | panel and sheet titles         |
+// | `Heading`  | `font-heading` | heavy         | `text`           | page headings                  |
+// | `Numeral`  | by `figure`    | heavy         | `text`           | numbers that change live       |
+//
+// `Caption`, `Small` and `Body` take `strong: true` for the bold weight.
+//
+// Live digits: Slint 1.19 cannot switch on tabular figures (no font-feature property), and the
+// app uses the system sans font (Roboto on Android, Segoe UI on Windows, the fontconfig default
+// on Linux; all draw digits at equal width by default). A changing number must still never move
+// anything: put it in a slot whose width does not come from the text (`StatTile`, a fixed
+// `width`, or `min-width: 0; preferred-width: 0; horizontal-stretch: 1`), and align it centre
+// or right. `Numeral` elides instead of growing.
+
+import { Theme } from "../theme/tokens.slint";
+
+export component Caption inherits Text {
+    in property <bool> strong;
+    font-size: Theme.font-caption;
+    font-weight: root.strong ? Theme.weight-bold : Theme.weight-regular;
+    color: Theme.text-muted;
+}
+
+// Uppercase label. Pass the text in capitals (`"Speed".to-uppercase()`).
+export component Overline inherits Text {
+    font-size: Theme.font-label;
+    font-weight: Theme.weight-medium;
+    letter-spacing: 0.08 * Theme.font-label;
+    color: Theme.text-muted;
+}
+
+export component Small inherits Text {
+    in property <bool> strong;
+    font-size: Theme.font-small;
+    font-weight: root.strong ? Theme.weight-bold : Theme.weight-regular;
+    color: Theme.text-secondary;
+}
+
+export component Body inherits Text {
+    in property <bool> strong;
+    font-size: Theme.font-body;
+    font-weight: root.strong ? Theme.weight-bold : Theme.weight-regular;
+    color: Theme.text;
+}
+
+export component Lead inherits Text {
+    font-size: Theme.font-lead;
+    font-weight: Theme.weight-bold;
+    color: Theme.text;
+}
+
+export component Title inherits Text {
+    font-size: Theme.font-title;
+    font-weight: Theme.weight-heavy;
+    color: Theme.text;
+}
+
+export component Heading inherits Text {
+    font-size: Theme.font-heading;
+    font-weight: Theme.weight-heavy;
+    color: Theme.text;
+}
+
+// Sizes of `Numeral`, smallest first. Phone sizes come from the same tokens (`Theme.small`).
+export enum Figure { stat, target, flash, readout, hero-secondary, hero }
+
+// A number that changes while it is watched (speed, time, distance). Heavy, slightly tightened
+// at display sizes, elided rather than widened. The run screen may scale it with the window:
+// `font-size: Theme.font-hero * k` (a token times a factor, never a literal).
+export component Numeral inherits Text {
+    in property <Figure> figure: Figure.stat;
+    font-size: root.figure == Figure.hero ? Theme.font-hero
+        : root.figure == Figure.hero-secondary ? Theme.font-hero-secondary
+        : root.figure == Figure.readout ? Theme.font-readout
+        : root.figure == Figure.flash ? Theme.font-flash
+        : root.figure == Figure.target ? Theme.font-target
+        : Theme.font-stat;
+    font-weight: Theme.weight-heavy;
+    letter-spacing: self.font-size >= 64px ? -0.04 * self.font-size : 0;
+    color: Theme.text;
+    overflow: elide;
+}
+
+// Raw values (hex, UUIDs) and the quick-entry text.
+export component Mono inherits Text {
+    font-family: Theme.font-mono;
+    font-size: Theme.font-small;
+    color: Theme.text-secondary;
+}
+
+// Uppercase section label with an optional note on the right.
+export component SectionLabel {
+    in property <string> text;
+    in property <string> note;
+    in property <color> color: Theme.text-muted;
+    // Run screen only: multiplies the text with the window (see `Button.scale`).
+    in property <float> scale: 1;
+
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+
+    HorizontalLayout {
+        spacing: Theme.space-sm * root.scale;
+
+        Overline {
+            text: root.text.to-uppercase();
+            font-size: Theme.font-label * root.scale;
+            color: root.color;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+
+        if root.note != "": Small {
+            text: root.note;
+            font-size: Theme.font-small * root.scale;
+            color: Theme.text-muted;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            horizontal-stretch: 0;
+        }
+    }
+}

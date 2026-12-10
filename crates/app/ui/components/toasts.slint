@@ -1,0 +1,200 @@
+// Informational toasts (target limited, console change in a free run, ...). They overlay empty
+// space and never move the layout. The host expires them on its own clock (fed time, so it is
+// testable); hovering holds the timer, a click (or Enter/Space) dismisses. Blocking notices
+// (link lost, failed command, sheets) are not toasts: see `Banner` and `Sheet`.
+//
+//   ToastCard     one toast. toast, touch (touch sizes); dismiss(), hold(bool)
+//   ToastStack    up to three toasts stacked in the area it is given. toasts, touch,
+//                 from-bottom; dismiss(id), hold(id, bool)
+//   RecentNotices "n / notices" button with a popup of the session's recent notices.
+//                 recent, size (ButtonSize)
+
+import { Theme } from "../theme/tokens.slint";
+import { Toast, ToastTone } from "../types.slint";
+import { Icon, IconName } from "icon.slint";
+import { Pressable, FocusRing } from "pressable.slint";
+import { Button, ButtonSize, ButtonMetrics } from "button.slint";
+import { Body, Small, Overline } from "text.slint";
+
+export component ToastCard inherits Rectangle {
+    in property <Toast> toast;
+    // Touch sizes on the run screen and phones, compact sizes on a dense page.
+    in property <bool> touch: !Theme.dense;
+    callback dismiss();
+    callback hold(bool);
+
+    property <length> pad: root.touch ? Theme.space-md : Theme.space-sm;
+
+    height: body.preferred-height;
+    background: Theme.surface;
+    border-radius: root.touch ? Theme.radius-md : Theme.radius-sm;
+    border-width: Theme.border-width;
+    border-color: root.toast.tone == ToastTone.warning ? Theme.warning-border : Theme.control-border;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: Theme.shadow;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.toast.title;
+    accessible-description: root.toast.message;
+    accessible-action-default => {
+        root.dismiss();
+    }
+
+    press := Pressable {
+        activated => {
+            root.dismiss();
+        }
+        changed hovered => {
+            root.hold(self.hovered);
+        }
+    }
+
+    body := HorizontalLayout {
+        padding: root.pad;
+        spacing: root.pad;
+
+        // Tone stripe
+        Rectangle {
+            width: 4px;
+            border-radius: 2px;
+            background: root.toast.tone == ToastTone.warning ? Theme.warning : Theme.incline;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            alignment: center;
+
+            Body {
+                text: root.toast.title;
+                strong: true;
+                font-size: root.touch ? Theme.font-body : Theme.font-small;
+                overflow: elide;
+            }
+
+            if root.toast.message != "": Small {
+                text: root.toast.message;
+                font-size: root.touch ? Theme.font-small : Theme.font-caption;
+                wrap: word-wrap;
+                // Two lines at most; the full text is in the recent list.
+                max-lines: 2;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            alignment: start;
+
+            Icon {
+                name: IconName.cross;
+                size: Theme.icon-size-small;
+                color: press.hovered ? Theme.text : Theme.text-muted;
+            }
+        }
+    }
+
+    FocusRing {
+        radius: root.border-radius;
+        shown: press.focus-visible;
+    }
+}
+
+// Up to three toasts, newest at the bottom, stacked from the bottom (or top) of the area this
+// component is given. Empty space around the cards takes no input.
+export component ToastStack {
+    in property <[Toast]> toasts;
+    in property <bool> touch: !Theme.dense;
+    in property <bool> from-bottom: true;
+    callback dismiss(int);
+    callback hold(int, bool);
+
+    stack := VerticalLayout {
+        y: root.from-bottom ? root.height - self.preferred-height : 0;
+        height: self.preferred-height;
+        spacing: root.touch ? Theme.space-sm : Theme.space-xs;
+
+        for t in root.toasts: ToastCard {
+            toast: t;
+            touch: root.touch;
+            dismiss => {
+                root.dismiss(t.id);
+            }
+            hold(on) => {
+                root.hold(t.id, on);
+            }
+        }
+    }
+}
+
+// Button showing the number of recent notices over the word "notices" (fixed width, so the
+// word always fits); opens a popup with the last ten informational notices of the session.
+export component RecentNotices {
+    in property <[Toast]> recent;
+    in property <ButtonSize> size: ButtonSize.regular;
+    in property <float> scale: 1;
+
+    property <length> side: ButtonMetrics.height(root.size) * root.scale;
+
+    width: root.side + Theme.space-3xl + Theme.space-sm;
+    height: root.side;
+
+    Button {
+        width: root.width;
+        height: root.side;
+        size: root.size;
+        scale: root.scale;
+        text: "\{root.recent.length}";
+        caption: "notices";
+        fill: true;
+        label: "Recent notices, \{root.recent.length}";
+        clicked => {
+            popup.show();
+        }
+    }
+
+    popup := PopupWindow {
+        x: root.width - 380px;
+        y: root.height + Theme.space-sm;
+        width: 380px;
+        close-policy: close-on-click-outside;
+
+        Rectangle {
+            background: Theme.surface;
+            border-radius: Theme.radius-md;
+            border-width: Theme.border-width;
+            border-color: Theme.control-border;
+            drop-shadow-blur: 20px;
+            drop-shadow-color: Theme.shadow;
+
+            VerticalLayout {
+                padding: Theme.space-md;
+                spacing: Theme.space-sm;
+
+                Overline {
+                    text: "RECENT NOTICES";
+                }
+
+                if root.recent.length == 0: Small {
+                    text: "Nothing this session.";
+                    color: Theme.text-muted;
+                }
+
+                for t in root.recent: VerticalLayout {
+                    spacing: 1px;
+
+                    Small {
+                        text: t.title;
+                        strong: true;
+                        color: t.tone == ToastTone.warning ? Theme.warning-text : Theme.text;
+                        wrap: word-wrap;
+                    }
+
+                    if t.message != "": Small {
+                        text: t.message;
+                        font-size: Theme.font-caption;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}

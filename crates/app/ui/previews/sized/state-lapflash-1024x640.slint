@@ -1,0 +1,30 @@
+// Preview only: run, lapflash, 1024x640.
+
+import { Run } from "../../globals.slint";
+import { RunMode } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1024px;
+    height: 640px;
+
+    init => {
+        Run.mode = RunMode.free;
+        Run.telemetry.speed = 1100;
+        Run.telemetry.incline = 50;
+        Run.targets.speed = 1100;
+        Run.targets.incline = 50;
+        Run.telemetry.distance-m = 1870;
+        Run.telemetry.elapsed-s = 619;
+        Run.telemetry.heart-rate = 151;
+        Run.lap-flash.serial = 0;
+        Run.lap-flash.serial = 3;
+        Run.lap-flash.number = 3;
+        Run.lap-flash.distance-m = 1000;
+        Run.lap-flash.time-ms = 327450;
+        Run.lap-flash.avg-hr = 152;
+    }
+
+    AppRoot {
+    }
+}

@@ -1,0 +1,990 @@
+// Pieces of the run screen, shared by its desktop and phone layouts. They take plain values;
+// none of them reads a host global. `scale` is the run screen's window scale (see
+// `RunMetrics.scale`); 1 on the phone, where the phone tokens apply (`Theme.small`).
+
+import { Theme } from "../../theme/tokens.slint";
+import { Format } from "../../format.slint";
+import {
+    CloseAsk, CloseConfirm, ConsoleOverride, CommandFailure, Lap, LapFlash, LinkLost, PendingWrite, QuickButton,
+    ReconnectConfirm, RunStep, SpeedNote, StartConfirm, StepEnd, TargetKind, Telemetry, Targets, WorkoutProgress,
+} from "../../types.slint";
+import {
+    Banner, Body, Button, ButtonKind, ButtonSize, ButtonTint, Heading, HeroValue, IconName, KeyValue, LapFlashCard,
+    Lead, Numeral, Overline, Panel, ProgressBar, Scrim, ScrollThumb, SectionLabel, Segmented, Sheet, Small, StatTile, StepBar,
+    Tone,
+} from "../../components/kit.slint";
+
+// Texts derived from targets and telemetry, so both layouts word them the same way.
+export global RunText {
+    // Target part of the speed detail line. Shows a target only once the machine accepted it;
+    // a request in flight is "requested".
+    public pure function speed-target(t: Targets, measured: int) -> string {
+        t.speed-pending ? "requested " + Format.speed(t.speed-requested) + "…"
+            : !t.speed-accepted ? "no target"
+            : abs(t.speed - measured) >= 10 ? "ramping to " + Format.speed(t.speed)
+            : "target " + Format.speed(t.speed)
+    }
+
+    public pure function incline-target(t: Targets) -> string {
+        t.incline-pending ? "requested " + Format.incline(t.incline-requested) + "…"
+            : !t.incline-accepted ? "no target"
+            : "target " + Format.incline(t.incline)
+    }
+
+    // "11 km/h · 5 %" for the current step.
+    public pure function step-target(speed: int, incline: int) -> string {
+        Format.speed-short(speed) + " " + Format.speed-unit() + " · " + Format.incline-short(incline) + " %"
+    }
+
+    public pure function step-length(s: RunStep) -> string {
+        s.end == StepEnd.time ? Format.minutes(s.duration-s)
+            : s.end == StepEnd.distance ? Format.length(s.distance-m)
+            : "open"
+    }
+
+    public pure function write(w: PendingWrite) -> string {
+        w.target == TargetKind.speed
+            ? "speed " + Format.speed(w.from) + " → " + Format.speed(w.to) + " " + Format.speed-unit()
+            : "incline " + Format.incline-short(w.from) + " → " + Format.incline-short(w.to) + " %"
+    }
+
+    // "11.0 km/h · 5 %": the belt in a sheet.
+    public pure function belt(speed: int, incline: int) -> string {
+        Format.speed(speed) + " " + Format.speed-unit() + " · " + Format.incline-short(incline) + " %"
+    }
+}
+
+// One stat tile of the run: value, caption, and whether it is the heart rate (red).
+export struct RunStat {
+    value: string,
+    unit: string,
+    heart: bool,
+}
+
+// Measured speed (or `incline`) with its fine -/+ buttons. The figure is always the measured
+// value; the accepted target is in the detail line. Desktop: the buttons in a column on the
+// right. Phone (`flank`): minus left, plus right, and the incline without its step line.
+export component HeroTile inherits Panel {
+    in property <bool> incline;
+    in property <Telemetry> telemetry;
+    in property <Targets> targets;
+    // The treadmill takes this target; false: it is set on the console only.
+    in property <bool> writable: true;
+    in property <bool> enabled: true;
+    in property <int> ramp-rate;
+    // Cue state of the speed (speed tile only): replaces the target part of the detail line.
+    in property <SpeedNote> speed-note: SpeedNote.none;
+    in property <bool> flank;
+    in property <length> value-size: root.incline ? Theme.font-hero-secondary : Theme.font-hero;
+    in property <length> detail-size: Theme.small ? Theme.font-small : Theme.font-unit;
+    in property <length> label-size: Theme.small ? Theme.font-caption : Theme.font-small;
+    in property <length> button-size: Theme.height-lg;
+    // A fine step was asked for: ±10 (0.1 km/h) or ±5 (0.5 %).
+    callback nudge(int);
+
+    property <bool> stale: !root.telemetry.live;
+    property <string> name: root.incline ? "Incline" : "Speed";
+    property <int> step: root.incline ? 5 : 10;
+    property <string> unit: Format.speed-unit();
+    property <string> value: root.incline ? Format.incline(root.telemetry.incline) : Format.speed(root.telemetry.speed);
+
+    GridLayout {
+        spacing: Theme.space-md;
+
+        VerticalLayout {
+            row: 0;
+            col: root.flank ? 1 : 0;
+            rowspan: root.flank ? 1 : 2;
+            alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0;
+
+            HeroValue {
+                // The incline says "not live" in its target line (its tile is too narrow here).
+                label: root.stale && !root.incline ? root.name + " · last known" : root.name;
+                alignment: TextHorizontalAlignment.center;
+                value: root.value;
+                inline-unit: root.incline ? " %" : "";
+                spoken-value: root.value + (root.incline ? " percent" : " " + root.unit);
+                value-size: root.value-size;
+                value-color: root.stale ? Theme.text-stale : Theme.text;
+                detail-size: root.detail-size;
+                label-size: root.label-size;
+                detail: root.incline ? (root.flank ? "" : "step 0.5 %")
+                    : root.stale ? root.unit + " · not live" + (root.flank ? "" : ", last data \{Format.duration(root.telemetry.data-age-s)} ago")
+                    : root.unit + (root.flank ? "" : " measured") + " · pace " + Format.pace-of-speed(root.telemetry.speed) + " " + Format.pace-unit();
+                detail-strong: !root.writable ? "set on the console"
+                    : root.stale ? (root.incline ? "not live" : "")
+                    : root.incline ? RunText.incline-target(root.targets)
+                    : root.speed-note == SpeedNote.speeding-up ? "Speeding up for the next step"
+                    : root.speed-note == SpeedNote.at-speed ? "At speed"
+                    : RunText.speed-target(root.targets, root.telemetry.speed);
+                detail-after: root.incline || !root.writable || root.stale || root.speed-note == SpeedNote.speeding-up ? ""
+                    : root.speed-note == SpeedNote.at-speed ? " · " + RunText.speed-target(root.targets, root.telemetry.speed)
+                    : " · ramp " + Format.speed(root.ramp-rate) + " " + root.unit + "/s";
+                strong-color: root.incline
+                    ? (!root.stale && root.targets.incline-accepted && !root.targets.incline-pending ? Theme.incline-text : Theme.text-muted)
+                    : root.speed-note != SpeedNote.none ? Theme.speed-text
+                    : (root.targets.speed-pending || !root.targets.speed-accepted ? Theme.text-muted : Theme.speed-text);
+            }
+        }
+
+        VerticalLayout {
+            row: 0;
+            col: root.flank ? 2 : 1;
+            alignment: root.flank ? LayoutAlignment.center : LayoutAlignment.end;
+
+            Button {
+                round: true;
+                size: ButtonSize.large;
+                scale: root.button-size / Theme.height-lg;
+                icon: IconName.plus;
+                kind: ButtonKind.primary;
+                tint: root.incline ? ButtonTint.incline : ButtonTint.speed;
+                enabled: root.enabled && root.writable;
+                label: root.incline ? "Incline up 0.5" : "Speed up 0.1";
+                clicked => { root.nudge(root.step); }
+            }
+        }
+
+        VerticalLayout {
+            row: root.flank ? 0 : 1;
+            col: root.flank ? 0 : 1;
+            alignment: root.flank ? LayoutAlignment.center : LayoutAlignment.start;
+
+            Button {
+                round: true;
+                size: ButtonSize.large;
+                scale: root.button-size / Theme.height-lg;
+                icon: IconName.minus;
+                enabled: root.enabled && root.writable;
+                label: root.incline ? "Incline down 0.5" : "Slow down 0.1";
+                clicked => { root.nudge(-root.step); }
+            }
+        }
+    }
+}
+
+// Quick speed or incline tiles in a grid. `selected-value` marks the accepted target. Every
+// tile has a caption (its label, "over cap", or the unit), so the figures of a row line up.
+component QuickGrid {
+    in property <[QuickButton]> buttons;
+    in property <bool> incline;
+    in property <int> columns;
+    in property <int> selected-value: -1;
+    in property <bool> enabled: true;
+    in property <float> scale: 1;
+    callback activated(int);
+
+    property <length> spacing: Theme.small ? Theme.space-sm : Theme.space-md;
+    // Narrow tiles say "cap" instead of "over cap".
+    property <bool> narrow: (root.width - (root.columns - 1) * root.spacing) / max(1, root.columns)
+        < 6 * Theme.font-label * root.scale;
+
+    GridLayout {
+        spacing: root.spacing;
+
+        for b[i] in root.buttons: Button {
+            row: floor(i / root.columns);
+            col: mod(i, root.columns);
+            size: ButtonSize.tile;
+            fill: true;
+            scale: root.scale;
+            text: root.incline ? Format.incline-short(b.value) : Format.speed-short(b.value);
+            caption: b.locked ? (root.narrow ? "cap" : "over cap") : b.label != "" ? b.label : root.incline ? "%" : Format.speed-unit();
+            tint: root.incline ? ButtonTint.incline : ButtonTint.speed;
+            enabled: root.enabled && !b.locked;
+            selected: b.value == root.selected-value;
+            label: (root.incline ? "Incline " + Format.incline-short(b.value) + " percent"
+                : "Speed " + Format.speed-short(b.value) + " " + Format.speed-unit()) + (b.locked ? ", over your cap" : "");
+            clicked => { root.activated(b.value); }
+        }
+    }
+}
+
+// Quick speed and quick incline, each under its label with the user's cap. `columns` 0: all
+// tiles of a kind in one row.
+export component QuickPanel inherits VerticalLayout {
+    in property <[QuickButton]> speeds;
+    in property <[QuickButton]> inclines;
+    in property <int> cap-speed;
+    in property <int> cap-incline;
+    in property <int> selected-speed: -1;
+    in property <int> selected-incline: -1;
+    in property <bool> speed-enabled;
+    in property <bool> incline-enabled;
+    in property <int> columns;
+    // Text scale (`k`) and tile scale (`kc`, never below touch size).
+    in property <float> scale: 1;
+    in property <float> tile-scale: 1;
+    callback speed(int);
+    callback incline(int);
+
+    spacing: (Theme.small ? Theme.space-sm : Theme.space-md) * root.scale;
+
+    SectionLabel {
+        scale: root.scale;
+        text: "Quick speed · " + Format.speed-unit();
+        note: "your cap " + Format.speed(root.cap-speed);
+    }
+
+    QuickGrid {
+        buttons: root.speeds;
+        columns: root.columns > 0 ? root.columns : max(1, root.speeds.length);
+        selected-value: root.selected-speed;
+        enabled: root.speed-enabled;
+        scale: root.tile-scale;
+        activated(v) => { root.speed(v); }
+    }
+
+    SectionLabel {
+        scale: root.scale;
+        text: "Quick incline · %";
+        note: "your cap " + Format.incline-short(root.cap-incline);
+    }
+
+    QuickGrid {
+        buttons: root.inclines;
+        incline: true;
+        columns: root.columns > 0 ? root.columns : max(1, root.inclines.length);
+        selected-value: root.selected-incline;
+        enabled: root.incline-enabled;
+        scale: root.tile-scale;
+        activated(v) => { root.incline(v); }
+    }
+}
+
+// Stat tiles in a grid of `columns`; the heart rate in red, stale values greyed.
+export component StatGrid {
+    in property <[RunStat]> stats;
+    in property <int> columns: 3;
+    in property <bool> stale;
+    in property <float> scale: 1;
+
+    GridLayout {
+        spacing: (Theme.small ? Theme.space-sm : Theme.space-md) * min(1, root.scale);
+
+        for s[i] in root.stats: StatTile {
+            row: floor(i / root.columns);
+            col: mod(i, root.columns);
+            scale: root.scale;
+            value: s.value;
+            unit: s.unit;
+            value-color: s.heart ? Theme.heart-rate : root.stale ? Theme.text-stale : Theme.text;
+        }
+    }
+}
+
+// Current step: countdown, target, progress, override marker, next step. Every line has a
+// fixed height and the override line is always reserved, so nothing moves while the run goes
+// on.
+component IntervalCard inherits Panel {
+    in property <WorkoutProgress> workout;
+    in property <RunStep> current;
+    in property <RunStep> next;
+    in property <bool> has-next;
+    in property <bool> stale;
+    in property <float> scale: 1;
+
+    property <float> progress: workout.step-end == StepEnd.time
+        ? (workout.step-total-s > 0 ? 1 - workout.step-remaining-s / workout.step-total-s : 0)
+        : workout.step-end == StepEnd.distance
+        ? (workout.step-total-m > 0 ? 1 - workout.step-remaining-m / workout.step-total-m : 0)
+        : 0;
+    property <string> remaining: workout.step-end == StepEnd.time ? Format.duration(workout.step-remaining-s)
+        : workout.step-end == StepEnd.distance ? Format.length(workout.step-remaining-m)
+        : "open";
+    property <length> line-size: (Theme.small ? Theme.font-small : Theme.font-body) * max(1, root.scale);
+
+    outline: root.stale ? Tone.danger : Tone.accent;
+    inner-padding: (Theme.small ? Theme.space-md : Theme.space-lg) * min(1, root.scale);
+    inner-spacing: Theme.space-xs * max(1, root.scale);
+    accessible-role: groupbox;
+    accessible-label: "Current step";
+    accessible-description: RunText.step-target(root.current.speed, root.current.incline) + ", " + root.remaining + " left";
+
+    HorizontalLayout {
+        spacing: Theme.space-md;
+
+        Overline {
+            text: "STEP \{root.workout.step-index + 1} OF \{root.workout.step-count}";
+            font-size: Theme.font-label * max(1, root.scale);
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0;
+            overflow: elide;
+        }
+
+        Numeral {
+            height: self.font-size * 1.1;
+            text: root.remaining;
+            font-size: Theme.font-readout * root.scale;
+            color: root.stale ? Theme.text-stale : Theme.text;
+            vertical-alignment: center;
+            overflow: clip;
+        }
+    }
+
+    Numeral {
+        height: self.font-size * 1.25;
+        text: RunText.step-target(root.current.speed, root.current.incline);
+        font-size: Theme.font-target * root.scale;
+        vertical-alignment: center;
+    }
+
+    ProgressBar { progress: root.progress; bar-color: root.stale ? Theme.stop : Theme.primary; }
+
+    // One reserved line: the link note, the console override marker, or the next step.
+    Body {
+        height: root.line-size * 1.4;
+        text: root.stale ? "Timer paused until the link is back."
+            : root.workout.target-overridden ? "Following the console until the next step."
+            : root.has-next ? "Next: " + RunText.step-target(root.next.speed, root.next.incline) + " for " + RunText.step-length(root.next)
+            : "Last step";
+        font-size: root.line-size;
+        color: root.stale || root.workout.target-overridden ? Theme.warning : Theme.text-muted;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// "3", "2", "1" before the step changes, large, with the step that follows. Lies over the step
+// card (same box, same outline), so it moves nothing. Faster next step: in the speed colour and
+// says so (the countdown before a faster step is mandatory, see `fennecpace_core::cues`).
+component StepCountdown inherits Panel {
+    in property <int> second;
+    in property <RunStep> current;
+    in property <RunStep> next;
+    in property <float> scale: 1;
+
+    property <bool> faster: root.next.speed > root.current.speed;
+    property <length> line-size: (Theme.small ? Theme.font-small : Theme.font-body) * max(1, root.scale);
+
+    outline: Tone.accent;
+    inner-padding: (Theme.small ? Theme.space-md : Theme.space-lg) * min(1, root.scale);
+    accessible-role: AccessibleRole.text;
+    accessible-label: "Next step in";
+    accessible-value: "\{root.second}";
+
+    HorizontalLayout {
+        spacing: Theme.space-lg * min(1, root.scale);
+
+        // The second, as large as the card allows.
+        Numeral {
+            width: self.font-size * 0.8;
+            text: "\{root.second}";
+            font-size: root.height - 2 * Theme.space-sm;
+            color: root.faster ? Theme.speed-text : Theme.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: Theme.space-xs * max(1, root.scale);
+            min-width: 0;
+            horizontal-stretch: 1;
+
+            Overline {
+                text: root.faster ? "FASTER STEP IN \{root.second}" : "NEXT STEP IN \{root.second}";
+                font-size: Theme.font-label * max(1, root.scale);
+                color: root.faster ? Theme.speed-text : Theme.text-muted;
+                overflow: elide;
+            }
+
+            Numeral {
+                height: self.font-size * 1.25;
+                text: RunText.step-target(root.next.speed, root.next.incline);
+                font-size: Theme.font-target * root.scale;
+                vertical-alignment: center;
+            }
+
+            Body {
+                height: root.line-size * 1.4;
+                text: "for " + RunText.step-length(root.next);
+                font-size: root.line-size;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// The running workout: the current step, then the flattened step list (done steps faded,
+// current outlined, kept near the top so long workouts fit).
+export component WorkoutPane inherits VerticalLayout {
+    in property <WorkoutProgress> workout;
+    in property <[RunStep]> steps;
+    in property <bool> stale;
+    in property <int> cap-speed: 1800;   // speed that fills a step bar
+    in property <float> scale: 1;
+    // Countdown second before the step changes (3, 2, 1); 0 = none. Shown over the step card.
+    in property <int> countdown;
+
+    property <int> current-index: max(0, min(root.workout.step-index, root.steps.length - 1));
+    property <float> bar-scale: max(1, root.scale);
+    property <length> bar-spacing: Theme.space-xs;
+    property <length> row-height: Theme.step-bar-height * root.bar-scale + 2 * Theme.focus-outline + root.bar-spacing;
+
+    spacing: (Theme.small ? Theme.space-sm : Theme.space-md) * root.scale;
+
+    // The step card, with the countdown laid over it in the same box: nothing moves when the
+    // countdown appears.
+    Rectangle {
+        height: card.preferred-height;
+
+        card := IntervalCard {
+            width: parent.width;
+            height: parent.height;
+            workout: root.workout;
+            current: root.steps[root.current-index];
+            next: root.steps[root.current-index + 1];
+            has-next: root.current-index + 1 < root.steps.length;
+            stale: root.stale;
+            scale: root.scale;
+        }
+
+        if root.countdown > 0 && root.current-index + 1 < root.steps.length: StepCountdown {
+            width: parent.width;
+            height: parent.height;
+            second: root.countdown;
+            current: root.steps[root.current-index];
+            next: root.steps[root.current-index + 1];
+            scale: root.scale;
+        }
+    }
+
+    // Whole rows only: the list box is cut to a multiple of the row height.
+    Rectangle {
+        vertical-stretch: 1;
+
+        steps-view := Flickable {
+            y: 0;
+            height: floor(parent.height / root.row-height) * root.row-height;
+            interactive: false;
+            content-height: list.preferred-height;
+            content-y: -max(0, min(root.current-index - 1, root.steps.length - floor(self.height / root.row-height))) * root.row-height;
+            animate content-y { duration: 300ms; easing: ease-in-out; }
+            accessible-role: AccessibleRole.list;
+            accessible-label: "Workout steps";
+
+            list := VerticalLayout {
+                spacing: root.bar-spacing;
+                padding-right: Theme.space-sm;
+                alignment: start;
+
+                for s[i] in root.steps: StepBar {
+                    duration: RunText.step-length(s);
+                    text: i == 0 ? RunText.step-target(s.speed, s.incline)
+                        : Format.speed-short(s.speed) + " · " + Format.incline-short(s.incline) + " %";
+                    kind: s.kind;
+                    state: s.state;
+                    scale: root.bar-scale;
+                    fill: 0.25 + 0.75 * min(1, s.speed / max(1, root.cap-speed));
+                }
+            }
+
+            // Where the shown steps are in a list longer than the box.
+            ScrollThumb {
+                view-width: steps-view.width;
+                view-height: steps-view.height;
+                content-height: steps-view.content-height;
+                content-y: steps-view.content-y;
+            }
+        }
+    }
+}
+
+// One line of the lap table: lap, time, distance, pace, heart rate in fixed shares.
+component LapCells inherits HorizontalLayout {
+    in property <[string]> cells;
+    in property <length> size;
+    in property <bool> header;
+    in property <bool> live;
+
+    height: root.size * 1.7;   // `LapTable.row-height`
+    spacing: Theme.space-sm;
+
+    for c[i] in root.cells: Body {
+        text: c;
+        font-size: root.header ? root.size * 0.75 : root.size;
+        strong: root.header || i == 1;
+        letter-spacing: root.header ? 0.08 * self.font-size : 0;
+        color: root.header ? Theme.text-muted
+            : i == 4 ? Theme.heart-rate
+            : root.live ? Theme.speed-text
+            : i == 0 ? Theme.text-muted : Theme.text;
+        horizontal-stretch: i == 0 ? 0.8 : i == 1 ? 1.4 : 1;
+        min-width: 0;
+        preferred-width: 0;
+        horizontal-alignment: i == 0 ? left : right;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Lap table: the lap in progress (in lime), then the laps newest first. Fixed column shares, so rows line
+// up and nothing shifts as laps are added; the caller puts it in a box that clips or scrolls.
+export component LapTable {
+    in property <[Lap]> laps;
+    in property <Telemetry> telemetry;
+    in property <float> scale: 1;
+
+    property <length> size: Theme.font-body * root.scale;
+    // Height of every line, the header included.
+    out property <length> row-height: root.size * 1.7;
+
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Laps";
+
+    VerticalLayout {
+        LapCells {
+            header: true;
+            size: root.size;
+            cells: ["LAP", "TIME", Format.distance-unit().to-uppercase(), "PACE", "BPM"];
+        }
+
+        LapCells {
+            live: true;
+            size: root.size;
+            accessible-role: list-item;
+            accessible-label: "Lap \{root.telemetry.lap-number} in progress";
+            cells: [
+                "\{root.telemetry.lap-number}",
+                Format.duration(root.telemetry.lap-elapsed-s),
+                Format.distance(root.telemetry.lap-distance-m),
+                Format.avg-pace(root.telemetry.lap-distance-m, root.telemetry.lap-elapsed-s),
+                root.telemetry.heart-rate > 0 ? "\{root.telemetry.heart-rate}" : "—",
+            ];
+        }
+
+        for x[i] in root.laps: LapCells {
+            property <Lap> lap: root.laps[root.laps.length - 1 - i];
+            size: root.size;
+            accessible-role: list-item;
+            accessible-label: "Lap \{self.lap.number}: \{Format.lap-main(self.lap.time-ms)}\{Format.lap-fraction(self.lap.time-ms)}";
+            cells: [
+                (self.lap.auto ? "" : "M ") + self.lap.number,
+                Format.lap-main(self.lap.time-ms) + Format.lap-fraction(self.lap.time-ms),
+                Format.distance(self.lap.distance-m),
+                Format.avg-pace(self.lap.distance-m, floor(self.lap.time-ms / 1000)),
+                self.lap.avg-hr > 0 ? "\{self.lap.avg-hr}" : "—",
+            ];
+        }
+
+        if root.laps.length == 0: Small {
+            text: "Press Lap, or set auto lap in Settings.";
+            font-size: Theme.font-small * root.scale;
+            color: Theme.text-muted;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// The finished lap, large, for `Theme.lap-flash-time`. Lies over a band without controls.
+export component RunLapFlash inherits LapFlashCard {
+    in property <LapFlash> lap;
+
+    title: "Lap \{root.lap.number} · " + Format.length(root.lap.distance-m);
+    main: Format.lap-main(root.lap.time-ms);
+    fraction: Format.lap-fraction(root.lap.time-ms);
+    note: "avg pace " + Format.avg-pace(root.lap.distance-m, floor(root.lap.time-ms / 1000)) + " " + Format.pace-unit()
+        + (root.lap.avg-hr > 0 ? " · avg \{root.lap.avg-hr} bpm" : "");
+}
+
+// "Start the belt on the console" (assumes the machine refuses Start from the app).
+export component WaitingForBelt inherits Panel {
+    in property <Telemetry> telemetry;
+    in property <float> scale: 1;
+
+    accessible-role: groupbox;
+    accessible-label: "Waiting for the belt";
+
+    VerticalLayout {
+        alignment: center;
+        spacing: Theme.space-lg * root.scale;
+
+        HeroValue {
+            label: "Belt now";
+            alignment: TextHorizontalAlignment.center;
+            value: Format.speed(root.telemetry.speed);
+            value-size: (Theme.small ? Theme.font-hero : Theme.font-hero-secondary) * root.scale;
+            value-color: Theme.speed-text;
+            detail: Format.speed-unit() + " measured";
+            detail-size: Theme.font-small * root.scale;
+        }
+
+        Heading {
+            text: "Start the belt on the console";
+            font-size: Theme.font-heading * root.scale;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        Body {
+            text: "Press START on the treadmill. FennecPace takes over speed and incline once the belt moves. Nothing is sent to the belt until you choose a speed.";
+            font-size: Theme.font-body * root.scale;
+            color: Theme.text-secondary;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// Lap (free run) or Skip (workout) and Pause/Resume in equal shares. Children (Stop on the
+// phone) follow in the same row.
+export component RunButtons inherits HorizontalLayout {
+    in property <bool> workout;
+    in property <bool> paused;
+    in property <bool> enabled;
+    in property <bool> can-skip;
+    in property <float> scale: 1;
+    callback lap();
+    callback pause();
+    callback resume();
+    callback skip();
+
+    spacing: (Theme.small ? Theme.space-sm : Theme.space-md) * root.scale;
+
+    if !root.workout: Button {
+        fill: true;
+        text: "Lap";
+        icon: IconName.lap;
+        size: ButtonSize.large;
+        scale: root.scale;
+        enabled: root.enabled;
+        clicked => { root.lap(); }
+    }
+
+    Button {
+        fill: true;
+        text: root.paused ? "Resume" : "Pause";
+        icon: root.paused ? IconName.play : IconName.pause;
+        size: ButtonSize.large;
+        scale: root.scale;
+        enabled: root.enabled;
+        clicked => { if (root.paused) { root.resume(); } else { root.pause(); } }
+    }
+
+    if root.workout: Button {
+        fill: true;
+        text: "Skip";
+        icon: IconName.skip;
+        kind: ButtonKind.primary;
+        size: ButtonSize.large;
+        scale: root.scale;
+        enabled: root.enabled && root.can-skip;
+        clicked => { root.skip(); }
+    }
+}
+
+// Changes to the running workout: +30 s, +1 rep, easier, harder.
+export component StepAdjust inherits HorizontalLayout {
+    in property <bool> enabled;
+    in property <bool> in-repeat;
+    in property <int> today-offset-s;
+    in property <float> scale: 1;
+    callback extend-step(int);
+    callback add-rep();
+    callback set-today-offset(int);
+
+    spacing: Theme.space-sm * root.scale;
+
+    for b[i] in [
+        { text: "+30 s", caption: "" },
+        { text: "+1 rep", caption: "" },
+        { text: "Easier", caption: "+5 s/km" },
+        { text: "Harder", caption: "−5 s/km" },
+    ]: Button {
+        fill: true;
+        size: Theme.small ? ButtonSize.regular : ButtonSize.small;
+        scale: root.scale;
+        text: b.text;
+        caption: Theme.small ? "" : b.caption;
+        description: i == 2 ? "Every pace 5 s per km slower" : i == 3 ? "Every pace 5 s per km faster" : "";
+        enabled: root.enabled && (i != 1 || root.in-repeat);
+        clicked => {
+            if (i == 0) {
+                root.extend-step(30);
+            } else if (i == 1) {
+                root.add-rep();
+            } else {
+                root.set-today-offset(root.today-offset-s + (i == 2 ? 5 : -5));
+            }
+        }
+    }
+}
+
+// Blocking notices of the run: link lost, console override, failed command, closing. They stay
+// until resolved. Only the most urgent one is shown, with a count of the others; the run
+// screen lays it over its header, never over Stop, and never in the flow.
+export component RunNotices {
+    in property <LinkLost> link-lost;
+    in property <ConsoleOverride> console-override;
+    in property <CommandFailure> failure;
+    // The user confirmed closing the window: the belt is being stopped.
+    in property <bool> closing;
+    // Stop was held while the treadmill could not be reached.
+    in property <bool> stop-latched;
+    // Run screen scale (desktop `kc`, 1 on the phone).
+    in property <float> scale: 1;
+    callback retry-link();
+    callback end-run-and-save();
+    callback keep-console-value();
+    callback back-to-plan();
+    callback dismiss-console-override();
+    callback dismiss-failure();
+
+    property <int> count: (root.closing ? 1 : 0) + (root.link-lost.visible ? 1 : 0)
+        + (root.console-override.visible ? 1 : 0) + (root.failure.visible ? 1 : 0);
+    property <string> more: root.count > 1 ? " (+\{root.count - 1} more)" : "";
+    property <bool> show-link: root.link-lost.visible && !root.closing;
+    property <bool> show-override: root.console-override.visible && !root.closing && !root.link-lost.visible;
+    property <bool> show-failure: root.failure.visible && !root.closing && !root.link-lost.visible && !root.console-override.visible;
+
+    property <bool> override-speed: root.console-override.target == TargetKind.speed;
+    property <string> override-value: root.override-speed
+        ? Format.speed(root.console-override.console-value) + " " + Format.speed-unit()
+        : Format.incline(root.console-override.console-value) + " %";
+    property <string> plan-value: root.override-speed
+        ? Format.speed(root.console-override.plan-value)
+        : Format.incline(root.console-override.plan-value) + " %";
+
+    VerticalLayout {
+        if root.closing: Banner {
+            scale: root.scale;
+            title: "Ending the run" + root.more;
+            text: "The belt is being stopped. FennecPace closes when that is done; Stop stays available until then.";
+        }
+
+        if root.show-link: Banner {
+            scale: root.scale;
+            tone: Tone.danger;
+            title: "Connection lost. The belt may still be moving." + root.more;
+            text: (root.stop-latched ? "Stop is held ready for one minute and is sent if the treadmill can be reached again in that time. Until then: stop" : "Stop")
+                + " on the console or pull the safety key. Reconnecting… attempt \{root.link-lost.attempt} · last data \{Format.duration(root.link-lost.data-age-s)} ago";
+
+            Button { scale: root.scale; text: "Retry now"; clicked => { root.retry-link(); } }
+            Button { scale: root.scale; text: "End run and save"; clicked => { root.end-run-and-save(); } }
+        }
+
+        if root.show-override: Banner {
+            scale: root.scale;
+            title: (root.override-speed ? "Speed" : "Incline") + " changed on the treadmill → " + root.override-value + root.more;
+            text: "FennecPace follows the machine and does not push it back.";
+
+            if root.console-override.in-workout: Button {
+                scale: root.scale;
+                text: "Keep " + root.override-value;
+                clicked => { root.keep-console-value(); }
+            }
+
+            if root.console-override.in-workout: Button {
+                scale: root.scale;
+                text: "Back to plan " + root.plan-value;
+                kind: ButtonKind.primary;
+                clicked => { root.back-to-plan(); }
+            }
+
+            if !root.console-override.in-workout: Button {
+                scale: root.scale;
+                text: "OK";
+                clicked => { root.dismiss-console-override(); }
+            }
+        }
+
+        if root.show-failure: Banner {
+            scale: root.scale;
+            title: (root.failure.title != "" ? root.failure.title : "Command not accepted") + root.more;
+            text: root.failure.message;
+
+            Button { scale: root.scale; text: "Dismiss"; clicked => { root.dismiss-failure(); } }
+        }
+    }
+}
+
+// Before a workout first moves the belt (safety rule: confirm first).
+component StartConfirmSheet inherits Sheet {
+    in property <StartConfirm> data;
+    callback confirm();
+    callback cancel();
+    callback set-today-offset(int);
+
+    title: "Start \"" + data.workout-name + "\"?";
+    text: "FennecPace will change the belt by itself during this workout.";
+
+    KeyValue { scale: root.scale; key: "Belt now"; value: RunText.belt(root.data.belt-speed, root.data.belt-incline); }
+
+    KeyValue {
+        scale: root.scale;
+        key: "First step";
+        value: RunText.belt(root.data.first-speed, root.data.first-incline) + " for " + Format.duration(root.data.first-duration-s);
+        value-color: Theme.speed-text;
+    }
+
+    KeyValue {
+        scale: root.scale;
+        key: "Highest in workout";
+        value: RunText.belt(root.data.peak-speed, root.data.peak-incline);
+        value-color: root.data.over-cap ? Theme.warning : Theme.text;
+    }
+
+    KeyValue { scale: root.scale; key: "Your caps"; value: RunText.belt(root.data.cap-speed, root.data.cap-incline); }
+
+    if root.data.over-cap: Small {
+        font-size: Theme.font-small * max(1, root.scale);
+        text: "This workout goes above your caps. Raise them in Settings first, on purpose.";
+        color: Theme.warning-text;
+        wrap: word-wrap;
+    }
+
+    SectionLabel { scale: root.scale; text: "Today"; }
+
+    Segmented {
+        label: "Today's pace offset";
+        options: ["Easier +5 s", "As planned", "Harder −5 s"];
+        selected: root.data.today-offset-s > 0 ? 0 : root.data.today-offset-s < 0 ? 2 : 1;
+        activated(i) => { root.set-today-offset(i == 0 ? 5 : i == 2 ? -5 : 0); }
+    }
+
+    Button {
+        scale: root.scale;
+        text: "Start · belt ramps to " + Format.speed(root.data.first-speed);
+        kind: ButtonKind.primary;
+        enabled: !root.data.over-cap;
+        clicked => { root.confirm(); }
+    }
+
+    Button { scale: root.scale; text: "Cancel"; clicked => { root.cancel(); } }
+}
+
+// After a reconnect: shows exactly what would be written (safety rule).
+component ReconnectSheet inherits Sheet {
+    in property <ReconnectConfirm> data;
+    callback send();
+    callback keep();
+
+    title: "Reconnected";
+    text: "Nothing has been sent to the belt. Choose what happens next.";
+
+    KeyValue { scale: root.scale; key: "Belt now"; value: RunText.belt(root.data.belt-speed, root.data.belt-incline); }
+
+    if root.data.step-number > 0: KeyValue {
+        scale: root.scale;
+        key: "Workout step \{root.data.step-number}";
+        value: RunText.belt(root.data.step-speed, root.data.step-incline) + " · " + Format.duration(root.data.step-remaining-s) + " left";
+        value-color: Theme.speed-text;
+    }
+
+    SectionLabel { scale: root.scale; text: root.data.writes.length == 0 ? "Nothing would change" : "Will send"; }
+
+    for w in root.data.writes: Lead {
+        text: RunText.write(w);
+        font-size: Theme.font-lead * max(1, root.scale);
+        color: w.target == TargetKind.speed ? Theme.speed-text : Theme.incline-text;
+    }
+
+    Button {
+        scale: root.scale;
+        text: root.data.writes.length == 0 ? "Resume" : "Send and resume";
+        kind: ButtonKind.primary;
+        clicked => { root.send(); }
+    }
+
+    Button { scale: root.scale; text: "Keep the belt as it is, stay paused"; clicked => { root.keep(); } }
+}
+
+// The user asked to close the window during a run. Closing ends the run as Stop would; when
+// nothing can be sent it says so and takes a second confirmation (safety rule: the belt is
+// never left without the user knowing).
+component CloseSheet inherits Sheet {
+    in property <CloseConfirm> data;
+    callback confirm();
+    callback cancel();
+
+    property <bool> stop-and-quit: root.data.ask == CloseAsk.stop-and-quit;
+    property <string> cannot-send: (root.data.link-down
+        ? "The connection to the treadmill is lost, so nothing can be sent. "
+        : "This treadmill takes neither Stop nor a speed from FennecPace. ")
+        + "The belt keeps its speed. Stop it on the console or with the safety key.";
+
+    title: root.stop-and-quit ? "End run and quit?"
+        : root.data.ask == CloseAsk.nothing-sent ? "Quit without stopping the belt?"
+        : "The belt may still be running";
+    text: root.data.ask == CloseAsk.quit-anyway ? root.cannot-send + " Confirm once more to save the run and quit."
+        : root.data.ask == CloseAsk.nothing-sent ? root.cannot-send
+        : root.data.slows-only ? "FennecPace cannot stop this treadmill. The belt is slowed to its lowest speed and the run is saved, then FennecPace closes. Stop the belt on the console or with the safety key."
+        : (root.data.gentle ? "The belt ramps down to a walk and is stopped" : "The belt is stopped")
+            + ", the run is saved, then FennecPace closes. If this treadmill cannot be stopped from the app, the belt is slowed to its lowest speed and you stop it on the console.";
+
+    Button {
+        scale: root.scale;
+        text: root.stop-and-quit ? "End run and quit"
+            : root.data.ask == CloseAsk.nothing-sent ? "Quit without stopping"
+            : "Quit anyway";
+        kind: root.stop-and-quit ? ButtonKind.primary : ButtonKind.secondary;
+        clicked => { root.confirm(); }
+    }
+
+    Button {
+        scale: root.scale;
+        text: "Back to the run";
+        kind: root.stop-and-quit ? ButtonKind.secondary : ButtonKind.primary;
+        clicked => { root.cancel(); }
+    }
+}
+
+// The safety sheets of the run over a scrim: close, else reconnect, else start. Desktop: a
+// centred dialog over the area it is given (never over Stop); phone (`bottom`): a bottom sheet
+// over the content above the control row.
+export component RunSheets inherits Rectangle {
+    in property <bool> bottom;
+    in property <StartConfirm> start;
+    in property <ReconnectConfirm> reconnect;
+    in property <CloseConfirm> close;
+    // Run screen scale (desktop `kc`, 1 on the phone).
+    in property <float> scale: 1;
+    callback confirm-start();
+    callback cancel-start();
+    callback set-today-offset(int);
+    callback send-and-resume();
+    callback keep-belt-as-is();
+    callback confirm-close();
+    callback cancel-close();
+
+    property <length> sheet-w: root.bottom ? root.width : min(root.width - 2 * Theme.space-page, 11 * Theme.height-md * max(1, root.scale));
+
+    if root.close.visible || root.reconnect.visible || root.start.visible: Scrim {
+        border-radius: root.bottom ? 0 : Theme.radius-lg;
+    }
+
+    // One sheet at a time (close, else reconnect, else start), centred or at the bottom.
+    VerticalLayout {
+        alignment: root.bottom ? end : center;
+        padding-left: (root.width - root.sheet-w) / 2;
+        padding-right: self.padding-left;
+
+        if root.close.visible: CloseSheet {
+            scale: root.scale;
+            data: root.close;
+            confirm => { root.confirm-close(); }
+            cancel => { root.cancel-close(); }
+        }
+
+        if root.reconnect.visible && !root.close.visible: ReconnectSheet {
+            scale: root.scale;
+            data: root.reconnect;
+            send => { root.send-and-resume(); }
+            keep => { root.keep-belt-as-is(); }
+        }
+
+        if root.start.visible && !root.reconnect.visible && !root.close.visible: StartConfirmSheet {
+            scale: root.scale;
+            data: root.start;
+            confirm => { root.confirm-start(); }
+            cancel => { root.cancel-start(); }
+            set-today-offset(s) => { root.set-today-offset(s); }
+        }
+    }
+}

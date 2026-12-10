@@ -8,7 +8,8 @@
 FennecPace controls a treadmill over Bluetooth using the standard Fitness Machine Service (FTMS).
 If your treadmill supports FTMS, it should work.
 
-**Status:** planning. There is no code yet.
+**Status:** early development. The app runs free runs and interval workouts against a built-in
+simulated treadmill. It has not been tested on a real treadmill yet.
 
 ## What it will do
 
@@ -29,7 +30,9 @@ A treadmill is a moving machine, so these rules come first:
 - Stop is always on screen and needs a hold, so a stray touch can't stop the belt.
 - Speed and incline stay inside the machine's range and your own limits.
 - Speed changes ramp up and down, they never jump.
-- After a Bluetooth reconnect, nothing is sent to the belt until you confirm.
+- After a Bluetooth reconnect, nothing is sent to the belt until you confirm. One exception: a Stop
+  you held while the connection was down is carried out as soon as it is back.
+- Closing the app during a run asks first, then stops the belt before it closes.
 - If you change the speed on the treadmill itself, the app follows.
 
 ## Platforms
@@ -41,11 +44,92 @@ A treadmill is a moving machine, so these rules come first:
 | Windows | yes |
 | iOS, macOS | not planned (yet), no hardware to test on |
 
-The tech stack isn't decided. It depends on a first test against a real treadmill.
+Built with Rust and [Slint](https://slint.dev), Bluetooth through `btleplug`.
+
+## Installing
+
+Packages are attached to each [release](https://github.com/Dardrai/FennecPace/releases):
+
+| System | File | Install |
+|---|---|---|
+| Arch Linux | `fennecpace-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U <file>` |
+| Debian, Ubuntu | `fennecpace_<version>_amd64.deb` | `sudo apt install ./<file>` |
+| Fedora, RHEL 10 | `fennecpace-<version>-1.x86_64.rpm` | `sudo dnf install ./<file>` |
+| Other Linux | `fennecpace-<version>-x86_64.AppImage` | `chmod +x <file>`, then run it |
+| Windows | `fennecpace-<version>-windows-x86_64-setup.exe` | run it: installs for the current user, no administrator rights (unsigned, Windows will warn) |
+
+The Linux packages need glibc 2.39 or newer, so RHEL 9 and its rebuilds are not supported.
+Plain `.tar.gz` and `.zip` archives are there too.
+
+## Building
+
+You need a stable Rust toolchain. On Debian or Ubuntu, also:
+
+```
+sudo apt install build-essential pkg-config libdbus-1-dev libfontconfig-dev libxkbcommon-dev \
+  libxkbcommon-x11-dev libx11-xcb-dev libxcursor-dev libwayland-dev libgl-dev libegl-dev \
+  libasound2-dev
+```
+
+`libasound2-dev` is only needed for the cue sounds: `cargo run -p fennecpace --features sound`.
+Without that feature the app shows its cues on screen only.
+
+Then:
+
+```
+cargo test --workspace      # no treadmill needed, the tests use the simulator
+cargo run -p fennecpace     # the app
+FENNECPACE_FEATURES=simulated-treadmill cargo run -p fennecpace   # the app with a simulated treadmill
+cargo run -p fennecpace-sim --example belt   # the simulator on its own
+```
+
+| Crate | Purpose |
+|---|---|
+| `crates/ftms` | FTMS data formats and the transport interface |
+| `crates/core` | Units, workout model, feature flags, control and safety logic |
+| `crates/sim` | Simulated treadmill for tests and development |
+| `crates/ble` | Bluetooth transport |
+| `crates/scan` | `fennecpace-scan`, reports what a treadmill supports |
+| `crates/devtool` | `fennecpace-dev`, drives a treadmill by hand for development |
+| `crates/app` | The app and its UI |
+
+## Scanning your treadmill
+
+`fennecpace-scan` connects to a treadmill and writes a JSON report of everything it exposes:
+services, features, speed and incline ranges, and the data it sends. Attach that report to an issue
+and we can tell what will work on your machine.
+
+```
+fennecpace-scan                 # read-only: sends nothing to the belt
+fennecpace-scan --simulate      # try it without a treadmill
+fennecpace-scan --control       # also tests whether the machine accepts speed and incline
+```
+
+`--control` moves the belt (up to 3 km/h and 1 % incline). It asks for a typed confirmation first.
+Stand next to the treadmill, safety key in, nobody on the belt.
+
+## Developer control tool
+
+`fennecpace-dev` is an interactive prompt for development sessions at the machine: set speed and
+incline, run timing tests, and keep a JSON Lines log of everything sent and received.
+
+```
+fennecpace-dev --simulate                  # no treadmill needed
+fennecpace-dev --max-speed 6 --max-incline 3
+```
+
+It moves the belt and asks for a typed confirmation first. Speed and incline stay under the limits
+given at start. Quitting, Ctrl-C or a lost data stream stops the belt. `--raw` adds direct control
+point commands and needs a second confirmation.
+
+New features start switched off, as experimental. Turn one on with
+`FENNECPACE_FEATURES=<key>`; the keys are in `crates/core/src/features.rs`.
+
+Every push is built by CI. Test packages for Linux and Windows are attached to the workflow run.
 
 ## Contributing
 
-Nothing to build or run yet. Ideas and feedback are welcome as issues. See
+Ideas, feedback and code are welcome. See
 [CONTRIBUTING.md](CONTRIBUTING.md) and the [AI guidelines](AI_GUIDELINES.md).
 
 ## License

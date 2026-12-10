@@ -1,0 +1,20 @@
+#!/bin/sh
+# Entry point of the FennecPace AppImage. Starts the desktop app by default.
+# The command line tools run when the AppImage is called through a link named after them
+# (ln -s fennecpace-*.AppImage fennecpace-scan) or with their name as first argument
+# (./fennecpace-*.AppImage fennecpace-scan --help).
+here="$(dirname "$(readlink -f "$0")")"
+
+case "$1" in
+  fennecpace-scan | fennecpace-dev)
+    tool="$1"
+    shift
+    exec "$here/usr/bin/$tool" "$@"
+    ;;
+esac
+
+case "$(basename "${ARGV0:-$0}")" in
+  fennecpace-scan) exec "$here/usr/bin/fennecpace-scan" "$@" ;;
+  fennecpace-dev) exec "$here/usr/bin/fennecpace-dev" "$@" ;;
+  *) exec "$here/usr/bin/fennecpace" "$@" ;;
+esac

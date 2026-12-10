@@ -1,0 +1,430 @@
+// Preview only (not compiled into the app): the UI kit (`components/kit.slint`), every
+// component in its static states and sizes. This file shows the touch density;
+// `components-compact.slint` and `components-phone.slint` show the same gallery in the compact
+// (mouse and keyboard) and phone densities. Hover, press and the keyboard focus ring need
+// interaction; their colours are shown as swatches (`InteractionStyle`, `FocusRing`).
+
+import {
+    Theme, Icon, IconName, Caption, Overline, Small, Body, Lead, Title, Heading, Numeral, Figure, Mono,
+    SectionLabel, Button, ButtonKind, ButtonTint, ButtonSize, HoldStopButton, Segmented, Switch, Stepper,
+    TextField, Choice, Tone, Panel, Chip, ListRow, ListRowStyle, StatTile, StatusLine, KeyValue, ProgressBar,
+    StepBar, Banner, Sheet, LapFlashCard, ToastCard, ToastStack, RecentNotices, HeroValue, Scrim, PageHeader,
+    ScrollColumn, RunChart, WorkoutProfile, Pager,
+} from "../components/kit.slint";
+import { History, Settings, Workouts } from "../globals.slint";
+import { InteractionStyle, FocusRing } from "../components/pressable.slint";
+import { StepKind, StepState, ToastTone } from "../types.slint";
+
+export component Gallery inherits Rectangle {
+    background: Theme.background;
+
+    HorizontalLayout {
+        padding: Theme.space-2xl;
+        spacing: Theme.space-2xl;
+        alignment: start;
+
+        // ------------------------------------------------ column 1: text, buttons
+        VerticalLayout {
+            width: 460px;
+            spacing: Theme.gap;
+            alignment: start;
+
+            SectionLabel { text: "Text styles"; note: "components/text.slint"; }
+            Heading { text: "Heading · page"; }
+            Title { text: "Title · panel, sheet"; }
+            Lead { text: "Lead · emphasised line"; }
+            Body { text: "Body · running text"; }
+            Body { text: "Body strong"; strong: true; }
+            Small { text: "Small · secondary line, helper"; }
+            Caption { text: "Caption · units, hints"; }
+            Overline { text: "OVERLINE · SECTION"; }
+            Mono { text: "00002ad9-0000-1000-8000-00805f9b34fb"; }
+            HorizontalLayout {
+                spacing: Theme.space-lg;
+                Numeral { text: "12.5"; }
+                Numeral { text: "5:54"; figure: Figure.target; }
+                Numeral { text: "0:40"; figure: Figure.readout; }
+            }
+
+            SectionLabel { text: "Button kinds"; note: "regular"; }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                Button { text: "Primary"; kind: ButtonKind.primary; }
+                Button { text: "Secondary"; }
+                Button { text: "Ghost"; kind: ButtonKind.ghost; }
+                Button { text: "Danger"; kind: ButtonKind.danger; }
+            }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                Button { text: "Selected"; selected: true; }
+                Button { text: "Ghost sel."; kind: ButtonKind.ghost; selected: true; }
+                Button { text: "Disabled"; enabled: false; }
+                Button { text: "Off"; kind: ButtonKind.primary; enabled: false; }
+            }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                Button { text: "Pause"; icon: IconName.pause; }
+                Button { text: "Lap"; caption: "L"; icon: IconName.lap; }
+                Button { text: "Retry"; kind: ButtonKind.primary; tint: ButtonTint.incline; }
+            }
+
+            SectionLabel { text: "Button sizes"; note: "small · regular · large"; }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                alignment: start;
+                Button { text: "Small"; size: ButtonSize.small; }
+                Button { text: "Regular"; }
+                Button { text: "Large"; size: ButtonSize.large; kind: ButtonKind.primary; }
+            }
+
+            SectionLabel { text: "Round"; note: "neutral · speed · incline · off"; }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                alignment: start;
+                Button { round: true; icon: IconName.minus; label: "Slower"; size: ButtonSize.small; }
+                Button { round: true; icon: IconName.minus; label: "Slower"; }
+                Button { round: true; icon: IconName.plus; label: "Faster"; kind: ButtonKind.primary; tint: ButtonTint.speed; }
+                Button { round: true; icon: IconName.plus; label: "Steeper"; kind: ButtonKind.primary; tint: ButtonTint.incline; }
+                Button { round: true; icon: IconName.plus; label: "Faster"; size: ButtonSize.large; kind: ButtonKind.primary; tint: ButtonTint.speed; }
+                Button { round: true; icon: IconName.plus; label: "Off"; enabled: false; }
+            }
+
+            SectionLabel { text: "Tiles, equal widths (fill)"; note: "speed · incline"; }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                Button { size: ButtonSize.tile; fill: true; text: "6"; caption: "walk"; tint: ButtonTint.speed; }
+                Button { size: ButtonSize.tile; fill: true; text: "10.5"; caption: "steady"; tint: ButtonTint.speed; selected: true; }
+                Button { size: ButtonSize.tile; fill: true; text: "14"; caption: "tempo"; tint: ButtonTint.speed; }
+                Button { size: ButtonSize.tile; fill: true; text: "20"; caption: "over cap"; icon: IconName.lock; enabled: false; }
+            }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                Button { size: ButtonSize.tile; fill: true; text: "0"; tint: ButtonTint.incline; }
+                Button { size: ButtonSize.tile; fill: true; text: "5"; tint: ButtonTint.incline; selected: true; }
+                Button { size: ButtonSize.tile; fill: true; text: "12"; icon: IconName.lock; enabled: false; }
+            }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                Button { fill: true; text: "OK"; }
+                Button { fill: true; text: "A much longer label"; }
+                Button { fill: true; text: "Cancel"; kind: ButtonKind.ghost; }
+            }
+
+            SectionLabel { text: "Navigation"; note: "ghost, left · tile"; }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                VerticalLayout {
+                    width: 200px;
+                    spacing: Theme.space-xs;
+                    Button { kind: ButtonKind.ghost; size: ButtonSize.small; align: TextHorizontalAlignment.left; icon: IconName.devices; text: "Devices"; selected: true; }
+                    Button { kind: ButtonKind.ghost; size: ButtonSize.small; align: TextHorizontalAlignment.left; icon: IconName.workouts; text: "Workouts"; }
+                }
+                Button { kind: ButtonKind.ghost; size: ButtonSize.tile; fill: true; icon: IconName.history; caption: "History"; selected: true; }
+                Button { kind: ButtonKind.ghost; size: ButtonSize.tile; fill: true; icon: IconName.settings; caption: "Settings"; }
+            }
+
+            SectionLabel { text: "States"; note: "base · hover · pressed · focus ring"; }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                alignment: start;
+                for c in [Theme.control, InteractionStyle.fill(Theme.control, true, false), InteractionStyle.fill(Theme.control, false, true),
+                          Theme.primary, InteractionStyle.fill(Theme.primary, true, false), InteractionStyle.fill(Theme.primary, false, true)]: Rectangle {
+                    width: 44px;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    border-width: Theme.border-width;
+                    border-color: Theme.control-border;
+                    background: c;
+                }
+                Rectangle {
+                    width: 100px;
+                    height: 32px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.control;
+                    Small { text: "focused"; }
+                    FocusRing { radius: Theme.radius-md; shown: true; }
+                }
+            }
+        }
+
+        // ------------------------------------------------ column 2: controls, fields, rows
+        VerticalLayout {
+            width: 460px;
+            spacing: Theme.gap;
+            alignment: start;
+
+            SectionLabel { text: "Stop (hold 1 s)"; }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                HoldStopButton { }
+                HoldStopButton { enabled: false; }
+            }
+
+            SectionLabel { text: "Segmented"; note: "regular · small · off"; }
+            Segmented { label: "Units"; options: ["Metric", "Imperial"]; }
+            Segmented { label: "Auto lap"; options: ["Off", "1 km", "1 mi", "Custom"]; selected: 1; size: ButtonSize.small; }
+            Segmented { label: "Density"; options: ["Auto", "Touch", "Compact"]; selected: 2; enabled: false; }
+
+            SectionLabel { text: "Pager"; note: "page 1 of 2 · tap turns the page"; }
+            Pager {
+                height: 3 * Theme.height-sm;
+                label: "Pager";
+                if self.current == 0: StatTile { width: parent.width; height: parent.content-height; value: "2.31"; unit: "KM"; }
+                if self.current == 1: StatTile { width: parent.width; height: parent.content-height; value: "6:00"; unit: "AVG PACE"; }
+            }
+
+            SectionLabel { text: "Switch · Stepper"; }
+            HorizontalLayout {
+                spacing: Theme.space-lg;
+                alignment: start;
+                Switch { label: "On"; checked: true; }
+                Switch { label: "Off"; }
+                Switch { label: "Disabled"; checked: true; enabled: false; }
+            }
+            Stepper { label: "Max speed"; value: "12.0 km/h"; value-color: Theme.speed-text; }
+            Stepper { label: "Max incline"; value: "10.0 %"; value-color: Theme.incline-text; size: ButtonSize.small; can-increase: false; }
+
+            SectionLabel { text: "Fields"; note: "small · regular"; }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                TextField { label: "Name"; placeholder: "Workout name"; }
+                TextField { label: "Pace"; value: "4:3x"; invalid: true; }
+            }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                TextField { label: "Raw"; value: "0x02 0x4c04"; mono: true; size: ButtonSize.regular; }
+                TextField { label: "Off"; value: "Read only"; enabled: false; size: ButtonSize.regular; }
+            }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                Choice { label: "Kind"; options: ["Warm-up", "Run", "Recover"]; selected: 1; }
+                Choice { label: "End"; options: ["Time"]; selected: -1; fallback: "Distance"; }
+                Choice { label: "Off"; options: ["Speed"]; enabled: false; }
+            }
+
+            SectionLabel { text: "Chips · status"; }
+            HorizontalLayout {
+                spacing: Theme.space-xs;
+                alignment: start;
+                Chip { text: "Neutral"; }
+                Chip { text: "Treadmill"; tone: Tone.info; }
+                Chip { text: "In control"; tone: Tone.ok; }
+                Chip { text: "SAMPLE"; tone: Tone.warning; }
+                Chip { text: "Link lost"; tone: Tone.danger; }
+                Chip { text: "New"; tone: Tone.accent; icon: IconName.check; }
+            }
+            HorizontalLayout {
+                spacing: Theme.space-lg;
+                StatusLine { text: "In control"; }
+                StatusLine { text: "Connecting"; tone: Tone.warning; }
+                StatusLine { text: "No link"; tone: Tone.danger; }
+                StatusLine { text: "No heart rate"; tone: Tone.neutral; }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-lg;
+                Panel { title: "Outline accent"; outline: Tone.accent; Small { text: "Current workout step"; } }
+                Panel { title: "Outline danger"; outline: Tone.danger; Small { text: "Step stalled, link lost"; } }
+            }
+
+            Panel {
+                title: "Panel with rows";
+                note: "ListRow";
+                inner-spacing: 0;
+
+                ListRow {
+                    title: "Voice cues";
+                    subtitle: "Says the next step and its target.";
+                    divider: true;
+                    Switch { label: "Voice cues"; checked: true; }
+                }
+                ListRow {
+                    title: "Lap sound";
+                    tag: "NOT BUILT YET";
+                    divider: true;
+                    enabled: false;
+                    Switch { label: "Lap sound"; enabled: false; }
+                }
+                ListRow {
+                    title: "Max speed";
+                    subtitle: "machine max 24.0";
+                    Stepper { label: "Max speed"; value: "12.0"; size: ButtonSize.small; value-width: 64px; }
+                }
+            }
+            ListRow {
+                style: ListRowStyle.card;
+                icon: IconName.mark;
+                icon-tone: Tone.info;
+                title: "Treadmill 4.0";
+                subtitle: "FTMS · -62 dBm";
+                Button { text: "Connect"; size: ButtonSize.small; }
+            }
+            ListRow {
+                style: ListRowStyle.card;
+                clickable: true;
+                selected: true;
+                icon: IconName.heart;
+                icon-tone: Tone.danger;
+                title: "Chest strap";
+                subtitle: "Heart rate · connected";
+                tag: "In control";
+                tag-tone: Tone.ok;
+                Button { text: "Disconnect"; size: ButtonSize.small; kind: ButtonKind.ghost; }
+            }
+        }
+
+        // ------------------------------------------------ column 3: display, notices
+        VerticalLayout {
+            width: 460px;
+            spacing: Theme.gap;
+            alignment: start;
+
+            SectionLabel { text: "Stat tiles"; note: "equal widths"; }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                StatTile { value: "0"; unit: "km"; }
+                StatTile { value: "1:38:38"; unit: "time"; }
+                StatTile { value: "151"; unit: "bpm"; value-color: Theme.heart-rate; }
+            }
+
+            KeyValue { key: "Target"; value: "11.0 km/h"; value-color: Theme.speed-text; }
+            KeyValue { key: "Measured"; value: "10.4 km/h"; }
+            ProgressBar { progress: 0.33; }
+            StepBar { duration: "5′"; text: "8 km/h · 1 %"; kind: StepKind.recover; fill: 0.5; }
+            StepBar { duration: "4′"; text: "11 · 5 %"; kind: StepKind.work; state: StepState.current; fill: 0.8; }
+            StepBar { duration: "3′"; text: "9.1"; kind: StepKind.recover; state: StepState.upcoming; fill: 0.3; }
+
+            Banner {
+                title: "Connection lost. The belt may still be moving.";
+                text: "Stop on the console or pull the safety key.";
+                tone: Tone.danger;
+                Button { text: "Retry"; size: ButtonSize.small; }
+            }
+            Banner {
+                title: "Console changed the speed";
+                text: "Keep 9.0 or go back to the plan?";
+                Button { text: "Keep"; size: ButtonSize.small; kind: ButtonKind.ghost; }
+            }
+            Banner { title: "Lap saved"; tone: Tone.ok; }
+
+            Sheet {
+                title: "Start the belt?";
+                text: "The belt starts at 3.0 km/h.";
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    Button { fill: true; text: "Cancel"; kind: ButtonKind.ghost; }
+                    Button { fill: true; text: "Start"; kind: ButtonKind.primary; }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                LapFlashCard { title: "Lap 2 · 1 km"; main: "5:54"; fraction: ".37"; note: "avg 140 bpm"; }
+                RecentNotices { recent: [{ id: 1, title: "Target limited", message: "", tone: ToastTone.info }]; }
+            }
+
+            ToastCard { toast: { id: 1, title: "Target limited to your cap", message: "12.0 km/h is the most you allowed.", tone: ToastTone.info }; }
+            ToastCard { toast: { id: 2, title: "Console changed the incline", message: "", tone: ToastTone.warning }; }
+
+            HeroValue { label: "Speed"; value: "11.0"; value-size: Theme.font-hero * 0.45; detail: "km/h measured"; detail-strong: "target 11.0"; detail-after: " · ramp 0.5"; }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                alignment: start;
+                for n in [IconName.check, IconName.cross, IconName.plus, IconName.minus, IconName.pause, IconName.play,
+                    IconName.skip, IconName.stop, IconName.lap, IconName.lock, IconName.devices, IconName.workouts,
+                    IconName.history, IconName.settings, IconName.heart, IconName.full-screen, IconName.mark,
+                    IconName.repeat, IconName.up, IconName.down]: Icon { name: n; size: Theme.icon-size-small; }
+            }
+        }
+
+        // ------------------------------------------------ column 4: page, charts, overlays
+        VerticalLayout {
+            width: 460px;
+            spacing: Theme.gap;
+            alignment: start;
+
+            SectionLabel { text: "Page header"; note: "components/page.slint"; }
+            PageHeader {
+                title: "Workouts";
+                subtitle: "Saved first, then templates";
+                Button { text: "New"; icon: IconName.plus; kind: ButtonKind.primary; }
+            }
+
+            SectionLabel { text: "Scroll column"; note: "ScrollThumb when it overflows"; }
+            Panel {
+                ScrollColumn {
+                    height: 3 * Theme.row-height;
+                    inner-spacing: 0;
+                    for t in ["Hill pyramid", "Free run", "6 × 2 min fast", "Easy 30", "Free run"]: ListRow {
+                        title: t;
+                        divider: true;
+                    }
+                }
+            }
+
+            SectionLabel { text: "Workout profile"; note: "mini · detailed with cap"; }
+            WorkoutProfile {
+                height: Theme.height-sm * 0.75;
+                bars: Workouts.workouts[3].profile;
+                peak: Workouts.workouts[3].peak-speed;
+            }
+            Panel {
+                WorkoutProfile {
+                    height: 9 * Theme.font-caption;
+                    detailed: true;
+                    bars: Workouts.workouts[0].profile;
+                    peak: Workouts.workouts[0].peak-speed;
+                    peak-incline: Workouts.workouts[0].peak-incline;
+                    duration-s: Workouts.workouts[0].duration-s;
+                    cap-speed: 1200;
+                    highlight: 2;
+                }
+            }
+
+            SectionLabel { text: "Run chart"; note: "heart rate, zones, laps"; }
+            RunChart {
+                height: 16 * Theme.font-caption;
+                points: History.detail.chart;
+                markers: History.detail.markers;
+                speed-max: 1200;
+                show-hr: true;
+                hr-zones: Settings.hr-zones;
+                show-zones: true;
+                show-time-axis: true;
+            }
+
+            SectionLabel { text: "Scrim and toast stack"; note: "behind sheets · newest last"; }
+            Rectangle {
+                height: 2 * Theme.row-height + 2 * Theme.height-md;
+                border-radius: Theme.radius-md;
+                clip: true;
+                background: Theme.surface;
+
+                Body { x: Theme.inset; y: Theme.inset; text: "Content behind the scrim"; }
+                Scrim { }
+                ToastStack {
+                    width: parent.width;
+                    height: parent.height;
+                    toasts: [
+                        { id: 1, title: "Target limited to your cap", message: "", tone: ToastTone.info },
+                        { id: 2, title: "Console changed the incline", message: "", tone: ToastTone.warning },
+                    ];
+                }
+            }
+        }
+    }
+}
+
+// Touch density (the 1536 x 864 touch screen).
+export component ComponentsPreview inherits Window {
+    width: 2080px;
+    height: 1560px;
+    background: Theme.background;
+
+    init => {
+        Theme.window-width = 1536px;
+    }
+
+    Gallery { }
+}

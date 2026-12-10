@@ -1,0 +1,31 @@
+// Preview only: run, link-lost, 2560x1440.
+
+import { Run, Notices, Connection } from "../../globals.slint";
+import { LinkState, RunMode, RunPhase } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 2560px;
+    height: 1440px;
+
+    init => {
+        Run.mode = RunMode.workout;
+        Run.telemetry.speed = 1100;
+        Run.telemetry.incline = 50;
+        Run.targets.speed = 1100;
+        Run.targets.incline = 50;
+        Run.telemetry.distance-m = 1870;
+        Run.telemetry.elapsed-s = 619;
+        Run.telemetry.heart-rate = 151;
+        Run.lap-flash.serial = 0;
+        Run.phase = RunPhase.paused;
+        Run.telemetry.live = false;
+        Run.telemetry.data-age-s = 12;
+        Run.workout.timer-paused = true;
+        Connection.link = LinkState.lost;
+        Notices.link-lost.visible = true;
+    }
+
+    AppRoot {
+    }
+}

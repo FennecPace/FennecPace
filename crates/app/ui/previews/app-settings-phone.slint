@@ -1,0 +1,21 @@
+// Preview only: Settings page on the phone.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.settings;
+
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

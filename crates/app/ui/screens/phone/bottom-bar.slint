@@ -1,0 +1,65 @@
+// Phone bottom navigation outside a run: four ghost tile buttons, icon over label, plus a
+// "Sim" tile while the simulated treadmill is connected (it opens and closes its console).
+
+import { Theme } from "../../theme/tokens.slint";
+import { Page } from "../../types.slint";
+import { Button, ButtonKind, ButtonSize, IconName } from "../../components/kit.slint";
+
+export component BottomBar inherits Rectangle {
+    in property <Page> page;
+    // The simulated treadmill is connected: a tile opens its console panel.
+    in property <bool> sim-available;
+    in property <bool> sim-open;
+    callback navigate(Page);
+    callback toggle-sim();
+
+    background: Theme.surface-sunken;
+    vertical-stretch: 0;
+    accessible-role: navigation;
+    accessible-label: "Main";
+
+    Rectangle {
+        y: 0;
+        height: Theme.border-width;
+        background: Theme.border;
+    }
+
+    HorizontalLayout {
+        padding-top: Theme.space-xs;
+        padding-bottom: Theme.space-sm;
+        padding-left: Theme.space-sm;
+        padding-right: Theme.space-sm;
+        spacing: Theme.space-xs;
+
+        for item in [
+            { page: Page.devices, text: "Devices", icon: IconName.devices },
+            { page: Page.workouts, text: "Workouts", icon: IconName.workouts },
+            { page: Page.history, text: "History", icon: IconName.history },
+            { page: Page.settings, text: "Settings", icon: IconName.settings },
+        ]: Button {
+            kind: ButtonKind.ghost;
+            size: ButtonSize.tile;
+            fill: true;
+            icon: item.icon;
+            caption: item.text;
+            label: item.text;
+            selected: root.page == item.page;
+            clicked => {
+                root.navigate(item.page);
+            }
+        }
+
+        if root.sim-available: Button {
+            kind: ButtonKind.ghost;
+            size: ButtonSize.tile;
+            fill: true;
+            icon: IconName.mark;
+            caption: "Sim";
+            label: root.sim-open ? "Hide the simulated console" : "Show the simulated console";
+            selected: root.sim-open;
+            clicked => {
+                root.toggle-sim();
+            }
+        }
+    }
+}

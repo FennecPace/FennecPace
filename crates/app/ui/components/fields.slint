@@ -1,0 +1,230 @@
+// Form inputs: `TextField` and `Choice` (drop-down). Heights follow `Button` sizes, so a field
+// and a button of the same `size` line up in a row.
+
+import { Theme } from "../theme/tokens.slint";
+import { Icon, IconName } from "icon.slint";
+import { Pressable, FocusRing, InteractionStyle } from "pressable.slint";
+import { ButtonSize, ButtonMetrics } from "button.slint";
+import { Body } from "text.slint";
+
+// One-line text field. Shows `value` until the user types; the typed text is handed over with
+// `committed` on Enter or when the field loses focus, and the host decides what to keep. A new
+// `value` from the host replaces the text.
+//   value, placeholder, label (accessible name)
+//   invalid    red border (the error text goes next to the field, not inside).
+//   enabled, mono (monospace, for raw values), align (text alignment)
+//   size       ButtonSize.small (default: tables, inline) or .regular.
+//   text (out) current text; has-focus (out)
+//   edited(text) on every keystroke; committed(text) on Enter or focus loss.
+//
+//     TextField { label: "Name"; value: w.name; committed(t) => { rename(t); } }
+export component TextField inherits Rectangle {
+    in property <string> value;
+    in property <string> placeholder;
+    in property <bool> invalid;
+    in property <bool> enabled: true;
+    in property <bool> mono;
+    in property <string> label;
+    in property <TextHorizontalAlignment> align: TextHorizontalAlignment.left;
+    in property <ButtonSize> size: ButtonSize.small;
+    out property <string> text: input.text;
+    out property <bool> has-focus: input.has-focus;
+    callback committed(string);
+    callback edited(string);
+
+    property <length> font-size: root.size == ButtonSize.small ? Theme.font-small : Theme.font-body;
+
+    min-height: ButtonMetrics.height(root.size);
+    preferred-height: self.min-height;
+    vertical-stretch: 0;
+    min-width: 0;
+    preferred-width: 0;
+    horizontal-stretch: 1;
+    border-radius: ButtonMetrics.radius(root.size);
+    background: root.enabled ? Theme.surface-sunken : transparent;
+    border-width: input.has-focus ? Theme.border-width-strong : Theme.border-width;
+    border-color: root.invalid ? Theme.stop
+        : input.has-focus ? Theme.primary
+        : !root.enabled ? Theme.border
+        : area.has-hover ? Theme.text-muted
+        : Theme.control-border;
+    clip: true;
+
+    changed value => {
+        input.text = root.value;
+    }
+
+    // Hover only; the text input below takes the pointer itself.
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.text;
+    }
+
+    if input.text == "" && !input.has-focus: Text {
+        x: Theme.space-sm;
+        width: parent.width - 2 * Theme.space-sm;
+        text: root.placeholder;
+        font-size: root.font-size;
+        color: Theme.text-muted;
+        vertical-alignment: center;
+        horizontal-alignment: root.align;
+        overflow: elide;
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-sm;
+        padding-right: Theme.space-sm;
+
+        input := TextInput {
+            min-width: 0;
+            text: root.value;
+            enabled: root.enabled;
+            vertical-alignment: center;
+            horizontal-alignment: root.align;
+            font-family: root.mono ? Theme.font-mono : "";
+            font-size: root.font-size;
+            color: root.enabled ? Theme.text : Theme.text-secondary;
+            selection-background-color: Theme.primary-tint;
+            selection-foreground-color: Theme.text;
+            accessible-label: root.label;
+            edited => {
+                root.edited(self.text);
+            }
+            accepted => {
+                root.committed(self.text);
+            }
+            changed has-focus => {
+                if (!self.has-focus && self.text != root.value) {
+                    root.committed(self.text);
+                }
+            }
+        }
+    }
+}
+
+// Drop-down choice. `selected` -1 shows `fallback` (for a value outside `options`).
+//   options, selected, fallback, enabled, label (accessible name)
+//   size       ButtonSize.small (default) or .regular.
+//   activated(index)
+//
+//     Choice { label: "Step kind"; options: ["Warm-up", "Run"]; selected: 1; activated(i) => { ... } }
+export component Choice {
+    in property <[string]> options;
+    in property <int> selected;
+    in property <string> fallback;
+    in property <bool> enabled: true;
+    in property <string> label;
+    in property <ButtonSize> size: ButtonSize.small;
+    callback activated(int);
+
+    property <length> h: ButtonMetrics.height(root.size);
+    property <length> radius: ButtonMetrics.radius(root.size);
+    property <length> font-size: root.size == ButtonSize.small ? Theme.font-small : Theme.font-body;
+
+    min-height: root.h;
+    preferred-height: root.h;
+    vertical-stretch: 0;
+    min-width: 0;
+    preferred-width: 0;
+    horizontal-stretch: 1;
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.selected >= 0 ? root.options[root.selected] : root.fallback;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            popup.show();
+        }
+    }
+
+    Rectangle {
+        border-radius: root.radius;
+        background: !root.enabled ? transparent : InteractionStyle.fill(Theme.control, press.hovered, press.pressed);
+        border-width: Theme.border-width;
+        border-color: root.enabled ? Theme.control-border : Theme.border;
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-sm;
+        padding-right: Theme.space-sm;
+        spacing: Theme.space-xs;
+
+        Text {
+            text: root.selected >= 0 ? root.options[root.selected] : root.fallback;
+            font-size: root.font-size;
+            color: root.enabled ? Theme.text : Theme.text-secondary;
+            vertical-alignment: center;
+            overflow: elide;
+            min-width: 0;
+            horizontal-stretch: 1;
+        }
+
+        if root.enabled: VerticalLayout {
+            alignment: center;
+            Icon {
+                name: IconName.down;
+                size: Theme.icon-size-small;
+                color: Theme.text-muted;
+            }
+        }
+    }
+
+    FocusRing {
+        radius: root.radius;
+        shown: press.focus-visible;
+    }
+
+    press := Pressable {
+        enabled: root.enabled;
+        activated => {
+            popup.show();
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 2px;
+        width: max(root.width, 140px);
+
+        Rectangle {
+            background: Theme.surface;
+            border-radius: root.radius;
+            border-width: Theme.border-width;
+            border-color: Theme.control-border;
+            drop-shadow-blur: 16px;
+            drop-shadow-color: Theme.shadow;
+
+            VerticalLayout {
+                padding: Theme.space-xs;
+                spacing: 2px;
+
+                for o[i] in root.options: Rectangle {
+                    height: root.h;
+                    border-radius: Theme.radius-sm;
+                    background: i == root.selected ? Theme.control-selected
+                        : InteractionStyle.fill(transparent, item.hovered, item.pressed);
+                    accessible-role: list-item;
+                    accessible-label: o;
+                    accessible-checked: i == root.selected;
+
+                    Body {
+                        x: Theme.space-sm;
+                        width: parent.width - 2 * Theme.space-sm;
+                        text: o;
+                        font-size: root.font-size;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    item := Pressable {
+                        focusable: false;
+                        activated => {
+                            root.activated(i);
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

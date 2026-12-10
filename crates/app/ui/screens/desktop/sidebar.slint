@@ -1,0 +1,153 @@
+// Desktop sidebar outside a run: brand, navigation, connection summary. Fixed width, always
+// fully visible; on a narrow window (`rail`) it folds to icons.
+
+import { Theme } from "../../theme/tokens.slint";
+import { LinkState, Page } from "../../types.slint";
+import { Button, ButtonKind, ButtonSize, Body, Icon, IconName, Panel, Small, StatusLine, Title, Tone, ToneStyle } from "../../components/kit.slint";
+
+export component Sidebar inherits Rectangle {
+    in property <Page> page;
+    in property <string> treadmill-name;
+    in property <LinkState> link;
+    in property <int> heart-rate;
+    // Where the heart rate comes from ("chest strap", "treadmill"); empty without a value.
+    in property <string> heart-rate-source;
+    // Icons only.
+    in property <bool> rail;
+    // The simulated treadmill is connected: a chip opens its console panel.
+    in property <bool> sim-available;
+    in property <bool> sim-open;
+    callback navigate(Page);
+    callback toggle-sim();
+
+    width: root.rail ? Theme.rail-width : Theme.sidebar-width;
+    background: Theme.sidebar;
+    accessible-role: navigation;
+    accessible-label: "Main";
+
+    property <Tone> link-tone: root.link == LinkState.in-control ? Tone.ok
+        : root.link == LinkState.connected || root.link == LinkState.connecting ? Tone.warning
+        : root.link == LinkState.lost ? Tone.danger
+        : Tone.neutral;
+    property <string> link-text: root.link == LinkState.in-control ? "In control"
+        : root.link == LinkState.connected ? "Connected"
+        : root.link == LinkState.connecting ? "Connecting"
+        : root.link == LinkState.lost ? "Link lost"
+        : "Not connected";
+
+    Rectangle {
+        x: parent.width - self.width;
+        width: Theme.border-width;
+        background: Theme.border;
+    }
+
+    VerticalLayout {
+        padding-top: Theme.dense ? Theme.space-lg : Theme.space-2xl;
+        padding-bottom: self.padding-top;
+        padding-left: root.rail ? Theme.space-sm : Theme.space-md;
+        padding-right: self.padding-left;
+        spacing: Theme.space-xs;
+
+        HorizontalLayout {
+            vertical-stretch: 0;
+            padding-left: root.rail ? 0 : Theme.space-sm;
+            padding-bottom: Theme.space-lg;
+            spacing: Theme.space-sm;
+            alignment: root.rail ? center : start;
+
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    name: IconName.mark;
+                    color: Theme.primary;
+                }
+            }
+
+            if !root.rail: Title {
+                text: "FennecPace";
+                color: Theme.primary;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        for item in [
+            { page: Page.devices, text: "Devices", icon: IconName.devices },
+            { page: Page.workouts, text: "Workouts", icon: IconName.workouts },
+            { page: Page.history, text: "History", icon: IconName.history },
+            { page: Page.settings, text: "Settings", icon: IconName.settings },
+        ]: Button {
+            kind: ButtonKind.ghost;
+            size: Theme.dense ? ButtonSize.regular : ButtonSize.small;
+            align: root.rail ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
+            text: root.rail ? "" : item.text;
+            label: item.text;
+            icon: item.icon;
+            selected: root.page == item.page;
+            clicked => {
+                root.navigate(item.page);
+            }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        // Docked toggle of the simulated console: never floats over content.
+        if root.sim-available: Button {
+            size: ButtonSize.small;
+            text: root.rail ? "Sim" : root.sim-open ? "Hide sim console" : "Sim console";
+            label: root.sim-open ? "Hide the simulated console" : "Show the simulated console";
+            selected: root.sim-open;
+            clicked => {
+                root.toggle-sim();
+            }
+        }
+
+        if !root.rail: Panel {
+            inner-padding: Theme.space-md;
+            inner-spacing: Theme.space-xs;
+
+            Body {
+                text: root.treadmill-name != "" ? root.treadmill-name : "No treadmill";
+                strong: true;
+                overflow: elide;
+            }
+
+            StatusLine {
+                text: root.link-text;
+                tone: root.link-tone;
+            }
+
+            StatusLine {
+                text: root.heart-rate > 0 ? "Heart rate \{root.heart-rate} bpm" : "No heart rate";
+                tone: root.heart-rate > 0 ? Tone.ok : Tone.neutral;
+            }
+
+            // The source on a line of its own, under the text of the line above (dot and gap
+            // are two `space-sm`), so a long word is never cut. Always there: no shift.
+            HorizontalLayout {
+                padding-left: Theme.space-sm * 2;
+
+                Small {
+                    text: root.heart-rate > 0 && root.heart-rate-source != "" ? "from the \{root.heart-rate-source}" : " ";
+                    color: Theme.text-muted;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // Rail: the link state as a dot.
+        if root.rail: HorizontalLayout {
+            alignment: center;
+            padding-bottom: Theme.space-sm;
+            accessible-role: AccessibleRole.text;
+            accessible-label: root.link-text + (root.heart-rate > 0 ? ", heart rate \{root.heart-rate} bpm" + (root.heart-rate-source != "" ? " from the \{root.heart-rate-source}" : "") : "");
+
+            Rectangle {
+                width: Theme.space-sm;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: ToneStyle.solid(root.link-tone);
+            }
+        }
+    }
+}

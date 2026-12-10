@@ -1,0 +1,280 @@
+// Console of the simulated treadmill (feature `simulated-treadmill`): the buttons a person at
+// the machine would press, plus link faults for testing, and the faults of the simulated
+// heart-rate sensor (skin contact, out of range). Shown only while the simulator is the
+// connected device. It drives the simulated machine, never the app's control point, so the app
+// sees these changes the way it would see a real console.
+//
+// Placement (owned by `AppRoot`): closed, it is a chip docked in the run top bar or the sidebar,
+// so it covers nothing. Open, it is a floating panel the user drags by its header; `AppRoot`
+// keeps it inside the window and off the column or row that holds Stop and Pause. The panel
+// swallows clicks, so nothing beneath it is hit; dragging happens only on the header handle,
+// never on the buttons.
+//
+// Sizes: the kit's small buttons (`Theme.height-sm`: 28 px dense, 44 px touch), so it follows the
+// density like every other page control. Width: `SimConsoleMetrics.width`.
+
+import { Theme } from "../theme/tokens.slint";
+import { Format } from "../format.slint";
+import { Button, ButtonKind, ButtonSize, Overline, StatusLine, Tone } from "../components/kit.slint";
+
+// Shared with `AppRoot`, which places the panel.
+export global SimConsoleMetrics {
+    // Phone: two buttons per row. Desktop: a two-row strip; `AppRoot` narrows it to the space
+    // left of the run controls.
+    out property <length> width: Theme.small ? Theme.sidebar-width + 3 * Theme.space-2xl : Theme.sidebar-width * 3.6;
+}
+
+// Drag handle: grip dots and the title. Dragging happens only here, never on the buttons.
+component Grip inherits Rectangle {
+    callback dragged(length, length);
+
+    border-radius: Theme.radius-sm;
+    background: drag.pressed ? Theme.warning-tint : drag.has-hover ? Theme.control : transparent;
+    accessible-role: none;
+
+    HorizontalLayout {
+        padding-left: Theme.space-sm;
+        spacing: Theme.space-sm;
+
+        VerticalLayout {
+            alignment: center;
+            spacing: Theme.border-width-strong;
+            for r in 3: HorizontalLayout {
+                spacing: Theme.border-width-strong;
+                for c in 2: Rectangle {
+                    width: Theme.space-xs;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    background: Theme.warning-border;
+                }
+            }
+        }
+
+        Overline {
+            text: "SIM CONSOLE";
+            color: Theme.warning-text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    drag := TouchArea {
+        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        moved => {
+            if (self.pressed) {
+                root.dragged(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+            }
+        }
+    }
+}
+
+export component SimConsolePanel inherits Rectangle {
+    in property <bool> running;
+    in property <int> speed;
+    in property <int> target-speed;
+    in property <int> incline;
+    in property <bool> safety-key-in: true;
+    in property <bool> link-dropped;
+    // The simulated heart-rate sensor is connected: its two fault buttons are enabled.
+    in property <bool> sensor-available;
+    in property <bool> sensor-contact: true;
+    in property <bool> sensor-in-range: true;
+    // Phone: touch sizes.
+    in property <bool> touch;
+
+    callback start-belt();
+    callback stop-belt();
+    callback change-speed(/* 0.01 km/h */ int);
+    callback change-incline(/* 0.1 % */ int);
+    callback pull-key();
+    callback insert-key();
+    callback drop-link();
+    callback restore-link();
+    callback set-sensor-contact(bool);
+    callback set-sensor-in-range(bool);
+    // The header was dragged by this much since the last call.
+    callback dragged(length, length);
+    callback hide();
+    callback reset-position();
+
+    property <length> button-height: Theme.height-sm;
+    property <string> belt-text: !root.safety-key-in ? "safety key out"
+        : root.running ? Format.speed(root.speed) + " → " + Format.speed(root.target-speed) + " " + Format.speed-unit()
+        : "belt stopped";
+    property <string> status-text: root.belt-text + " · " + Format.incline(root.incline) + " % · " + (root.link-dropped ? "link dropped" : "link up");
+    // Desktop: the handle (row 1) and the status (row 2) share one width, so the buttons
+    // after them line up.
+    property <length> lead-width: root.width * 0.26;
+
+    // Actions by index: 0 Start, 1 Stop, 2 Speed −, 3 Speed +, 4 Incline −, 5 Incline +,
+    // 6 safety key, 7 link, 8 heart-rate contact, 9 heart-rate range.
+    pure function label(i: int) -> string {
+        i == 0 ? "Start" : i == 1 ? "Stop" : i == 2 ? "Speed −" : i == 3 ? "Speed +"
+            : i == 4 ? (root.touch ? "Incline −" : "Incl −") : i == 5 ? (root.touch ? "Incline +" : "Incl +")
+            : i == 6 ? (root.safety-key-in ? "Pull key" : "Insert key")
+            : i == 7 ? (root.link-dropped ? "Restore link" : "Drop link")
+            : i == 8 ? (root.touch ? (root.sensor-contact ? "HR contact off" : "HR contact on") : (root.sensor-contact ? "HR off" : "HR on"))
+            : (root.touch ? (root.sensor-in-range ? "HR sensor away" : "HR sensor back") : (root.sensor-in-range ? "HR away" : "HR back"))
+    }
+
+    pure function danger(i: int) -> bool {
+        i == 1 || (i == 6 && root.safety-key-in) || (i == 7 && !root.link-dropped)
+            || (i == 8 && root.sensor-contact) || (i == 9 && root.sensor-in-range)
+    }
+
+    pure function usable(i: int) -> bool {
+        i == 0 ? root.safety-key-in && !root.running
+            : i <= 3 ? root.running
+            : i <= 5 ? root.safety-key-in
+            : i == 8 ? root.sensor-available
+            : i == 9 ? root.sensor-available || !root.sensor-in-range
+            : true
+    }
+
+    function act(i: int) {
+        if (i == 0) {
+            root.start-belt();
+        } else if (i == 1) {
+            root.stop-belt();
+        } else if (i == 2) {
+            root.change-speed(-50);
+        } else if (i == 3) {
+            root.change-speed(50);
+        } else if (i == 4) {
+            root.change-incline(-5);
+        } else if (i == 5) {
+            root.change-incline(5);
+        } else if (i == 6) {
+            if (root.safety-key-in) {
+                root.pull-key();
+            } else {
+                root.insert-key();
+            }
+        } else if (i == 7) {
+            if (root.link-dropped) {
+                root.restore-link();
+            } else {
+                root.drop-link();
+            }
+        } else if (i == 8) {
+            root.set-sensor-contact(!root.sensor-contact);
+        } else {
+            root.set-sensor-in-range(!root.sensor-in-range);
+        }
+    }
+
+    width: SimConsoleMetrics.width;
+    height: body.preferred-height;
+    background: Theme.surface-sunken;
+    border-radius: root.touch ? Theme.radius-lg : Theme.radius-md;
+    border-width: Theme.border-width;
+    border-color: Theme.warning-border;
+    drop-shadow-blur: Theme.space-xl;
+    drop-shadow-color: Theme.scrim;
+
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: "Simulated treadmill console";
+
+    // Swallows clicks on the panel's background: nothing beneath it is hit.
+    TouchArea { }
+
+    // Desktop: a low strip of two rows, so it fits over the run chart band and covers no run
+    // control. Row 1: handle, belt buttons, Hide. Row 2: status, faults, Reset.
+    // Phone: header (handle, Reset, Hide), status, then the buttons in rows of two.
+    body := VerticalLayout {
+        padding: root.touch ? Theme.space-md : Theme.space-xs;
+        spacing: root.touch ? Theme.space-sm : Theme.space-xs;
+
+        if root.touch: HorizontalLayout {
+            spacing: Theme.space-xs;
+            height: root.button-height;
+
+            Grip {
+                horizontal-stretch: 1;
+                dragged(dx, dy) => {
+                    root.dragged(dx, dy);
+                }
+            }
+
+            Button {
+                text: "Reset";
+                kind: ButtonKind.ghost;
+                size: ButtonSize.small;
+                clicked => {
+                    root.reset-position();
+                }
+            }
+
+            Button {
+                text: "Hide";
+                kind: ButtonKind.ghost;
+                size: ButtonSize.small;
+                clicked => {
+                    root.hide();
+                }
+            }
+        }
+
+        // Fixed-height status line (no reflow when the values change).
+        if root.touch: StatusLine {
+            text: root.status-text;
+            tone: !root.safety-key-in || root.link-dropped ? Tone.danger : root.running ? Tone.ok : Tone.neutral;
+        }
+
+        for row in root.touch ? [0, 1, 2, 3, 4] : [0, 1]: HorizontalLayout {
+            spacing: Theme.space-xs;
+            height: root.button-height;
+
+            if !root.touch && row == 0: Grip {
+                width: root.lead-width;
+                dragged(dx, dy) => {
+                    root.dragged(dx, dy);
+                }
+            }
+
+            if !root.touch && row == 1: Rectangle {
+                width: root.lead-width;
+
+                StatusLine {
+                    x: Theme.space-sm;
+                    width: parent.width - Theme.space-sm;
+                    text: root.status-text;
+                    tone: !root.safety-key-in || root.link-dropped ? Tone.danger : root.running ? Tone.ok : Tone.neutral;
+                }
+            }
+
+            for i in root.touch ? [row * 2, row * 2 + 1] : row == 0 ? [0, 1, 2, 3, 4, 5] : [6, 7, 8, 9]: Button {
+                fill: true;
+                size: ButtonSize.small;
+                text: root.label(i);
+                kind: root.danger(i) ? ButtonKind.danger : ButtonKind.secondary;
+                enabled: root.usable(i);
+                clicked => {
+                    root.act(i);
+                }
+            }
+
+            if !root.touch: Button {
+                width: hide-w.preferred-width;
+                text: row == 0 ? "Hide" : "Reset";
+                kind: ButtonKind.ghost;
+                size: ButtonSize.small;
+                clicked => {
+                    if (row == 0) {
+                        root.hide();
+                    } else {
+                        root.reset-position();
+                    }
+                }
+            }
+        }
+    }
+
+    // Measures the wider of Hide and Reset, so both rows end in the same column.
+    hide-w := Button {
+        visible: false;
+        text: "Reset";
+        kind: ButtonKind.ghost;
+        size: ButtonSize.small;
+    }
+}

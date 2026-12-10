@@ -1,0 +1,35 @@
+// Preview only: history on the phone (412 x 915), the detail of a run opened from the list,
+// heart rate with the zones feature on. The page is shown with the bottom bar, as in AppRoot.
+
+import { Theme } from "../../theme/tokens.slint";
+import { History, Settings } from "../../globals.slint";
+import { Page } from "../../types.slint";
+import { HistoryPage } from "../../screens/history.slint";
+import { BottomBar } from "../../screens/phone/bottom-bar.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+    background: Theme.background;
+
+    init => {
+        Theme.phone-layout = true;
+        Theme.window-width = 412px;
+    }
+
+    VerticalLayout {
+        HistoryPage {
+            vertical-stretch: 1;
+            compact: true;
+            runs: History.runs;
+            detail: History.detail;
+            hr-zones: Settings.hr-zones;
+            hr-zones-enabled: true;
+            detail-open: true;
+        }
+
+        BottomBar {
+            page: Page.history;
+        }
+    }
+}

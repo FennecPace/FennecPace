@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="run_channel">Run in progress</string>
+    <string name="run_channel_description">Shown while a run keeps the link to the treadmill open.</string>
+    <string name="run_notification_title">Run in progress</string>
+    <string name="run_notification_text">FennecPace keeps the link to the treadmill open while the screen is off.</string>
+</resources>

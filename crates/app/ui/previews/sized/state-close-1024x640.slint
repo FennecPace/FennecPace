@@ -1,0 +1,21 @@
+// Preview only: run, close, 1024x640.
+
+import { Run, Notices } from "../../globals.slint";
+import { RunMode } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1024px;
+    height: 640px;
+
+    init => {
+        Run.mode = RunMode.free;
+        Run.telemetry.speed = 1000;
+        Run.targets.speed = 1000;
+        Run.lap-flash.serial = 0;
+        Notices.close.visible = true;
+    }
+
+    AppRoot {
+    }
+}

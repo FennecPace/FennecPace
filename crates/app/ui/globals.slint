@@ -1,0 +1,685 @@
+// Host interface. Everything the Rust controller reads, writes or handles lives in these
+// globals; screens never read them (the app root passes values in), so every screen previews
+// on its own.
+//
+// Rules for the controller:
+// - Numbers use the integer units listed in `types.slint` (speed 0.01 km/h, incline 0.1 %,
+//   metres, seconds, ms for lap times). The UI formats them. Free text (names, dates, error
+//   messages) is passed preformatted.
+// - Every default below is sample data for previews. Overwrite all of them at start-up.
+// - Callbacks are user intents. The UI never clamps, snaps or ramps a belt value and never
+//   decides whether something may be sent: `request-speed(1200)` means "the user asked for
+//   12.00 km/h". Clamping to the machine range and the caps happens in the core (safety rule).
+// - The UI shows a target as set only once `Run.targets.*-accepted` says the machine took it.
+// - Properties marked "UI writes" are selection state the UI changes by itself; the host may
+//   also set them.
+
+import {
+    AutoLap, Capabilities, CloseAsk, CloseConfirm, CommandFailure, ConsoleOverride, ControlResult, Device,
+    DeviceKind, DeviceStatus, FeatureFlag, Lap, LapFlash, LinkLost, LinkState, Page, QuickButton,
+    ReconnectConfirm, RunDetail, RunMode, RunPhase, RunStep, RunSummary, ScanState, SettingOption,
+    StartConfirm, StepEnd, StepKind, StepState, Support, Targets, TargetKind, Telemetry, UnitSystem,
+    WorkoutProgress, WorkoutSummary, EditorRow, EditorRowKind, EditorField, TargetMode, Density, ChartPoint,
+    ChartMarker, ChartMarkerKind, Toast, HrZone, SpeedNote, Volume,
+} from "types.slint";
+
+// Navigation outside a run. Run screens replace the whole window while `Run.mode` is not
+// `none`; there is no navigation during a run.
+export global Nav {
+    // UI writes.
+    in-out property <Page> page: Page.devices;
+    // Desktop run screen asks to leave or enter full screen. The window property follows it.
+    in-out property <bool> run-full-screen: true;
+    // Phone run screen: page of the stats box (0 stats, 1 chart). UI state only.
+    in-out property <int> run-phone-page: 0;
+}
+
+// Bluetooth devices and the treadmill link.
+export global Connection {
+    in property <ScanState> scan-state: ScanState.scanning;
+    // Why the scan found nothing when the host knows ("Bluetooth is off"), empty otherwise.
+    in property <string> scan-message: "";
+    // Devices found by the scan, treadmills and heart-rate sensors (straps, arm bands, watches
+    // that broadcast heart rate). The host also lists the connected sensor and, with the
+    // simulator on, the simulated sensor (id "simulator-hr").
+    in property <[Device]> devices: [
+        { id: "tm-1", name: "Treadmill", detail: "FTMS · −54 dBm", kind: DeviceKind.treadmill, status: DeviceStatus.in-control },
+        { id: "hr-1", name: "Chest strap", detail: "Heart rate · −71 dBm", kind: DeviceKind.heart-rate, status: DeviceStatus.connected },
+        { id: "hr-2", name: "Watch", detail: "Heart rate · −80 dBm", kind: DeviceKind.heart-rate, status: DeviceStatus.available },
+    ];
+    // Feature flag `heart-rate-sensor` (on by default): the device list shows the heart-rate
+    // sensor group. A connected sensor's heart rate is shown whatever this says.
+    in property <bool> hr-sensors-enabled: true;
+    // Feature flag `simulated-treadmill`. When set, the device list shows a simulated
+    // treadmill entry; nothing about it is sent over Bluetooth.
+    in property <bool> simulator-enabled: false;
+    in property <DeviceStatus> simulator-status: DeviceStatus.available;
+
+    in property <LinkState> link: LinkState.in-control;
+    // Name of the connected treadmill for status lines, empty when none.
+    in property <string> treadmill-name: "Treadmill";
+    // bpm, 0 = no reading. From the best source: a connected sensor with skin contact, else
+    // the treadmill's own value. Never older than 5 s.
+    in property <int> heart-rate: 88;
+    // Where `heart-rate` comes from, plain words ("chest strap", "treadmill"); empty when 0.
+    in property <string> heart-rate-source: "chest strap";
+    // One sentence on the heart-rate source for the Devices details.
+    in property <string> heart-rate-detail: "Chest strap: connected.";
+
+    in property <Capabilities> capabilities: {
+        known: true,
+        data: Support.yes,
+        speed-target: Support.yes,
+        incline-target: Support.yes,
+        start-stop: Support.no,
+        status-events: Support.yes,
+        speed-min: 100, speed-max: 2400, speed-step: 10,
+        incline-min: 0, incline-max: 120, incline-step: 5,
+        firmware: "",
+    };
+    in property <ControlResult> control-result: ControlResult.granted;
+    // Extra line under the control result, preformatted ("granted · 80 00 01").
+    in property <string> control-detail: "Response 80 00 01";
+
+    callback start-scan();
+    callback stop-scan();
+    callback connect(/* device id */ string);
+    callback connect-simulator();
+    callback disconnect(/* device id */ string);
+    // Request Control again after it was refused or timed out.
+    callback request-control();
+}
+
+// The run in progress. `mode == none` outside a run.
+export global Run {
+    in property <RunMode> mode: RunMode.none;
+    in property <RunPhase> phase: RunPhase.running;
+
+    in property <Telemetry> telemetry: {
+        live: true, data-age-s: 0,
+        speed: 1000, incline: 40,
+        distance-m: 2310, elapsed-s: 832,
+        heart-rate: 142, hr-zone: 3, kcal: 168, climb-m: 31,
+        lap-number: 3, lap-distance-m: 310, lap-elapsed-s: 110,
+    };
+    in property <Targets> targets: {
+        speed: 1000, speed-accepted: true,
+        incline: 40, incline-accepted: true,
+    };
+
+    in property <[QuickButton]> quick-speeds: [
+        { value: 600, label: "walk" },
+        { value: 800, label: "easy" },
+        { value: 1000, label: "steady" },
+        { value: 1100, label: "long" },
+        { value: 1200, label: "tempo" },
+        { value: 1400, label: "fast" },
+        { value: 2000, label: "over cap", locked: true },
+    ];
+    in property <[QuickButton]> quick-inclines: [
+        { value: 0 }, { value: 20 }, { value: 40 }, { value: 50 },
+        { value: 60 }, { value: 80 }, { value: 100 }, { value: 120, locked: true },
+    ];
+    in property <[Lap]> laps: [
+        { number: 1, auto: true, distance-m: 1000, time-ms: 372080, avg-hr: 131 },
+        { number: 2, auto: true, distance-m: 1000, time-ms: 354370, avg-hr: 140 },
+    ];
+    in property <LapFlash> lap-flash: { serial: 2, number: 2, distance-m: 1000, time-ms: 354370, avg-hr: 140 };
+    // False when the treadmill cannot take that target (data only, or incline only); the run
+    // screen then turns those controls off and says the value is set on the console.
+    in property <bool> speed-writable: true;
+    in property <bool> incline-writable: true;
+    // Stop was held while the treadmill could not be reached. The host sends it as soon as it
+    // can, before the reconnect confirmation (the one exception to the rule that nothing is written after a
+    // reconnect until the user confirms), if that is
+    // within one minute; after that it drops the Stop and ends the run.
+    in property <bool> stop-latched: false;
+    // Ramp rate in force for this connection, 0.01 km/h per second (shown as a hint).
+    in property <int> ramp-rate: 100;
+
+    // Live chart of the run so far, oldest first, at most a few hundred points (the host
+    // downsamples), and the lap and step markers on it.
+    in property <[ChartPoint]> chart: [
+        { t-s: 0, speed: 0, incline: 0, heart-rate: 92 }, { t-s: 4, speed: 0, incline: 0, heart-rate: 92 }, { t-s: 8, speed: 600, incline: 0, heart-rate: 93 }, { t-s: 12, speed: 600, incline: 0, heart-rate: 94 },
+        { t-s: 16, speed: 600, incline: 0, heart-rate: 96 }, { t-s: 20, speed: 600, incline: 0, heart-rate: 97 }, { t-s: 24, speed: 600, incline: 0, heart-rate: 99 }, { t-s: 28, speed: 600, incline: 0, heart-rate: 101 },
+        { t-s: 32, speed: 800, incline: 0, heart-rate: 103 }, { t-s: 36, speed: 800, incline: 0, heart-rate: 105 }, { t-s: 40, speed: 800, incline: 0, heart-rate: 107 }, { t-s: 44, speed: 800, incline: 0, heart-rate: 109 },
+        { t-s: 48, speed: 800, incline: 0, heart-rate: 110 }, { t-s: 52, speed: 800, incline: 0, heart-rate: 112 }, { t-s: 56, speed: 800, incline: 0, heart-rate: 113 }, { t-s: 60, speed: 900, incline: 0, heart-rate: 115 },
+        { t-s: 64, speed: 900, incline: 0, heart-rate: 116 }, { t-s: 68, speed: 900, incline: 0, heart-rate: 117 }, { t-s: 72, speed: 900, incline: 0, heart-rate: 119 }, { t-s: 76, speed: 900, incline: 0, heart-rate: 120 },
+        { t-s: 80, speed: 900, incline: 0, heart-rate: 121 }, { t-s: 84, speed: 900, incline: 0, heart-rate: 123 }, { t-s: 88, speed: 900, incline: 0, heart-rate: 124 }, { t-s: 92, speed: 900, incline: 0, heart-rate: 124 },
+        { t-s: 96, speed: 900, incline: 0, heart-rate: 125 }, { t-s: 100, speed: 900, incline: 0, heart-rate: 125 }, { t-s: 104, speed: 900, incline: 0, heart-rate: 126 }, { t-s: 108, speed: 900, incline: 0, heart-rate: 126 },
+        { t-s: 112, speed: 900, incline: 0, heart-rate: 127 }, { t-s: 116, speed: 900, incline: 0, heart-rate: 127 }, { t-s: 120, speed: 1000, incline: 10, heart-rate: 127 }, { t-s: 124, speed: 1000, incline: 10, heart-rate: 129 },
+        { t-s: 128, speed: 1000, incline: 10, heart-rate: 130 }, { t-s: 132, speed: 1000, incline: 10, heart-rate: 131 }, { t-s: 136, speed: 1000, incline: 10, heart-rate: 132 }, { t-s: 140, speed: 1000, incline: 10, heart-rate: 133 },
+        { t-s: 144, speed: 1000, incline: 10, heart-rate: 134 }, { t-s: 148, speed: 1000, incline: 10, heart-rate: 134 }, { t-s: 152, speed: 1000, incline: 10, heart-rate: 135 }, { t-s: 156, speed: 1000, incline: 10, heart-rate: 135 },
+        { t-s: 160, speed: 1000, incline: 10, heart-rate: 135 }, { t-s: 164, speed: 1000, incline: 10, heart-rate: 136 }, { t-s: 168, speed: 1000, incline: 10, heart-rate: 136 }, { t-s: 172, speed: 1000, incline: 10, heart-rate: 136 },
+        { t-s: 176, speed: 1000, incline: 10, heart-rate: 136 }, { t-s: 180, speed: 1000, incline: 10, heart-rate: 137 }, { t-s: 184, speed: 1000, incline: 10, heart-rate: 138 }, { t-s: 188, speed: 1000, incline: 10, heart-rate: 138 },
+        { t-s: 192, speed: 1000, incline: 10, heart-rate: 138 }, { t-s: 196, speed: 1000, incline: 10, heart-rate: 138 }, { t-s: 200, speed: 1000, incline: 10, heart-rate: 138 }, { t-s: 204, speed: 1000, incline: 10, heart-rate: 138 },
+        { t-s: 208, speed: 1000, incline: 10, heart-rate: 138 }, { t-s: 212, speed: 1000, incline: 10, heart-rate: 138 }, { t-s: 216, speed: 1000, incline: 10, heart-rate: 138 }, { t-s: 220, speed: 1000, incline: 10, heart-rate: 139 },
+        { t-s: 224, speed: 1000, incline: 10, heart-rate: 139 }, { t-s: 228, speed: 1000, incline: 10, heart-rate: 139 }, { t-s: 232, speed: 1000, incline: 10, heart-rate: 139 }, { t-s: 236, speed: 1000, incline: 10, heart-rate: 138 },
+        { t-s: 240, speed: 1000, incline: 10, heart-rate: 139 }, { t-s: 244, speed: 1000, incline: 10, heart-rate: 139 }, { t-s: 248, speed: 1000, incline: 10, heart-rate: 139 }, { t-s: 252, speed: 1000, incline: 10, heart-rate: 139 },
+        { t-s: 256, speed: 1000, incline: 10, heart-rate: 139 }, { t-s: 260, speed: 1000, incline: 10, heart-rate: 139 }, { t-s: 264, speed: 1000, incline: 10, heart-rate: 139 }, { t-s: 268, speed: 1000, incline: 10, heart-rate: 139 },
+        { t-s: 272, speed: 1000, incline: 10, heart-rate: 139 }, { t-s: 276, speed: 1000, incline: 10, heart-rate: 139 }, { t-s: 280, speed: 1000, incline: 10, heart-rate: 138 }, { t-s: 284, speed: 1000, incline: 10, heart-rate: 138 },
+        { t-s: 288, speed: 1000, incline: 10, heart-rate: 138 }, { t-s: 292, speed: 1000, incline: 10, heart-rate: 138 }, { t-s: 296, speed: 1000, incline: 10, heart-rate: 139 }, { t-s: 300, speed: 1000, incline: 20, heart-rate: 140 },
+        { t-s: 304, speed: 1000, incline: 20, heart-rate: 140 }, { t-s: 308, speed: 1000, incline: 20, heart-rate: 141 }, { t-s: 312, speed: 1000, incline: 20, heart-rate: 141 }, { t-s: 316, speed: 1000, incline: 20, heart-rate: 141 },
+        { t-s: 320, speed: 1000, incline: 20, heart-rate: 141 }, { t-s: 324, speed: 1000, incline: 20, heart-rate: 141 }, { t-s: 328, speed: 1000, incline: 20, heart-rate: 142 }, { t-s: 332, speed: 1000, incline: 20, heart-rate: 142 },
+        { t-s: 336, speed: 1000, incline: 20, heart-rate: 142 }, { t-s: 340, speed: 1000, incline: 20, heart-rate: 142 }, { t-s: 344, speed: 1000, incline: 20, heart-rate: 142 }, { t-s: 348, speed: 1000, incline: 20, heart-rate: 142 },
+        { t-s: 352, speed: 1000, incline: 20, heart-rate: 142 }, { t-s: 356, speed: 1000, incline: 20, heart-rate: 143 }, { t-s: 360, speed: 1000, incline: 20, heart-rate: 142 }, { t-s: 364, speed: 1000, incline: 20, heart-rate: 142 },
+        { t-s: 368, speed: 1000, incline: 20, heart-rate: 142 }, { t-s: 372, speed: 1000, incline: 20, heart-rate: 143 }, { t-s: 376, speed: 1000, incline: 20, heart-rate: 142 }, { t-s: 380, speed: 1000, incline: 20, heart-rate: 142 },
+        { t-s: 384, speed: 1000, incline: 20, heart-rate: 143 }, { t-s: 388, speed: 1000, incline: 20, heart-rate: 142 }, { t-s: 392, speed: 1000, incline: 20, heart-rate: 142 }, { t-s: 396, speed: 1000, incline: 20, heart-rate: 142 },
+        { t-s: 400, speed: 1000, incline: 20, heart-rate: 143 }, { t-s: 404, speed: 1000, incline: 20, heart-rate: 143 }, { t-s: 408, speed: 1000, incline: 20, heart-rate: 144 }, { t-s: 412, speed: 1000, incline: 20, heart-rate: 144 },
+        { t-s: 416, speed: 1000, incline: 20, heart-rate: 144 }, { t-s: 420, speed: 1100, incline: 40, heart-rate: 145 }, { t-s: 424, speed: 1100, incline: 40, heart-rate: 146 }, { t-s: 428, speed: 1100, incline: 40, heart-rate: 147 },
+        { t-s: 432, speed: 1100, incline: 40, heart-rate: 148 }, { t-s: 436, speed: 1100, incline: 40, heart-rate: 149 }, { t-s: 440, speed: 1100, incline: 40, heart-rate: 149 }, { t-s: 444, speed: 1100, incline: 40, heart-rate: 149 },
+        { t-s: 448, speed: 1100, incline: 40, heart-rate: 150 }, { t-s: 452, speed: 1100, incline: 40, heart-rate: 151 }, { t-s: 456, speed: 1100, incline: 40, heart-rate: 152 }, { t-s: 460, speed: 1100, incline: 40, heart-rate: 152 },
+        { t-s: 464, speed: 1100, incline: 40, heart-rate: 152 }, { t-s: 468, speed: 1100, incline: 40, heart-rate: 153 }, { t-s: 472, speed: 1100, incline: 40, heart-rate: 153 }, { t-s: 476, speed: 1100, incline: 40, heart-rate: 153 },
+        { t-s: 480, speed: 1300, incline: 40, heart-rate: 154 }, { t-s: 484, speed: 1300, incline: 40, heart-rate: 155 }, { t-s: 488, speed: 1300, incline: 40, heart-rate: 157 }, { t-s: 492, speed: 1300, incline: 40, heart-rate: 158 },
+        { t-s: 496, speed: 1300, incline: 40, heart-rate: 159 }, { t-s: 500, speed: 1300, incline: 40, heart-rate: 161 }, { t-s: 504, speed: 1300, incline: 40, heart-rate: 162 }, { t-s: 508, speed: 1300, incline: 40, heart-rate: 163 },
+        { t-s: 512, speed: 1300, incline: 40, heart-rate: 163 }, { t-s: 516, speed: 1300, incline: 40, heart-rate: 164 }, { t-s: 520, speed: 1300, incline: 40, heart-rate: 165 }, { t-s: 524, speed: 1300, incline: 40, heart-rate: 166 },
+        { t-s: 528, speed: 1300, incline: 40, heart-rate: 167 }, { t-s: 532, speed: 1300, incline: 40, heart-rate: 167 }, { t-s: 536, speed: 1300, incline: 40, heart-rate: 167 }, { t-s: 540, speed: 1000, incline: 40, heart-rate: 167 },
+        { t-s: 544, speed: 1000, incline: 40, heart-rate: 166 }, { t-s: 548, speed: 1000, incline: 40, heart-rate: 165 }, { t-s: 552, speed: 1000, incline: 40, heart-rate: 164 }, { t-s: 556, speed: 1000, incline: 40, heart-rate: 162 },
+        { t-s: 560, speed: 1000, incline: 40, heart-rate: 161 }, { t-s: 564, speed: 1000, incline: 40, heart-rate: 160 }, { t-s: 568, speed: 1000, incline: 40, heart-rate: 159 }, { t-s: 572, speed: 1000, incline: 40, heart-rate: 158 },
+        { t-s: 576, speed: 1000, incline: 40, heart-rate: 157 }, { t-s: 580, speed: 1000, incline: 40, heart-rate: 156 }, { t-s: 584, speed: 1000, incline: 40, heart-rate: 155 }, { t-s: 588, speed: 1000, incline: 40, heart-rate: 155 },
+        { t-s: 592, speed: 1000, incline: 40, heart-rate: 154 }, { t-s: 596, speed: 1000, incline: 40, heart-rate: 154 }, { t-s: 600, speed: 1000, incline: 40, heart-rate: 154 }, { t-s: 604, speed: 1000, incline: 40, heart-rate: 154 },
+        { t-s: 608, speed: 1000, incline: 40, heart-rate: 154 }, { t-s: 612, speed: 1000, incline: 40, heart-rate: 153 }, { t-s: 616, speed: 1000, incline: 40, heart-rate: 153 }, { t-s: 620, speed: 1300, incline: 40, heart-rate: 153 },
+        { t-s: 624, speed: 1300, incline: 40, heart-rate: 154 }, { t-s: 628, speed: 1300, incline: 40, heart-rate: 156 }, { t-s: 632, speed: 1300, incline: 40, heart-rate: 158 }, { t-s: 636, speed: 1300, incline: 40, heart-rate: 160 },
+        { t-s: 640, speed: 1300, incline: 40, heart-rate: 162 }, { t-s: 644, speed: 1300, incline: 40, heart-rate: 163 }, { t-s: 648, speed: 1300, incline: 40, heart-rate: 164 }, { t-s: 652, speed: 1300, incline: 40, heart-rate: 164 },
+        { t-s: 656, speed: 1300, incline: 40, heart-rate: 165 }, { t-s: 660, speed: 1300, incline: 40, heart-rate: 166 }, { t-s: 664, speed: 1300, incline: 40, heart-rate: 166 }, { t-s: 668, speed: 1300, incline: 40, heart-rate: 167 },
+        { t-s: 672, speed: 1300, incline: 40, heart-rate: 167 }, { t-s: 676, speed: 1300, incline: 40, heart-rate: 168 }, { t-s: 680, speed: 1000, incline: 40, heart-rate: 167 }, { t-s: 684, speed: 1000, incline: 40, heart-rate: 167 },
+        { t-s: 688, speed: 1000, incline: 40, heart-rate: 166 }, { t-s: 692, speed: 1000, incline: 40, heart-rate: 164 }, { t-s: 696, speed: 1000, incline: 40, heart-rate: 163 }, { t-s: 700, speed: 1000, incline: 40, heart-rate: 161 },
+        { t-s: 704, speed: 1000, incline: 40, heart-rate: 160 }, { t-s: 708, speed: 1000, incline: 40, heart-rate: 159 }, { t-s: 712, speed: 1000, incline: 40, heart-rate: 159 }, { t-s: 716, speed: 1000, incline: 40, heart-rate: 158 },
+        { t-s: 720, speed: 1000, incline: 40, heart-rate: 158 }, { t-s: 724, speed: 1000, incline: 40, heart-rate: 157 }, { t-s: 728, speed: 1000, incline: 40, heart-rate: 157 }, { t-s: 732, speed: 1000, incline: 40, heart-rate: 157 },
+        { t-s: 736, speed: 1000, incline: 40, heart-rate: 156 }, { t-s: 740, speed: 1000, incline: 40, heart-rate: 155 }, { t-s: 744, speed: 1000, incline: 40, heart-rate: 155 }, { t-s: 748, speed: 1000, incline: 40, heart-rate: 155 },
+        { t-s: 752, speed: 1000, incline: 40, heart-rate: 155 }, { t-s: 756, speed: 1000, incline: 40, heart-rate: 154 }, { t-s: 760, speed: 1050, incline: 20, heart-rate: 154 }, { t-s: 764, speed: 1050, incline: 20, heart-rate: 154 },
+        { t-s: 768, speed: 1050, incline: 20, heart-rate: 153 }, { t-s: 772, speed: 1050, incline: 20, heart-rate: 153 }, { t-s: 776, speed: 1050, incline: 20, heart-rate: 153 }, { t-s: 780, speed: 1050, incline: 20, heart-rate: 153 },
+        { t-s: 784, speed: 1050, incline: 20, heart-rate: 153 }, { t-s: 788, speed: 1050, incline: 20, heart-rate: 153 }, { t-s: 792, speed: 1050, incline: 20, heart-rate: 153 }, { t-s: 796, speed: 1050, incline: 20, heart-rate: 152 },
+        { t-s: 800, speed: 1050, incline: 20, heart-rate: 152 }, { t-s: 804, speed: 1050, incline: 20, heart-rate: 151 }, { t-s: 808, speed: 1050, incline: 20, heart-rate: 151 }, { t-s: 812, speed: 1050, incline: 20, heart-rate: 152 },
+        { t-s: 816, speed: 1050, incline: 20, heart-rate: 152 }, { t-s: 820, speed: 1050, incline: 20, heart-rate: 152 }, { t-s: 824, speed: 1050, incline: 20, heart-rate: 152 }, { t-s: 828, speed: 1050, incline: 20, heart-rate: 151 },
+        { t-s: 832, speed: 1050, incline: 20, heart-rate: 151 },
+    ];
+    // Some point of `chart` has a heart-rate reading: the chart draws a heart-rate line and
+    // shows it in the legend.
+    in property <bool> chart-has-hr: true;
+    in property <[ChartMarker]> chart-markers: [
+        { t-s: 372, kind: ChartMarkerKind.lap, label: "Lap 1" },
+        { t-s: 726, kind: ChartMarkerKind.lap, label: "Lap 2" },
+    ];
+
+    // Cues: the countdown second before the step changes (3, 2, 1; 0 = none), and a short
+    // state of the speed. Shown whatever the sound settings say.
+    in property <int> countdown: 0;
+    in property <SpeedNote> speed-note: SpeedNote.none;
+
+    // Workout runs only.
+    in property <WorkoutProgress> workout: {
+        name: "Hill pyramid",
+        step-index: 2, step-count: 7,
+        step-end: StepEnd.time, step-remaining-s: 161, step-total-s: 240,
+        total-elapsed-s: 619, total-s: 1920,
+        today-offset-s: -5, in-repeat: false,
+    };
+    in property <[RunStep]> steps: [
+        { kind: StepKind.warmup, end: StepEnd.time, duration-s: 300, speed: 800, incline: 10, state: StepState.done },
+        { kind: StepKind.work, end: StepEnd.time, duration-s: 240, speed: 1000, incline: 30, state: StepState.done },
+        { kind: StepKind.work, end: StepEnd.time, duration-s: 240, speed: 1100, incline: 50, state: StepState.current },
+        { kind: StepKind.work, end: StepEnd.time, duration-s: 240, speed: 1100, incline: 80, state: StepState.upcoming },
+        { kind: StepKind.work, end: StepEnd.time, duration-s: 240, speed: 1100, incline: 50, state: StepState.upcoming },
+        { kind: StepKind.recover, end: StepEnd.time, duration-s: 240, speed: 1000, incline: 30, state: StepState.upcoming },
+        { kind: StepKind.cooldown, end: StepEnd.time, duration-s: 420, speed: 600, incline: 0, state: StepState.upcoming },
+    ];
+
+    // Free run started from the Devices page.
+    callback start-free-run();
+    // Absolute targets (quick buttons) and relative ones (fine +/-), in host units.
+    callback request-speed(/* 0.01 km/h */ int);
+    callback request-speed-delta(/* 0.01 km/h */ int);
+    callback request-incline(/* 0.1 % */ int);
+    callback request-incline-delta(/* 0.1 % */ int);
+    callback lap();
+    callback pause();
+    callback resume();
+    // Emitted only after Stop was held for `Theme.hold-to-stop`.
+    callback stop();
+    callback skip-step();
+    callback extend-step(/* seconds */ int);
+    callback add-rep();
+    // Shift every pace of the workout by this many s/km (negative = faster), absolute value.
+    callback set-today-offset(/* s/km */ int);
+}
+
+// Safety sheets and notices during a run. Several can be visible; the UI stacks them in a
+// fixed order and never lets them cover the Stop button.
+export global Notices {
+    in property <StartConfirm> start-confirm: {
+        visible: false,
+        workout-name: "Hill pyramid",
+        belt-speed: 600, belt-incline: 0,
+        first-speed: 800, first-incline: 10, first-duration-s: 300,
+        peak-speed: 1100, peak-incline: 80,
+        cap-speed: 1800, cap-incline: 100,
+        today-offset-s: 0,
+    };
+    in property <ConsoleOverride> console-override: {
+        visible: false, target: TargetKind.speed,
+        console-value: 900, plan-value: 1100, in-workout: true,
+    };
+    in property <LinkLost> link-lost: { visible: false, attempt: 3, data-age-s: 12 };
+    in property <ReconnectConfirm> reconnect: {
+        visible: false,
+        belt-speed: 1000, belt-incline: 50,
+        step-number: 3, step-speed: 1100, step-incline: 50, step-remaining-s: 161,
+        writes: [{ target: TargetKind.speed, from: 1000, to: 1100 }],
+    };
+    in property <CommandFailure> command-failure: {
+        visible: false,
+        message: "Speed 12.0 km/h was not accepted: the machine answered \"control not permitted\".",
+    };
+
+    callback confirm-start();
+    callback cancel-start();
+    callback keep-console-value();
+    callback back-to-plan();
+    callback dismiss-console-override();
+    callback retry-link();
+    callback end-run-and-save();
+    // Reconnect sheet: send exactly `reconnect.writes` and resume, or keep the belt as it is.
+    callback send-and-resume();
+    callback keep-belt-as-is();
+    callback dismiss-command-failure();
+
+    // Informational toasts, newest last, at most three. The host removes them after a few
+    // seconds of fed time; hovering holds the timer.
+    in property <[Toast]> toasts: [];
+    // The last ten informational notices of this session (shown or expired), newest first.
+    in property <[Toast]> recent: [];
+    callback dismiss-toast(/* id */ int);
+    callback hold-toast(/* id */ int, /* hovered */ bool);
+
+    // The user asked to close the window during a run. The host never closes the window while
+    // `Run.mode` is not `none`; it opens this sheet instead. `stopping` is set after the user
+    // confirmed, while the belt is being stopped.
+    in property <CloseConfirm> close: {
+        visible: false, ask: CloseAsk.stop-and-quit,
+        link-down: false, slows-only: false, gentle: true, stopping: false,
+    };
+    // End the run as Stop would, then quit. When nothing can be sent it takes two of these.
+    callback confirm-close();
+    callback cancel-close();
+}
+
+// Workout list, quick entry and the read-only step view.
+export global Workouts {
+    // Saved workouts first, then the built-in templates.
+    in property <[WorkoutSummary]> workouts: [
+        {
+            id: "w1", name: "Anaerobic intervals", builtin: false, duration-s: 3520, distance-m: 10180, peak-speed: 1670, peak-incline: 10, over-cap: true,
+            profile: [
+                { weight: 900, start: 0, speed: 1090, incline: 10, kind: StepKind.warmup },
+                { weight: 40, start: 900, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2, rounds: 10, group-weight: 2020 },
+                { weight: 180, start: 940, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 1120, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, start: 1160, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 1340, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, start: 1380, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 1560, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, start: 1600, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 1780, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, start: 1820, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 2000, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, start: 2040, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 2220, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, start: 2260, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 2440, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, start: 2480, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 2660, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, start: 2700, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 2880, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 600, start: 2920, speed: 900, keeps-incline: true, kind: StepKind.cooldown, row: 4 },
+            ],
+        },
+        {
+            id: "w2", name: "Tuesday tempo", builtin: false, duration-s: 2700, distance-m: 7200, peak-speed: 1300,
+            profile: [
+                { weight: 600, start: 0, speed: 1000, keeps-incline: true, kind: StepKind.warmup },
+                { weight: 1500, start: 600, speed: 1300, keeps-incline: true, kind: StepKind.work, row: 1 },
+                { weight: 600, start: 2100, speed: 900, keeps-incline: true, kind: StepKind.cooldown, row: 2 },
+            ],
+        },
+        {
+            id: "ref", name: "10 × 0:40 @ 3:35", builtin: true, duration-s: 3520, distance-m: 10180, peak-speed: 1670, peak-incline: 10, over-cap: true,
+            profile: [
+                { weight: 900, start: 0, speed: 1090, incline: 10, kind: StepKind.warmup },
+                { weight: 40, start: 900, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2, rounds: 10, group-weight: 2020 },
+                { weight: 180, start: 940, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 1120, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, start: 1160, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 1340, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, start: 1380, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 1560, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, start: 1600, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 1780, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, start: 1820, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 2000, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, start: 2040, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 2220, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, start: 2260, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 2440, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, start: 2480, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 2660, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, start: 2700, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, start: 2880, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 600, start: 2920, speed: 900, keeps-incline: true, kind: StepKind.cooldown, row: 4 },
+            ],
+        },
+        {
+            id: "dist", name: "5 × 1 km / 800 m", builtin: true, duration-s: 0, distance-m: 11370, peak-speed: 1440,
+            profile: [
+                { weight: 600, start: 0, speed: 1000, keeps-incline: true, kind: StepKind.warmup },
+                { weight: 250, start: 600, speed: 1440, keeps-incline: true, kind: StepKind.work, row: 2, block: 2, rounds: 5, group-weight: 2306 },
+                { weight: 264, start: 850, speed: 1090, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 250, start: 1114, speed: 1440, keeps-incline: true, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 264, start: 1364, speed: 1090, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 250, start: 1628, speed: 1440, keeps-incline: true, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 264, start: 1878, speed: 1090, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 250, start: 2142, speed: 1440, keeps-incline: true, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 264, start: 2392, speed: 1090, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 250, start: 2656, speed: 1440, keeps-incline: true, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 600, start: 2906, speed: 900, keeps-incline: true, kind: StepKind.cooldown, row: 4 },
+            ],
+        },
+        {
+            id: "pyr", name: "Hill pyramid", builtin: true, duration-s: 1920, distance-m: 5620, peak-speed: 1100, peak-incline: 80,
+            profile: [
+                { weight: 300, start: 0, speed: 800, incline: 10, kind: StepKind.warmup },
+                { weight: 240, start: 300, speed: 1000, incline: 30, kind: StepKind.work, row: 1 },
+                { weight: 240, start: 540, speed: 1100, incline: 50, kind: StepKind.work, row: 2 },
+                { weight: 240, start: 780, speed: 1100, incline: 80, kind: StepKind.work, row: 3 },
+                { weight: 240, start: 1020, speed: 1100, incline: 50, kind: StepKind.work, row: 4 },
+                { weight: 240, start: 1260, speed: 1000, incline: 30, kind: StepKind.recover, row: 5 },
+                { weight: 420, start: 1500, speed: 600, kind: StepKind.cooldown, row: 6 },
+            ],
+        },
+        {
+            id: "ladder", name: "Ladder 400–1200 m", builtin: true, duration-s: 0, distance-m: 9600, peak-speed: 1500,
+            profile: [
+                { weight: 600, start: 0, speed: 1000, keeps-incline: true, kind: StepKind.warmup },
+                { weight: 96, start: 600, speed: 1500, keeps-incline: true, kind: StepKind.work, row: 1 },
+                { weight: 120, start: 696, speed: 900, keeps-incline: true, kind: StepKind.recover, row: 2 },
+                { weight: 199, start: 816, speed: 1450, keeps-incline: true, kind: StepKind.work, row: 3 },
+                { weight: 120, start: 1015, speed: 900, keeps-incline: true, kind: StepKind.recover, row: 4 },
+                { weight: 309, start: 1135, speed: 1400, keeps-incline: true, kind: StepKind.work, row: 5 },
+                { weight: 120, start: 1444, speed: 900, keeps-incline: true, kind: StepKind.recover, row: 6 },
+                { weight: 199, start: 1564, speed: 1450, keeps-incline: true, kind: StepKind.work, row: 7 },
+                { weight: 120, start: 1763, speed: 900, keeps-incline: true, kind: StepKind.recover, row: 8 },
+                { weight: 96, start: 1883, speed: 1500, keeps-incline: true, kind: StepKind.work, row: 9 },
+                { weight: 600, start: 1979, speed: 900, keeps-incline: true, kind: StepKind.cooldown, row: 10 },
+            ],
+        },
+        {
+            id: "sprint", name: "Sprint ladder", builtin: true, duration-s: 1140, distance-m: 3970, peak-speed: 2000, over-cap: true,
+            profile: [
+                { weight: 300, start: 0, speed: 900, keeps-incline: true, kind: StepKind.warmup },
+                { weight: 120, start: 300, speed: 1400, keeps-incline: true, kind: StepKind.work, row: 1 },
+                { weight: 120, start: 420, speed: 1600, keeps-incline: true, kind: StepKind.work, row: 2 },
+                { weight: 120, start: 540, speed: 1800, keeps-incline: true, kind: StepKind.work, row: 3 },
+                { weight: 120, start: 660, speed: 2000, keeps-incline: true, kind: StepKind.work, row: 4 },
+                { weight: 360, start: 780, speed: 700, keeps-incline: true, kind: StepKind.cooldown, row: 5 },
+            ],
+        },
+    ];
+    // UI writes.
+    in-out property <int> selected-index: 0;
+
+    // The selected workout in the editor. Built-in templates are read-only: every edit
+    // callback is ignored for them; Duplicate makes an editable copy.
+    in property <bool> selected-builtin: false;
+    in property <string> selected-name: "Anaerobic intervals";
+    in property <[EditorRow]> editor-rows: [
+        { kind: EditorRowKind.step, block: 0, step: -1, step-kind: StepKind.warmup, end: StepEnd.time, end-text: "15:00", target: TargetMode.pace, target-text: "5:30", belt-speed: 1090, belt-pace-s: 330, incline-text: "1", can-move-down: true },
+        { kind: EditorRowKind.repeat, block: 1, step: -1, repeat-count: 10, skip-last-recovery: true, can-move-up: true, can-move-down: true },
+        { kind: EditorRowKind.step, block: 1, step: 0, in-repeat: true, step-kind: StepKind.work, end: StepEnd.time, end-text: "0:40", target: TargetMode.pace, target-text: "3:35", belt-speed: 1670, belt-pace-s: 216, incline-text: "1", note: "Fast, relaxed arms", can-move-up: true, can-move-down: true, over-cap: true },
+        { kind: EditorRowKind.step, block: 1, step: 1, in-repeat: true, step-kind: StepKind.recover, end: StepEnd.time, end-text: "3:00", target: TargetMode.pace, target-text: "6:35", belt-speed: 910, belt-pace-s: 396, incline-text: "", can-move-up: true, can-move-down: true },
+        { kind: EditorRowKind.step, block: 2, step: -1, step-kind: StepKind.cooldown, end: StepEnd.time, end-text: "10:00", target: TargetMode.speed, target-text: "9", belt-speed: 900, belt-pace-s: 400, incline-text: "", can-move-up: true },
+    ];
+    in property <int> selected-duration-s: 3520;
+    in property <int> selected-distance-m: 10180;
+    in property <int> selected-peak-speed: 1670;
+    in property <bool> selected-within-limits: false;
+    // Which step goes above which cap, "" when none: "Step 2 (Run) asks 16.7 km/h; your speed
+    // cap is 12.0 km/h."
+    in property <string> cap-message: "Step 2 (Run) asks 16.7 km/h; your speed cap is 12.0 km/h.";
+    // Start is possible: the workout validates and stays within the caps.
+    in property <bool> can-start: false;
+    // Problem with the name the user typed last ("" = fine).
+    in property <string> name-error: "";
+    // The selected workout in shorthand, for "Copy shorthand".
+    in property <string> shorthand: "15:00@5:30,1% + 10x(0:40@3:35,1% + 3:00@6:35) + 10:00@9kmh";
+    // Parse error of the paste field. "" while the field is empty or parses.
+    in property <string> paste-error: "";
+    // Shown as an undo notice after a delete, "" = none.
+    in property <string> undo-text: "";
+
+    callback select(/* index */ int);
+    callback new-workout();
+    callback duplicate(/* index */ int);
+    callback rename(/* index */ int, /* name */ string);
+    callback delete(/* index */ int);
+    callback undo-delete();
+    callback dismiss-undo();
+
+    // Editor of the selected workout. `block`/`step` as in `EditorRow`.
+    callback add-step();
+    callback add-repeat();
+    callback add-step-to-repeat(/* block */ int);
+    callback remove(/* block */ int, /* step */ int);
+    callback move(/* block */ int, /* step */ int, /* -1 up, +1 down */ int);
+    callback set-kind(int, int, StepKind);
+    callback set-end(int, int, StepEnd);
+    callback set-target(int, int, TargetMode);
+    // Text fields: committed on Enter or when the field loses focus. The host parses.
+    callback set-field(int, int, EditorField, string);
+    callback set-skip-last-recovery(/* block */ int, bool);
+
+    // Paste shorthand: checked as the user types, applied on Apply (replaces the steps of a
+    // saved workout; on a template it creates a new saved workout).
+    callback paste-edited(string);
+    callback paste-apply(string);
+
+    // Opens the run with the start-confirm sheet; nothing moves before the user confirms.
+    callback start-selected();
+}
+
+export global History {
+    in property <[RunSummary]> runs: [
+        { id: "r5", date: "Wed 9 Dec", name: "Hill pyramid", distance-m: 5620, duration-s: 1920, avg-hr: 152 },
+        { id: "r4", date: "Mon 7 Dec", name: "Free run", distance-m: 4100, duration-s: 1507, avg-hr: 144 },
+        { id: "r3", date: "Sat 5 Dec", name: "6 × 2 min fast", distance-m: 6050, duration-s: 2040, avg-hr: 158 },
+        { id: "r2", date: "Thu 3 Dec", name: "Easy 30", distance-m: 4750, duration-s: 1800, avg-hr: 138 },
+        { id: "r1", date: "Tue 1 Dec", name: "Free run", distance-m: 3200, duration-s: 1184, avg-hr: 141, note: "link lost 0:40" },
+    ];
+    // UI writes.
+    in-out property <int> selected-index: 0;
+    in property <RunDetail> detail: {
+        title: "Wed 9 Dec · Hill pyramid",
+        distance-m: 5620, duration-s: 1920, avg-hr: 152, max-hr: 177, kcal: 402, climb-m: 96,
+        max-speed: 1250, max-incline: 80,
+        chart: [
+            { t-s: 0, speed: 0, incline: 0, heart-rate: 90 }, { t-s: 8, speed: 600, incline: 0, heart-rate: 92 }, { t-s: 16, speed: 600, incline: 0, heart-rate: 96 }, { t-s: 24, speed: 600, incline: 0, heart-rate: 101 },
+            { t-s: 32, speed: 600, incline: 0, heart-rate: 105 }, { t-s: 40, speed: 800, incline: 10, heart-rate: 108 }, { t-s: 48, speed: 800, incline: 10, heart-rate: 113 }, { t-s: 56, speed: 800, incline: 10, heart-rate: 117 },
+            { t-s: 64, speed: 800, incline: 10, heart-rate: 121 }, { t-s: 72, speed: 800, incline: 10, heart-rate: 124 }, { t-s: 80, speed: 800, incline: 10, heart-rate: 126 }, { t-s: 88, speed: 800, incline: 10, heart-rate: 128 },
+            { t-s: 96, speed: 800, incline: 10, heart-rate: 129 }, { t-s: 104, speed: 800, incline: 10, heart-rate: 130 }, { t-s: 112, speed: 800, incline: 10, heart-rate: 130 }, { t-s: 120, speed: 800, incline: 10, heart-rate: 131 },
+            { t-s: 128, speed: 800, incline: 10, heart-rate: 132 }, { t-s: 136, speed: 800, incline: 10, heart-rate: 132 }, { t-s: 144, speed: 800, incline: 10, heart-rate: 132 }, { t-s: 152, speed: 800, incline: 10, heart-rate: 132 },
+            { t-s: 160, speed: 800, incline: 10, heart-rate: 132 }, { t-s: 168, speed: 800, incline: 10, heart-rate: 132 }, { t-s: 176, speed: 800, incline: 10, heart-rate: 132 }, { t-s: 184, speed: 800, incline: 10, heart-rate: 132 },
+            { t-s: 192, speed: 800, incline: 10, heart-rate: 132 }, { t-s: 200, speed: 800, incline: 10, heart-rate: 132 }, { t-s: 208, speed: 800, incline: 10, heart-rate: 132 }, { t-s: 216, speed: 800, incline: 10, heart-rate: 132 },
+            { t-s: 224, speed: 800, incline: 10, heart-rate: 133 }, { t-s: 232, speed: 800, incline: 10, heart-rate: 133 }, { t-s: 240, speed: 800, incline: 10, heart-rate: 133 }, { t-s: 248, speed: 800, incline: 10, heart-rate: 133 },
+            { t-s: 256, speed: 800, incline: 10, heart-rate: 133 }, { t-s: 264, speed: 800, incline: 10, heart-rate: 133 }, { t-s: 272, speed: 800, incline: 10, heart-rate: 133 }, { t-s: 280, speed: 800, incline: 10, heart-rate: 133 },
+            { t-s: 288, speed: 800, incline: 10, heart-rate: 133 }, { t-s: 296, speed: 800, incline: 10, heart-rate: 133 }, { t-s: 304, speed: 900, incline: 10, heart-rate: 134 }, { t-s: 312, speed: 900, incline: 10, heart-rate: 135 },
+            { t-s: 320, speed: 900, incline: 10, heart-rate: 136 }, { t-s: 328, speed: 900, incline: 10, heart-rate: 137 }, { t-s: 336, speed: 900, incline: 10, heart-rate: 138 }, { t-s: 344, speed: 900, incline: 10, heart-rate: 139 },
+            { t-s: 352, speed: 900, incline: 10, heart-rate: 139 }, { t-s: 360, speed: 900, incline: 10, heart-rate: 140 }, { t-s: 368, speed: 900, incline: 10, heart-rate: 140 }, { t-s: 376, speed: 900, incline: 10, heart-rate: 140 },
+            { t-s: 384, speed: 900, incline: 10, heart-rate: 141 }, { t-s: 392, speed: 900, incline: 10, heart-rate: 141 }, { t-s: 400, speed: 900, incline: 10, heart-rate: 141 }, { t-s: 408, speed: 900, incline: 10, heart-rate: 141 },
+            { t-s: 416, speed: 900, incline: 10, heart-rate: 141 }, { t-s: 424, speed: 1000, incline: 30, heart-rate: 142 }, { t-s: 432, speed: 1000, incline: 30, heart-rate: 144 }, { t-s: 440, speed: 1000, incline: 30, heart-rate: 146 },
+            { t-s: 448, speed: 1000, incline: 30, heart-rate: 148 }, { t-s: 456, speed: 1000, incline: 30, heart-rate: 149 }, { t-s: 464, speed: 1000, incline: 30, heart-rate: 150 }, { t-s: 472, speed: 1000, incline: 30, heart-rate: 150 },
+            { t-s: 480, speed: 1000, incline: 30, heart-rate: 151 }, { t-s: 488, speed: 1000, incline: 30, heart-rate: 151 }, { t-s: 496, speed: 1000, incline: 30, heart-rate: 152 }, { t-s: 504, speed: 1000, incline: 30, heart-rate: 152 },
+            { t-s: 512, speed: 1000, incline: 30, heart-rate: 152 }, { t-s: 520, speed: 1000, incline: 30, heart-rate: 152 }, { t-s: 528, speed: 1000, incline: 30, heart-rate: 153 }, { t-s: 536, speed: 1000, incline: 30, heart-rate: 153 },
+            { t-s: 544, speed: 1000, incline: 30, heart-rate: 154 }, { t-s: 552, speed: 1000, incline: 30, heart-rate: 153 }, { t-s: 560, speed: 1000, incline: 30, heart-rate: 154 }, { t-s: 568, speed: 1000, incline: 30, heart-rate: 154 },
+            { t-s: 576, speed: 1000, incline: 30, heart-rate: 154 }, { t-s: 584, speed: 1000, incline: 30, heart-rate: 153 }, { t-s: 592, speed: 1000, incline: 30, heart-rate: 153 }, { t-s: 600, speed: 1000, incline: 30, heart-rate: 154 },
+            { t-s: 608, speed: 1000, incline: 30, heart-rate: 154 }, { t-s: 616, speed: 1000, incline: 30, heart-rate: 154 }, { t-s: 624, speed: 1000, incline: 30, heart-rate: 154 }, { t-s: 632, speed: 1000, incline: 30, heart-rate: 154 },
+            { t-s: 640, speed: 1000, incline: 30, heart-rate: 154 }, { t-s: 648, speed: 1000, incline: 30, heart-rate: 153 }, { t-s: 656, speed: 1000, incline: 30, heart-rate: 154 }, { t-s: 664, speed: 1100, incline: 50, heart-rate: 155 },
+            { t-s: 672, speed: 1100, incline: 50, heart-rate: 158 }, { t-s: 680, speed: 1100, incline: 50, heart-rate: 160 }, { t-s: 688, speed: 1100, incline: 50, heart-rate: 162 }, { t-s: 696, speed: 1100, incline: 50, heart-rate: 163 },
+            { t-s: 704, speed: 1100, incline: 50, heart-rate: 164 }, { t-s: 712, speed: 1100, incline: 50, heart-rate: 164 }, { t-s: 720, speed: 1100, incline: 50, heart-rate: 165 }, { t-s: 728, speed: 1100, incline: 50, heart-rate: 165 },
+            { t-s: 736, speed: 1100, incline: 50, heart-rate: 165 }, { t-s: 744, speed: 1100, incline: 50, heart-rate: 165 }, { t-s: 752, speed: 1100, incline: 50, heart-rate: 166 }, { t-s: 760, speed: 1100, incline: 50, heart-rate: 166 },
+            { t-s: 768, speed: 1100, incline: 50, heart-rate: 167 }, { t-s: 776, speed: 1100, incline: 50, heart-rate: 167 }, { t-s: 784, speed: 1100, incline: 50, heart-rate: 167 }, { t-s: 792, speed: 1100, incline: 50, heart-rate: 167 },
+            { t-s: 800, speed: 1100, incline: 50, heart-rate: 167 }, { t-s: 808, speed: 1100, incline: 50, heart-rate: 167 }, { t-s: 816, speed: 1100, incline: 50, heart-rate: 167 }, { t-s: 824, speed: 1100, incline: 50, heart-rate: 167 },
+            { t-s: 832, speed: 1100, incline: 50, heart-rate: 167 }, { t-s: 840, speed: 1100, incline: 50, heart-rate: 167 }, { t-s: 848, speed: 1100, incline: 50, heart-rate: 167 }, { t-s: 856, speed: 1100, incline: 50, heart-rate: 167 },
+            { t-s: 864, speed: 1100, incline: 50, heart-rate: 167 }, { t-s: 872, speed: 1100, incline: 50, heart-rate: 167 }, { t-s: 880, speed: 1100, incline: 50, heart-rate: 167 }, { t-s: 888, speed: 1100, incline: 50, heart-rate: 167 },
+            { t-s: 896, speed: 1100, incline: 50, heart-rate: 168 }, { t-s: 904, speed: 1100, incline: 80, heart-rate: 168 }, { t-s: 912, speed: 1100, incline: 80, heart-rate: 169 }, { t-s: 920, speed: 1100, incline: 80, heart-rate: 171 },
+            { t-s: 928, speed: 1100, incline: 80, heart-rate: 172 }, { t-s: 936, speed: 1100, incline: 80, heart-rate: 173 }, { t-s: 944, speed: 1100, incline: 80, heart-rate: 174 }, { t-s: 952, speed: 1100, incline: 80, heart-rate: 175 },
+            { t-s: 960, speed: 1100, incline: 80, heart-rate: 175 }, { t-s: 968, speed: 1100, incline: 80, heart-rate: 175 }, { t-s: 976, speed: 1100, incline: 80, heart-rate: 175 }, { t-s: 984, speed: 1100, incline: 80, heart-rate: 175 },
+            { t-s: 992, speed: 1100, incline: 80, heart-rate: 175 }, { t-s: 1000, speed: 1100, incline: 80, heart-rate: 175 }, { t-s: 1008, speed: 1100, incline: 80, heart-rate: 174 }, { t-s: 1016, speed: 1100, incline: 80, heart-rate: 174 },
+            { t-s: 1024, speed: 1100, incline: 80, heart-rate: 175 }, { t-s: 1032, speed: 1100, incline: 80, heart-rate: 175 }, { t-s: 1040, speed: 1100, incline: 80, heart-rate: 176 }, { t-s: 1048, speed: 1100, incline: 80, heart-rate: 176 },
+            { t-s: 1056, speed: 1100, incline: 80, heart-rate: 176 }, { t-s: 1064, speed: 1100, incline: 80, heart-rate: 177 }, { t-s: 1072, speed: 1100, incline: 80, heart-rate: 177 }, { t-s: 1080, speed: 1100, incline: 80, heart-rate: 177 },
+            { t-s: 1088, speed: 1100, incline: 80, heart-rate: 177 }, { t-s: 1096, speed: 1100, incline: 80, heart-rate: 176 }, { t-s: 1104, speed: 1100, incline: 50, heart-rate: 176 }, { t-s: 1112, speed: 1100, incline: 50, heart-rate: 175 },
+            { t-s: 1120, speed: 1100, incline: 50, heart-rate: 174 }, { t-s: 1128, speed: 1100, incline: 50, heart-rate: 174 }, { t-s: 1136, speed: 1100, incline: 50, heart-rate: 173 }, { t-s: 1144, speed: 1100, incline: 50, heart-rate: 0 },
+            { t-s: 1152, speed: 1100, incline: 50, heart-rate: 0 }, { t-s: 1160, speed: 1100, incline: 50, heart-rate: 0 }, { t-s: 1168, speed: 1100, incline: 50, heart-rate: 0 }, { t-s: 1176, speed: 1100, incline: 50, heart-rate: 0 },
+            { t-s: 1184, speed: 1100, incline: 50, heart-rate: 171 }, { t-s: 1192, speed: 1100, incline: 50, heart-rate: 171 }, { t-s: 1200, speed: 1100, incline: 50, heart-rate: 171 }, { t-s: 1208, speed: 1100, incline: 50, heart-rate: 171 },
+            { t-s: 1216, speed: 1100, incline: 50, heart-rate: 171 }, { t-s: 1224, speed: 1100, incline: 50, heart-rate: 171 }, { t-s: 1232, speed: 1100, incline: 50, heart-rate: 171 }, { t-s: 1240, speed: 1100, incline: 50, heart-rate: 171 },
+            { t-s: 1248, speed: 1100, incline: 50, heart-rate: 171 }, { t-s: 1256, speed: 1100, incline: 50, heart-rate: 171 }, { t-s: 1264, speed: 1050, incline: 30, heart-rate: 170 }, { t-s: 1272, speed: 1050, incline: 30, heart-rate: 169 },
+            { t-s: 1280, speed: 1050, incline: 30, heart-rate: 168 }, { t-s: 1288, speed: 1050, incline: 30, heart-rate: 167 }, { t-s: 1296, speed: 1050, incline: 30, heart-rate: 166 }, { t-s: 1304, speed: 1250, incline: 30, heart-rate: 167 },
+            { t-s: 1312, speed: 1250, incline: 30, heart-rate: 169 }, { t-s: 1320, speed: 1250, incline: 30, heart-rate: 170 }, { t-s: 1328, speed: 1250, incline: 30, heart-rate: 172 }, { t-s: 1336, speed: 1250, incline: 30, heart-rate: 173 },
+            { t-s: 1344, speed: 1250, incline: 30, heart-rate: 174 }, { t-s: 1352, speed: 1250, incline: 30, heart-rate: 175 }, { t-s: 1360, speed: 1000, incline: 30, heart-rate: 175 }, { t-s: 1368, speed: 1000, incline: 30, heart-rate: 173 },
+            { t-s: 1376, speed: 1000, incline: 30, heart-rate: 171 }, { t-s: 1384, speed: 1000, incline: 30, heart-rate: 169 }, { t-s: 1392, speed: 1000, incline: 30, heart-rate: 168 }, { t-s: 1400, speed: 1000, incline: 30, heart-rate: 166 },
+            { t-s: 1408, speed: 1000, incline: 30, heart-rate: 165 }, { t-s: 1416, speed: 1000, incline: 30, heart-rate: 164 }, { t-s: 1424, speed: 1000, incline: 30, heart-rate: 164 }, { t-s: 1432, speed: 1000, incline: 30, heart-rate: 163 },
+            { t-s: 1440, speed: 1250, incline: 30, heart-rate: 164 }, { t-s: 1448, speed: 1250, incline: 30, heart-rate: 166 }, { t-s: 1456, speed: 1250, incline: 30, heart-rate: 168 }, { t-s: 1464, speed: 1250, incline: 30, heart-rate: 170 },
+            { t-s: 1472, speed: 1250, incline: 30, heart-rate: 172 }, { t-s: 1480, speed: 1250, incline: 30, heart-rate: 173 }, { t-s: 1488, speed: 1250, incline: 30, heart-rate: 175 }, { t-s: 1496, speed: 1250, incline: 30, heart-rate: 175 },
+            { t-s: 1504, speed: 1000, incline: 30, heart-rate: 174 }, { t-s: 1512, speed: 1000, incline: 30, heart-rate: 173 }, { t-s: 1520, speed: 1000, incline: 30, heart-rate: 171 }, { t-s: 1528, speed: 1000, incline: 30, heart-rate: 169 },
+            { t-s: 1536, speed: 1000, incline: 30, heart-rate: 168 }, { t-s: 1544, speed: 1000, incline: 30, heart-rate: 167 }, { t-s: 1552, speed: 1000, incline: 30, heart-rate: 166 }, { t-s: 1560, speed: 1000, incline: 30, heart-rate: 165 },
+            { t-s: 1568, speed: 1000, incline: 30, heart-rate: 164 }, { t-s: 1576, speed: 1000, incline: 30, heart-rate: 163 }, { t-s: 1584, speed: 1000, incline: 30, heart-rate: 163 }, { t-s: 1592, speed: 1000, incline: 30, heart-rate: 163 },
+            { t-s: 1600, speed: 1000, incline: 30, heart-rate: 163 }, { t-s: 1608, speed: 1000, incline: 30, heart-rate: 163 }, { t-s: 1616, speed: 1000, incline: 30, heart-rate: 163 }, { t-s: 1624, speed: 600, incline: 0, heart-rate: 160 },
+            { t-s: 1632, speed: 600, incline: 0, heart-rate: 155 }, { t-s: 1640, speed: 600, incline: 0, heart-rate: 150 }, { t-s: 1648, speed: 600, incline: 0, heart-rate: 146 }, { t-s: 1656, speed: 600, incline: 0, heart-rate: 142 },
+            { t-s: 1664, speed: 600, incline: 0, heart-rate: 140 }, { t-s: 1672, speed: 600, incline: 0, heart-rate: 138 }, { t-s: 1680, speed: 600, incline: 0, heart-rate: 137 }, { t-s: 1688, speed: 600, incline: 0, heart-rate: 136 },
+            { t-s: 1696, speed: 600, incline: 0, heart-rate: 134 }, { t-s: 1704, speed: 600, incline: 0, heart-rate: 133 }, { t-s: 1712, speed: 600, incline: 0, heart-rate: 133 }, { t-s: 1720, speed: 600, incline: 0, heart-rate: 132 },
+            { t-s: 1728, speed: 600, incline: 0, heart-rate: 132 }, { t-s: 1736, speed: 600, incline: 0, heart-rate: 131 }, { t-s: 1744, speed: 600, incline: 0, heart-rate: 131 }, { t-s: 1752, speed: 600, incline: 0, heart-rate: 131 },
+            { t-s: 1760, speed: 600, incline: 0, heart-rate: 130 }, { t-s: 1768, speed: 600, incline: 0, heart-rate: 130 }, { t-s: 1776, speed: 600, incline: 0, heart-rate: 130 }, { t-s: 1784, speed: 600, incline: 0, heart-rate: 130 },
+            { t-s: 1792, speed: 600, incline: 0, heart-rate: 130 }, { t-s: 1800, speed: 600, incline: 0, heart-rate: 130 }, { t-s: 1808, speed: 600, incline: 0, heart-rate: 130 }, { t-s: 1816, speed: 600, incline: 0, heart-rate: 130 },
+            { t-s: 1824, speed: 600, incline: 0, heart-rate: 131 }, { t-s: 1832, speed: 600, incline: 0, heart-rate: 131 }, { t-s: 1840, speed: 600, incline: 0, heart-rate: 131 }, { t-s: 1848, speed: 600, incline: 0, heart-rate: 131 },
+            { t-s: 1856, speed: 600, incline: 0, heart-rate: 130 }, { t-s: 1864, speed: 600, incline: 0, heart-rate: 130 }, { t-s: 1872, speed: 600, incline: 0, heart-rate: 131 }, { t-s: 1880, speed: 600, incline: 0, heart-rate: 131 },
+            { t-s: 1888, speed: 600, incline: 0, heart-rate: 131 }, { t-s: 1896, speed: 600, incline: 0, heart-rate: 130 }, { t-s: 1904, speed: 600, incline: 0, heart-rate: 130 }, { t-s: 1912, speed: 600, incline: 0, heart-rate: 131 },
+            { t-s: 1920, speed: 600, incline: 0, heart-rate: 131 },
+        ],
+        markers: [
+            { t-s: 434, kind: ChartMarkerKind.lap, label: "Lap 1" }, { t-s: 782, kind: ChartMarkerKind.lap, label: "Lap 2" },
+            { t-s: 1109, kind: ChartMarkerKind.lap, label: "Lap 3" }, { t-s: 1436, kind: ChartMarkerKind.lap, label: "Lap 4" },
+            { t-s: 1786, kind: ChartMarkerKind.lap, label: "Lap 5" },
+        ],
+        zone-times: [
+            { number: 1, name: "Recovery", low: 95, high: 113, time-s: 160, share: 84 },
+            { number: 2, name: "Easy", low: 114, high: 132, time-s: 390, share: 205 },
+            { number: 3, name: "Aerobic", low: 133, high: 151, time-s: 560, share: 295 },
+            { number: 4, name: "Threshold", low: 152, high: 170, time-s: 610, share: 321 },
+            { number: 5, name: "Maximum", low: 171, high: 190, time-s: 120, share: 63 },
+        ],
+        laps: [
+            { number: 1, auto: true, distance-m: 1000, time-ms: 434000, avg-hr: 134 },
+            { number: 2, auto: true, distance-m: 1000, time-ms: 348000, avg-hr: 149 },
+            { number: 3, auto: true, distance-m: 1000, time-ms: 327000, avg-hr: 158 },
+            { number: 4, auto: true, distance-m: 1000, time-ms: 327000, avg-hr: 161 },
+            { number: 5, auto: true, distance-m: 1000, time-ms: 350000, avg-hr: 156 },
+            { number: 6, auto: false, distance-m: 620, time-ms: 134000, avg-hr: 148 },
+        ],
+    };
+
+    callback select(/* index */ int);
+}
+
+export global Settings {
+    in property <UnitSystem> units: UnitSystem.metric;
+    in property <AutoLap> auto-lap: AutoLap.one-km;
+    in property <int> auto-lap-custom-m: 400;
+    in property <bool> lap-sound: true;
+    in property <bool> auto-lap-in-workouts: false;
+    in property <bool> countdown-beeps: true;
+    // Master switch of the optional cue sounds; the mandatory ones (countdown before a faster
+    // step, speeding up, warnings) always sound.
+    in property <bool> sounds: true;
+    in property <Volume> volume: Volume.normal;
+    // This build can play sound (cargo feature `sound`); without it cues are on screen only.
+    in property <bool> sound-available: true;
+    in property <bool> voice-cues: true;
+    in property <bool> keep-screen-on: true;
+    in property <bool> gentle-stop: true;
+    // Display density outside a run (see `Theme.dense`).
+    in property <Density> density: Density.auto;
+
+    // User caps and ramp rate (0.01 km/h per second). The machine maxima come from
+    // `Connection.capabilities`. The run screens show the caps as "your cap" labels only;
+    // clamping is the core's job.
+    in property <int> cap-speed: 1200;
+    in property <int> cap-incline: 100;
+    in property <int> ramp-rate: 100;
+
+    // Experimental features, from the core's feature list.
+    in property <[FeatureFlag]> features: [
+        {
+            key: "simulated-treadmill",
+            name: "Simulated treadmill",
+            description: "Adds a simulated treadmill to the device list, so you can try the app without a treadmill. Nothing is sent over Bluetooth.",
+            enabled: false,
+        },
+    ];
+
+    callback set-units(UnitSystem);
+    callback set-auto-lap(AutoLap);
+    callback set-option(SettingOption, bool);
+    // Requests a change by a step; the core clamps to the machine range.
+    callback change-cap-speed(/* 0.01 km/h */ int);
+    callback change-cap-incline(/* 0.1 % */ int);
+    callback change-ramp-rate(/* 0.01 km/h per s */ int);
+    callback set-feature(/* key */ string, bool);
+    callback set-density(Density);
+    callback set-volume(Volume);
+    // Plays one cue sound at the chosen volume.
+    callback test-sound();
+
+    // Heart-rate zones (experimental feature `heart-rate-zones`). `hr-zones` always has five
+    // entries, lowest first, derived from `hr-max` until the user moves a boundary.
+    in property <bool> hr-zones-enabled: true;
+    in property <int> hr-max: 190;
+    in property <[HrZone]> hr-zones: [
+        { number: 1, name: "Recovery", low: 95, high: 113 },
+        { number: 2, name: "Easy", low: 114, high: 132 },
+        { number: 3, name: "Aerobic", low: 133, high: 151 },
+        { number: 4, name: "Threshold", low: 152, high: 170 },
+        { number: 5, name: "Maximum", low: 171, high: 190 },
+    ];
+    // Requests a change by a step in bpm; the host clamps and keeps the zones ordered.
+    callback change-hr-max(int);
+    // Moves the upper boundary of zone `number` (1 to 4) by a step in bpm.
+    callback change-hr-zone-upper(/* number */ int, /* bpm step */ int);
+    callback reset-hr-zones();
+}
+
+// Console of the simulated treadmill: what a person standing at the machine would do. Shown
+// only while the simulator is the connected device (feature `simulated-treadmill`). These
+// callbacks act on the simulated machine, never on the control point.
+export global SimConsole {
+    in property <bool> visible: false;
+    in property <bool> running: false;
+    in property <int> speed: 0;          // 0.01 km/h, measured belt speed
+    in property <int> target-speed: 0;   // 0.01 km/h, where the belt is heading
+    in property <int> incline: 0;        // 0.1 %
+    in property <bool> safety-key-in: true;
+    in property <bool> link-dropped: false;
+    // The simulated heart-rate sensor is the connected sensor; its faults can be set.
+    in property <bool> sensor-available: false;
+    in property <bool> sensor-contact: true;
+    in property <bool> sensor-in-range: true;
+
+    callback start-belt();
+    callback stop-belt();
+    callback change-speed(/* 0.01 km/h */ int);
+    callback change-incline(/* 0.1 % */ int);
+    callback pull-key();
+    callback insert-key();
+    callback drop-link();
+    callback restore-link();
+    // Simulated heart-rate sensor: skin contact on or off, in range or out (drops its link).
+    callback set-sensor-contact(bool);
+    callback set-sensor-in-range(bool);
+}

@@ -1,0 +1,569 @@
+// Chart of a run: measured speed as a lime area, measured incline as a thin blue line, heart rate
+// as a smooth red curve on its own scale (optional, with the five zones as faint bands behind it),
+// lap and step markers. The host supplies a bounded, downsampled series (`ChartPoint`, at most a
+// few hundred points, heart rate averaged per point and short dropouts already bridged, see
+// `model::chart`), so the number of elements drawn here stays bounded too.
+//
+// Speed and incline are set-points and drawn as steps (each point covers the time since the one
+// before it). When heart rate is drawn they step back (thinner, fainter), so the three series
+// differ in form as well as colour: a filled area (speed), a thin step line (incline) and a thick
+// smooth curve (heart rate).
+//
+// Heart rate is a monotone cubic curve (Fritsch-Carlson tangents, as cubic Beziers): it passes
+// through every point and never rises above or dips below its neighbours between them. A point
+// without a reading (`heart-rate` 0) breaks the curve; a lone reading is a dot. The same formula
+// is mirrored and tested in `model::chart::monotone_tangents`; keep the two in step.
+//
+// Used live on the run screen and for a finished run in History.
+//   points, markers         the series and the vertical lap/step markers.
+//   speed-max, incline-max  top of the speed and incline scales (values above sit at the top).
+//   font-size               text size of legend and labels (the run screen scales it); the
+//                           heart-rate stroke scales with it.
+//   show-hr                 draw the heart-rate curve and name it in the legend; the host sets it
+//                           only when some point has a reading.
+//   hr-zones, show-zones    the five zones (lowest first) as bands in the zone colours behind the
+//                           heart-rate curve (needs `show-hr`): boundary lines with their bpm on
+//                           the axis at the left, "Z3 Aerobic" labels at the right ("Z3" when
+//                           narrow, none when a band is too short for text). The scale is fixed
+//                           to the zones (zone 1 low - 10 to zone 5 high), so it never jumps
+//                           during a run. Without zones the scale fits the run's readings
+//                           (10 bpm steps), labelled in bpm at the left.
+//   show-current            a marker with the bpm value on the latest reading (the live end).
+//                           Defaults to on for a chart without a time axis (the run screen).
+//   show-time-axis          time labels under the plot (start, middle, end).
+//   empty-text              shown while there are no points.
+//
+//     RunChart { points: d.chart; markers: d.markers; show-hr: d.max-hr > 0;
+//                hr-zones: zones; show-zones: zones-on; show-time-axis: true; }
+
+import { Theme } from "../theme/tokens.slint";
+import { Format } from "../format.slint";
+import { ChartMarker, ChartMarkerKind, ChartPoint, HrZone } from "../types.slint";
+import { Caption } from "text.slint";
+
+// Colour of heart-rate zone 1..5 (bands, bars, swatches): grey, blue, green, amber, red.
+export global HrZoneColors {
+    public pure function of(number: int) -> color {
+        number <= 1 ? Theme.text-muted
+            : number == 2 ? Theme.incline-text
+            : number == 3 ? Theme.connected
+            : number == 4 ? Theme.warning
+            : Theme.heart-rate
+    }
+}
+
+// The legend's mark for each series, in the form the series is drawn in.
+enum LegendMark { area, step, curve }
+
+// One legend entry: a small sample of the series and its name.
+component LegendKey inherits HorizontalLayout {
+    in property <string> text;
+    in property <color> ink;
+    in property <length> size;
+    in property <LegendMark> mark;
+
+    spacing: Theme.space-xs;
+    horizontal-stretch: 0;
+
+    Rectangle {
+        width: 1.4 * root.size;
+
+        // Speed: a filled block under a line.
+        if root.mark == LegendMark.area: Rectangle {
+            y: (parent.height - self.height) / 2;
+            height: 0.8 * root.size;
+            background: root.ink.with-alpha(0.18);
+
+            Rectangle {
+                y: 0;
+                height: Theme.border-width-strong;
+                background: root.ink;
+            }
+        }
+
+        // Incline: a thin step.
+        if root.mark == LegendMark.step: Path {
+            y: (parent.height - self.height) / 2;
+            height: 0.8 * root.size;
+            viewbox-x: self.stroke-width / 2px;
+            viewbox-y: self.stroke-width / 2px;
+            viewbox-width: (self.width - self.stroke-width) / 1px;
+            viewbox-height: (self.height - self.stroke-width) / 1px;
+            commands: "M 0 \{self.height / 1px - 1} H \{self.width / 2px} V 1 H \{self.width / 1px}";
+            stroke: root.ink;
+            stroke-width: Theme.border-width-strong * 0.75;
+        }
+
+        // Heart rate: a short thick wave.
+        if root.mark == LegendMark.curve: Path {
+            property <float> w: self.width / 1px;
+            property <float> h: self.height / 1px;
+            y: (parent.height - self.height) / 2;
+            height: 0.8 * root.size;
+            viewbox-x: self.stroke-width / 2px;
+            viewbox-y: self.stroke-width / 2px;
+            viewbox-width: self.w - self.stroke-width / 1px;
+            viewbox-height: self.h - self.stroke-width / 1px;
+            commands: "M 1.5 \{self.h * 0.7} C \{self.w * 0.3} \{self.h * 0.7} \{self.w * 0.3} \{self.h * 0.25} \{self.w * 0.5} \{self.h * 0.25} S \{self.w * 0.7} \{self.h * 0.7} \{self.w - 1.5} \{self.h * 0.7}";
+            stroke: root.ink;
+            stroke-width: 0.2 * root.size;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+        }
+    }
+
+    Caption {
+        text: root.text.to-uppercase();
+        strong: true;
+        font-size: root.size;
+        letter-spacing: 0.06 * root.size;
+        color: root.ink;
+        vertical-alignment: center;
+    }
+}
+
+export component RunChart inherits Rectangle {
+    in property <[ChartPoint]> points;
+    in property <[ChartMarker]> markers;
+    // Top of the scales: the caps (values above them are drawn at the top).
+    in property <int> speed-max: 1800;
+    in property <int> incline-max: 100;
+    in property <length> font-size: Theme.font-small;
+    // Heart rate: draw the red curve on its own scale and name it in the legend. The host sets
+    // this only when some point has a reading (`heart-rate` > 0); 0 is a gap, never a line to 0.
+    in property <bool> show-hr: false;
+    // The five zones (feature `heart-rate-zones`), drawn as subtle bands behind the heart-rate
+    // curve when `show-zones` is set and `show-hr` too.
+    in property <[HrZone]> hr-zones;
+    in property <bool> show-zones: false;
+    // Time labels under the plot.
+    in property <bool> show-time-axis: false;
+    // A marker with the value on the latest heart-rate reading (the live end of a run).
+    in property <bool> show-current: !root.show-time-axis;
+    in property <string> empty-text: "The chart fills in as you run.";
+
+    property <bool> zones-on: root.show-hr && root.show-zones && root.hr-zones.length >= 5;
+    property <int> last: root.points.length - 1;
+    property <int> t-end: max(60, root.points.length > 0 ? root.points[root.last].t-s : 0);
+    property <length> pad: Theme.space-md;
+    property <length> label-size: root.font-size * 0.85;
+    // Heart rate leads: a thick curve (about 2.5 px at the default size); speed and incline
+    // step back to thinner lines while it is drawn.
+    property <length> hr-stroke: max(2px, root.font-size * 0.18);
+    property <length> speed-stroke: root.show-hr ? 1.5px : Theme.border-width-strong;
+    property <length> incline-stroke: root.show-hr ? 1.5px : Theme.border-width-strong;
+    property <float> secondary-alpha: root.show-hr ? 0.75 : 1;
+    property <length> legend-row: root.font-size + Theme.space-sm;
+    // The scale note gets a line of its own when the keys and it do not fit side by side.
+    property <bool> narrow: root.width < 40 * root.label-size;
+    property <length> legend-h: root.narrow ? 2 * root.legend-row : root.legend-row;
+    property <string> scale-note: "max " + Format.speed-short(root.s-max) + " " + Format.speed-unit() + " · " + Format.incline-short(root.i-max) + " %";
+    property <length> axis-h: root.show-time-axis ? root.label-size + Theme.space-sm : 0;
+    // Height of one zone band (zone 3, the zones are about equal), and whether a label fits
+    // into one; a short chart keeps the bands but labels only the ends of the scale.
+    property <length> zone-h: root.zones-on ? root.plot-h * (root.hr-zones[2].high - root.hr-zones[2].low + 1) / (root.hr-hi - root.hr-lo) : 0;
+    property <bool> zone-labels: root.zones-on && root.zone-h >= 1.15 * root.label-size;
+    property <bool> end-labels: root.plot-h >= 3 * root.label-size;
+    // The bpm scale left of the plot (zone boundaries, or top, middle and base).
+    property <length> hr-axis-w: root.show-hr && (root.zone-labels || root.end-labels) ? root.label-size * 2.4 : 0;
+    // Zone labels right of the plot, with the zone names where the chart is wide enough.
+    property <bool> zone-names: root.width >= 48 * root.label-size;
+    property <length> gutter: !root.zone-labels ? 0 : root.zone-names ? root.label-size * 8.4 : root.label-size * 2.4;
+    property <length> plot-x: root.pad + root.hr-axis-w;
+    // Room for half a bpm label above the top line.
+    property <length> plot-y: root.pad + root.legend-h + (root.show-hr ? root.label-size * 0.6 : 0);
+    property <length> plot-w: max(0px, root.width - root.plot-x - root.pad - root.gutter);
+    property <length> plot-h: max(0px, root.height - root.plot-y - root.pad - root.axis-h);
+    property <int> s-max: max(100, root.speed-max);
+    property <int> i-max: max(10, root.incline-max);
+
+    // Highest and lowest reading, through two hidden layouts (a vertical layout is as wide as
+    // its widest child), since .slint has no loops over arrays.
+    property <int> hr-top: round(hr-max-probe.min-width / 1px);
+    property <int> hr-bottom: 1000 - round(hr-min-probe.min-width / 1px);
+    // Fitted scale: the readings plus a margin, on 10 bpm steps, at least 40 bpm tall.
+    property <int> fit-pad: max(5, round((root.hr-top - root.hr-bottom) * 0.1));
+    property <int> fit-lo-raw: floor((root.hr-bottom - root.fit-pad) / 10) * 10;
+    property <int> fit-hi-raw: ceil((root.hr-top + root.fit-pad) / 10) * 10;
+    property <int> fit-grow: max(0, 40 - (root.fit-hi-raw - root.fit-lo-raw));
+    property <int> fit-lo: max(0, root.fit-lo-raw - floor(root.fit-grow / 20) * 10);
+    property <int> fit-hi: max(root.fit-lo + 40, root.fit-hi-raw + ceil(root.fit-grow / 20) * 10);
+    // Heart-rate scale: from a bit below zone 1 to the top of zone 5, else fitted to the run.
+    property <int> hr-lo: root.zones-on ? max(30, root.hr-zones[0].low - 10) : root.hr-top > 0 ? root.fit-lo : 60;
+    property <int> hr-hi: max(root.hr-lo + 20, root.zones-on ? root.hr-zones[4].high : root.hr-top > 0 ? root.fit-hi : 200);
+
+    pure function tx(t: int) -> length {
+        root.plot-x + root.plot-w * t / root.t-end
+    }
+
+    // Whole pixels, so neighbouring steps meet without a seam or an overlap.
+    pure function snap(x: length) -> length {
+        floor(x / 1px) * 1px
+    }
+
+    // Values outside the scale sit on its edge.
+    pure function hr-y(bpm: int) -> length {
+        root.plot-y + root.plot-h * (1 - min(1, max(0, (bpm - root.hr-lo) / (root.hr-hi - root.hr-lo))))
+    }
+
+    // Point `k` has a heart-rate reading (false outside the series).
+    pure function has-hr(k: int) -> bool {
+        k >= 0 && k <= root.last && root.points[k].heart-rate > 0
+    }
+
+    pure function px(k: int) -> length {
+        root.tx(root.points[k].t-s)
+    }
+
+    pure function py(k: int) -> length {
+        root.hr-y(root.points[k].heart-rate)
+    }
+
+    // Width from point `k` to `k + 1`, never 0 (two points at the same second).
+    pure function gap-w(k: int) -> length {
+        max(0.01px, root.px(k + 1) - root.px(k))
+    }
+
+    // Slope of the chord from point `k` to `k + 1`, on screen.
+    pure function chord(k: int) -> float {
+        (root.py(k + 1) - root.py(k)) / root.gap-w(k)
+    }
+
+    // Tangent at point `k` (Fritsch-Carlson, in the weighted form): 0 at a peak or a dip, never
+    // more than twice the smaller neighbouring chord, so the curve cannot overshoot. At the end
+    // of a run of readings, the chord.
+    pure function tangent(k: int) -> float {
+        !root.has-hr(k - 1) ? (root.has-hr(k + 1) ? root.chord(k) : 0)
+            : !root.has-hr(k + 1) ? root.chord(k - 1)
+            : root.blend(root.chord(k - 1), root.chord(k), root.gap-w(k - 1), root.gap-w(k))
+    }
+
+    pure function blend(s0: float, s1: float, h0: length, h1: length) -> float {
+        s0 * s1 <= 0 ? 0
+            : (s0 > 0 ? 2 : -2) * min(abs(s0), abs(s1), 0.5 * abs((s0 * h1 + s1 * h0) / (h0 + h1)))
+    }
+
+    background: Theme.surface;
+    border-radius: Theme.radius-lg;
+    border-width: Theme.border-width;
+    border-color: Theme.border;
+    clip: true;
+    accessible-role: AccessibleRole.image;
+    accessible-label: root.show-hr ? "Speed, incline and heart rate over the run" : "Speed and incline over the run";
+
+    hr-max-probe := VerticalLayout {
+        visible: false;
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        for p in root.points: Rectangle {
+            min-width: max(0, p.heart-rate) * 1px;
+        }
+    }
+
+    hr-min-probe := VerticalLayout {
+        visible: false;
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        for p in root.points: Rectangle {
+            min-width: p.heart-rate > 0 ? (1000 - min(999, p.heart-rate)) * 1px : 0;
+        }
+    }
+
+    // Legend: only the series that are drawn.
+    HorizontalLayout {
+        x: root.pad;
+        y: root.pad;
+        width: root.width - 2 * root.pad;
+        height: root.legend-row;
+        spacing: Theme.space-lg;
+
+        if root.show-hr: LegendKey {
+            text: root.zones-on ? "Heart rate · zones" : "Heart rate";
+            ink: Theme.heart-rate;
+            size: root.label-size;
+            mark: LegendMark.curve;
+        }
+
+        LegendKey {
+            text: "Speed";
+            ink: Theme.speed-text;
+            size: root.label-size;
+        }
+
+        LegendKey {
+            text: "Incline";
+            ink: Theme.incline-text;
+            size: root.label-size;
+            mark: LegendMark.step;
+        }
+
+        // Fills the rest of the line (empty when the note has its own line).
+        Caption {
+            text: root.narrow ? "" : root.scale-note;
+            font-size: root.label-size;
+            horizontal-stretch: 1;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.narrow: Caption {
+        x: root.pad;
+        y: root.pad + root.legend-row;
+        height: root.legend-row;
+        text: root.scale-note;
+        font-size: root.label-size;
+        vertical-alignment: center;
+    }
+
+    // Heart-rate zones: five bands in the zone colours behind everything, a line at each
+    // boundary, the boundary bpm on the axis at the left, and the zone's label at the right.
+    for z in root.hr-zones: Rectangle {
+        property <length> top: root.hr-y(z.high + (z.number < 5 ? 1 : 0));
+        property <color> ink: HrZoneColors.of(z.number);
+        visible: root.zones-on;
+        x: root.plot-x;
+        y: self.top;
+        width: root.plot-w;
+        height: max(0px, root.hr-y(z.low) - self.top);
+        background: self.ink.with-alpha(z.number == 1 ? 0.22 : 0.18);
+
+        // Boundary at the top of the band (zone 5: the top of the scale).
+        Rectangle {
+            y: 0;
+            height: Theme.border-width;
+            background: parent.ink.with-alpha(0.55);
+        }
+
+        Caption {
+            x: -root.hr-axis-w;
+            y: -self.height / 2;
+            width: root.hr-axis-w - Theme.space-xs;
+            height: root.label-size * 1.4;
+            text: z.high;
+            visible: root.zone-labels || (z.number == 5 && root.end-labels);
+            font-size: root.label-size;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+
+        // Zone 1 also gets its lower bound.
+        if z.number == 1 && (root.zone-labels || root.end-labels): Caption {
+            x: -root.hr-axis-w;
+            y: parent.height - self.height / 2;
+            width: root.hr-axis-w - Theme.space-xs;
+            height: root.label-size * 1.4;
+            text: z.low;
+            font-size: root.label-size;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+
+        Caption {
+            x: root.plot-w + Theme.space-sm;
+            width: root.gutter - Theme.space-sm;
+            text: root.zone-names ? "Z\{z.number} \{z.name}" : "Z\{z.number}";
+            strong: true;
+            font-size: root.label-size;
+            color: parent.ink;
+            overflow: elide;
+            vertical-alignment: center;
+            visible: root.zone-labels;
+        }
+    }
+
+    // Grid lines at the top, the middle and the base (the zone boundaries take their place);
+    // without zones, the bpm scale beside them.
+    for f in [0.0, 0.5, 1.0]: Rectangle {
+        visible: !root.zones-on;
+        x: root.plot-x;
+        y: root.plot-y + root.plot-h * f;
+        width: root.plot-w;
+        height: Theme.border-width;
+        background: Theme.border;
+
+        if root.show-hr && root.end-labels: Caption {
+            x: -root.hr-axis-w;
+            y: -self.height / 2;
+            width: root.hr-axis-w - Theme.space-xs;
+            height: root.label-size * 1.4;
+            text: round(root.hr-hi - (root.hr-hi - root.hr-lo) * f);
+            font-size: root.label-size;
+            color: Theme.heart-rate;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+
+    // Speed: a faint area (the zone bands stay readable through it) under a clear line.
+    for p[i] in root.points: Rectangle {
+        x: root.snap(root.tx(i == 0 ? 0 : root.points[i - 1].t-s));
+        y: root.plot-y + root.plot-h - self.height;
+        width: max(Theme.border-width, root.snap(root.tx(p.t-s)) - self.x);
+        height: root.plot-h * min(1, max(0, p.speed / root.s-max));
+        background: Theme.speed.with-alpha(root.zones-on ? 0.035 : 0.06);
+
+        Rectangle {
+            y: 0;
+            height: root.speed-stroke;
+            background: Theme.speed.with-alpha(root.secondary-alpha);
+        }
+    }
+
+    // Incline line.
+    for p[i] in root.points: Rectangle {
+        x: root.snap(root.tx(i == 0 ? 0 : root.points[i - 1].t-s));
+        y: root.plot-y + root.plot-h * (1 - min(1, max(0, p.incline / root.i-max))) - root.incline-stroke / 2;
+        width: max(Theme.border-width, root.snap(root.tx(p.t-s)) - self.x);
+        height: root.incline-stroke;
+        background: Theme.incline-text.with-alpha(root.secondary-alpha);
+    }
+
+    // Heart-rate curve: one cubic piece per pair of neighbouring readings, each in a path sized
+    // to its own piece. The tangents are shared at every joint and the caps are round, so the
+    // pieces read as one smooth curve. Monotone pieces stay inside the box of their two ends.
+    for p[i] in root.points: Path {
+        property <bool> drawn: root.show-hr && root.has-hr(i - 1) && root.has-hr(i);
+        property <length> x0: root.px(i - 1);
+        property <length> y0: root.py(i - 1);
+        property <length> x1: root.px(i);
+        property <length> y1: root.py(i);
+        property <length> h: (self.x1 - self.x0) / 3;
+        property <float> m0: self.drawn ? root.tangent(i - 1) : 0;
+        property <float> m1: self.drawn ? root.tangent(i) : 0;
+        property <length> edge: root.hr-stroke;
+        visible: self.drawn;
+        // On whole pixels, so the pieces line up exactly where they meet.
+        x: root.snap(self.x0 - self.edge);
+        y: root.snap(min(self.y0, self.y1) - self.edge);
+        width: ceil((max(self.x0, self.x1) + self.edge - self.x) / 1px) * 1px;
+        height: ceil((max(self.y0, self.y1) + self.edge - self.y) / 1px) * 1px;
+        // Slint fits the viewbox into the box less the stroke width; this viewbox maps one
+        // unit to one pixel of the box.
+        viewbox-x: root.hr-stroke / 2px;
+        viewbox-y: root.hr-stroke / 2px;
+        viewbox-width: (self.width - root.hr-stroke) / 1px;
+        viewbox-height: (self.height - root.hr-stroke) / 1px;
+        commands: !self.drawn ? ""
+            : "M \{(self.x0 - self.x) / 1px} \{(self.y0 - self.y) / 1px} "
+            + "C \{(self.x0 + self.h - self.x) / 1px} \{(self.y0 + self.m0 * self.h - self.y) / 1px} "
+            + "\{(self.x1 - self.h - self.x) / 1px} \{(self.y1 - self.m1 * self.h - self.y) / 1px} "
+            + "\{(self.x1 - self.x) / 1px} \{(self.y1 - self.y) / 1px}";
+        // Red in every zone: zone-coloured pieces were tried and read worse (blue and green
+        // pieces merge with the incline and speed lines, grey ones with their band).
+        stroke: Theme.heart-rate;
+        stroke-width: root.hr-stroke;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    // A lone reading (no reading on either side) is a dot.
+    for p[i] in root.points: Rectangle {
+        visible: root.show-hr && root.has-hr(i) && !root.has-hr(i - 1) && !root.has-hr(i + 1);
+        x: root.px(i) - self.width / 2;
+        y: root.py(i) - self.height / 2;
+        width: 2 * root.hr-stroke;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.heart-rate;
+    }
+
+    // Markers
+    for m in root.markers: Rectangle {
+        x: root.tx(m.t-s);
+        y: root.plot-y;
+        width: Theme.border-width;
+        height: root.plot-h;
+        background: m.kind == ChartMarkerKind.lap ? Theme.text-muted.with-alpha(0.6) : Theme.primary.with-alpha(0.5);
+
+        // On a backing chip, so the lines running past stay behind the text. Only where it fits
+        // left of the plot's right edge.
+        Rectangle {
+            x: Theme.space-xs / 2;
+            y: Theme.space-xs;
+            width: marker-label.preferred-width + Theme.space-xs;
+            height: marker-label.preferred-height;
+            border-radius: Theme.radius-sm / 2;
+            background: Theme.surface.with-alpha(0.85);
+            visible: parent.x + self.x + self.width <= root.plot-x + root.plot-w;
+
+            marker-label := Caption {
+                x: Theme.space-xs / 2;
+                text: m.label;
+                font-size: root.font-size * 0.8;
+            }
+        }
+    }
+
+    // The latest reading: a ringed dot and its value, left of it (the live end is at the right
+    // edge), above the curve where there is room.
+    if root.show-hr && root.show-current && root.has-hr(root.last): Rectangle {
+        property <length> cx: root.px(root.last);
+        property <length> cy: root.py(root.last);
+
+        Rectangle {
+            x: parent.cx - self.width / 2;
+            y: parent.cy - self.height / 2;
+            width: 4 * root.hr-stroke;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: Theme.heart-rate;
+            border-width: 0.7 * root.hr-stroke;
+            border-color: Theme.surface;
+        }
+
+        Rectangle {
+            property <length> above: parent.cy - self.height - 2 * root.hr-stroke;
+            x: max(root.plot-x, parent.cx - self.width - Theme.space-xs);
+            y: self.above >= root.plot-y ? self.above : parent.cy + 2 * root.hr-stroke;
+            width: current-label.preferred-width + Theme.space-sm;
+            height: current-label.preferred-height;
+            border-radius: Theme.radius-sm / 2;
+            background: Theme.surface.with-alpha(0.85);
+
+            current-label := Caption {
+                text: "\{root.points[root.last].heart-rate} bpm";
+                strong: true;
+                font-size: root.font-size;
+                color: Theme.heart-rate;
+            }
+        }
+    }
+
+    // Time axis: start, middle and end of the run.
+    if root.show-time-axis && root.points.length > 0: Caption {
+        x: root.plot-x;
+        y: root.plot-y + root.plot-h + Theme.space-xs;
+        text: "0:00";
+        font-size: root.label-size;
+    }
+
+    if root.show-time-axis && root.points.length > 0: Caption {
+        x: root.plot-x + (root.plot-w - self.width) / 2;
+        y: root.plot-y + root.plot-h + Theme.space-xs;
+        width: root.plot-w / 3;
+        horizontal-alignment: center;
+        text: Format.duration(floor(root.t-end / 2));
+        font-size: root.label-size;
+    }
+
+    if root.show-time-axis && root.points.length > 0: Caption {
+        x: root.plot-x + root.plot-w - self.width;
+        y: root.plot-y + root.plot-h + Theme.space-xs;
+        width: root.plot-w / 3;
+        horizontal-alignment: right;
+        text: Format.duration(root.t-end);
+        font-size: root.label-size;
+    }
+
+    if root.points.length == 0: Caption {
+        text: root.empty-text;
+        font-size: root.font-size;
+    }
+}

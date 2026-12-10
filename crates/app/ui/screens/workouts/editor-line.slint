@@ -1,0 +1,431 @@
+// Parts of the Workouts page (`../workouts.slint`): the editor line (a step or a repeat header in
+// four layouts), its row tools, the column set of the one-line table and the paste box.
+
+import { Theme } from "../../theme/tokens.slint";
+import { Format } from "../../format.slint";
+import { EditorField, EditorRow, EditorRowKind, StepEnd, StepKind, TargetMode } from "../../types.slint";
+import {
+    Body, Button, ButtonKind, ButtonSize, Caption, Choice, Icon, IconName, Small, StepColors, Stepper, Switch, TextField,
+} from "../../components/kit.slint";
+
+export enum RowMode { wide, two-line, three-line, stacked }
+
+// Columns of the one-line step table, shared by the header and the rows. Compact widths scale
+// with `Theme.zoom` like the compact tokens.
+export global Columns {
+    out property <length> kind: Theme.dense ? 104px * Theme.zoom : 130px;
+    out property <length> end-mode: Theme.dense ? 92px * Theme.zoom : 118px;
+    out property <length> end-value: Theme.dense ? 76px * Theme.zoom : 96px;
+    out property <length> target-mode: Theme.dense ? 84px * Theme.zoom : 108px;
+    out property <length> target-value: Theme.dense ? 70px * Theme.zoom : 90px;
+    out property <length> belt: Theme.dense ? 140px * Theme.zoom : 170px;
+    out property <length> incline: Theme.dense ? 80px * Theme.zoom : 100px;
+    out property <length> note: Theme.dense ? 240px * Theme.zoom : 300px;  // at least; it takes the spare width
+    out property <length> tools: 3 * Theme.height-sm + 2 * Theme.space-xs;
+    out property <length> stripe: Theme.space-xs;
+    out property <length> indent: Theme.space-xl;
+    // The whole one-line table, and the table width from which a step takes two lines (below:
+    // three).
+    out property <length> wide-min: kind + end-mode + end-value + target-mode + target-value + belt + incline
+        + note + tools + stripe + indent + 11 * Theme.space-sm;
+    out property <length> two-line-min: Theme.dense ? 560px * Theme.zoom : 640px;
+}
+
+// Move up, move down, remove: small ghost icon buttons.
+component RowTools inherits HorizontalLayout {
+    in property <string> what;
+    in property <bool> can-up;
+    in property <bool> can-down;
+    callback move(int);
+    callback remove();
+
+    spacing: Theme.space-xs;
+    horizontal-stretch: 0;
+    alignment: end;
+
+    for t[i] in [{ icon: IconName.up, name: "Move " + root.what + " up" }, { icon: IconName.down, name: "Move " + root.what + " down" },
+        { icon: IconName.cross, name: "Remove " + root.what }]: Button {
+        round: true;
+        size: ButtonSize.small;
+        kind: ButtonKind.ghost;
+        icon: t.icon;
+        label: t.name;
+        enabled: i == 0 ? root.can-up : i == 1 ? root.can-down : true;
+        clicked => {
+            if (i == 2) {
+                root.remove();
+            } else {
+                root.move(i == 0 ? -1 : 1);
+            }
+        }
+    }
+}
+
+export global EditorText {
+    // Belt speed and the pace it really gives.
+    public pure function belt(r: EditorRow) -> string {
+        r.belt-speed <= 0 ? "keeps speed"
+            : Format.speed(r.belt-speed) + " " + Format.speed-unit() + (r.belt-pace-s > 0 ? " · " + Format.pace(r.belt-pace-s) + " " + Format.pace-unit() : "")
+    }
+
+    // "58:40 · ≈ 10.50 km · peak 16.7 km/h"
+    public pure function totals(duration-s: int, distance-m: int, peak: int) -> string {
+        (duration-s > 0 ? Format.duration(duration-s) : "open")
+            + (distance-m > 0 ? " · ≈ " + Format.distance(distance-m) + " " + Format.distance-unit() : "")
+            + " · peak " + Format.speed(peak) + " " + Format.speed-unit()
+    }
+}
+
+// One line of the editor: a step, or the header of a repeat group. Wide: one line on the shared
+// columns. Two-line: kind, end, length, belt, tools / target, value, incline, note. Three-line
+// (narrow editor): kind, end, length, tools / target, value, incline, belt / note. Stacked (phone
+// card): two fields per line, the tools last.
+export component EditorLine inherits VerticalLayout {
+    in property <EditorRow> data;
+    in property <bool> read-only;
+    in property <RowMode> mode;
+    callback set-kind(StepKind);
+    callback set-end(StepEnd);
+    callback set-target(TargetMode);
+    callback set-field(EditorField, string);
+    callback set-skip(bool);
+    callback add-to-repeat();
+    callback move(int);
+    callback remove();
+    // A field of this line got the keyboard focus.
+    callback focused();
+
+    property <bool> step: root.data.kind == EditorRowKind.step;
+    property <bool> wide: root.mode == RowMode.wide;
+    property <bool> stacked: root.mode == RowMode.stacked;
+    // The repeat header folds to three lines on narrow editors too.
+    property <bool> narrow: root.stacked || root.mode == RowMode.three-line;
+
+    // Grid place of a cell per mode.
+    pure function at(wide: int, two: int, three: int, stacked: int) -> int {
+        root.wide ? wide : root.mode == RowMode.two-line ? two : root.mode == RowMode.three-line ? three : stacked
+    }
+    // A fixed column on the wide table, an equal share of the line otherwise.
+    pure function fixed(w: length) -> length {
+        root.wide ? w : 0
+    }
+    pure function cap(w: length) -> length {
+        root.wide ? w : 100000px
+    }
+
+    spacing: Theme.space-xs;
+
+    // ------------------------------------------------------------- step
+    if root.step: GridLayout {
+        spacing-horizontal: Theme.space-sm;
+        spacing-vertical: Theme.space-sm;
+
+        Rectangle {
+            row: 0;
+            col: 0;
+            rowspan: root.at(1, 2, 3, 4);
+            width: Columns.stripe;
+            border-radius: Columns.stripe / 2;
+            background: StepColors.of(root.data.step-kind);
+        }
+
+        Choice {
+            row: 0;
+            col: 1;
+            colspan: root.at(1, 1, 1, 2);
+            min-width: root.fixed(Columns.kind);
+            max-width: root.cap(Columns.kind);
+            label: "Step kind";
+            enabled: !root.read-only;
+            options: ["Warm-up", "Run", "Recover", "Cool-down", "Other"];
+            selected: root.data.step-kind == StepKind.warmup ? 0 : root.data.step-kind == StepKind.work ? 1
+                : root.data.step-kind == StepKind.recover ? 2 : root.data.step-kind == StepKind.cooldown ? 3 : 4;
+            activated(i) => {
+                root.set-kind([StepKind.warmup, StepKind.work, StepKind.recover, StepKind.cooldown, StepKind.other][i]);
+            }
+        }
+
+        Choice {
+            row: root.at(0, 0, 0, 1);
+            col: root.at(2, 2, 2, 1);
+            min-width: root.fixed(Columns.end-mode);
+            max-width: root.cap(Columns.end-mode);
+            label: "Ends after";
+            enabled: !root.read-only;
+            options: ["Time", "Distance", "Open"];
+            selected: root.data.end == StepEnd.time ? 0 : root.data.end == StepEnd.distance ? 1 : 2;
+            activated(i) => {
+                root.set-end([StepEnd.time, StepEnd.distance, StepEnd.open][i]);
+            }
+        }
+
+        TextField {
+            row: root.at(0, 0, 0, 1);
+            col: root.at(3, 3, 3, 2);
+            min-width: root.fixed(Columns.end-value);
+            max-width: root.cap(Columns.end-value);
+            label: "Length";
+            value: root.data.end-text;
+            placeholder: root.data.end == StepEnd.open ? "until skip" : root.data.end == StepEnd.time ? "mm:ss" : "1 km";
+            enabled: !root.read-only && root.data.end != StepEnd.open;
+            committed(t) => {
+                root.set-field(EditorField.end, t);
+            }
+            changed has-focus => {
+                if (self.has-focus) {
+                    root.focused();
+                }
+            }
+        }
+
+        Choice {
+            row: root.at(0, 1, 1, 2);
+            col: root.at(4, 1, 1, 1);
+            min-width: root.fixed(Columns.target-mode);
+            max-width: root.cap(Columns.target-mode);
+            label: "Target";
+            enabled: !root.read-only;
+            options: ["Pace", "Speed", "Keep"];
+            selected: root.data.target == TargetMode.pace ? 0 : root.data.target == TargetMode.speed ? 1 : root.data.target == TargetMode.keep ? 2 : -1;
+            fallback: "Named";
+            activated(i) => {
+                root.set-target([TargetMode.pace, TargetMode.speed, TargetMode.keep][i]);
+            }
+        }
+
+        TextField {
+            row: root.at(0, 1, 1, 2);
+            col: root.at(5, 2, 2, 2);
+            min-width: root.fixed(Columns.target-value);
+            max-width: root.cap(Columns.target-value);
+            label: root.data.target == TargetMode.pace ? "Pace" : "Speed";
+            value: root.data.target-text;
+            placeholder: root.data.target == TargetMode.pace ? Format.pace-unit() : root.data.target == TargetMode.speed ? Format.speed-unit() : "keep";
+            enabled: !root.read-only && (root.data.target == TargetMode.pace || root.data.target == TargetMode.speed);
+            committed(t) => {
+                root.set-field(EditorField.target, t);
+            }
+            changed has-focus => {
+                if (self.has-focus) {
+                    root.focused();
+                }
+            }
+        }
+
+        // What the belt really runs and the pace that gives (phone: the card subtitle).
+        if !root.stacked: Small {
+            row: root.at(0, 0, 1, 0);
+            col: root.at(6, 4, 4, 0);
+            min-width: root.fixed(Columns.belt);
+            max-width: root.cap(Columns.belt);
+            text: EditorText.belt(root.data);
+            color: root.data.over-cap ? Theme.warning : Theme.text-muted;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            row: root.at(0, 1, 1, 3);
+            col: root.at(7, 3, 3, 1);
+            min-width: root.fixed(Columns.incline);
+            max-width: root.cap(Columns.incline);
+            spacing: Theme.space-xs;
+
+            TextField {
+                label: "Incline";
+                value: root.data.incline-text;
+                placeholder: "keep";
+                align: TextHorizontalAlignment.right;
+                enabled: !root.read-only;
+                committed(t) => {
+                    root.set-field(EditorField.incline, t);
+                }
+                changed has-focus => {
+                    if (self.has-focus) {
+                        root.focused();
+                    }
+                }
+            }
+
+            Caption {
+                text: "%";
+                vertical-alignment: center;
+            }
+        }
+
+        TextField {
+            row: root.at(0, 1, 2, 3);
+            col: root.at(8, 4, 1, 2);
+            colspan: root.at(1, 2, 4, 1);
+            min-width: root.fixed(Columns.note);
+            label: "Note";
+            value: root.data.note;
+            placeholder: "note";
+            enabled: !root.read-only;
+            committed(t) => {
+                root.set-field(EditorField.note, t);
+            }
+            changed has-focus => {
+                if (self.has-focus) {
+                    root.focused();
+                }
+            }
+        }
+
+        if !root.read-only: RowTools {
+            row: root.at(0, 0, 0, 4);
+            col: root.at(9, 5, 4, 1);
+            colspan: root.at(1, 1, 1, 2);
+            what: "step";
+            can-up: root.data.can-move-up;
+            can-down: root.data.can-move-down;
+            move(d) => {
+                root.move(d);
+            }
+            remove => {
+                root.remove();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- repeat header
+    if !root.step: GridLayout {
+        spacing-horizontal: Theme.gap;
+        spacing-vertical: Theme.space-sm;
+
+        // Phone cards name the group in their title.
+        if !root.stacked: HorizontalLayout {
+            row: 0;
+            col: 0;
+            spacing: Theme.space-sm;
+
+            Icon {
+                y: (parent.height - self.height) / 2;
+                name: IconName.repeat;
+                size: Theme.icon-size-small;
+                color: Theme.primary-text;
+            }
+
+            Body {
+                text: "Repeat";
+                strong: true;
+                color: Theme.primary-text;
+                vertical-alignment: center;
+            }
+        }
+
+        Stepper {
+            row: 0;
+            col: root.stacked ? 0 : 1;
+            size: ButtonSize.small;
+            label: "Repeat count";
+            value: "\{root.data.repeat-count} ×";
+            value-width: 3 * Theme.font-body;
+            enabled: !root.read-only;
+            can-decrease: root.data.repeat-count > 1;
+            decrement => {
+                root.set-field(EditorField.repeat-count, "\{root.data.repeat-count - 1}");
+            }
+            increment => {
+                root.set-field(EditorField.repeat-count, "\{root.data.repeat-count + 1}");
+            }
+        }
+
+        HorizontalLayout {
+            row: root.narrow ? 1 : 0;
+            col: root.narrow ? 0 : 2;
+            colspan: root.narrow ? 2 : 1;
+            horizontal-stretch: 1;
+            spacing: Theme.space-sm;
+
+            Switch {
+                label: "Skip the last recovery";
+                checked: root.data.skip-last-recovery;
+                enabled: !root.read-only;
+                toggled(on) => {
+                    root.set-skip(on);
+                }
+            }
+
+            Small {
+                text: "Skip the last recovery";
+                vertical-alignment: center;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+        }
+
+        if !root.read-only: Button {
+            row: root.narrow ? 2 : 0;
+            col: root.narrow ? 0 : 3;
+            size: ButtonSize.small;
+            icon: IconName.plus;
+            text: "Step in repeat";
+            clicked => {
+                root.add-to-repeat();
+            }
+        }
+
+        if !root.read-only: RowTools {
+            row: root.narrow ? 2 : 0;
+            col: root.narrow ? 1 : 4;
+            what: "repeat with its steps";
+            can-up: root.data.can-move-up;
+            can-down: root.data.can-move-down;
+            move(d) => {
+                root.move(d);
+            }
+            remove => {
+                root.remove();
+            }
+        }
+    }
+
+    // The problem of this line, under it; the columns above stay where they are.
+    if root.data.error != "": Small {
+        text: root.data.error;
+        color: Theme.danger-text;
+        wrap: word-wrap;
+    }
+}
+
+// Paste shorthand: the field, Apply and the syntax hint (or the parse error).
+export component PasteBox inherits VerticalLayout {
+    in property <bool> builtin;
+    in property <string> error;
+    in property <ButtonSize> size: ButtonSize.small;
+    callback edited(string);
+    callback apply(string);
+
+    spacing: Theme.space-xs;
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+
+        paste := TextField {
+            label: "Shorthand";
+            placeholder: "15:00@5:30 + 10x(0:40@3:35 + 3:00@6:35)";
+            mono: true;
+            invalid: root.error != "";
+            size: root.size;
+            edited(t) => {
+                root.edited(t);
+            }
+        }
+
+        Button {
+            text: root.builtin ? "Apply as new" : "Replace steps";
+            size: root.size;
+            enabled: paste.text != "" && root.error == "";
+            clicked => {
+                root.apply(paste.text);
+            }
+        }
+    }
+
+    Small {
+        text: root.error != "" ? root.error : "time@pace or distance@pace joined with +; repeats as 10x( … ). Replaces the steps.";
+        color: root.error != "" ? Theme.danger-text : Theme.text-muted;
+        wrap: word-wrap;
+    }
+}

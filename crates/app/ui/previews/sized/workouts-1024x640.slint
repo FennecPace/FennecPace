@@ -1,0 +1,17 @@
+// Preview only: workouts at 1024 x 640 (density Auto).
+
+import { Nav } from "../../globals.slint";
+import { Page } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1024px;
+    height: 640px;
+
+    init => {
+        Nav.page = Page.workouts;
+    }
+
+    AppRoot {
+    }
+}

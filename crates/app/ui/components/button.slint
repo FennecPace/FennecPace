@@ -1,0 +1,234 @@
+// `Button`: the only clickable button of the app (Stop excepted, see `HoldStopButton`). Text
+// buttons, icon buttons, round +/- buttons, quick speed tiles, navigation entries and toolbar
+// tools are all this one component with different properties.
+//
+// Properties
+//   text         label. Required unless `round`.
+//   icon         optional `IconName` before the text (or alone when `round`).
+//   caption      optional small second line under the text ("walk", "hold 1 s", "over cap").
+//   kind         primary (accent fill: the one main action of a screen) | secondary (default,
+//                neutral control) | ghost (no fill until hovered: navigation, actions inside
+//                cards and banners) | danger (red outline: destructive, never Stop).
+//   tint         neutral | speed | incline: accent colour of `primary` and of `selected`.
+//   size         small | regular | large | tile; heights `Theme.height-sm/-md/-lg/-tile`.
+//                `tile`: big centred figure over the caption (quick speed and incline tiles).
+//   selected     the chosen one of a group (accepted quick target, current page). Colour only,
+//                never size.
+//   enabled      false: dimmed, no hover, press, focus or activation.
+//   round        circle icon button, `width == height`. Needs `label`.
+//   fill         share the row: min-width 0, preferred-width 0, horizontal-stretch 1, so
+//                siblings get equal widths whatever their text. Off: width follows the text
+//                (use only for static labels; changing labels need `fill` or a fixed width).
+//   align        content alignment, `center` (default) or `left` (navigation lists).
+//   scale        run screen only: multiplies height, text, icon and padding with the window.
+//   label        accessible label; defaults to `text`.
+//   description  accessible description; defaults to `caption`.
+// Callback
+//   clicked()    pointer or touch release inside, Enter, or Space release.
+//
+// Sizes (dense / phone / touch desktop): small 28/44/44, regular 32/48/60, large 40/64/78,
+// tile 48/52/86 px; `round` is a circle of the same height.
+//
+//     Button { text: "Start free run"; kind: ButtonKind.primary; size: ButtonSize.large; }
+//     Button { icon: IconName.plus; round: true; label: "Faster"; tint: ButtonTint.speed; kind: ButtonKind.primary; }
+//     HorizontalLayout { for b in quick: Button { size: ButtonSize.tile; fill: true; text: b.text;
+//         caption: b.caption; tint: ButtonTint.speed; selected: b.selected; } }
+
+import { Theme } from "../theme/tokens.slint";
+import { Icon, IconName } from "icon.slint";
+import { Pressable, FocusRing, InteractionStyle } from "pressable.slint";
+
+export enum ButtonKind { primary, secondary, ghost, danger }
+export enum ButtonTint { neutral, speed, incline }
+export enum ButtonSize { small, regular, large, tile }
+
+// Shared size rules, also used by `Segmented`, `Stepper` and `Choice` so heights line up.
+export global ButtonMetrics {
+    public pure function height(size: ButtonSize) -> length {
+        size == ButtonSize.small ? Theme.height-sm
+            : size == ButtonSize.large ? Theme.height-lg
+            : size == ButtonSize.tile ? Theme.height-tile
+            : Theme.height-md
+    }
+
+    public pure function font(size: ButtonSize) -> length {
+        size == ButtonSize.small ? Theme.font-small
+            : size == ButtonSize.tile ? Theme.font-tile
+            : Theme.font-lead
+    }
+
+    public pure function radius(size: ButtonSize) -> length {
+        size == ButtonSize.small ? Theme.radius-sm
+            : size == ButtonSize.tile ? Theme.radius-lg
+            : Theme.radius-md
+    }
+
+    public pure function padding(size: ButtonSize) -> length {
+        size == ButtonSize.small ? Theme.space-md
+            : size == ButtonSize.large ? (Theme.small ? Theme.space-sm : Theme.space-xl)
+            : size == ButtonSize.tile ? Theme.space-sm
+            : Theme.dense ? Theme.space-md : Theme.space-lg
+    }
+}
+
+export component Button {
+    in property <string> text;
+    in property <IconName> icon: IconName.none;
+    in property <string> caption;
+    in property <ButtonKind> kind: ButtonKind.secondary;
+    in property <ButtonTint> tint: ButtonTint.neutral;
+    in property <ButtonSize> size: ButtonSize.regular;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    in property <bool> round;
+    in property <bool> fill;
+    in property <TextHorizontalAlignment> align: TextHorizontalAlignment.center;
+    in property <float> scale: 1;
+    in property <string> label;
+    in property <string> description;
+    callback clicked();
+
+    property <length> h: ButtonMetrics.height(root.size) * root.scale;
+    property <length> radius: root.round ? root.h / 2 : ButtonMetrics.radius(root.size) * root.scale;
+    property <length> font-size: ButtonMetrics.font(root.size) * root.scale;
+    property <length> icon-size: (root.round ? root.h * 0.42
+        : root.size == ButtonSize.small ? Theme.icon-size-small : Theme.icon-size) * (root.round ? 1 : root.scale);
+    property <bool> tile: root.size == ButtonSize.tile;
+    property <bool> at-start: root.align == TextHorizontalAlignment.left;
+
+    // Colours: accent from the tint, then fill, border and content from kind and state.
+    property <color> accent: root.tint == ButtonTint.incline ? Theme.incline
+        : root.tint == ButtonTint.speed ? Theme.speed : Theme.primary;
+    property <color> accent-text: root.tint == ButtonTint.incline ? Theme.incline-text
+        : root.tint == ButtonTint.speed ? Theme.speed-text : Theme.primary-text;
+    property <color> accent-tint: root.tint == ButtonTint.incline ? Theme.incline-tint : Theme.primary-tint;
+    property <bool> show-selected: root.selected && root.kind != ButtonKind.primary && root.enabled;
+
+    property <color> base: !root.enabled ? (root.kind == ButtonKind.ghost ? transparent : Theme.control)
+        : root.show-selected ? root.accent-tint
+        : root.kind == ButtonKind.primary ? root.accent
+        : root.kind == ButtonKind.danger ? Theme.stop-tint
+        : root.kind == ButtonKind.ghost ? transparent
+        : Theme.control;
+    property <color> outline: !root.enabled ? (root.kind == ButtonKind.ghost ? transparent : Theme.border)
+        : root.show-selected ? (root.kind == ButtonKind.ghost ? transparent : root.accent)
+        : root.kind == ButtonKind.primary ? root.accent
+        : root.kind == ButtonKind.danger ? Theme.stop
+        : root.kind == ButtonKind.ghost ? transparent
+        : Theme.control-border;
+    property <color> ink: !root.enabled ? Theme.control-disabled-text
+        : root.show-selected ? root.accent-text
+        : root.kind == ButtonKind.primary ? Theme.on-primary
+        : root.kind == ButtonKind.danger ? Theme.stop
+        : root.kind == ButtonKind.ghost ? (press.hovered ? Theme.text : Theme.text-secondary)
+        : Theme.text;
+    property <color> caption-color: !root.enabled ? Theme.control-disabled-text
+        : root.show-selected ? root.accent-text
+        : root.kind == ButtonKind.primary ? Theme.on-primary-muted
+        : Theme.text-muted;
+
+    min-height: root.h;
+    preferred-height: root.h;
+    // Never stretched taller than its size (a caller may raise `min-height`).
+    max-height: max(root.h, self.min-height);
+    vertical-stretch: 0;
+    min-width: root.round ? root.h : root.fill ? 0 : root.h;
+    preferred-width: root.round ? root.h : root.fill ? 0 : content.preferred-width;
+    max-width: root.round ? root.h : 100000px;
+    horizontal-stretch: root.fill ? 1 : 0;
+
+    accessible-role: button;
+    accessible-label: root.label != "" ? root.label : root.text;
+    accessible-description: root.description != "" ? root.description : root.caption;
+    accessible-enabled: root.enabled;
+    accessible-checked: root.selected;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    surface := Rectangle {
+        border-radius: root.radius;
+        border-width: root.show-selected && root.kind != ButtonKind.ghost ? Theme.border-width-strong : Theme.border-width;
+        border-color: root.outline;
+        background: InteractionStyle.fill(root.base, press.hovered, press.pressed);
+        animate background { duration: Theme.motion-fast; }
+    }
+
+    // Round: the icon alone.
+    if root.round: Icon {
+        name: root.icon;
+        size: root.icon-size;
+        color: root.ink;
+    }
+
+    // Main line: icon, then the text (with the caption under it, except on tiles). Tiles put
+    // the caption under the whole line, so an icon-only tile is icon over caption.
+    content := VerticalLayout {
+        visible: !root.round;
+        padding-left: ButtonMetrics.padding(root.size) * root.scale;
+        padding-right: self.padding-left;
+        alignment: center;
+        spacing: root.tile ? Theme.space-xs * root.scale : 0;
+
+        HorizontalLayout {
+            spacing: Theme.space-sm * root.scale;
+            alignment: root.at-start ? start : center;
+
+            if root.icon != IconName.none && !root.round: VerticalLayout {
+                alignment: center;
+                Icon {
+                    name: root.icon;
+                    size: root.icon-size;
+                    color: root.ink;
+                }
+            }
+
+            if root.text != "" || (root.caption != "" && !root.tile): VerticalLayout {
+                alignment: center;
+
+                if root.text != "": Text {
+                    text: root.text;
+                    font-size: root.font-size;
+                    font-weight: root.tile ? Theme.weight-heavy : Theme.weight-bold;
+                    horizontal-alignment: root.at-start ? left : center;
+                    color: root.ink;
+                    // Never wider than the space given: long labels elide instead of pushing
+                    // the page out of the window.
+                    overflow: elide;
+                }
+
+                if root.caption != "" && !root.tile: Text {
+                    text: root.caption;
+                    font-size: Theme.font-caption * root.scale;
+                    font-weight: Theme.weight-medium;
+                    horizontal-alignment: root.at-start ? left : center;
+                    color: root.caption-color;
+                    overflow: elide;
+                }
+            }
+        }
+
+        if root.caption != "" && root.tile: Text {
+            text: root.caption;
+            font-size: Theme.font-label * root.scale;
+            font-weight: Theme.weight-medium;
+            horizontal-alignment: center;
+            color: root.caption-color;
+            overflow: elide;
+        }
+    }
+
+    FocusRing {
+        radius: root.radius;
+        shown: press.focus-visible;
+    }
+
+    press := Pressable {
+        enabled: root.enabled;
+        activated => {
+            root.clicked();
+        }
+    }
+}

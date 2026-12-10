@@ -1,0 +1,380 @@
+name: CI
+
+# Every push to main or a dev branch is checked and packaged. The packages are attached to the
+# workflow run as artifacts, so a change can be tried before anything is tagged.
+# A tag `v*` also publishes them as a GitHub release. Packaging is described in packaging/README.md.
+on:
+  push:
+    branches: [main, "dev/**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  LINUX_PACKAGES: >-
+    pkg-config libdbus-1-dev libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev
+    libx11-xcb-dev libxcursor-dev libwayland-dev libgl-dev libegl-dev libasound2-dev
+
+jobs:
+  # A branch is landed on main by fast-forward, so main receives a commit that CI has already
+  # built on the branch. Skip the rebuild in that case. Tags always build: a release needs files.
+  gate:
+    name: Already verified?
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      skip: ${{ steps.look.outputs.skip }}
+    steps:
+      - name: Look for a successful run of this commit
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          skip=false
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            passed=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --status success \
+              --json databaseId --jq length)
+            if (( passed > 0 )); then
+              skip=true
+              echo "Commit $GITHUB_SHA already passed CI; nothing to rebuild." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+
+  check:
+    name: Format, lint, test
+    needs: gate
+    if: needs.gate.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    outputs:
+      label: ${{ steps.version.outputs.label }}
+      deb: ${{ steps.version.outputs.deb }}
+      rpm: ${{ steps.version.outputs.rpm }}
+      arch: ${{ steps.version.outputs.arch }}
+      win: ${{ steps.version.outputs.win }}
+      win_numeric: ${{ steps.version.outputs.win_numeric }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      android_name: ${{ steps.version.outputs.android_name }}
+      android_code: ${{ steps.version.outputs.android_code }}
+    steps:
+      - uses: actions/checkout@v7
+      # First, so a tag that does not match the workspace version fails before anything is built.
+      - name: Package versions
+        id: version
+        shell: bash # -o pipefail: a failing version.sh must fail the step despite the tee
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            bash packaging/version.sh "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
+          else
+            bash packaging/version.sh | tee -a "$GITHUB_OUTPUT"
+          fi
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LINUX_PACKAGES
+      - name: Install Rust toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: check-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: check-${{ runner.os }}-
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      # The audio output (cargo feature `sound`, ALSA on Linux) is off by default; the release
+      # builds turn it on, so check it here too.
+      - run: cargo clippy -p fennecpace --all-targets --locked --features sound -- -D warnings
+      - run: cargo test -p fennecpace --locked --features sound
+
+  # One release build per OS; every package of that OS is made from it.
+  package:
+    name: Package (${{ matrix.name }})
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-24.04
+          # Pinned (not windows-latest): this image ships Inno Setup 6.
+          - name: windows-x86_64
+            os: windows-2025
+    runs-on: ${{ matrix.os }}
+    env:
+      LABEL: ${{ needs.check.outputs.label }}
+      DEB_VERSION: ${{ needs.check.outputs.deb }}
+      RPM_VERSION: ${{ needs.check.outputs.rpm }}
+      ARCH_VERSION: ${{ needs.check.outputs.arch }}
+      WIN_VERSION: ${{ needs.check.outputs.win }}
+      WIN_VERSION_NUMERIC: ${{ needs.check.outputs.win_numeric }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $LINUX_PACKAGES dpkg-dev squashfs-tools
+      - name: Install Rust toolchain (from rust-toolchain.toml)
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: package-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: package-${{ runner.os }}-
+      - run: cargo build --release --locked -p fennecpace -p fennecpace-scan -p fennecpace-devtool --features fennecpace/sound
+
+      - name: Archive
+        shell: bash
+        run: |
+          dir="fennecpace-$LABEL-${{ matrix.name }}"
+          mkdir -p "$dir" dist
+          if [[ "$RUNNER_OS" == "Windows" ]]; then exe=.exe; else exe=; fi
+          cp "target/release/fennecpace$exe" "target/release/fennecpace-scan$exe" \
+            "target/release/fennecpace-dev$exe" README.md LICENSE "$dir/"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            7z a "dist/$dir.zip" "$dir"
+          else
+            tar -czf "dist/$dir.tar.gz" "$dir"
+          fi
+
+      - name: Debian package and AppImage
+        if: runner.os == 'Linux'
+        run: |
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+          bash packaging/linux/build-deb.sh target/release dist
+          bash packaging/linux/build-appimage.sh target/release dist
+      - name: Test Debian package and AppImage
+        if: runner.os == 'Linux'
+        run: |
+          deb="dist/fennecpace_${LABEL}_amd64.deb"
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+          sudo apt-get install -y --no-install-recommends "./$deb"
+          fennecpace-scan --simulate --listen 1 --output "$RUNNER_TEMP/scan.json"
+          fennecpace-dev --version
+          sudo apt-get remove -y fennecpace
+          appimage="$PWD/dist/fennecpace-$LABEL-x86_64.AppImage"
+          (cd "$RUNNER_TEMP" && "$appimage" --appimage-extract >/dev/null)
+          "$RUNNER_TEMP/squashfs-root/AppRun" fennecpace-scan --version
+          "$RUNNER_TEMP/squashfs-root/AppRun" fennecpace-dev --version
+
+      # Arch and RPM packages wrap the same binaries, built in containers of those distributions
+      # (makepkg and rpmbuild refuse root, so they run as a user with the runner's uid). Each
+      # package is then installed with the distribution's package manager, which resolves the
+      # declared dependencies, and the tools are run. namcap and rpmlint are informational only.
+      - name: Arch Linux package
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -e ARCH_VERSION -e SOURCE_DATE_EPOCH \
+            -e HOST_UID="$(id -u)" archlinux:base-devel bash -euo pipefail -c '
+              useradd -m -u "$HOST_UID" builder
+              runuser -u builder -- env HOME=/home/builder \
+                bash packaging/arch/build-package.sh target/release dist
+              pkg="dist/fennecpace-$ARCH_VERSION-1-x86_64.pkg.tar.zst"
+              pacman -Syu --noconfirm --needed namcap >/dev/null
+              pacman -U --noconfirm "$pkg"
+              fennecpace-scan --simulate --listen 1 --output /tmp/scan.json
+              fennecpace-dev --version
+              namcap "$pkg" || echo "namcap reported problems (informational)"'
+      - name: RPM package
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -e LABEL -e RPM_VERSION -e SOURCE_DATE_EPOCH \
+            -e HOST_UID="$(id -u)" fedora:45 bash -euo pipefail -c '
+              dnf -y -q install rpm-build desktop-file-utils binutils rpmlint
+              useradd -m -u "$HOST_UID" builder
+              runuser -u builder -- env HOME=/home/builder \
+                bash packaging/rpm/build-rpm.sh target/release dist
+              rpm="dist/fennecpace-$LABEL-1.x86_64.rpm"
+              rpm -qp --info --requires --recommends "$rpm"
+              # The package is unsigned; Fedora 45 may enforce signatures (see packaging/README.md).
+              dnf -y install "./$rpm" || {
+                echo "plain dnf install refused the unsigned package; retrying with --nogpgcheck"
+                dnf -y install --nogpgcheck "./$rpm"
+              }
+              fennecpace-scan --simulate --listen 1 --output /tmp/scan.json
+              fennecpace-dev --version
+              rpmlint "$rpm" || echo "rpmlint reported problems (informational)"'
+
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          & $iscc /Q "/DAppVersion=$env:WIN_VERSION" "/DAppVersionNumeric=$env:WIN_VERSION_NUMERIC" `
+            "/DLabel=$env:LABEL" "/DBinDir=$PWD\target\release" "/DOutputDir=$PWD\dist" `
+            packaging\windows\fennecpace.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Smoke test Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'FennecPace'
+          $setup = "dist\fennecpace-$env:LABEL-windows-x86_64-setup.exe"
+          $p = Start-Process -Wait -PassThru $setup -ArgumentList `
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir", '/TASKS=addtopath'
+          if ($p.ExitCode) { throw "setup exited with $($p.ExitCode)" }
+          & "$dir\fennecpace-scan.exe" --version
+          & "$dir\fennecpace-dev.exe" --version
+          $link = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\FennecPace.lnk'
+          if (-not (Test-Path $link)) { throw "no Start menu entry at $link" }
+          $path = (Get-ItemProperty 'HKCU:\Environment').Path -split ';'
+          if ($path -notcontains $dir) { throw "install directory not in the user PATH" }
+          $p = Start-Process -Wait -PassThru "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          if ($p.ExitCode) { throw "uninstaller exited with $($p.ExitCode)" }
+          # The uninstaller hands over to a copy of itself in TEMP; wait until it is done.
+          for ($i = 0; $i -lt 60 -and (Test-Path "$dir\fennecpace.exe"); $i++) { Start-Sleep 1 }
+          if (Test-Path "$dir\fennecpace.exe") { throw "uninstall left the program behind" }
+          if (Test-Path $link) { throw "uninstall left the Start menu entry behind" }
+          $path = (Get-ItemProperty 'HKCU:\Environment').Path -split ';'
+          if ($path -contains $dir) { throw "uninstall left the PATH entry behind" }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fennecpace-${{ env.LABEL }}-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # The phone app: Rust library built by cargo-ndk inside the Gradle build (android/README.md).
+  # The runner image ships the pinned NDK, platform and build tools; sdkmanager only fills gaps.
+  android:
+    name: Package (android-arm64)
+    needs: check
+    runs-on: ubuntu-24.04
+    env:
+      LABEL: ${{ needs.check.outputs.label }}
+      ANDROID_NAME: ${{ needs.check.outputs.android_name }}
+      ANDROID_CODE: ${{ needs.check.outputs.android_code }}
+      NDK_VERSION: 30.0.16248370
+      BUILD_TOOLS: 37.0.0
+      CARGO_NDK_VERSION: 4.1.2
+    steps:
+      - uses: actions/checkout@v7
+      - name: Select JDK 21 and the Android SDK packages
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-36" "ndk;$NDK_VERSION" "build-tools;$BUILD_TOOLS" > /dev/null
+      - name: Install Rust toolchain (from rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-linux-android
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.cargo/bin/cargo-ndk
+            target
+          key: android-${{ runner.os }}-ndk${{ env.CARGO_NDK_VERSION }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: android-${{ runner.os }}-ndk${{ env.CARGO_NDK_VERSION }}-
+      - name: Install cargo-ndk
+        run: |
+          if [[ "$(cargo ndk --version 2>/dev/null)" != *" $CARGO_NDK_VERSION"* ]]; then
+            cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked --force
+          fi
+      # Also checks the committed Gradle wrapper jar against the published checksums.
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+      # Branch builds are signed with a debug key that is kept in the cache, so one branch build
+      # installs over the previous one. A lost cache means a new key: uninstall, then install.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore
+
+      # Tags are release builds (app id io.github.dardrai.fennecpace), signed with the release key
+      # from the repository secrets. A tag without the secrets still builds, signed with the debug
+      # key and named so nobody mistakes it for the release. Branches are development builds
+      # (app id ...fennecpace.dev), installed next to the release.
+      - name: Build APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          FENNECPACE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          FENNECPACE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          FENNECPACE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          dev=true
+          name="fennecpace-$LABEL-android-arm64"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            dev=false
+            if [[ -n "$KEYSTORE_BASE64" ]]; then
+              export FENNECPACE_KEYSTORE="$RUNNER_TEMP/release.jks"
+              base64 --decode <<< "$KEYSTORE_BASE64" > "$FENNECPACE_KEYSTORE"
+            else
+              name="$name-debug-signed"
+              echo "No release key in the secrets: the APK is signed with a debug key." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          (cd android && ./gradlew --no-daemon assembleRelease \
+            -Pfennecpace.versionName="$ANDROID_NAME" -Pfennecpace.versionCode="$ANDROID_CODE" \
+            -Pfennecpace.dev="$dev")
+          rm -f "$RUNNER_TEMP/release.jks"
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/$name.apk"
+          echo "APK_NAME=$name" >> "$GITHUB_ENV"
+      - name: Inspect APK
+        run: |
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          apk="dist/$APK_NAME.apk"
+          "$tools/aapt2" dump badging "$apk" | tee "$RUNNER_TEMP/badging.txt"
+          grep -q "versionCode='$ANDROID_CODE'" "$RUNNER_TEMP/badging.txt"
+          grep -q "native-code: 'arm64-v8a'" "$RUNNER_TEMP/badging.txt"
+          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          unzip -l "$apk" | grep -q "lib/arm64-v8a/libfennecpace_android.so"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.APK_NAME }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, package, android]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PRERELEASE: ${{ needs.check.outputs.prerelease }}
+        # A tag with a suffix (v0.2.0-rc.1) becomes a pre-release.
+        run: |
+          flags=()
+          if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
+          (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag "${flags[@]}"

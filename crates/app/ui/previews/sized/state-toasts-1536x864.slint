@@ -1,0 +1,30 @@
+// Preview only: state toasts 1536x864 (density Auto).
+
+import { Run, Notices } from "../../globals.slint";
+import { RunMode, ToastTone } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Run.mode = RunMode.free;
+        Run.telemetry.speed = 1100;
+        Run.telemetry.incline = 50;
+        Run.targets.speed = 1100;
+        Run.targets.incline = 50;
+        Run.telemetry.distance-m = 1870;
+        Run.telemetry.elapsed-s = 619;
+        Run.telemetry.heart-rate = 151;
+        Run.lap-flash.serial = 0;
+        Notices.toasts = [
+            { id: 1, title: "Lap 3 · 1.00 km", message: "5:27 · avg 152 bpm", tone: ToastTone.info },
+            { id: 2, title: "Speed limited to your cap", message: "Asked 20.0 km/h; your cap is 18.0 km/h.", tone: ToastTone.warning },
+        ];
+        Notices.recent = Notices.toasts;
+    }
+
+    AppRoot {
+    }
+}

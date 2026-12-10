@@ -1,0 +1,17 @@
+// Preview only: the kit gallery (`components.slint`) in the compact density (mouse and keyboard
+// on a wide monitor: Auto picks compact at `Theme.auto-compact-width` and wider).
+
+import { Theme } from "../theme/tokens.slint";
+import { Gallery } from "components.slint";
+
+export component ComponentsCompactPreview inherits Window {
+    width: 2080px;
+    height: 1200px;
+    background: Theme.background;
+
+    init => {
+        Theme.window-width = Theme.auto-compact-width;
+    }
+
+    Gallery { }
+}

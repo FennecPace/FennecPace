@@ -1,0 +1,798 @@
+// Devices: scan, connect, and what FennecPace can do with the connected treadmill.
+// Wide: two panes that fill the page, the device list on the left, the treadmill's details on
+// the right (status and next step, what the machine reports, your limits). Phone (`compact`):
+// one scrolling column, the details under the list, the next step pinned at the bottom.
+
+import { Theme } from "../theme/tokens.slint";
+import { Format } from "../format.slint";
+import { Capabilities, ControlResult, Device, DeviceKind, DeviceStatus, LinkState, ScanState, Support } from "../types.slint";
+import { Banner, Button, ButtonKind, ButtonSize, Chip, IconName, KeyValue, ListRow, ListRowStyle, Mono, PageHeader, Panel, ScrollColumn, SectionLabel, Small, Stepper, Tone } from "../components/kit.slint";
+
+// Status of a device as a chip: text and tone. Available devices show no chip.
+global DeviceText {
+    public pure function status(s: DeviceStatus) -> string {
+        s == DeviceStatus.in-control ? "In control"
+            : s == DeviceStatus.connected ? "Connected"
+            : s == DeviceStatus.connecting ? "Connecting"
+            : s == DeviceStatus.failed ? "Failed"
+            : ""
+    }
+
+    public pure function tone(s: DeviceStatus) -> Tone {
+        s == DeviceStatus.in-control ? Tone.accent
+            : s == DeviceStatus.connected ? Tone.ok
+            : s == DeviceStatus.connecting ? Tone.warning
+            : Tone.danger
+    }
+
+    public pure function linked(s: DeviceStatus) -> bool {
+        s == DeviceStatus.connected || s == DeviceStatus.in-control
+    }
+
+    public pure function support(s: Support) -> string {
+        s == Support.yes ? "Yes" : s == Support.no ? "No" : "Unknown"
+    }
+
+    public pure function support-tone(s: Support) -> Tone {
+        s == Support.yes ? Tone.ok : s == Support.no ? Tone.warning : Tone.neutral
+    }
+}
+
+// One device as a card: icon, name, detail, status chip, then its action in a fixed slot.
+component DeviceCard inherits ListRow {
+    in property <DeviceStatus> status;
+    callback connect();
+    callback disconnect();
+
+    property <length> action-width: (Theme.dense ? Theme.height-sm * 3.25 : Theme.height-sm * 2.5);
+
+    style: ListRowStyle.card;
+    tag: DeviceText.status(root.status);
+    tag-tone: DeviceText.tone(root.status);
+    selected: DeviceText.linked(root.status);
+    // Set by a narrow list column: the action goes under the text there too.
+    in property <bool> narrow;
+
+    // Phone (or a narrow column): the action goes under the text, so the name is never cut.
+    stacked: Theme.small || root.narrow;
+    trailing-width: root.action-width;
+
+    if root.status == DeviceStatus.available || root.status == DeviceStatus.failed: Button {
+        min-width: root.stacked ? 0 : root.action-width;
+        max-width: root.stacked ? 100000px : root.action-width;
+        fill: root.stacked;
+        size: ButtonSize.small;
+        text: root.status == DeviceStatus.failed ? "Retry" : "Connect";
+        label: (root.status == DeviceStatus.failed ? "Retry " : "Connect ") + root.title;
+        clicked => {
+            root.connect();
+        }
+    }
+
+    // Connecting or reconnecting: the same slot cancels it.
+    if DeviceText.linked(root.status) || root.status == DeviceStatus.connecting: Button {
+        min-width: root.stacked ? 0 : root.action-width;
+        max-width: root.stacked ? 100000px : root.action-width;
+        fill: root.stacked;
+        size: ButtonSize.small;
+        kind: ButtonKind.ghost;
+        text: root.status == DeviceStatus.connecting ? "Cancel" : "Disconnect";
+        label: (root.status == DeviceStatus.connecting ? "Stop connecting " : "Disconnect ") + root.title;
+        clicked => {
+            root.disconnect();
+        }
+    }
+}
+
+// What the machine reports: ranges as key-value lines, features as rows with a yes/no chip.
+// `cols` 1 or 2.
+component MachinePanel inherits Panel {
+    in property <Capabilities> caps;
+    in property <int> cols: 2;
+
+    property <string> speed-range: root.caps.known
+        ? Format.speed(root.caps.speed-min) + "–" + Format.speed(root.caps.speed-max) + " " + Format.speed-unit()
+        : "—";
+    property <string> incline-range: root.caps.known
+        ? Format.incline-short(root.caps.incline-min) + "–" + Format.incline-short(root.caps.incline-max) + " %"
+        : "—";
+    property <string> speed-step: root.caps.known ? Format.speed(root.caps.speed-step) + " " + Format.speed-unit() : "—";
+    property <string> incline-step: root.caps.known ? Format.incline(root.caps.incline-step) + " %" : "—";
+
+    title: "What the machine reports";
+    note: root.caps.known ? "" : "Not read yet";
+
+    GridLayout {
+        spacing-horizontal: Theme.space-2xl;
+        spacing-vertical: Theme.space-sm;
+
+        KeyValue { row: 0; col: 0; key: "Speed range"; value: root.speed-range; }
+        KeyValue { row: root.cols == 2 ? 0 : 1; col: root.cols == 2 ? 1 : 0; key: "Incline range"; value: root.incline-range; }
+        KeyValue { row: root.cols == 2 ? 1 : 2; col: 0; key: "Speed increment"; value: root.speed-step; }
+        KeyValue { row: root.cols == 2 ? 1 : 3; col: root.cols == 2 ? 1 : 0; key: "Incline increment"; value: root.incline-step; }
+        KeyValue { row: root.cols == 2 ? 2 : 4; col: 0; key: "Firmware"; value: root.caps.firmware != "" ? root.caps.firmware : "—"; }
+    }
+
+    SectionLabel {
+        text: "Features";
+    }
+
+    GridLayout {
+        spacing-horizontal: Theme.space-2xl;
+
+        for f[i] in [
+            { title: "Live data", subtitle: "Speed, distance, time", support: root.caps.data, no: "No" },
+            { title: "Set speed", subtitle: "From the app", support: root.caps.speed-target, no: "No" },
+            { title: "Set incline", subtitle: "From the app", support: root.caps.incline-target, no: "No" },
+            { title: "Start and stop", subtitle: "Belt, from the app", support: root.caps.start-stop, no: "Console only" },
+            { title: "Status events", subtitle: "Console, safety key", support: root.caps.status-events, no: "No" },
+        ]: ListRow {
+            row: root.cols == 2 ? floor(i / 2) : i;
+            col: root.cols == 2 ? mod(i, 2) : 0;
+            title: f.title;
+            subtitle: f.subtitle;
+            divider: true;
+
+            Chip {
+                text: f.support == Support.no ? f.no : DeviceText.support(f.support);
+                tone: DeviceText.support-tone(f.support);
+            }
+        }
+    }
+}
+
+// The user's caps against the machine's maxima, and what happens when things go wrong.
+component LimitsPanel inherits Panel {
+    in property <int> cap-speed;
+    in property <int> cap-incline;
+    in property <Capabilities> caps;
+    callback change-cap-speed(int);
+    callback change-cap-incline(int);
+
+    title: "Your limits";
+    inner-spacing: Theme.space-xs;
+
+    ListRow {
+        title: "Max speed";
+        subtitle: root.caps.known ? "Machine max " + Format.speed(root.caps.speed-max) + " " + Format.speed-unit() : "Machine max not read yet";
+        stacked: Theme.small;
+
+        Stepper {
+            size: ButtonSize.small;
+            label: "Max speed";
+            value: Format.speed(root.cap-speed) + " " + Format.speed-unit();
+            value-color: Theme.speed-text;
+            decrement => {
+                root.change-cap-speed(-50);
+            }
+            increment => {
+                root.change-cap-speed(50);
+            }
+        }
+    }
+
+    ListRow {
+        title: "Max incline";
+        subtitle: root.caps.known ? "Machine max " + Format.incline-short(root.caps.incline-max) + " %" : "Machine max not read yet";
+        stacked: Theme.small;
+
+        Stepper {
+            size: ButtonSize.small;
+            label: "Max incline";
+            value: Format.incline-short(root.cap-incline) + " %";
+            value-color: Theme.incline-text;
+            decrement => {
+                root.change-cap-incline(-5);
+            }
+            increment => {
+                root.change-cap-incline(5);
+            }
+        }
+    }
+
+    Small {
+        text: "FennecPace never sends a target above these, whatever a workout or quick button says.";
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+
+    Small {
+        text: "If the link drops, FennecPace retries and sends nothing until you confirm. If you use the console, FennecPace follows the machine.";
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+}
+
+// Heart rate: the value shown everywhere, where it comes from, and what the sensor link does.
+component HeartRatePanel inherits Panel {
+    in property <int> heart-rate;
+    in property <string> source;
+    in property <string> detail;
+
+    title: "Heart rate";
+    note: root.heart-rate > 0 ? "Live" : "No reading";
+    inner-spacing: Theme.space-sm;
+
+    KeyValue {
+        key: "Now";
+        value: root.heart-rate > 0 ? "\{root.heart-rate} bpm" : "—";
+        value-color: root.heart-rate > 0 ? Theme.heart-rate : Theme.text-muted;
+    }
+
+    KeyValue {
+        key: "Source";
+        value: root.heart-rate > 0 && root.source != "" ? root.source : "—";
+    }
+
+    Small {
+        text: root.detail;
+        wrap: word-wrap;
+    }
+
+    Small {
+        text: "A connected sensor with skin contact comes first, then the treadmill's own value. Heart rate is shown and recorded only; it never changes the belt.";
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+}
+
+export component DevicesPage inherits Rectangle {
+    in property <bool> compact;
+
+    in property <ScanState> scan-state;
+    // Why the scan cannot run or found nothing when the host knows ("Bluetooth is off").
+    in property <string> scan-message;
+    in property <[Device]> devices;
+    // Feature `heart-rate-sensor`: list heart-rate sensors.
+    in property <bool> hr-sensors-enabled: true;
+    in property <int> heart-rate;
+    in property <string> heart-rate-source;
+    in property <string> heart-rate-detail;
+    in property <bool> simulator-enabled;
+    in property <DeviceStatus> simulator-status;
+    in property <LinkState> link;
+    in property <string> treadmill-name;
+    in property <Capabilities> capabilities;
+    in property <ControlResult> control-result;
+    in property <string> control-detail;
+    in property <int> cap-speed;
+    in property <int> cap-incline;
+
+    callback start-scan();
+    callback stop-scan();
+    callback connect(string);
+    callback connect-simulator();
+    callback disconnect(string);
+    callback request-control();
+    callback start-free-run();
+    callback open-workouts();
+    callback change-cap-speed(int);
+    callback change-cap-incline(int);
+
+    // ------------------------------------------------------------------ state in words
+
+    property <bool> scanning: root.scan-state == ScanState.scanning;
+    property <bool> linked: root.link == LinkState.in-control || root.link == LinkState.connected;
+    // Connected but not in control still runs: data only, targets set on the console.
+    property <bool> can-run: root.linked;
+    property <bool> in-control: root.link == LinkState.in-control;
+    property <bool> speed-ok: root.in-control && root.capabilities.speed-target == Support.yes;
+    property <bool> incline-ok: root.in-control && root.capabilities.incline-target == Support.yes;
+    property <bool> control-failed: root.control-result == ControlResult.refused || root.control-result == ControlResult.timed-out;
+
+    property <string> link-text: root.link == LinkState.in-control ? "In control"
+        : root.link == LinkState.connected ? "Connected"
+        : root.link == LinkState.connecting ? "Connecting"
+        : root.link == LinkState.lost ? "Link lost"
+        : "Not connected";
+    property <Tone> link-tone: root.link == LinkState.in-control ? Tone.accent
+        : root.link == LinkState.connected ? Tone.ok
+        : root.link == LinkState.connecting ? Tone.warning
+        : root.link == LinkState.lost ? Tone.danger
+        : Tone.neutral;
+    property <string> control-text: root.control-result == ControlResult.granted ? "Granted"
+        : root.control-result == ControlResult.pending ? "Waiting for the machine"
+        : root.control-result == ControlResult.refused ? "Refused"
+        : root.control-result == ControlResult.timed-out ? "No answer"
+        : "Not requested";
+
+    property <string> mode-title: !root.linked ? "No treadmill connected"
+        : !root.capabilities.known ? "Reading the machine"
+        : root.speed-ok && root.incline-ok ? "Full control"
+        : root.speed-ok ? "Speed only"
+        : root.incline-ok ? "Incline only"
+        : "Data only";
+    property <string> mode-text: !root.linked ? "Connect a treadmill from the list. FennecPace then reads what it can do and shows it here."
+        : !root.capabilities.known ? "Waiting for the machine to report its features and ranges."
+        : root.speed-ok && root.incline-ok ? "FennecPace sets speed and incline, never above your limits. You start the belt on the console; FennecPace takes over once it moves."
+        : root.speed-ok ? "FennecPace sets the speed, never above your limit. Set the incline on the console."
+        : root.incline-ok ? "FennecPace sets the incline, never above your limit. Set the speed on the console."
+        : "FennecPace shows speed, distance and time and records the run. Set speed and incline on the console.";
+    property <Tone> mode-tone: !root.linked || !root.capabilities.known ? Tone.neutral
+        : root.speed-ok && root.incline-ok ? Tone.accent
+        : root.speed-ok || root.incline-ok ? Tone.info
+        : Tone.warning;
+
+    // Whether the scan found a device of this kind (Slint has no filter; the first 16 entries
+    // are checked, more than that is not expected from one scan).
+    pure function has-kind(k: DeviceKind) -> bool {
+        (root.devices.length > 0 && root.devices[0].kind == k)
+            || (root.devices.length > 1 && root.devices[1].kind == k)
+            || (root.devices.length > 2 && root.devices[2].kind == k)
+            || (root.devices.length > 3 && root.devices[3].kind == k)
+            || (root.devices.length > 4 && root.devices[4].kind == k)
+            || (root.devices.length > 5 && root.devices[5].kind == k)
+            || (root.devices.length > 6 && root.devices[6].kind == k)
+            || (root.devices.length > 7 && root.devices[7].kind == k)
+            || (root.devices.length > 8 && root.devices[8].kind == k)
+            || (root.devices.length > 9 && root.devices[9].kind == k)
+            || (root.devices.length > 10 && root.devices[10].kind == k)
+            || (root.devices.length > 11 && root.devices[11].kind == k)
+            || (root.devices.length > 12 && root.devices[12].kind == k)
+            || (root.devices.length > 13 && root.devices[13].kind == k)
+            || (root.devices.length > 14 && root.devices[14].kind == k)
+            || (root.devices.length > 15 && root.devices[15].kind == k)
+    }
+
+    // ------------------------------------------------------------------ geometry
+
+    // From the window width, not from this element (that would loop through the layout).
+    property <length> page-width: root.compact ? Theme.window-width
+        : Theme.window-width - (Theme.window-width < Theme.rail-breakpoint ? Theme.rail-width : Theme.sidebar-width);
+    property <length> content-w: root.page-width - 2 * Theme.space-page;
+    property <length> list-w: max(Theme.reading-width / 2, min(Theme.reading-width, root.content-w * 0.4));
+    property <length> details-w: root.content-w - root.list-w - Theme.space-lg;
+    // Details wide enough for "What the machine reports" and "Your limits" side by side.
+    property <bool> details-split: root.details-w >= 2 * Theme.reading-width * 0.75;
+    // Two columns of key-value lines and feature rows when the panel is wide enough.
+    property <int> grid-cols: root.compact || root.details-w < Theme.reading-width * 0.8 ? 1 : 2;
+
+    accessible-role: main;
+    accessible-label: "Devices";
+
+    // ================================================================== wide
+
+    if !root.compact: VerticalLayout {
+        padding-left: Theme.space-page;
+        padding-right: Theme.space-page;
+        padding-top: Theme.space-xl;
+        padding-bottom: Theme.space-xl;
+        spacing: Theme.space-lg;
+
+        PageHeader {
+            title: "Devices";
+            subtitle: root.linked ? root.treadmill-name + " · " + root.link-text : root.scanning ? "Scanning for treadmills and heart-rate sensors" : "Not connected";
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-lg;
+            vertical-stretch: 1;
+
+            // ---------------------------------------------- list
+            Panel {
+                width: root.list-w;
+                title: "Devices";
+                note: root.scanning ? "Scanning…" : "";
+
+                Button {
+                    text: root.scanning ? "Stop scan" : "Scan for devices";
+                    kind: root.linked ? ButtonKind.secondary : ButtonKind.primary;
+                    clicked => {
+                        if (root.scanning) {
+                            root.stop-scan();
+                        } else {
+                            root.start-scan();
+                        }
+                    }
+                }
+
+                if root.scan-message != "": Banner {
+                    title: "Bluetooth is not available";
+                    text: root.scan-message;
+                }
+
+                ScrollColumn {
+                    vertical-stretch: 1;
+                    inner-spacing: Theme.gap;
+
+                    SectionLabel {
+                        text: "Treadmills";
+                    }
+
+                    VerticalLayout {
+                        for d in root.devices: VerticalLayout {
+                            padding-bottom: d.kind == DeviceKind.treadmill ? Theme.gap : 0;
+
+                            if d.kind == DeviceKind.treadmill: DeviceCard {
+                                narrow: root.list-w / Theme.zoom < 480px;
+                                icon: IconName.mark;
+                                icon-tone: Tone.info;
+                                title: d.name;
+                                subtitle: d.detail;
+                                status: d.status;
+                                connect => {
+                                    root.connect(d.id);
+                                }
+                                disconnect => {
+                                    root.disconnect(d.id);
+                                }
+                            }
+                        }
+
+                        if root.simulator-enabled: VerticalLayout {
+                            padding-bottom: Theme.gap;
+
+                            DeviceCard {
+                                narrow: root.list-w / Theme.zoom < 480px;
+                                icon: IconName.mark;
+                                icon-tone: Tone.warning;
+                                title: "Simulated treadmill";
+                                subtitle: "Experimental. Nothing is sent over Bluetooth.";
+                                status: root.simulator-status;
+                                connect => {
+                                    root.connect-simulator();
+                                }
+                                disconnect => {
+                                    root.disconnect("simulator");
+                                }
+                            }
+                        }
+                    }
+
+                    if !root.has-kind(DeviceKind.treadmill) && !root.simulator-enabled: Small {
+                        text: root.scanning ? "Looking for treadmills… Switch the treadmill on and stay close to it." : "No treadmill found. Switch it on, then scan again.";
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+
+                    if root.hr-sensors-enabled: SectionLabel {
+                        text: "Heart-rate sensors";
+                    }
+
+                    if root.hr-sensors-enabled: VerticalLayout {
+                        for d in root.devices: VerticalLayout {
+                            padding-bottom: d.kind == DeviceKind.heart-rate ? Theme.gap : 0;
+
+                            if d.kind == DeviceKind.heart-rate: DeviceCard {
+                                narrow: root.list-w / Theme.zoom < 480px;
+                                icon: IconName.heart;
+                                icon-tone: Tone.danger;
+                                title: d.name;
+                                subtitle: d.detail;
+                                status: d.status;
+                                connect => {
+                                    root.connect(d.id);
+                                }
+                                disconnect => {
+                                    root.disconnect(d.id);
+                                }
+                            }
+                        }
+                    }
+
+                    if root.hr-sensors-enabled && !root.has-kind(DeviceKind.heart-rate): Small {
+                        text: root.scanning ? "Looking for sensors… Put the strap on; most wake up on skin contact. On a watch, switch on heart-rate broadcast." : "No heart-rate sensor found. Optional.";
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Small {
+                    text: "Only one app can control a treadmill at a time. Close other training apps first.";
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+
+            // ---------------------------------------------- details
+            ScrollColumn {
+                horizontal-stretch: 1;
+                inner-spacing: Theme.space-lg;
+
+                Panel {
+                    title: root.linked ? root.treadmill-name : "Treadmill";
+                    note: root.link-text;
+
+                    ListRow {
+                        icon: root.linked ? IconName.check : IconName.devices;
+                        icon-tone: root.mode-tone;
+                        title: root.mode-title;
+                        subtitle: root.mode-text;
+                        subtitle-lines: 0;
+                    }
+
+                    if root.linked: KeyValue {
+                        key: "Control of the treadmill";
+                        value: root.control-text;
+                        value-color: root.control-failed ? Theme.warning-text : Theme.text;
+                    }
+
+                    if root.linked && root.control-detail != "": Mono {
+                        text: root.control-detail;
+                        color: Theme.text-muted;
+                    }
+
+                    if root.linked && root.control-failed: Banner {
+                        title: root.control-result == ControlResult.refused ? "The treadmill refused control" : "The treadmill did not answer";
+                        text: "Another app may hold control, or the machine does not allow it. Close other apps and try again.";
+
+                        Button {
+                            text: "Request control again";
+                            kind: ButtonKind.ghost;
+                            clicked => {
+                                root.request-control();
+                            }
+                        }
+                    }
+
+                    // Next step: equal buttons, together at most two thirds of a reading width.
+                    // The spacer keeps the row's max width from capping the whole column.
+                    // Narrow column: one button per line, so neither label is cut.
+                    HorizontalLayout {
+                        GridLayout {
+                            spacing: Theme.gap;
+                            max-width: Theme.reading-width * 2 / 3;
+                            horizontal-stretch: 2;
+
+                            Button {
+                                row: 0;
+                                col: 0;
+                                fill: true;
+                                text: "Start free run";
+                                kind: ButtonKind.primary;
+                                enabled: root.can-run;
+                                clicked => {
+                                    root.start-free-run();
+                                }
+                            }
+
+                            Button {
+                                row: root.details-w / Theme.zoom < 520px ? 1 : 0;
+                                col: root.details-w / Theme.zoom < 520px ? 0 : 1;
+                                fill: true;
+                                text: "Open workouts";
+                                clicked => {
+                                    root.open-workouts();
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+
+                GridLayout {
+                    spacing: Theme.space-lg;
+
+                    MachinePanel {
+                        row: 0;
+                        col: 0;
+                        rowspan: root.details-split ? 2 : 1;
+                        horizontal-stretch: 3;
+                        caps: root.capabilities;
+                        cols: root.grid-cols;
+                    }
+
+                    // Split: the heart-rate panel sits under the limits, beside the machine.
+                    LimitsPanel {
+                        row: root.details-split ? 0 : 1;
+                        col: root.details-split ? 1 : 0;
+                        horizontal-stretch: 2;
+                        caps: root.capabilities;
+                        cap-speed: root.cap-speed;
+                        cap-incline: root.cap-incline;
+                        change-cap-speed(d) => {
+                            root.change-cap-speed(d);
+                        }
+                        change-cap-incline(d) => {
+                            root.change-cap-incline(d);
+                        }
+                    }
+
+                    HeartRatePanel {
+                        row: root.details-split ? 1 : 2;
+                        col: root.details-split ? 1 : 0;
+                        horizontal-stretch: 2;
+                        heart-rate: root.heart-rate;
+                        source: root.heart-rate-source;
+                        detail: root.heart-rate-detail;
+                    }
+                }
+            }
+        }
+    }
+
+    // ================================================================== phone
+
+    if root.compact: VerticalLayout {
+        padding-left: Theme.space-page;
+        padding-right: Theme.space-page;
+        padding-top: Theme.space-md;
+        spacing: Theme.space-md;
+
+        PageHeader {
+            title: "Devices";
+
+            Button {
+                size: ButtonSize.small;
+                text: root.scanning ? "Stop scan" : "Scan";
+                clicked => {
+                    if (root.scanning) {
+                        root.stop-scan();
+                    } else {
+                        root.start-scan();
+                    }
+                }
+            }
+        }
+
+        ScrollColumn {
+            vertical-stretch: 1;
+            inner-spacing: Theme.gap;
+
+            if root.scan-message != "": Banner {
+                title: "Bluetooth is not available";
+                text: root.scan-message;
+            }
+
+            SectionLabel {
+                text: "Treadmills";
+                note: root.scanning ? "Scanning…" : "";
+            }
+
+            VerticalLayout {
+                for d in root.devices: VerticalLayout {
+                    padding-bottom: d.kind == DeviceKind.treadmill ? Theme.gap : 0;
+
+                    if d.kind == DeviceKind.treadmill: DeviceCard {
+                        icon: IconName.mark;
+                        icon-tone: Tone.info;
+                        title: d.name;
+                        subtitle: d.detail;
+                        status: d.status;
+                        connect => {
+                            root.connect(d.id);
+                        }
+                        disconnect => {
+                            root.disconnect(d.id);
+                        }
+                    }
+                }
+
+                if root.simulator-enabled: VerticalLayout {
+                    padding-bottom: Theme.gap;
+
+                    DeviceCard {
+                        icon: IconName.mark;
+                        icon-tone: Tone.warning;
+                        title: "Simulated treadmill";
+                        subtitle: "Experimental. Nothing is sent over Bluetooth.";
+                        status: root.simulator-status;
+                        connect => {
+                            root.connect-simulator();
+                        }
+                        disconnect => {
+                            root.disconnect("simulator");
+                        }
+                    }
+                }
+            }
+
+            if !root.has-kind(DeviceKind.treadmill) && !root.simulator-enabled: Small {
+                text: root.scanning ? "Looking for treadmills… Switch the treadmill on and stay close to it." : "No treadmill found. Switch it on, then scan again.";
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+
+            if root.hr-sensors-enabled: SectionLabel {
+                text: "Heart-rate sensors";
+            }
+
+            if root.hr-sensors-enabled: VerticalLayout {
+                for d in root.devices: VerticalLayout {
+                    padding-bottom: d.kind == DeviceKind.heart-rate ? Theme.gap : 0;
+
+                    if d.kind == DeviceKind.heart-rate: DeviceCard {
+                        icon: IconName.heart;
+                        icon-tone: Tone.danger;
+                        title: d.name;
+                        subtitle: d.detail;
+                        status: d.status;
+                        connect => {
+                            root.connect(d.id);
+                        }
+                        disconnect => {
+                            root.disconnect(d.id);
+                        }
+                    }
+                }
+            }
+
+            if root.hr-sensors-enabled && !root.has-kind(DeviceKind.heart-rate): Small {
+                text: root.scanning ? "Looking for sensors… Put the strap on; most wake up on skin contact. On a watch, switch on heart-rate broadcast." : "No heart-rate sensor found. Optional.";
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+
+            Panel {
+                title: root.linked ? root.treadmill-name : "Treadmill";
+                note: root.link-text;
+
+                ListRow {
+                    icon: root.linked ? IconName.check : IconName.devices;
+                    icon-tone: root.mode-tone;
+                    title: root.mode-title;
+                    subtitle: root.mode-text;
+                    subtitle-lines: 0;
+                }
+
+                if root.linked: KeyValue {
+                    key: "Control";
+                    value: root.control-text;
+                    value-color: root.control-failed ? Theme.warning-text : Theme.text;
+                }
+
+                if root.linked && root.control-failed: Banner {
+                    title: root.control-result == ControlResult.refused ? "The treadmill refused control" : "The treadmill did not answer";
+                    text: "Another app may hold control. Close other apps and try again.";
+
+                    Button {
+                        text: "Request control again";
+                        kind: ButtonKind.ghost;
+                        clicked => {
+                            root.request-control();
+                        }
+                    }
+                }
+            }
+
+            MachinePanel {
+                caps: root.capabilities;
+                cols: 1;
+            }
+
+            HeartRatePanel {
+                heart-rate: root.heart-rate;
+                source: root.heart-rate-source;
+                detail: root.heart-rate-detail;
+            }
+
+            LimitsPanel {
+                caps: root.capabilities;
+                cap-speed: root.cap-speed;
+                cap-incline: root.cap-incline;
+                change-cap-speed(d) => {
+                    root.change-cap-speed(d);
+                }
+                change-cap-incline(d) => {
+                    root.change-cap-incline(d);
+                }
+            }
+        }
+
+        HorizontalLayout {
+            padding-bottom: Theme.space-md;
+            spacing: Theme.gap;
+
+            Button {
+                fill: true;
+                text: "Workouts";
+                clicked => {
+                    root.open-workouts();
+                }
+            }
+
+            Button {
+                fill: true;
+                text: "Start free run";
+                kind: ButtonKind.primary;
+                enabled: root.can-run;
+                clicked => {
+                    root.start-free-run();
+                }
+            }
+        }
+    }
+}

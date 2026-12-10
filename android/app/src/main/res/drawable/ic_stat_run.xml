@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Status bar icon of the run notification: the three chevrons of the mark, in white (the
+     system tints it). Paths from assets/logo/fennecpace-mark.svg. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="120"
+    android:viewportHeight="120">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M7.5,27H31.5L50.5,60L31.5,93H7.5L26.5,60Z M38.5,27H62.5L81.5,60L62.5,93H38.5L57.5,60Z M69.5,27H93.5L112.5,60L93.5,93H69.5L88.5,60Z" />
+</vector>

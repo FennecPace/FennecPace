@@ -1,0 +1,473 @@
+//! What goes into the app model and what comes out of it, apart from the view.
+
+use std::time::Duration;
+
+use fennecpace_core::cues::Cue;
+use fennecpace_core::session::UnixMillis;
+use fennecpace_ftms::session::{Action, Characteristic, CommandId, GattFailure};
+use serde::{Deserialize, Serialize};
+
+use fennecpace_core::workout::model::Workout;
+
+use super::sensor::SensorId;
+use super::settings::Settings;
+use super::view::{EditorField, StepEnd, StepKind, TargetMode};
+
+/// A treadmill the user can connect.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DeviceId {
+    /// The in-memory simulator (feature `simulated-treadmill`).
+    Simulator,
+    /// A Bluetooth device, by the backend's id string.
+    Ble(String),
+}
+
+impl DeviceId {
+    /// The id the UI passes back in `connect(id)` and `disconnect(id)`.
+    #[must_use]
+    pub fn key(&self) -> &str {
+        match self {
+            Self::Simulator => SIMULATOR_KEY,
+            Self::Ble(id) => id,
+        }
+    }
+}
+
+/// UI key of the simulator entry (`disconnect("simulator")` in `devices.slint`).
+pub const SIMULATOR_KEY: &str = "simulator";
+
+/// Display units. The treadmill always gets km/h.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Units {
+    /// Kilometres, km/h, min/km.
+    #[default]
+    Metric,
+    /// Miles, mph, min/mi.
+    Imperial,
+}
+
+/// The auto lap choice of the settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutoLapChoice {
+    /// No auto lap.
+    Off,
+    /// Every 1000 m.
+    #[default]
+    OneKm,
+    /// Every 1609 m.
+    OneMile,
+    /// Every `auto_lap_custom_m` metres.
+    Custom,
+}
+
+/// Display density outside a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Density {
+    /// Compact on a wide window, touch otherwise (the UI decides).
+    #[default]
+    Auto,
+    /// Large touch targets.
+    Touch,
+    /// Dense rows for mouse and keyboard.
+    Compact,
+}
+
+/// Loudness of the cue sounds. Every level is audible: the mandatory cues are never silent in
+/// the app (the system volume still applies).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Volume {
+    /// Soft.
+    Quiet,
+    /// The default.
+    #[default]
+    Normal,
+    /// Loud, for a noisy belt.
+    Loud,
+}
+
+/// The on/off settings that share one callback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SettingKey {
+    /// Beep on manual and auto laps.
+    LapSound,
+    /// Auto lap also during workouts.
+    AutoLapInWorkouts,
+    /// 3-2-1 beeps before a step change that is not faster (before a faster one they always
+    /// sound).
+    CountdownBeeps,
+    /// Master switch of the optional cue sounds.
+    Sounds,
+    /// Spoken cues (not built yet; stored only).
+    VoiceCues,
+    /// Keep the screen on during a run (not built yet; stored only).
+    KeepScreenOn,
+    /// Ramp to walking pace before stopping.
+    GentleStop,
+}
+
+/// Something done on the simulated treadmill's console, from the simulator panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SimOp {
+    /// Press Start on the console.
+    StartBelt,
+    /// Press Stop on the console.
+    StopBelt,
+    /// Change the target speed on the console by this many 0.01 km/h.
+    ChangeSpeed(i32),
+    /// Change the target incline on the console by this many 0.1 %.
+    ChangeIncline(i32),
+    /// Pull the safety key.
+    PullKey,
+    /// Put the safety key back.
+    InsertKey,
+    /// Drop the link, and refuse new links until [`SimOp::RestoreLink`].
+    DropLink,
+    /// Accept links again.
+    RestoreLink,
+    /// The simulated heart-rate sensor finds (`true`) or loses skin contact.
+    SensorContact(bool),
+    /// The simulated heart-rate sensor comes back into range (`true`) or leaves it: its link
+    /// drops and connects fail meanwhile.
+    SensorInRange(bool),
+}
+
+/// A user intent: one per UI callback. Values are as the UI sent them; the model checks them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiIntent {
+    /// Scan for Bluetooth treadmills.
+    StartScan,
+    /// Stop scanning.
+    StopScan,
+    /// Connect a device found by the scan.
+    Connect(String),
+    /// Connect the simulator.
+    ConnectSimulator,
+    /// Disconnect the device with this key.
+    Disconnect(String),
+    /// Ask for control again.
+    RequestControl,
+    /// Open a free run.
+    StartFreeRun,
+    /// Absolute speed, 0.01 km/h.
+    RequestSpeed(i32),
+    /// Relative speed, 0.01 km/h.
+    RequestSpeedDelta(i32),
+    /// Absolute incline, 0.1 %.
+    RequestIncline(i32),
+    /// Relative incline, 0.1 %.
+    RequestInclineDelta(i32),
+    /// Manual lap.
+    Lap,
+    /// Pause.
+    Pause,
+    /// Resume.
+    Resume,
+    /// Stop (the UI sends it after the hold).
+    Stop,
+    /// Skip the workout step.
+    SkipStep,
+    /// Extend the workout step, seconds.
+    ExtendStep(i32),
+    /// One more rep.
+    AddRep,
+    /// Today offset, s/km, absolute.
+    SetTodayOffset(i32),
+    /// Start-confirm sheet: go.
+    ConfirmStart,
+    /// Start-confirm sheet: cancel.
+    CancelStart,
+    /// Console override: keep the console value.
+    KeepConsoleValue,
+    /// Console override: back to the plan.
+    BackToPlan,
+    /// Console override in a free run: OK.
+    DismissConsoleOverride,
+    /// Link lost: retry now.
+    RetryLink,
+    /// Link lost: end the run and save it.
+    EndRunAndSave,
+    /// Reconnect sheet: send what it lists and resume.
+    SendAndResume,
+    /// Reconnect sheet: send nothing.
+    KeepBeltAsIs,
+    /// Hide the command notice.
+    DismissCommandFailure,
+    /// Hide an informational toast, by id.
+    DismissToast(i32),
+    /// The pointer is over a toast (`true`) or left it: its timer is held meanwhile.
+    HoldToast(i32, bool),
+    /// Select a workout in the list.
+    SelectWorkout(i32),
+    /// Add a new saved workout and select it.
+    NewWorkout,
+    /// Copy the workout at this index (templates too) as a new saved workout.
+    DuplicateWorkout(i32),
+    /// Rename the saved workout at this index.
+    RenameWorkout(i32, String),
+    /// Delete the saved workout at this index (one level of undo).
+    DeleteWorkout(i32),
+    /// Bring back the workout deleted last.
+    UndoDelete,
+    /// Hide the undo notice; the delete stays.
+    DismissUndo,
+    /// Editor: a step at the end of the selected workout.
+    AddStep,
+    /// Editor: a repeat group at the end.
+    AddRepeat,
+    /// Editor: a step at the end of the repeat group in this block.
+    AddStepToRepeat(i32),
+    /// Editor: remove a row (a header row removes the whole group).
+    RemoveRow {
+        /// Block index.
+        block: i32,
+        /// Step inside a repeat group, -1 for a top-level step or a header.
+        step: i32,
+    },
+    /// Editor: move a row up (`delta` < 0) or down (> 0).
+    MoveRow {
+        /// Block index.
+        block: i32,
+        /// Step inside a repeat group, -1 for a top-level row.
+        step: i32,
+        /// Direction.
+        delta: i32,
+    },
+    /// Editor: the kind of a step.
+    SetStepKind {
+        /// Block index.
+        block: i32,
+        /// Step inside a repeat group, -1 for a top-level step.
+        step: i32,
+        /// New kind.
+        kind: StepKind,
+    },
+    /// Editor: how a step ends.
+    SetStepEnd {
+        /// Block index.
+        block: i32,
+        /// Step inside a repeat group, -1 for a top-level step.
+        step: i32,
+        /// New end mode.
+        end: StepEnd,
+    },
+    /// Editor: how a step's target is given.
+    SetTargetMode {
+        /// Block index.
+        block: i32,
+        /// Step inside a repeat group, -1 for a top-level step.
+        step: i32,
+        /// New mode.
+        mode: TargetMode,
+    },
+    /// Editor: a text field was committed. The model parses it.
+    SetField {
+        /// Block index.
+        block: i32,
+        /// Step inside a repeat group, -1 for a top-level step or a header.
+        step: i32,
+        /// Which field.
+        field: EditorField,
+        /// What the user typed.
+        text: String,
+    },
+    /// Editor: *skip last recovery* of the repeat group in this block.
+    SetSkipLastRecovery(i32, bool),
+    /// The paste field changed: check it.
+    PasteEdited(String),
+    /// Apply the pasted shorthand.
+    PasteApply(String),
+    /// Start the selected workout (opens the start-confirm sheet).
+    StartSelected,
+    /// Select a run in the history.
+    SelectRun(i32),
+    /// Display units.
+    SetUnits(Units),
+    /// Auto lap.
+    SetAutoLap(AutoLapChoice),
+    /// One of the on/off settings.
+    SetOption(SettingKey, bool),
+    /// Change the speed cap by this many 0.01 km/h.
+    ChangeCapSpeed(i32),
+    /// Change the incline cap by this many 0.1 %.
+    ChangeCapIncline(i32),
+    /// Change the ramp rate by this many 0.01 km/h per second.
+    ChangeRampRate(i32),
+    /// Change the maximum heart rate by this many bpm.
+    ChangeHrMax(i32),
+    /// Move the upper boundary of heart-rate zone `number` (1 to 4) by this many bpm.
+    ChangeHrZoneUpper(i32, i32),
+    /// Heart-rate zones back to their defaults for the maximum.
+    ResetHrZones,
+    /// Display density.
+    SetDensity(Density),
+    /// Loudness of the cue sounds.
+    SetVolume(Volume),
+    /// Play one cue sound at the chosen volume, to try it.
+    TestSound,
+    /// Switch an experimental feature by key.
+    SetFeature(String, bool),
+    /// Simulator console.
+    Sim(SimOp),
+    /// The user asked to close the window. During a run this opens the close sheet.
+    CloseRequested,
+    /// Close sheet: end the run and quit (or, when nothing can be sent, quit all the same).
+    ConfirmClose,
+    /// Close sheet: back to the run.
+    CancelClose,
+}
+
+/// The result of one GATT operation, owned so it can cross threads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GattResult {
+    /// Result of `Action::Subscribe`.
+    Subscribed {
+        /// The characteristic.
+        characteristic: Characteristic,
+        /// How it went.
+        result: Result<(), GattFailure>,
+    },
+    /// Result of `Action::Read`.
+    Read {
+        /// The characteristic.
+        characteristic: Characteristic,
+        /// The value or the failure.
+        result: Result<Vec<u8>, GattFailure>,
+    },
+    /// Result of `Action::Write`.
+    Written {
+        /// The id from the action.
+        id: CommandId,
+        /// How it went.
+        result: Result<(), GattFailure>,
+    },
+}
+
+/// What a scan found a device to be, from its advertised services.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FoundKind {
+    /// Advertises the Fitness Machine Service (heart rate too or not).
+    #[default]
+    Treadmill,
+    /// Advertises the Heart Rate Service and not the Fitness Machine Service.
+    HeartRateSensor,
+}
+
+/// A device found by a Bluetooth scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    /// Backend id, passed back on connect.
+    pub id: String,
+    /// Treadmill or heart-rate sensor.
+    pub kind: FoundKind,
+    /// Advertised name, if any.
+    pub name: Option<String>,
+    /// Signal strength, dBm.
+    pub rssi: Option<i16>,
+}
+
+/// Why a scan could not run. Shown, never fatal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScanFailure {
+    /// No Bluetooth adapter, or Bluetooth is off.
+    NoAdapter,
+    /// The platform Bluetooth service could not be used; the text says why.
+    Unavailable(String),
+}
+
+/// A snapshot of the simulated treadmill for the console panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SimSnapshot {
+    /// Whether the belt is running (not stopped or paused).
+    pub running: bool,
+    /// Belt speed, 0.01 km/h.
+    pub speed: u16,
+    /// Target speed, 0.01 km/h.
+    pub target_speed: u16,
+    /// Incline, 0.1 %.
+    pub incline: i16,
+    /// Whether the safety key is in.
+    pub safety_key_in: bool,
+    /// Whether the console panel dropped the link and refuses new ones.
+    pub link_blocked: bool,
+}
+
+/// One input to the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Input {
+    /// A user intent.
+    Ui(UiIntent),
+    /// Time passed. `now` is the wall clock, used only for dates in the history.
+    Tick {
+        /// Time since the previous tick.
+        elapsed: Duration,
+        /// Wall clock now.
+        now: UnixMillis,
+    },
+    /// The device of the last [`Command::Connect`] is connected and its services are known.
+    LinkUp,
+    /// The last [`Command::Connect`] failed.
+    ConnectFailed(String),
+    /// The link is gone (dropped, or closed after [`Command::Disconnect`]).
+    LinkDown,
+    /// The result of a [`Command::Gatt`].
+    Gatt(GattResult),
+    /// A notification or indication.
+    Notification {
+        /// Full 128-bit UUID.
+        characteristic: u128,
+        /// Raw value.
+        value: Vec<u8>,
+    },
+    /// The scan finished with these treadmills and heart-rate sensors.
+    ScanResult(Vec<Found>),
+    /// The scan could not run.
+    ScanFailed(ScanFailure),
+    /// The simulated treadmill as it is now.
+    Sim(SimSnapshot),
+    /// The sensor of the last [`Command::ConnectSensor`] is connected and its Heart Rate
+    /// Measurement subscribed.
+    SensorUp,
+    /// The last [`Command::ConnectSensor`] failed.
+    SensorConnectFailed(String),
+    /// The sensor link is gone (dropped, or closed after [`Command::DisconnectSensor`]).
+    SensorDown,
+    /// A Heart Rate Measurement notification, raw.
+    SensorMeasurement(Vec<u8>),
+    /// The sensor's Body Sensor Location, raw.
+    SensorLocation(Vec<u8>),
+}
+
+/// One thing for the driver to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Perform this GATT operation on the current link and report [`Input::Gatt`]. Comes only
+    /// from the belt controller.
+    Gatt(Action),
+    /// Connect this device and report [`Input::LinkUp`] or [`Input::ConnectFailed`].
+    Connect(DeviceId),
+    /// Connect this heart-rate sensor next to the treadmill and report [`Input::SensorUp`] or
+    /// [`Input::SensorConnectFailed`]; then its measurements, until [`Input::SensorDown`].
+    /// Independent of the treadmill link.
+    ConnectSensor(SensorId),
+    /// Close the sensor link; report [`Input::SensorDown`] when it is closed.
+    DisconnectSensor,
+    /// Close the current link; report [`Input::LinkDown`] when it is closed.
+    Disconnect,
+    /// Scan for Bluetooth treadmills and heart-rate sensors.
+    StartScan,
+    /// Stop a running scan.
+    StopScan,
+    /// Do this on the simulator's console.
+    Sim(SimOp),
+    /// Store these settings.
+    SaveSettings(Settings),
+    /// Store the user's saved workouts (not the built-in templates), in list order.
+    SaveWorkouts(Vec<Workout>),
+    /// Sound this cue at this volume. Fire and forget: the player never blocks and never fails
+    /// the run.
+    PlayCue(Cue, Volume),
+}

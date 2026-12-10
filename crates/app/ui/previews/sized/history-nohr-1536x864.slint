@@ -1,0 +1,40 @@
+// Preview only: history at 1536 x 864, a run without heart-rate readings (zones feature off).
+
+import { History, Nav } from "../../globals.slint";
+import { ChartMarkerKind, Page } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.history;
+        History.selected-index = 1;
+        History.detail = {
+            title: "Mon 7 Dec · Free run",
+            distance-m: 4100, duration-s: 1507, avg-hr: 0, max-hr: 0, kcal: 291, climb-m: 12,
+            max-speed: 1000, max-incline: 20,
+            chart: [
+                { t-s: 0, speed: 0, incline: 0 }, { t-s: 120, speed: 700, incline: 0 },
+                { t-s: 300, speed: 900, incline: 0 }, { t-s: 600, speed: 1000, incline: 10 },
+                { t-s: 900, speed: 1000, incline: 20 }, { t-s: 1200, speed: 950, incline: 10 },
+                { t-s: 1400, speed: 800, incline: 0 }, { t-s: 1507, speed: 600, incline: 0 },
+            ],
+            markers: [
+                { t-s: 371, kind: ChartMarkerKind.lap, label: "Lap 1" }, { t-s: 736, kind: ChartMarkerKind.lap, label: "Lap 2" },
+                { t-s: 1101, kind: ChartMarkerKind.lap, label: "Lap 3" }, { t-s: 1468, kind: ChartMarkerKind.lap, label: "Lap 4" },
+            ],
+            laps: [
+                { number: 1, auto: true, distance-m: 1000, time-ms: 371000 },
+                { number: 2, auto: true, distance-m: 1000, time-ms: 365000 },
+                { number: 3, auto: true, distance-m: 1000, time-ms: 365000 },
+                { number: 4, auto: true, distance-m: 1000, time-ms: 367000 },
+                { number: 5, auto: true, distance-m: 100, time-ms: 39000 },
+            ],
+        };
+    }
+
+    AppRoot {
+    }
+}

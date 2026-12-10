@@ -1,0 +1,44 @@
+[package]
+name = "fennecpace"
+description = "FennecPace application: Slint UI for Android, Linux and Windows."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+# Android packaging (crate-type, android backend features) goes here once it is decided.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "fennecpace"
+path = "src/main.rs"
+
+[dependencies]
+slint.workspace = true
+fennecpace-core.workspace = true
+fennecpace-ftms.workspace = true
+fennecpace-sim.workspace = true
+fennecpace-ble.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "time", "sync", "macros"] }
+cpal = { workspace = true, optional = true }
+
+[features]
+# Cue sounds through the system's default audio output. Off by default: it needs the ALSA
+# development package to build on Linux (`libasound2-dev`, `alsa-lib`). Without it the cues are
+# shown on screen only.
+sound = ["dep:cpal"]
+
+[dev-dependencies]
+i-slint-backend-testing.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,53 @@
+// Line and solid icons drawn as paths on a 24 x 24 grid. Paths instead of font glyphs: the
+// symbol fonts differ between Android, Linux and Windows, and some lack the media symbols.
+// Icons are decorative; the control that holds one carries the accessible label.
+
+import { Theme } from "../theme/tokens.slint";
+
+export enum IconName {
+    none, check, cross, plus, minus, pause, play, skip, stop, lap, lock,
+    devices, workouts, history, settings, heart, full-screen, mark, repeat, up, down, back,
+}
+
+export component Icon inherits Path {
+    in property <IconName> name;
+    in property <color> color: Theme.text;
+    in property <length> size: Theme.icon-size;
+
+    // Solid icons are filled, the rest are stroked.
+    property <bool> solid: name == IconName.pause || name == IconName.play || name == IconName.skip
+        || name == IconName.stop || name == IconName.lap || name == IconName.lock
+        || name == IconName.heart || name == IconName.workouts;
+
+    width: root.size;
+    height: root.size;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    accessible-role: none;
+    fill: solid ? root.color : transparent;
+    stroke: solid ? transparent : root.color;
+    stroke-width: 2.2px * root.size / 24px;
+    stroke-line-cap: round;
+    commands: name == IconName.check ? "M4 12.5 L9.5 18 L20 6"
+        : name == IconName.cross ? "M6 6 L18 18 M18 6 L6 18"
+        : name == IconName.plus ? "M12 5 V19 M5 12 H19"
+        : name == IconName.minus ? "M5 12 H19"
+        : name == IconName.pause ? "M6 4 H10 V20 H6 Z M14 4 H18 V20 H14 Z"
+        : name == IconName.play ? "M7 4 L20 12 L7 20 Z"
+        : name == IconName.skip ? "M4 5 L14 12 L4 19 Z M16 5 H19 V19 H16 Z"
+        : name == IconName.stop ? "M5 5 H19 V19 H5 Z"
+        : name == IconName.lap ? "M5 3 H7 V21 H5 Z M7 4 H19 L16 8.5 L19 13 H7 Z"
+        : name == IconName.lock ? "M5 10 H19 V21 H5 Z M8 10 V7 A4 4 0 0 1 16 7 V10 H14 V7 A2 2 0 0 0 10 7 V10 Z"
+        : name == IconName.devices ? "M7 7 L17 17 L12 22 V2 L17 7 L7 17"
+        : name == IconName.workouts ? "M3 20 V12 H7 V20 Z M10 20 V5 H14 V20 Z M17 20 V9 H21 V20 Z"
+        : name == IconName.history ? "M3 12 A9 9 0 1 0 21 12 A9 9 0 1 0 3 12 M12 7 V12 L15.5 14"
+        : name == IconName.settings ? "M4 7 H20 M4 17 H20 M9 4 V10 M15 14 V20"
+        : name == IconName.heart ? "M12 21 L4 13 A4.5 4.5 0 0 1 12 6.5 A4.5 4.5 0 0 1 20 13 Z"
+        : name == IconName.full-screen ? "M4 9 V4 H9 M15 4 H20 V9 M20 15 V20 H15 M9 20 H4 V15"
+        : name == IconName.mark ? "M4 6 L10 12 L4 18 M11 6 L17 12 L11 18"
+        : name == IconName.repeat ? "M17 2 L21 6 L17 10 M3 11 V9 A3 3 0 0 1 6 6 H21 M7 22 L3 18 L7 14 M21 13 V15 A3 3 0 0 1 18 18 H3"
+        : name == IconName.up ? "M6 15 L12 9 L18 15"
+        : name == IconName.down ? "M6 9 L12 15 L18 9"
+        : name == IconName.back ? "M15 5 L8 12 L15 19"
+        : "";
+}

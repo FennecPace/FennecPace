@@ -1,0 +1,31 @@
+// Preview only: workout with the countdown before a faster step, heart rate and zones, 2560x1440.
+
+import { Run, Settings } from "../../globals.slint";
+import { RunMode, SpeedNote } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 2560px;
+    height: 1440px;
+
+    init => {
+        Run.mode = RunMode.workout;
+        Run.telemetry.speed = 1180;
+        Run.telemetry.incline = 50;
+        Run.targets.speed = 1300;
+        Run.targets.incline = 50;
+        Run.telemetry.distance-m = 1870;
+        Run.telemetry.elapsed-s = 619;
+        Run.telemetry.heart-rate = 151;
+        Run.lap-flash.serial = 0;
+        Run.workout.step-index = 1;
+        Run.workout.step-remaining-s = 3;
+        Run.countdown = 3;
+        Run.speed-note = SpeedNote.speeding-up;
+        Settings.hr-zones-enabled = true;
+        Run.telemetry.hr-zone = 3;
+    }
+
+    AppRoot {
+    }
+}

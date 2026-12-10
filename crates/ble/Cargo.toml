@@ -1,0 +1,24 @@
+[package]
+name = "fennecpace-ble"
+description = "Real Bluetooth LE transport for FTMS, built on btleplug."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+fennecpace-ftms.workspace = true
+btleplug.workspace = true
+futures-util.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time", "macros"] }
+uuid.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+# The same jni version as btleplug and the Android activity glue: they share one JavaVM.
+jni.workspace = true
+
+[lints]
+workspace = true

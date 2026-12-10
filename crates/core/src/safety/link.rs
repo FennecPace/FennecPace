@@ -1,0 +1,870 @@
+//! The write gate: link loss, reconnect confirmation, and the only way to a belt-moving command
+//! (safety rule 3).
+//!
+//! Rule 3: after a reconnect **no target is written** until the user confirms, and the
+//! confirmation shows what will be sent. There is exactly one exception, described below: a
+//! Stop the user asked for may lower the belt speed before the confirmation.
+//!
+//! How that is guaranteed rather than merely checked:
+//!
+//! - The commands that can move the belt or the deck (Set Target Speed, Set Target Inclination,
+//!   Start or Resume) are built in exactly two functions, [`LinkGate::authorize`] and
+//!   [`LinkGate::authorize_reduction`], and nowhere else in this crate.
+//! - `authorize` returns an [`AuthorizedWrite`] only while the gate is [`GateState::Open`]. The
+//!   type has a private field, so no other module can make one.
+//! - `authorize_reduction` is the exception. It can build one kind of request only, Set Target
+//!   Speed, and only under the conditions listed below.
+//! - Its input is a [`BeltWrite`], which carries [`BoundedSpeed`] or [`BoundedIncline`]. Those
+//!   are made only by the bounds in [`crate::safety::caps`], so a value that reaches the gate is
+//!   already inside the machine range and the user caps (rule 2).
+//! - The controller in [`crate::control::belt`] owns the FTMS session privately and can obtain
+//!   an FTMS request only from an `AuthorizedWrite` or a [`SafeCommand`]; it does not name the
+//!   FTMS request type at all. A test in that module checks this against the source text.
+//!
+//! [`SafeCommand`] covers what needs no gate: Request Control, Stop and Pause. Stopping or
+//! pausing the belt is never held back by a missing confirmation.
+//!
+//! # The exception to rule 3: a latched Stop may reduce the speed
+//!
+//! A Stop the user asked for is never lost. If it could not be carried out, because the link
+//! was down, the reconnect confirmation was pending, or the link dropped while the belt was
+//! being stopped, the controller latches it here with [`LinkGate::latch_stop`]. As soon as the
+//! link is usable again the stop is carried out without waiting for the confirmation. On a
+//! machine with its own Stop that is the [`SafeCommand`], which never needed the gate. On a
+//! machine without one the speed is ramped down to the machine minimum, and those speed writes
+//! are what [`LinkGate::authorize_reduction`] lets through.
+//!
+//! `authorize_reduction` returns an [`AuthorizedWrite`] only if all of this holds:
+//!
+//! - the link is usable ([`GateState::AwaitingConfirmation`] or [`GateState::Open`]);
+//! - a Stop is latched;
+//! - the write is a speed target (an incline change and Start or Resume are refused whatever
+//!   the state);
+//! - the machine has reported its belt speed on this link, and the target is not above it.
+//!
+//! So an unconfirmed write can slow the belt and can never speed it up, move the deck or start
+//! it. Everything else still waits for the confirmation. Pause is not latched.
+//!
+//! The latch does not last: [`LATCHED_STOP_EXPIRY`] after it was set, a Stop that still waits
+//! is dropped and nothing is written for it. The gate keeps the clock
+//! ([`LinkGate::latch_elapsed`], [`LinkGate::latch_expired`]); the controller feeds it while
+//! the Stop waits and releases the latch once it has run out. The clock is not restarted by
+//! the link coming and going, only by the user asking for Stop again or by a link loss that
+//! interrupts a stop already being written.
+//!
+//! While a Stop is latched the gate keeps no [`Proposal`]: after the stop there is nothing old
+//! to offer again.
+//!
+//! The gate also remembers what the app was pursuing when the link dropped, as a
+//! [`Proposal`]. It is only ever shown to the user and, if they confirm, fed back in as a new
+//! request: clamped against the limits of the machine now connected and ramped from its current
+//! speed. Nothing pending survives a link loss.
+
+use std::time::Duration;
+
+use fennecpace_ftms::codec::control_point::{Request, StopKind};
+
+use crate::safety::caps::{BoundedIncline, BoundedSpeed};
+use crate::units::{Incline, Speed};
+
+/// Whether belt-moving commands may be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GateState {
+    /// No usable link. Nothing can be written.
+    Down,
+    /// Reconnected after a link loss; the user has not confirmed yet (rule 3).
+    AwaitingConfirmation,
+    /// Writes are allowed.
+    Open,
+}
+
+/// Why [`LinkGate::authorize`] refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GateClosed {
+    /// The link is down.
+    LinkDown,
+    /// The link is back but the user has not confirmed (rule 3).
+    AwaitingConfirmation,
+}
+
+/// How long a latched Stop stays valid while it waits for the link.
+///
+/// A link that drops next to the machine returns within seconds. After a minute the person on
+/// the belt has dealt with it by hand, and may have restarted it on purpose: a Stop arriving
+/// then would be a surprise brake, not the stop they asked for.
+// A choice, not a measurement.
+pub const LATCHED_STOP_EXPIRY: Duration = Duration::from_secs(60);
+
+/// Why [`LinkGate::authorize_reduction`] refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReductionRefused {
+    /// The link is down. Nothing can be written.
+    LinkDown,
+    /// No Stop is latched, so the exception to rule 3 does not apply.
+    NoStopLatched,
+    /// An incline change is never part of stopping the belt.
+    Incline,
+    /// Start or Resume is never part of stopping the belt.
+    Start,
+    /// The machine has not reported a belt speed on this link, so the target cannot be shown
+    /// to be a reduction.
+    SpeedUnknown,
+    /// The target is above the belt speed the machine reports.
+    AboveMeasured,
+}
+
+/// What the app would send if the user confirms after a reconnect, as raw requests. They are
+/// resolved against the current machine's limits before being shown or used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Proposal {
+    /// Speed the app was pursuing, if any.
+    pub speed: Option<Speed>,
+    /// Incline the app was pursuing, if any.
+    pub incline: Option<Incline>,
+}
+
+impl Proposal {
+    /// Whether confirming would send nothing.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.speed.is_none() && self.incline.is_none()
+    }
+}
+
+/// A command that can move the belt or the deck, before authorization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BeltWrite {
+    /// Set the target speed.
+    Speed(BoundedSpeed),
+    /// Set the target incline.
+    Incline(BoundedIncline),
+    /// Start or resume the belt.
+    Start,
+}
+
+/// Proof that the gate was open when a [`BeltWrite`] was presented. Holds the FTMS request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AuthorizedWrite {
+    request: Request,
+}
+
+impl AuthorizedWrite {
+    /// The FTMS request to submit.
+    #[must_use]
+    pub const fn request(&self) -> Request {
+        self.request
+    }
+}
+
+/// A command that needs no gate because it cannot speed the belt up or move the deck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SafeCommand {
+    /// Ask the machine for control permission.
+    RequestControl,
+    /// Stop the belt (safety rule 8).
+    Stop,
+    /// Pause the belt (safety rule 8).
+    Pause,
+}
+
+impl SafeCommand {
+    /// The FTMS request to submit.
+    #[must_use]
+    pub const fn request(self) -> Request {
+        match self {
+            Self::RequestControl => Request::RequestControl,
+            Self::Stop => Request::StopOrPause(StopKind::Stop),
+            Self::Pause => Request::StopOrPause(StopKind::Pause),
+        }
+    }
+}
+
+/// The write gate. See the [module documentation](self).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkGate {
+    state: GateState,
+    /// Whether a link was ever usable. The first connection opens the gate directly: there is
+    /// nothing from an earlier link that could be sent.
+    had_link: bool,
+    proposal: Proposal,
+    /// A Stop the user asked for is waiting to be carried out or is being carried out. The
+    /// condition for the exception to rule 3, see the module documentation.
+    stop_latched: bool,
+    /// Time left until the latched Stop expires. Meaningful only while `stop_latched`.
+    stop_expires_in: Duration,
+}
+
+impl LinkGate {
+    /// A closed gate: no link yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            state: GateState::Down,
+            had_link: false,
+            proposal: Proposal {
+                speed: None,
+                incline: None,
+            },
+            stop_latched: false,
+            stop_expires_in: Duration::ZERO,
+        }
+    }
+
+    /// The current state.
+    #[must_use]
+    pub const fn state(&self) -> GateState {
+        self.state
+    }
+
+    /// Why writes are refused right now, or `None` while the gate is open.
+    #[must_use]
+    pub const fn closed(&self) -> Option<GateClosed> {
+        match self.state {
+            GateState::Down => Some(GateClosed::LinkDown),
+            GateState::AwaitingConfirmation => Some(GateClosed::AwaitingConfirmation),
+            GateState::Open => None,
+        }
+    }
+
+    /// What confirming would send.
+    #[must_use]
+    pub const fn proposal(&self) -> Proposal {
+        self.proposal
+    }
+
+    /// The link dropped. Closes the gate and records what the app was pursuing. If the gate was
+    /// already closed, the existing proposal is kept. While a Stop is latched nothing is
+    /// recorded.
+    pub const fn link_lost(&mut self, pursued: Proposal) {
+        if matches!(self.state, GateState::Open) && !self.stop_latched {
+            self.proposal = pursued;
+        }
+        self.state = GateState::Down;
+    }
+
+    /// Latches a Stop the user asked for that cannot be carried out, or finished, right now.
+    /// Until [`Self::release_stop`] it permits [`Self::authorize_reduction`], and the gate
+    /// keeps no proposal: once the belt was stopped, no old target is offered again.
+    ///
+    /// Every call starts the expiry clock afresh ([`LATCHED_STOP_EXPIRY`]): call it when the
+    /// user asks for Stop, or when a link loss interrupts a stop that was being written, not
+    /// when the link merely comes or goes while the Stop waits.
+    ///
+    /// Returns whether the Stop is latched. Before the first link it is not: the app never
+    /// controlled this machine, so there is nothing of its own to stop.
+    pub const fn latch_stop(&mut self) -> bool {
+        if self.had_link {
+            self.stop_latched = true;
+            self.stop_expires_in = LATCHED_STOP_EXPIRY;
+            self.proposal = Proposal {
+                speed: None,
+                incline: None,
+            };
+        }
+        self.stop_latched
+    }
+
+    /// The latched Stop was carried out as far as it can be, or the machine reported the belt
+    /// stopped. Ends the exception to rule 3.
+    pub const fn release_stop(&mut self) {
+        self.stop_latched = false;
+    }
+
+    /// Whether a Stop is latched.
+    #[must_use]
+    pub const fn stop_latched(&self) -> bool {
+        self.stop_latched
+    }
+
+    /// Time passed while the latched Stop waited. Any span is fine, including zero and
+    /// `Duration::MAX`. Does nothing without a latch.
+    pub const fn latch_elapsed(&mut self, span: Duration) {
+        if self.stop_latched {
+            self.stop_expires_in = self.stop_expires_in.saturating_sub(span);
+        }
+    }
+
+    /// Whether a Stop is latched and [`LATCHED_STOP_EXPIRY`] of waiting has passed since. The
+    /// owner of the gate then releases it with [`Self::release_stop`] and writes nothing.
+    #[must_use]
+    pub const fn latch_expired(&self) -> bool {
+        self.stop_latched && self.stop_expires_in.is_zero()
+    }
+
+    /// The FTMS session is ready on a new link. The first time, the gate opens; after any link
+    /// loss it waits for the user (rule 3). Returns the new state.
+    pub fn link_ready(&mut self) -> GateState {
+        if self.state == GateState::Down {
+            if self.had_link {
+                self.state = GateState::AwaitingConfirmation;
+            } else {
+                self.state = GateState::Open;
+                // Requests made before the first connection were refused, not deferred.
+                self.proposal = Proposal::default();
+            }
+            self.had_link = true;
+        }
+        self.state
+    }
+
+    /// Records a speed request made while the gate is closed, so the confirmation shows the
+    /// latest one. Ignored while the gate is open and while a Stop is latched.
+    pub fn propose_speed(&mut self, speed: Speed) {
+        if self.state != GateState::Open && !self.stop_latched {
+            self.proposal.speed = Some(speed);
+        }
+    }
+
+    /// Records an incline request made while the gate is closed. Ignored while it is open and
+    /// while a Stop is latched.
+    pub fn propose_incline(&mut self, incline: Incline) {
+        if self.state != GateState::Open && !self.stop_latched {
+            self.proposal.incline = Some(incline);
+        }
+    }
+
+    /// Forgets the proposed speed, after the user asked to stop: confirming a reconnect must
+    /// not speed the belt up again.
+    pub fn withdraw_speed(&mut self) {
+        self.proposal.speed = None;
+    }
+
+    /// The user answered the reconnect confirmation. Opens the gate and returns what to request
+    /// now: the proposal if `resume`, nothing otherwise. `None` if no confirmation was pending.
+    pub fn confirm(&mut self, resume: bool) -> Option<Proposal> {
+        if self.state != GateState::AwaitingConfirmation {
+            return None;
+        }
+        self.state = GateState::Open;
+        let proposal = std::mem::take(&mut self.proposal);
+        Some(if resume {
+            proposal
+        } else {
+            Proposal::default()
+        })
+    }
+
+    /// Where a belt-moving FTMS request is built. The only other place is
+    /// [`Self::authorize_reduction`].
+    ///
+    /// # Errors
+    ///
+    /// [`GateClosed`] unless the gate is [`GateState::Open`].
+    pub const fn authorize(&self, write: BeltWrite) -> Result<AuthorizedWrite, GateClosed> {
+        if let Some(closed) = self.closed() {
+            return Err(closed);
+        }
+        Ok(AuthorizedWrite {
+            request: match write {
+                BeltWrite::Speed(speed) => Request::SetTargetSpeed(speed.centi_kmh()),
+                BeltWrite::Incline(incline) => {
+                    Request::SetTargetInclination(incline.deci_percent())
+                }
+                BeltWrite::Start => Request::StartOrResume,
+            },
+        })
+    }
+
+    /// The exception to rule 3: authorizes a speed target before the reconnect confirmation,
+    /// if it carries out a latched Stop and does not raise the belt speed. See the module
+    /// documentation.
+    ///
+    /// `measured` is the belt speed the machine reported last on this link, or `None` if it
+    /// has not reported one. It is the ceiling: a target above it is refused.
+    ///
+    /// # Errors
+    ///
+    /// [`ReductionRefused`] if the link is down, no Stop is latched, the write is not a speed
+    /// target, the belt speed is unknown, or the target is above the belt speed.
+    pub const fn authorize_reduction(
+        &self,
+        write: BeltWrite,
+        measured: Option<Speed>,
+    ) -> Result<AuthorizedWrite, ReductionRefused> {
+        if matches!(self.state, GateState::Down) {
+            return Err(ReductionRefused::LinkDown);
+        }
+        if !self.stop_latched {
+            return Err(ReductionRefused::NoStopLatched);
+        }
+        let speed = match write {
+            BeltWrite::Speed(speed) => speed,
+            BeltWrite::Incline(_) => return Err(ReductionRefused::Incline),
+            BeltWrite::Start => return Err(ReductionRefused::Start),
+        };
+        let Some(ceiling) = measured else {
+            return Err(ReductionRefused::SpeedUnknown);
+        };
+        if speed.centi_kmh() > ceiling.centi_kmh() {
+            return Err(ReductionRefused::AboveMeasured);
+        }
+        Ok(AuthorizedWrite {
+            request: Request::SetTargetSpeed(speed.centi_kmh()),
+        })
+    }
+}
+
+impl Default for LinkGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Delays between reconnect attempts: doubling from `first` up to `longest`.
+///
+/// Pure arithmetic; the caller owns the timer and the connection attempts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ReconnectBackoff {
+    first: Duration,
+    longest: Duration,
+    next: Duration,
+}
+
+impl ReconnectBackoff {
+    /// A backoff that starts at `first` and never waits longer than `longest`. If `first` is
+    /// above `longest`, every delay is `longest`.
+    #[must_use]
+    pub fn new(first: Duration, longest: Duration) -> Self {
+        let first = first.min(longest);
+        Self {
+            first,
+            longest,
+            next: first,
+        }
+    }
+
+    /// The delay before the next attempt. Each call doubles the following one, saturating at
+    /// the longest delay.
+    pub fn next_delay(&mut self) -> Duration {
+        let delay = self.next;
+        self.next = delay.saturating_mul(2).min(self.longest);
+        delay
+    }
+
+    /// Starts over after a successful connection.
+    pub const fn reset(&mut self) {
+        self.next = self.first;
+    }
+}
+
+impl Default for ReconnectBackoff {
+    /// 1 s, 2 s, 4 s ... up to 30 s.
+    fn default() -> Self {
+        Self::new(Duration::from_secs(1), Duration::from_secs(30))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::safety::caps::{InclineBounds, InclineLimits, SpeedBounds, SpeedLimits, UserCaps};
+
+    /// A speed write of `speed`, from bounds of 0.00 to 655.35 km/h in steps of 0.01.
+    fn speed_write(speed: u16) -> BeltWrite {
+        let bounds = SpeedLimits::new(0, u16::MAX, 1).ok().and_then(|limits| {
+            let caps = UserCaps::new(Speed::from_centi_kmh(u16::MAX), Incline::ZERO);
+            SpeedBounds::new(limits, &caps).ok()
+        });
+        let Some(bounds) = bounds else {
+            unreachable!("test bounds are valid")
+        };
+        BeltWrite::Speed(bounds.at_or_below(speed))
+    }
+
+    fn write() -> BeltWrite {
+        speed_write(900)
+    }
+
+    fn incline_write() -> BeltWrite {
+        let caps = UserCaps::new(Speed::ZERO, Incline::from_deci_percent(150));
+        let bounds = InclineLimits::new(0, 150, 5)
+            .ok()
+            .and_then(|limits| InclineBounds::new(limits, &caps).ok());
+        let Some(bounds) = bounds else {
+            unreachable!("test bounds are valid")
+        };
+        BeltWrite::Incline(bounds.resolve(Incline::ZERO).target)
+    }
+
+    fn measured(speed: u16) -> Option<Speed> {
+        Some(Speed::from_centi_kmh(speed))
+    }
+
+    /// A gate after a link loss and a reconnect, with a Stop latched while the link was down.
+    fn reconnected_with_latched_stop() -> LinkGate {
+        let mut gate = LinkGate::new();
+        gate.link_ready();
+        gate.link_lost(pursued());
+        assert!(gate.latch_stop());
+        assert_eq!(gate.link_ready(), GateState::AwaitingConfirmation);
+        gate
+    }
+
+    fn pursued() -> Proposal {
+        Proposal {
+            speed: Some(Speed::from_centi_kmh(1670)),
+            incline: Some(Incline::from_deci_percent(10)),
+        }
+    }
+
+    #[test]
+    fn nothing_is_authorized_before_the_first_link() {
+        let gate = LinkGate::new();
+        assert_eq!(gate.state(), GateState::Down);
+        assert_eq!(gate.authorize(write()), Err(GateClosed::LinkDown));
+        assert_eq!(gate.authorize(BeltWrite::Start), Err(GateClosed::LinkDown));
+    }
+
+    #[test]
+    fn first_link_opens_the_gate_and_drops_requests_made_before_it() {
+        let mut gate = LinkGate::new();
+        gate.propose_speed(Speed::from_centi_kmh(1500));
+        assert_eq!(gate.link_ready(), GateState::Open);
+        assert!(gate.proposal().is_empty());
+        assert_eq!(
+            gate.authorize(write()).map(|w| w.request()),
+            Ok(Request::SetTargetSpeed(900))
+        );
+        assert_eq!(
+            gate.authorize(BeltWrite::Start).map(|w| w.request()),
+            Ok(Request::StartOrResume)
+        );
+    }
+
+    #[test]
+    fn rule_3_reconnect_authorizes_nothing_until_the_user_confirms() {
+        let mut gate = LinkGate::new();
+        gate.link_ready();
+        gate.link_lost(pursued());
+        assert_eq!(gate.authorize(write()), Err(GateClosed::LinkDown));
+
+        assert_eq!(gate.link_ready(), GateState::AwaitingConfirmation);
+        assert_eq!(
+            gate.authorize(write()),
+            Err(GateClosed::AwaitingConfirmation)
+        );
+        assert_eq!(
+            gate.authorize(BeltWrite::Start),
+            Err(GateClosed::AwaitingConfirmation)
+        );
+        // What would be sent is available to show.
+        assert_eq!(gate.proposal(), pursued());
+
+        assert_eq!(gate.confirm(true), Some(pursued()));
+        assert_eq!(gate.state(), GateState::Open);
+        assert!(gate.authorize(write()).is_ok());
+        assert!(gate.proposal().is_empty());
+    }
+
+    #[test]
+    fn declining_opens_the_gate_and_sends_nothing() {
+        let mut gate = LinkGate::new();
+        gate.link_ready();
+        gate.link_lost(pursued());
+        gate.link_ready();
+        assert_eq!(gate.confirm(false), Some(Proposal::default()));
+        assert_eq!(gate.state(), GateState::Open);
+    }
+
+    #[test]
+    fn confirm_without_a_pending_confirmation_does_nothing() {
+        let mut gate = LinkGate::new();
+        assert_eq!(gate.confirm(true), None);
+        assert_eq!(gate.state(), GateState::Down);
+        gate.link_ready();
+        assert_eq!(gate.confirm(true), None);
+        gate.link_lost(pursued());
+        // Confirming while the link is still down does not open anything.
+        assert_eq!(gate.confirm(true), None);
+        assert_eq!(gate.state(), GateState::Down);
+    }
+
+    #[test]
+    fn second_link_loss_before_confirming_keeps_the_proposal_and_the_gate_closed() {
+        let mut gate = LinkGate::new();
+        gate.link_ready();
+        gate.link_lost(pursued());
+        gate.link_ready();
+        gate.link_lost(Proposal::default());
+        assert_eq!(gate.proposal(), pursued());
+        assert_eq!(gate.link_ready(), GateState::AwaitingConfirmation);
+    }
+
+    #[test]
+    fn requests_while_closed_replace_the_proposal_and_stop_withdraws_the_speed() {
+        let mut gate = LinkGate::new();
+        gate.link_ready();
+        // While open, proposals are not recorded.
+        gate.propose_speed(Speed::from_centi_kmh(500));
+        assert!(gate.proposal().is_empty());
+        gate.link_lost(pursued());
+        gate.propose_speed(Speed::from_centi_kmh(910));
+        gate.propose_incline(Incline::from_deci_percent(25));
+        assert_eq!(
+            gate.proposal(),
+            Proposal {
+                speed: Some(Speed::from_centi_kmh(910)),
+                incline: Some(Incline::from_deci_percent(25)),
+            }
+        );
+        gate.withdraw_speed();
+        assert_eq!(gate.proposal().speed, None);
+        assert!(!gate.proposal().is_empty());
+    }
+
+    // --- the exception to rule 3: a latched Stop may reduce the speed -----------------------
+
+    #[test]
+    fn reduction_path_authorizes_a_speed_at_or_below_the_measured_speed_before_confirmation() {
+        let gate = reconnected_with_latched_stop();
+        // The normal path stays closed: rule 3 is unchanged for everything else.
+        assert_eq!(
+            gate.authorize(speed_write(500)),
+            Err(GateClosed::AwaitingConfirmation)
+        );
+        assert_eq!(
+            gate.authorize_reduction(speed_write(500), measured(900))
+                .map(|w| w.request()),
+            Ok(Request::SetTargetSpeed(500))
+        );
+        // Exactly the measured speed is not an increase.
+        assert_eq!(
+            gate.authorize_reduction(speed_write(900), measured(900))
+                .map(|w| w.request()),
+            Ok(Request::SetTargetSpeed(900))
+        );
+        // The largest values there are.
+        assert_eq!(
+            gate.authorize_reduction(speed_write(u16::MAX), measured(u16::MAX))
+                .map(|w| w.request()),
+            Ok(Request::SetTargetSpeed(u16::MAX))
+        );
+    }
+
+    #[test]
+    fn reduction_path_refuses_a_speed_above_the_measured_speed() {
+        let gate = reconnected_with_latched_stop();
+        // One above the measured speed.
+        assert_eq!(
+            gate.authorize_reduction(speed_write(901), measured(900)),
+            Err(ReductionRefused::AboveMeasured)
+        );
+        assert_eq!(
+            gate.authorize_reduction(speed_write(u16::MAX), measured(900)),
+            Err(ReductionRefused::AboveMeasured)
+        );
+        // A standing belt: every speed above zero would start it.
+        assert_eq!(
+            gate.authorize_reduction(speed_write(1), measured(0)),
+            Err(ReductionRefused::AboveMeasured)
+        );
+    }
+
+    #[test]
+    fn reduction_path_refuses_an_incline_change() {
+        let gate = reconnected_with_latched_stop();
+        assert_eq!(
+            gate.authorize_reduction(incline_write(), measured(900)),
+            Err(ReductionRefused::Incline)
+        );
+        // Also once the user has confirmed: this path never moves the deck.
+        let mut gate = gate;
+        gate.confirm(false);
+        assert_eq!(
+            gate.authorize_reduction(incline_write(), measured(900)),
+            Err(ReductionRefused::Incline)
+        );
+    }
+
+    #[test]
+    fn reduction_path_refuses_start() {
+        let gate = reconnected_with_latched_stop();
+        assert_eq!(
+            gate.authorize_reduction(BeltWrite::Start, measured(900)),
+            Err(ReductionRefused::Start)
+        );
+        assert_eq!(
+            gate.authorize_reduction(BeltWrite::Start, measured(0)),
+            Err(ReductionRefused::Start)
+        );
+    }
+
+    #[test]
+    fn reduction_path_refuses_when_the_measured_speed_is_unknown() {
+        let gate = reconnected_with_latched_stop();
+        assert_eq!(
+            gate.authorize_reduction(speed_write(0), None),
+            Err(ReductionRefused::SpeedUnknown)
+        );
+    }
+
+    #[test]
+    fn reduction_path_refuses_without_a_latched_stop() {
+        let mut gate = LinkGate::new();
+        gate.link_ready();
+        gate.link_lost(pursued());
+        gate.link_ready();
+        assert_eq!(
+            gate.authorize_reduction(speed_write(100), measured(900)),
+            Err(ReductionRefused::NoStopLatched)
+        );
+        // And again after the latch was released.
+        gate.latch_stop();
+        gate.release_stop();
+        assert!(!gate.stop_latched());
+        assert_eq!(
+            gate.authorize_reduction(speed_write(100), measured(900)),
+            Err(ReductionRefused::NoStopLatched)
+        );
+    }
+
+    #[test]
+    fn reduction_path_refuses_while_the_link_is_down() {
+        let mut gate = LinkGate::new();
+        gate.link_ready();
+        gate.link_lost(pursued());
+        assert!(gate.latch_stop());
+        assert_eq!(
+            gate.authorize_reduction(speed_write(100), measured(900)),
+            Err(ReductionRefused::LinkDown)
+        );
+    }
+
+    #[test]
+    fn stop_is_not_latched_before_the_first_link() {
+        let mut gate = LinkGate::new();
+        assert!(!gate.latch_stop());
+        assert!(!gate.stop_latched());
+        // The first link opens the gate with nothing waiting.
+        assert_eq!(gate.link_ready(), GateState::Open);
+        assert_eq!(
+            gate.authorize_reduction(speed_write(100), measured(900)),
+            Err(ReductionRefused::NoStopLatched)
+        );
+    }
+
+    #[test]
+    fn latched_stop_empties_the_proposal_and_takes_no_new_one() {
+        let mut gate = LinkGate::new();
+        gate.link_ready();
+        gate.link_lost(pursued());
+        assert_eq!(gate.proposal(), pursued());
+        gate.latch_stop();
+        assert!(gate.proposal().is_empty());
+        gate.propose_speed(Speed::from_centi_kmh(910));
+        gate.propose_incline(Incline::from_deci_percent(25));
+        assert!(gate.proposal().is_empty());
+        gate.link_ready();
+        // Confirming with "resume" has nothing to take up.
+        assert_eq!(gate.confirm(true), Some(Proposal::default()));
+    }
+
+    #[test]
+    fn latch_survives_link_flapping_until_it_is_released() {
+        let mut gate = reconnected_with_latched_stop();
+        for _ in 0..5 {
+            gate.link_lost(pursued());
+            assert!(gate.stop_latched());
+            assert!(gate.proposal().is_empty());
+            assert_eq!(gate.link_ready(), GateState::AwaitingConfirmation);
+        }
+        assert!(
+            gate.authorize_reduction(speed_write(100), measured(900))
+                .is_ok()
+        );
+        gate.release_stop();
+        assert!(!gate.stop_latched());
+        // Rule 3 is back in full: the confirmation is still pending.
+        assert_eq!(gate.state(), GateState::AwaitingConfirmation);
+        assert_eq!(
+            gate.authorize(speed_write(100)),
+            Err(GateClosed::AwaitingConfirmation)
+        );
+    }
+
+    #[test]
+    fn latch_expires_after_exactly_the_expiry_time_of_waiting() {
+        let mut gate = reconnected_with_latched_stop();
+        gate.latch_elapsed(Duration::ZERO);
+        gate.latch_elapsed(LATCHED_STOP_EXPIRY - Duration::from_millis(1));
+        assert!(!gate.latch_expired(), "one millisecond short");
+        gate.latch_elapsed(Duration::from_millis(1));
+        assert!(gate.latch_expired());
+        // Past it, without overflow.
+        gate.latch_elapsed(Duration::MAX);
+        assert!(gate.latch_expired());
+        // Expiry is reported; releasing is the owner's step, and ends the exception.
+        gate.release_stop();
+        assert!(!gate.latch_expired());
+        assert_eq!(
+            gate.authorize_reduction(speed_write(100), measured(900)),
+            Err(ReductionRefused::NoStopLatched)
+        );
+    }
+
+    #[test]
+    fn latch_clock_is_not_restarted_by_the_link_but_by_a_new_latch() {
+        let mut gate = reconnected_with_latched_stop();
+        gate.latch_elapsed(Duration::from_secs(40));
+        // The link comes and goes: the clock runs on.
+        gate.link_lost(pursued());
+        gate.link_ready();
+        gate.link_lost(pursued());
+        gate.latch_elapsed(Duration::from_secs(19));
+        assert!(!gate.latch_expired());
+        // Stop asked for again: a fresh minute.
+        gate.latch_stop();
+        gate.latch_elapsed(Duration::from_secs(59));
+        assert!(!gate.latch_expired());
+        gate.latch_elapsed(Duration::from_secs(1));
+        assert!(gate.latch_expired());
+    }
+
+    #[test]
+    fn latch_clock_does_nothing_without_a_latch_and_duration_max_expires_it_at_once() {
+        let mut gate = LinkGate::new();
+        gate.latch_elapsed(Duration::MAX);
+        assert!(!gate.latch_expired());
+        let mut gate = reconnected_with_latched_stop();
+        gate.latch_elapsed(Duration::MAX);
+        assert!(gate.latch_expired());
+    }
+
+    #[test]
+    fn safe_commands_map_to_their_requests() {
+        assert_eq!(
+            SafeCommand::RequestControl.request(),
+            Request::RequestControl
+        );
+        assert_eq!(
+            SafeCommand::Stop.request(),
+            Request::StopOrPause(StopKind::Stop)
+        );
+        assert_eq!(
+            SafeCommand::Pause.request(),
+            Request::StopOrPause(StopKind::Pause)
+        );
+    }
+
+    #[test]
+    fn backoff_doubles_up_to_the_longest_delay_and_resets() {
+        let mut backoff = ReconnectBackoff::default();
+        let delays: Vec<u64> = (0..7).map(|_| backoff.next_delay().as_secs()).collect();
+        assert_eq!(delays, [1, 2, 4, 8, 16, 30, 30]);
+        backoff.reset();
+        assert_eq!(backoff.next_delay(), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn backoff_limits_do_not_overflow() {
+        let mut backoff = ReconnectBackoff::new(Duration::MAX, Duration::MAX);
+        assert_eq!(backoff.next_delay(), Duration::MAX);
+        assert_eq!(backoff.next_delay(), Duration::MAX);
+        let mut backoff = ReconnectBackoff::new(Duration::ZERO, Duration::from_secs(5));
+        assert_eq!(backoff.next_delay(), Duration::ZERO);
+        assert_eq!(backoff.next_delay(), Duration::ZERO);
+        // First above longest: every delay is the longest.
+        let mut backoff = ReconnectBackoff::new(Duration::from_secs(9), Duration::from_secs(5));
+        assert_eq!(backoff.next_delay(), Duration::from_secs(5));
+    }
+}

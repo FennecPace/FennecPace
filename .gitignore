@@ -19,8 +19,10 @@ __pycache__/
 *.apk
 *.aab
 *.keystore
+*.jks
 local.properties
 .gradle/
+.kotlin/
 build/
 
 # Secrets

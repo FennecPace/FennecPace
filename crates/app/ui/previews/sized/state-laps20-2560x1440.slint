@@ -1,0 +1,27 @@
+// Preview only: run, laps20, 2560x1440.
+
+import { Run } from "../../globals.slint";
+import { RunMode } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 2560px;
+    height: 1440px;
+
+    init => {
+        Run.mode = RunMode.free;
+        Run.telemetry.speed = 1100;
+        Run.telemetry.incline = 50;
+        Run.targets.speed = 1100;
+        Run.targets.incline = 50;
+        Run.telemetry.distance-m = 1870;
+        Run.telemetry.elapsed-s = 619;
+        Run.telemetry.heart-rate = 151;
+        Run.lap-flash.serial = 0;
+        Run.telemetry.lap-number = 21;
+        Run.laps = [{ number: 1, auto: true, distance-m: 1000, time-ms: 331370, avg-hr: 131 }, { number: 2, auto: true, distance-m: 1000, time-ms: 332740, avg-hr: 132 }, { number: 3, auto: true, distance-m: 1000, time-ms: 334110, avg-hr: 133 }, { number: 4, auto: true, distance-m: 1000, time-ms: 335480, avg-hr: 134 }, { number: 5, auto: true, distance-m: 1000, time-ms: 336850, avg-hr: 135 }, { number: 6, auto: true, distance-m: 1000, time-ms: 338220, avg-hr: 136 }, { number: 7, auto: true, distance-m: 1000, time-ms: 339590, avg-hr: 137 }, { number: 8, auto: true, distance-m: 1000, time-ms: 340960, avg-hr: 138 }, { number: 9, auto: true, distance-m: 1000, time-ms: 342330, avg-hr: 139 }, { number: 10, auto: true, distance-m: 1000, time-ms: 343700, avg-hr: 140 }, { number: 11, auto: true, distance-m: 1000, time-ms: 345070, avg-hr: 141 }, { number: 12, auto: true, distance-m: 1000, time-ms: 346440, avg-hr: 142 }, { number: 13, auto: true, distance-m: 1000, time-ms: 347810, avg-hr: 143 }, { number: 14, auto: true, distance-m: 1000, time-ms: 349180, avg-hr: 144 }, { number: 15, auto: true, distance-m: 1000, time-ms: 350550, avg-hr: 145 }, { number: 16, auto: true, distance-m: 1000, time-ms: 351920, avg-hr: 146 }, { number: 17, auto: true, distance-m: 1000, time-ms: 353290, avg-hr: 147 }, { number: 18, auto: true, distance-m: 1000, time-ms: 354660, avg-hr: 148 }, { number: 19, auto: true, distance-m: 1000, time-ms: 356030, avg-hr: 149 }, { number: 20, auto: true, distance-m: 1000, time-ms: 357400, avg-hr: 150 }];
+    }
+
+    AppRoot {
+    }
+}

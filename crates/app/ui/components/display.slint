@@ -1,0 +1,531 @@
+// Surfaces and read-only building blocks: `Tone`, `Panel`, `ListRow`, `StatTile`, `Chip`,
+// `StatusLine`, `KeyValue`, `ProgressBar`, `StepBar` and `StepColors`.
+
+import { Theme } from "../theme/tokens.slint";
+import { StepKind, StepState } from "../types.slint";
+import { Icon, IconName } from "icon.slint";
+import { Pressable, FocusRing, InteractionStyle } from "pressable.slint";
+import { Caption, Small, Body, Numeral, SectionLabel } from "text.slint";
+
+// Meaning of a status colour. `info` is blue (incline, the treadmill), `accent` the brand lime.
+export enum Tone { neutral, info, ok, warning, danger, accent }
+
+export global ToneStyle {
+    // Text and icon colour on the surface (4.5:1 or more on `tint`, `surface` and `background`).
+    public pure function ink(tone: Tone) -> color {
+        tone == Tone.info ? Theme.incline-text
+            : tone == Tone.ok ? Theme.connected
+            : tone == Tone.warning ? Theme.warning
+            : tone == Tone.danger ? Theme.danger-text
+            : tone == Tone.accent ? Theme.primary-text
+            : Theme.text-secondary
+    }
+
+    // Quiet background (chips, icon tiles, banners).
+    public pure function tint(tone: Tone) -> color {
+        tone == Tone.info ? Theme.incline-tint
+            : tone == Tone.ok ? Theme.connected-tint
+            : tone == Tone.warning ? Theme.warning-tint
+            : tone == Tone.danger ? Theme.danger-tint
+            : tone == Tone.accent ? Theme.primary-tint
+            : Theme.control
+    }
+
+    // Solid colour: status dots, stripes, borders.
+    public pure function solid(tone: Tone) -> color {
+        tone == Tone.info ? Theme.incline
+            : tone == Tone.ok ? Theme.connected
+            : tone == Tone.warning ? Theme.warning
+            : tone == Tone.danger ? Theme.stop
+            : tone == Tone.accent ? Theme.primary
+            : Theme.text-muted
+    }
+}
+
+// The one card surface. Children are stacked vertically under an optional section title.
+//   title, note     optional `SectionLabel` on top (note on the right).
+//   sunken          darker well instead of a raised card.
+//   inner-padding   default `Theme.inset`; inner-spacing default `Theme.gap`.
+//   outline         highlight: a strong border in the tone's colour (the current workout step
+//                   in `Tone.accent`, a stalled one in `Tone.danger`); neutral: hairline.
+//
+//     Panel { title: "Limits"; ListRow { title: "Max speed"; Stepper { ... } } }
+export component Panel inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    in property <bool> sunken;
+    in property <length> inner-padding: Theme.inset;
+    in property <length> inner-spacing: Theme.gap;
+    in property <Tone> outline: Tone.neutral;
+
+    background: root.sunken ? Theme.surface-sunken : Theme.surface;
+    border-width: root.outline == Tone.neutral ? Theme.border-width : Theme.border-width-strong;
+    border-color: root.outline == Tone.neutral ? Theme.border : ToneStyle.solid(root.outline);
+    border-radius: Theme.radius-lg;
+
+    VerticalLayout {
+        padding: root.inner-padding;
+        spacing: root.inner-spacing;
+
+        if root.title != "": SectionLabel {
+            text: root.title;
+            note: root.note;
+        }
+
+        @children
+    }
+}
+
+// Small rounded status label: "In control", "Scanning", "SAMPLE", "NOT BUILT YET".
+// Read-only (clickable things are `Button`s). One size: caption text, pill shape.
+//   text, tone (default neutral), icon (optional)
+//
+//     Chip { text: "Scanning"; tone: Tone.warning; }
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <Tone> tone: Tone.neutral;
+    in property <IconName> icon: IconName.none;
+
+    border-radius: self.height / 2;
+    background: ToneStyle.tint(root.tone);
+    // Its own size only, even in a stretching layout.
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    max-width: chip.preferred-width;
+    max-height: chip.preferred-height;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+
+    chip := HorizontalLayout {
+        padding-left: Theme.space-sm;
+        padding-right: Theme.space-sm;
+        padding-top: 3px;
+        padding-bottom: 3px;
+        spacing: Theme.space-xs;
+
+        if root.icon != IconName.none: VerticalLayout {
+            alignment: center;
+            Icon {
+                name: root.icon;
+                size: Theme.font-caption;
+                color: ToneStyle.ink(root.tone);
+            }
+        }
+
+        Caption {
+            text: root.text;
+            strong: true;
+            vertical-alignment: center;
+            color: ToneStyle.ink(root.tone);
+        }
+    }
+}
+
+export enum ListRowStyle {
+    plain,  // a line in a list or a settings group (transparent, divider optional)
+    card,   // a stand-alone tile in a list (control fill and border): devices, workouts
+}
+
+// The one list and setting row: leading icon, title and subtitle, trailing slot (children).
+// Named `ListRow` because Slint reserves `Row` for grid rows.
+//   icon, icon-tone   optional leading icon on a tinted tile.
+//   title, subtitle   text block (title elides, subtitle wraps to two lines at most).
+//   subtitle-color    default `text-muted`.
+//   subtitle-lines    most subtitle lines before it elides (default 2; 0: no limit, for
+//                     descriptions that must be read in full).
+//   tag, tag-tone     optional `Chip` after the title ("NOT BUILT YET", "over cap").
+//   style             ListRowStyle.plain (default) or .card.
+//   divider           plain rows: a hairline under the row.
+//   stacked           trailing slot under the text (phones) instead of on the right.
+//   trailing-width    minimum width of the trailing slot (0: its own width); keeps the
+//                     controls of a list in one aligned column.
+//   clickable         the whole row is pressable (hover, press, focus, Enter/Space) and
+//                     emits `clicked`; controls in the trailing slot keep their own clicks.
+//   selected, enabled
+//   clicked()
+//
+//     ListRow { title: "Voice cues"; subtitle: "Says the next step"; divider: true;
+//           Switch { label: "Voice cues"; checked: on; toggled(v) => { ... } } }
+//     ListRow { style: ListRowStyle.card; clickable: true; icon: IconName.mark; icon-tone: Tone.info;
+//           title: d.name; subtitle: d.detail; Button { text: "Connect"; } }
+export component ListRow {
+    in property <IconName> icon: IconName.none;
+    in property <Tone> icon-tone: Tone.neutral;
+    in property <string> title;
+    in property <string> subtitle;
+    in property <color> subtitle-color: Theme.text-muted;
+    in property <int> subtitle-lines: 2;
+    in property <string> tag;
+    in property <Tone> tag-tone: Tone.warning;
+    in property <ListRowStyle> style: ListRowStyle.plain;
+    in property <bool> divider;
+    in property <bool> stacked;
+    in property <length> trailing-width: 0;
+    in property <bool> clickable;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    property <bool> card: root.style == ListRowStyle.card;
+    property <int> text-col: root.icon != IconName.none ? 1 : 0;
+    property <length> radius: Theme.radius-md;
+    property <color> base: root.selected ? (root.card ? Theme.primary-tint : Theme.control-selected)
+        : root.card ? Theme.control : transparent;
+
+    min-height: Theme.row-height;
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: root.title;
+    accessible-description: root.subtitle;
+    accessible-checked: root.selected;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.clickable && root.enabled) {
+            root.clicked();
+        }
+    }
+
+    Rectangle {
+        border-radius: root.radius;
+        background: root.clickable ? InteractionStyle.fill(root.base, press.hovered, press.pressed) : root.base;
+        border-width: root.card ? (root.selected ? Theme.border-width-strong : Theme.border-width) : 0;
+        border-color: root.selected ? Theme.primary : Theme.control-border;
+        animate background { duration: Theme.motion-fast; }
+    }
+
+    if root.divider && !root.card: Rectangle {
+        y: root.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    // Under the content, so controls in the trailing slot keep their own clicks.
+    press := Pressable {
+        enabled: root.clickable && root.enabled;
+        focusable: root.clickable && Theme.keyboard-nav;
+        activated => {
+            root.clicked();
+        }
+    }
+
+    GridLayout {
+        padding-left: root.card || root.clickable ? Theme.space-md : 0;
+        padding-right: self.padding-left;
+        padding-top: Theme.dense ? Theme.space-xs : Theme.space-sm;
+        padding-bottom: self.padding-top;
+        spacing-horizontal: Theme.gap;
+        spacing-vertical: Theme.space-sm;
+        opacity: root.enabled ? 1 : Theme.faded;
+
+        if root.icon != IconName.none: VerticalLayout {
+            row: 0;
+            col: 0;
+            alignment: center;
+
+            Rectangle {
+                width: Theme.dense ? 28px : Theme.small ? 36px : 40px;
+                height: self.width;
+                border-radius: Theme.radius-sm;
+                background: ToneStyle.tint(root.icon-tone);
+
+                Icon {
+                    name: root.icon;
+                    size: Theme.icon-size-small;
+                    color: ToneStyle.ink(root.icon-tone);
+                }
+            }
+        }
+
+        VerticalLayout {
+            row: 0;
+            // Without an icon the text starts at column 0, so no empty column adds a gap.
+            col: root.text-col;
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+
+                Body {
+                    text: root.title;
+                    strong: true;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    min-width: 0;
+                    horizontal-stretch: 1;
+                }
+
+                if root.tag != "": VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+
+                    Chip {
+                        text: root.tag;
+                        tone: root.tag-tone;
+                    }
+                }
+            }
+
+            if root.subtitle != "": Small {
+                text: root.subtitle;
+                color: root.subtitle-color;
+                wrap: word-wrap;
+                max-lines: root.subtitle-lines;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            row: root.stacked ? 1 : 0;
+            col: root.stacked ? root.text-col : root.text-col + 1;
+            alignment: center;
+            horizontal-stretch: root.stacked ? 1 : 0;
+
+            // Holds the slot at `trailing-width` at least, so controls of a list line up.
+            Rectangle {
+                min-width: root.stacked ? 0 : root.trailing-width;
+                height: 0;
+            }
+
+            HorizontalLayout {
+                alignment: root.stacked ? stretch : end;
+                spacing: Theme.gap;
+                // A fixed-size control (a `Stepper`) must not cap the width of the row, and with
+                // it every column the row sits in.
+                max-width: 100000px;
+
+                @children
+            }
+        }
+    }
+
+    FocusRing {
+        radius: root.radius;
+        shown: press.focus-visible;
+    }
+}
+
+// Stat: a live value over its unit, for example "2.85" / "KM". Width never follows the value:
+// every tile in a row gets the same share ("0" or "1:38:38"); long values elide.
+//   value, unit, value-color (a Theme colour)
+//   scale   run screen only: multiplies the value size with the window (the caption grows
+//           with it but never shrinks below its token).
+//
+//     HorizontalLayout { spacing: Theme.gap; StatTile { value: d; unit: "km"; } StatTile { ... } }
+export component StatTile inherits Rectangle {
+    in property <string> value;
+    in property <string> unit;
+    in property <color> value-color: Theme.text;
+    in property <float> scale: 1;
+
+    background: Theme.surface;
+    border-width: Theme.border-width;
+    border-color: Theme.border;
+    border-radius: Theme.radius-md;
+    horizontal-stretch: 1;
+    min-width: 0;
+    preferred-width: 0;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.unit;
+    accessible-value: root.value;
+
+    VerticalLayout {
+        padding-top: Theme.small || Theme.dense ? Theme.space-sm : Theme.space-md;
+        padding-bottom: self.padding-top;
+        padding-left: Theme.space-sm;
+        padding-right: Theme.space-sm;
+        spacing: 2px;
+        alignment: center;
+
+        Numeral {
+            text: root.value;
+            font-size: Theme.font-stat * root.scale;
+            horizontal-alignment: center;
+            color: root.value-color;
+        }
+
+        Caption {
+            text: root.unit.to-uppercase();
+            font-size: Theme.font-caption * max(1, root.scale);
+            horizontal-alignment: center;
+            letter-spacing: 0.06 * Theme.font-caption;
+            overflow: elide;
+        }
+    }
+}
+
+// Status dot with a line of text, for example "Treadmill · in control".
+//   text, tone (dot colour; default ok)
+//   scale   run screen only: multiplies dot and text with the window.
+export component StatusLine {
+    in property <string> text;
+    in property <Tone> tone: Tone.ok;
+    in property <float> scale: 1;
+
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+
+    HorizontalLayout {
+        spacing: Theme.space-sm * root.scale;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 8px * root.scale;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: ToneStyle.solid(root.tone);
+            }
+        }
+
+        Small {
+            text: root.text;
+            font-size: Theme.font-small * root.scale;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// One "key: value" line of a sheet or report.
+//   key, value, value-color
+export component KeyValue {
+    in property <string> key;
+    in property <string> value;
+    in property <color> value-color: Theme.text;
+    // Run screen only: multiplies the text with the window (see `Button.scale`).
+    in property <float> scale: 1;
+
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.key;
+    accessible-value: root.value;
+
+    HorizontalLayout {
+        spacing: Theme.gap * root.scale;
+
+        Small {
+            text: root.key;
+            font-size: Theme.font-small * root.scale;
+            color: Theme.text-muted;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
+
+        Small {
+            text: root.value;
+            font-size: Theme.font-small * root.scale;
+            strong: true;
+            color: root.value-color;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+// Thin progress bar. `progress` 0..1 (clamped).
+export component ProgressBar inherits Rectangle {
+    in property <float> progress;
+    in property <color> bar-color: Theme.primary;
+    in property <string> label: "Step progress";
+
+    height: Theme.small ? 6px : 8px;
+    border-radius: self.height / 2;
+    background: Theme.border;
+    clip: true;
+    accessible-role: progress-indicator;
+    accessible-label: root.label;
+    accessible-value: "\{Math.round(root.progress * 100)} %";
+
+    Rectangle {
+        x: 0;
+        width: parent.width * max(0, min(1, root.progress));
+        background: root.bar-color;
+        border-radius: parent.border-radius;
+    }
+}
+
+// Colour and name of a workout step kind.
+export global StepColors {
+    public pure function of(kind: StepKind) -> color {
+        kind == StepKind.warmup ? Theme.step-warmup
+            : kind == StepKind.work ? Theme.step-work
+            : kind == StepKind.recover ? Theme.step-recover
+            : kind == StepKind.cooldown ? Theme.step-cooldown
+            : Theme.step-other
+    }
+
+    public pure function name(kind: StepKind) -> string {
+        kind == StepKind.warmup ? "Warm-up"
+            : kind == StepKind.work ? "Run"
+            : kind == StepKind.recover ? "Recover"
+            : kind == StepKind.cooldown ? "Cool-down"
+            : "Step"
+    }
+}
+
+// One row of the interval list: duration, then a bar coloured by kind and sized by speed.
+// Done steps are faded, the current one outlined.
+//   duration, text, kind, state, fill (0..1 share of the width)
+//   scale   run screen only: multiplies bar height and text with the window.
+export component StepBar {
+    in property <string> duration;
+    in property <string> text;
+    in property <StepKind> kind;
+    in property <StepState> state;
+    in property <float> fill: 1;
+    in property <float> scale: 1;
+
+    height: Theme.step-bar-height * root.scale + 2 * Theme.focus-outline;
+    accessible-role: list-item;
+    accessible-label: "\{StepColors.name(root.kind)} \{root.duration}, \{root.text}";
+    accessible-description: root.state == StepState.done ? "done" : root.state == StepState.current ? "current step" : "";
+
+    HorizontalLayout {
+        spacing: Theme.space-md;
+
+        Small {
+            text: root.duration;
+            font-size: Theme.font-small * root.scale;
+            width: (Theme.small ? 40px : 48px) * root.scale;
+            vertical-alignment: center;
+            color: Theme.text-muted;
+            opacity: root.state == StepState.done ? Theme.faded : 1;
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+
+            // Outline of the current step, drawn around the bar.
+            if root.state == StepState.current: Rectangle {
+                x: 0;
+                width: bar.width + 2 * Theme.focus-outline;
+                height: parent.height;
+                border-radius: Theme.radius-sm + Theme.focus-outline;
+                border-width: Theme.focus-outline - 1px;
+                border-color: Theme.step-current-outline;
+            }
+
+            bar := Rectangle {
+                x: Theme.focus-outline;
+                y: Theme.focus-outline;
+                width: max(self.min-bar, (parent.width - 2 * Theme.focus-outline) * root.fill);
+                height: Theme.step-bar-height * root.scale;
+                border-radius: Theme.radius-sm;
+                background: StepColors.of(root.kind);
+                opacity: root.state == StepState.done ? 0.35 : 1;
+                property <length> min-bar: label.preferred-width + 2 * Theme.space-md;
+
+                label := Small {
+                    x: Theme.space-md;
+                    text: root.text;
+                    font-size: Theme.font-small * root.scale;
+                    strong: true;
+                    vertical-alignment: center;
+                    color: Theme.on-primary;
+                }
+            }
+        }
+    }
+}

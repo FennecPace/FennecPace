@@ -1,0 +1,99 @@
+// Big numeric readout of the run screen: label, value with an optional inline unit, and two
+// detail lines below. Used for measured speed and incline. The value is always the MEASURED
+// one; targets go in the detail lines.
+//   label, value, inline-unit (" %"), spoken-value (accessible value, default `value`)
+//   detail            first detail line.
+//   detail-strong     second line, drawn in `strong-color`, then `detail-after` (elides first).
+//   figure            Figure.hero (speed) or .hero-secondary (incline).
+//   value-size        run screen window scaling: `Theme.font-hero * k`; default from `figure`.
+//   detail-size       default `Theme.font-unit` (desktop) / `font-small` (phone).
+//   label-size        default `Theme.font-small` (desktop) / `font-caption` (phone).
+//   value-color, strong-color, alignment
+
+import { Theme } from "../theme/tokens.slint";
+import { Numeral, Figure, Overline, Body } from "text.slint";
+
+export component HeroValue {
+    in property <string> label;
+    in property <string> value;
+    in property <string> inline-unit;
+    in property <string> detail;
+    in property <string> detail-strong;
+    in property <string> detail-after;
+    in property <Figure> figure: Figure.hero;
+    in property <length> value-size: root.figure == Figure.hero ? Theme.font-hero : Theme.font-hero-secondary;
+    in property <length> detail-size: Theme.small ? Theme.font-small : Theme.font-unit;
+    in property <length> label-size: Theme.small ? Theme.font-caption : Theme.font-small;
+    in property <color> value-color: Theme.text;
+    in property <color> strong-color: Theme.speed-text;
+    in property <TextHorizontalAlignment> alignment: TextHorizontalAlignment.left;
+    in property <string> spoken-value;
+
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.label;
+    accessible-value: root.spoken-value != "" ? root.spoken-value : root.value;
+
+    VerticalLayout {
+        spacing: Theme.space-xs;
+
+        Overline {
+            text: root.label.to-uppercase();
+            horizontal-alignment: root.alignment;
+            font-size: root.label-size;
+        }
+
+        HorizontalLayout {
+            alignment: root.alignment == TextHorizontalAlignment.center ? center : start;
+
+            Numeral {
+                min-width: 0;
+                // One em high: the font's line gap would push the detail line out of the tile.
+                height: root.value-size;
+                text: root.value;
+                font-size: root.value-size;
+                color: root.value-color;
+                vertical-alignment: bottom;
+            }
+
+            if root.inline-unit != "": Numeral {
+                text: root.inline-unit;
+                font-size: root.value-size * 0.43;
+                color: root.value-color;
+                vertical-alignment: bottom;
+                overflow: clip;
+            }
+        }
+
+        // Two detail lines of fixed height, so a changing target never moves anything: the
+        // first holds `detail`, the second `detail-strong` then `detail-after`. Only
+        // `detail-after` (the least important part) elides when room runs out.
+        if root.detail != "": Body {
+            height: self.font-size * 1.3;
+            text: root.detail;
+            horizontal-alignment: root.alignment;
+            font-size: root.detail-size;
+            color: Theme.text-muted;
+            overflow: elide;
+        }
+
+        HorizontalLayout {
+            height: root.detail-size * 1.3;
+            alignment: root.alignment == TextHorizontalAlignment.center ? center : start;
+
+            Body {
+                text: root.detail-strong;
+                strong: true;
+                font-size: root.detail-size;
+                color: root.strong-color;
+            }
+
+            Body {
+                text: root.detail-after;
+                font-size: root.detail-size;
+                color: Theme.text-muted;
+                overflow: elide;
+                min-width: 0;
+            }
+        }
+    }
+}

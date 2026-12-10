@@ -1,0 +1,33 @@
+// Preview only: phone console override and a failed command.
+
+import { Theme } from "../theme/tokens.slint";
+import { Run, Notices } from "../globals.slint";
+import { RunMode } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Run.mode = RunMode.workout;
+        Run.telemetry.speed = 1100;
+        Run.telemetry.incline = 50;
+        Run.targets.speed = 1100;
+        Run.targets.incline = 50;
+        Run.telemetry.distance-m = 1870;
+        Run.telemetry.elapsed-s = 619;
+        Run.telemetry.heart-rate = 151;
+        Run.lap-flash.serial = 0;
+        Run.workout.target-overridden = true;
+        Run.telemetry.speed = 900;
+        Run.targets.speed = 900;
+        Notices.console-override.visible = true;
+        Notices.command-failure.visible = true;
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

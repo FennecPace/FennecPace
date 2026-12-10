@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=FennecPace
+GenericName=Treadmill Control
+Comment=Control an FTMS treadmill over Bluetooth
+Exec=fennecpace
+Icon=fennecpace
+Terminal=false
+Categories=Utility;
+Keywords=treadmill;running;walking;fitness;workout;Bluetooth;FTMS;
+StartupNotify=true
+StartupWMClass=fennecpace

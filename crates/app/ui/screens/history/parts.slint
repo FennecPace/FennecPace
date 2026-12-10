@@ -1,0 +1,512 @@
+// Building blocks of the History page: the run list, the summary tiles, the lap table, the
+// time-in-zones summary, the empty state and the run detail in its two arrangements. Layout
+// composites only: every row, tile, panel and button is a kit component.
+
+import { Format } from "../../format.slint";
+import { HrZone, Lap, RunDetail, RunSummary, ZoneTime } from "../../types.slint";
+import {
+    Theme, Icon, IconName, Caption, Overline, Small, Body, Title, Heading, Panel, ListRow, ListRowStyle, StatTile, ScrollColumn,
+    RunChart, HrZoneColors,
+} from "../../components/kit.slint";
+
+// Shared formulas of the detail.
+export global HistoryFormat {
+    // Average belt speed in 0.01 km/h, "—" before anything sensible can be said.
+    public pure function avg-speed(m: int, s: int) -> string {
+        s <= 0 || m < 100 ? "—" : Format.speed(Math.round(m * 360 / s))
+    }
+
+    // Top of a chart scale: the next step above the highest value, so the line never sits on
+    // the frame. At least one step.
+    public pure function scale-top(max-value: int, step: int) -> int {
+        max(step, (floor(max-value / step) + 1) * step)
+    }
+
+    // 0.1 % -> "32 %".
+    public pure function share(tenths: int) -> string {
+        "\{Math.round(tenths / 10)} %"
+    }
+
+    public pure function bpm(v: int) -> string {
+        v > 0 ? "\{v}" : "—"
+    }
+}
+
+// The run list: one clickable row per run, newest first.
+export component RunList inherits ScrollColumn {
+    in property <[RunSummary]> runs;
+    in property <int> selected-index;
+    // Phone: rows never look selected (the list and the detail are separate views).
+    in property <bool> show-selection: true;
+    // Rows as stand-alone cards (phone) instead of lines in a panel.
+    in property <bool> cards;
+    callback select(int);
+
+    inner-spacing: Theme.space-xs;
+
+    for r[i] in root.runs: ListRow {
+        title: r.name;
+        subtitle: r.date + " · " + Format.duration(r.duration-s);
+        tag: r.note;
+        clickable: true;
+        style: root.cards ? ListRowStyle.card : ListRowStyle.plain;
+        selected: root.show-selection && i == root.selected-index;
+        trailing-width: Theme.font-body * 5;
+        accessible-description: r.date + ", " + Format.distance(r.distance-m) + " " + Format.distance-unit() + " in " + Format.duration(r.duration-s);
+        clicked => {
+            root.select(i);
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            Body {
+                text: Format.distance(r.distance-m) + " " + Format.distance-unit();
+                strong: true;
+                horizontal-alignment: right;
+            }
+
+            Caption {
+                text: r.avg-hr > 0 ? "\{r.avg-hr} bpm" : "no HR";
+                color: r.avg-hr > 0 ? Theme.heart-rate : Theme.text-muted;
+                horizontal-alignment: right;
+            }
+        }
+    }
+}
+
+// The eight summary figures, in one row (`columns` 8) or two rows of four.
+export component RunStats {
+    in property <RunDetail> detail;
+    in property <int> columns: 4;
+
+    property <[{value: string, unit: string, ink: color}]> first: [
+        { value: Format.distance(root.detail.distance-m), unit: Format.distance-unit(), ink: Theme.text },
+        { value: Format.duration(root.detail.duration-s), unit: "time", ink: Theme.text },
+        { value: Format.avg-pace(root.detail.distance-m, root.detail.duration-s), unit: "pace " + Format.pace-unit(), ink: Theme.text },
+        { value: HistoryFormat.avg-speed(root.detail.distance-m, root.detail.duration-s), unit: "avg " + Format.speed-unit(), ink: Theme.speed-text },
+    ];
+    property <[{value: string, unit: string, ink: color}]> second: [
+        { value: HistoryFormat.bpm(root.detail.avg-hr), unit: "avg bpm", ink: root.detail.avg-hr > 0 ? Theme.heart-rate : Theme.text-muted },
+        { value: HistoryFormat.bpm(root.detail.max-hr), unit: "max bpm", ink: root.detail.max-hr > 0 ? Theme.heart-rate : Theme.text-muted },
+        { value: "\{root.detail.kcal}", unit: "kcal", ink: Theme.text },
+        { value: "\{root.detail.climb-m} m", unit: "climb", ink: Theme.incline-text },
+    ];
+
+    if root.columns >= 8: HorizontalLayout {
+        spacing: Theme.gap;
+
+        for t in root.first: StatTile {
+            value: t.value;
+            unit: t.unit;
+            value-color: t.ink;
+        }
+
+        for t in root.second: StatTile {
+            value: t.value;
+            unit: t.unit;
+            value-color: t.ink;
+        }
+    }
+
+    if root.columns < 8: VerticalLayout {
+        spacing: Theme.gap;
+
+        HorizontalLayout {
+            spacing: Theme.gap;
+
+            for t in root.first: StatTile {
+                value: t.value;
+                unit: t.unit;
+                value-color: t.ink;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.gap;
+
+            for t in root.second: StatTile {
+                value: t.value;
+                unit: t.unit;
+                value-color: t.ink;
+            }
+        }
+    }
+}
+
+// Column shares of the lap table: lap, time, distance, pace, heart rate.
+global LapColumns {
+    out property <[float]> stretch: [0.7, 1.3, 1, 1, 0.8];
+}
+
+// Lap table: header and one line per lap. Rows have a fixed height, so adding laps only adds
+// lines.
+export component LapTable {
+    in property <[Lap]> laps;
+
+    accessible-role: AccessibleRole.table;
+    accessible-label: "Laps";
+
+    VerticalLayout {
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            padding-bottom: Theme.space-xs;
+
+            for h[i] in ["Lap", "Time", Format.distance-unit(), "Pace", "BPM"]: Overline {
+                text: h.to-uppercase();
+                horizontal-stretch: LapColumns.stretch[i];
+                min-width: 0;
+                preferred-width: 0;
+                horizontal-alignment: i == 0 ? left : right;
+            }
+        }
+
+        if root.laps.length == 0: Small {
+            text: "No laps in this run.";
+            color: Theme.text-muted;
+        }
+
+        for lap in root.laps: Rectangle {
+            height: Theme.height-sm;
+            accessible-role: AccessibleRole.list-item;
+            accessible-label: "Lap \{lap.number}: \{Format.lap-main(lap.time-ms)}\{Format.lap-fraction(lap.time-ms)}";
+
+            Rectangle {
+                y: 0;
+                height: Theme.border-width;
+                background: Theme.border;
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+
+                for c[i] in [
+                    (lap.auto ? "" : "M ") + lap.number,
+                    Format.lap-main(lap.time-ms) + Format.lap-fraction(lap.time-ms),
+                    Format.distance(lap.distance-m),
+                    Format.avg-pace(lap.distance-m, floor(lap.time-ms / 1000)),
+                    HistoryFormat.bpm(lap.avg-hr),
+                ]: Body {
+                    text: c;
+                    strong: i == 1;
+                    horizontal-stretch: LapColumns.stretch[i];
+                    min-width: 0;
+                    preferred-width: 0;
+                    horizontal-alignment: i == 0 ? left : right;
+                    vertical-alignment: center;
+                    color: i == 4 ? (lap.avg-hr > 0 ? Theme.heart-rate : Theme.text-muted) : i == 0 ? Theme.text-muted : Theme.text;
+                }
+            }
+        }
+    }
+}
+
+// Time in the five heart-rate zones: one stacked bar, then a line per zone (colour, zone,
+// range, time, share). Time below zone 1 is in no zone and stays grey in the bar.
+export component ZoneSummary {
+    in property <[ZoneTime]> zones;
+
+    // Share of zones before zone index i, 0..1.
+    pure function before(i: int) -> float {
+        ((i > 0 ? root.zones[0].share : 0) + (i > 1 ? root.zones[1].share : 0)
+            + (i > 2 ? root.zones[2].share : 0) + (i > 3 ? root.zones[3].share : 0)) / 1000
+    }
+
+    accessible-role: AccessibleRole.table;
+    accessible-label: "Time in heart-rate zones";
+
+    VerticalLayout {
+        spacing: Theme.space-md;
+
+        Rectangle {
+            height: Theme.space-md;
+            border-radius: Theme.radius-sm;
+            background: Theme.border;
+            clip: true;
+            accessible-role: AccessibleRole.none;
+
+            for z[i] in root.zones: Rectangle {
+                x: parent.width * min(1, root.before(i));
+                width: parent.width * min(1, max(0, z.share / 1000));
+                background: HrZoneColors.of(z.number);
+            }
+        }
+
+        VerticalLayout {
+            for z in root.zones: Rectangle {
+                height: Theme.height-sm;
+                accessible-role: AccessibleRole.list-item;
+                accessible-label: "Zone \{z.number} \{z.name}, \{z.low} to \{z.high} bpm";
+                accessible-value: Format.duration(z.time-s) + ", " + HistoryFormat.share(z.share);
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        Rectangle {
+                            width: Theme.space-md;
+                            height: self.width;
+                            border-radius: Theme.radius-sm / 2;
+                            background: HrZoneColors.of(z.number);
+                        }
+                    }
+
+                    Body {
+                        text: "Z\{z.number} " + z.name;
+                        strong: true;
+                        horizontal-stretch: 1.6;
+                        min-width: 0;
+                        preferred-width: 0;
+                        vertical-alignment: center;
+                    }
+
+                    Small {
+                        text: "\{z.low}–\{z.high}";
+                        color: Theme.text-muted;
+                        horizontal-stretch: 1;
+                        min-width: 0;
+                        preferred-width: 0;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+
+                    Body {
+                        text: Format.duration(z.time-s);
+                        horizontal-stretch: 0.9;
+                        min-width: 0;
+                        preferred-width: 0;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+
+                    Body {
+                        text: HistoryFormat.share(z.share);
+                        strong: true;
+                        color: HrZoneColors.of(z.number);
+                        horizontal-stretch: 0.7;
+                        min-width: 0;
+                        preferred-width: 0;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Shown instead of the list and detail while no run has been recorded.
+export component HistoryEmpty {
+    accessible-role: AccessibleRole.text;
+    accessible-label: "No runs yet. Runs are kept only until FennecPace closes; saving runs is not built yet.";
+
+    VerticalLayout {
+        alignment: center;
+        spacing: Theme.space-md;
+        padding: Theme.space-2xl;
+
+        HorizontalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: (Theme.dense ? 2.5 : 2) * Theme.height-md;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: Theme.primary-tint;
+
+                Icon {
+                    name: IconName.history;
+                    size: parent.width / 2;
+                    color: Theme.primary-text;
+                }
+            }
+        }
+
+        Heading {
+            text: "No runs yet";
+            horizontal-alignment: center;
+        }
+
+        HorizontalLayout {
+            alignment: center;
+
+            Body {
+                text: "Finished runs show up here with their chart, laps and heart rate. They are kept only until FennecPace closes: saving runs is not built yet.";
+                color: Theme.text-secondary;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                max-width: Theme.reading-width * 0.75;
+            }
+        }
+    }
+}
+
+// The chart with the scales History uses for a finished run.
+export component RunDetailChart inherits RunChart {
+    in property <RunDetail> detail;
+    in property <[HrZone]> zone-bounds;
+    in property <bool> zones-enabled;
+
+    points: root.detail.chart;
+    markers: root.detail.markers;
+    speed-max: HistoryFormat.scale-top(root.detail.max-speed, 200);
+    incline-max: HistoryFormat.scale-top(root.detail.max-incline, 20);
+    show-hr: root.detail.max-hr > 0;
+    hr-zones: root.zone-bounds;
+    show-zones: root.zones-enabled;
+    show-time-axis: true;
+    empty-text: "No measurements were recorded in this run.";
+}
+
+// Run detail stacked in one scrolling column: phone and narrow desktop windows. Laps and zones
+// sit side by side when `side-by-side` is set.
+export component DetailColumn inherits ScrollColumn {
+    in property <RunDetail> detail;
+    in property <[HrZone]> hr-zones;
+    in property <bool> hr-zones-enabled;
+    in property <int> columns: 4;
+    in property <length> chart-height;
+    in property <bool> side-by-side;
+    in property <bool> show-title: true;
+
+    inner-spacing: Theme.gap;
+
+    if root.show-title: Title {
+        text: root.detail.title;
+        wrap: word-wrap;
+    }
+
+    RunStats {
+        detail: root.detail;
+        columns: root.columns;
+    }
+
+    RunDetailChart {
+        height: root.chart-height;
+        detail: root.detail;
+        zone-bounds: root.hr-zones;
+        zones-enabled: root.hr-zones-enabled;
+    }
+
+    if root.side-by-side: HorizontalLayout {
+        spacing: Theme.gap;
+
+        Panel {
+            title: "Laps";
+            note: "\{root.detail.laps.length}";
+            horizontal-stretch: 1;
+
+            LapTable {
+                laps: root.detail.laps;
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+            }
+        }
+
+        if root.detail.zone-times.length > 0: Panel {
+            title: "Time in zones";
+            horizontal-stretch: 1;
+
+            ZoneSummary {
+                zones: root.detail.zone-times;
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+            }
+        }
+    }
+
+    if !root.side-by-side && root.detail.zone-times.length > 0: Panel {
+        title: "Time in zones";
+
+        ZoneSummary {
+            zones: root.detail.zone-times;
+        }
+    }
+
+    if !root.side-by-side: Panel {
+        title: "Laps";
+        note: "\{root.detail.laps.length}";
+
+        LapTable {
+            laps: root.detail.laps;
+        }
+    }
+}
+
+// Run detail on a wide window: summary in one row, a large chart taking the free height, and
+// under it the laps next to the time in zones. The lap list scrolls beyond `lap-rows` rows.
+export component DetailWide {
+    in property <RunDetail> detail;
+    in property <[HrZone]> hr-zones;
+    in property <bool> hr-zones-enabled;
+    in property <int> lap-rows: 8;
+
+    property <bool> zones: root.detail.zone-times.length > 0;
+
+    VerticalLayout {
+        spacing: Theme.gap;
+
+        Title {
+            text: root.detail.title;
+            overflow: elide;
+        }
+
+        RunStats {
+            detail: root.detail;
+            columns: 8;
+        }
+
+        RunDetailChart {
+            vertical-stretch: 1;
+            min-height: 8 * Theme.row-height;
+            font-size: Theme.font-body;
+            detail: root.detail;
+            zone-bounds: root.hr-zones;
+            zones-enabled: root.hr-zones-enabled;
+        }
+
+        HorizontalLayout {
+            spacing: Theme.gap;
+            vertical-stretch: 0;
+
+            Panel {
+                title: "Laps";
+                note: "\{root.detail.laps.length}";
+                horizontal-stretch: 1;
+
+                ScrollColumn {
+                    inner-spacing: 0;
+                    // Header and up to `lap-rows` laps; more laps scroll.
+                    height: (min(root.lap-rows, max(1, root.detail.laps.length)) + 1) * Theme.height-sm;
+
+                    LapTable {
+                        laps: root.detail.laps;
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+            }
+
+            if root.zones: Panel {
+                title: "Time in zones";
+                horizontal-stretch: 1;
+
+                ZoneSummary {
+                    zones: root.detail.zone-times;
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+            }
+        }
+    }
+}

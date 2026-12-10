@@ -1,0 +1,15 @@
+// Preview only: the Workouts editor page on the phone (after a tap on a workout), with the
+// paste error of the sample data. No bottom bar: the page alone.
+
+import { WorkoutsHost } from "workouts-page.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    WorkoutsHost {
+        window: 412px;
+        phone: true;
+        editor: true;
+    }
+}

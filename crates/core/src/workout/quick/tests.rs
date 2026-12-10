@@ -1,0 +1,405 @@
+use super::*;
+
+fn parse(s: &str) -> std::result::Result<Vec<Block>, ParseError> {
+    s.parse::<QuickEntry>().map(|q| q.blocks)
+}
+
+fn err(s: &str) -> Option<(usize, ParseErrorKind)> {
+    parse(s).err().map(|e| (e.position, e.kind))
+}
+
+fn print(blocks: Vec<Block>) -> String {
+    QuickEntry { blocks }.to_string()
+}
+
+fn canonical(s: &str) -> Option<String> {
+    parse(s).ok().map(print)
+}
+
+fn first_step(s: &str) -> Option<Step> {
+    match parse(s).ok()?.into_iter().next()? {
+        Block::Step(step) => Some(step),
+        Block::Repeat(_) => None,
+    }
+}
+
+#[test]
+fn reference_workout_round_trips() {
+    let text = "15:00@5:30 + 10x(0:40@3:35 + 3:00@6:35) + 10:00@5:30";
+    let blocks = parse(text);
+    let expected =
+        crate::workout::templates::reference(crate::workout::model::WorkoutId::from_u128(0)).blocks;
+    assert_eq!(blocks, Ok(expected));
+    assert_eq!(canonical(text).as_deref(), Some(text));
+}
+
+#[test]
+fn distance_repeats_round_trip() {
+    let text = "5x(1km@4:10 + 800m@5:30)";
+    assert_eq!(canonical(text).as_deref(), Some(text));
+    let blocks = parse(text).unwrap_or_default();
+    let Some(Block::Repeat(r)) = blocks.first() else {
+        return assert!(matches!(blocks.first(), Some(Block::Repeat(_))));
+    };
+    assert_eq!(r.count.get(), 5);
+    let kinds: Vec<_> = r.steps.iter().map(|s| s.kind).collect();
+    assert_eq!(kinds, vec![StepKind::Work, StepKind::Recover]);
+    assert_eq!(
+        r.steps.first().map(|s| s.end),
+        Some(StepEnd::Distance(Distance::from_metres(1000)))
+    );
+}
+
+#[test]
+fn whitespace_and_case_are_tolerated() {
+    assert_eq!(
+        canonical("  15:00 @ 5:30+10 X ( 0:40@ 3:35 +3:00 @6:35 )+ 10:00@5:30 ").as_deref(),
+        Some("15:00@5:30 + 10x(0:40@3:35 + 3:00@6:35) + 10:00@5:30")
+    );
+    assert_eq!(canonical("OPEN@KEEP").as_deref(), Some("open@keep"));
+    assert_eq!(
+        canonical("1 KM @ 12.5 KM/H").as_deref(),
+        Some("1km@12.5kmh")
+    );
+}
+
+#[test]
+fn speed_incline_open_keep_and_named_round_trip() {
+    let text = "5:00@8kmh,1% + 4:00@10.55kmh,-2.5% + open@keep + 1:00:00@#0000000000000000000000000000002a";
+    assert_eq!(canonical(text).as_deref(), Some(text));
+    let named = first_step("1:00@#2a").map(|s| s.target);
+    assert_eq!(named, Some(Target::Named(PaceId::from_u128(42))));
+}
+
+#[test]
+fn every_step_and_target_form_parses_to_the_model() {
+    let step = first_step("1:02:03@12.34kmh,0.5%");
+    assert_eq!(
+        step.map(|s| (s.end, s.target, s.incline)),
+        Some((
+            StepEnd::Time(Duration::from_secs(3723)),
+            Target::Speed(Speed::from_centi_kmh(1234)),
+            Some(Incline::from_deci_percent(5)),
+        ))
+    );
+    let step = first_step("1.5km@4:30");
+    assert_eq!(
+        step.map(|s| (s.end, s.target)),
+        Some((
+            StepEnd::Distance(Distance::from_metres(1500)),
+            Target::Pace(Pace::from_secs_per_km(270)),
+        ))
+    );
+}
+
+#[test]
+fn canonical_form_prints_whole_km_and_hours() {
+    assert_eq!(
+        canonical("1500m@5:00 + 2000m@5:00").as_deref(),
+        Some("1500m@5:00 + 2km@5:00")
+    );
+    assert_eq!(canonical("90:00@6:00").as_deref(), Some("1:30:00@6:00"));
+}
+
+#[test]
+fn kinds_are_inferred() {
+    use StepKind::{Cooldown, Recover, Warmup, Work};
+    let kinds = |s: &str| -> Vec<StepKind> {
+        parse(s)
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|b| match b {
+                Block::Step(s) => vec![s.kind],
+                Block::Repeat(r) => r.steps.iter().map(|s| s.kind).collect(),
+            })
+            .collect()
+    };
+    assert_eq!(kinds("1:00@5:00"), vec![Work]);
+    assert_eq!(
+        kinds("1:00@5:00 + 1:00@5:00 + 1:00@5:00"),
+        vec![Warmup, Work, Cooldown]
+    );
+    assert_eq!(kinds("3x(1:00@5:00)"), vec![Work]);
+    assert_eq!(
+        kinds("3x(1:00@5:00 + 1:00@5:00 + 1:00@6:00)"),
+        vec![Work, Work, Recover]
+    );
+}
+
+#[test]
+fn repeat_count_one_and_max_are_accepted() {
+    assert_eq!(canonical("1x(1:00@5:00)").as_deref(), Some("1x(1:00@5:00)"));
+    assert_eq!(
+        canonical("65535x(1:00@5:00)").as_deref(),
+        Some("65535x(1:00@5:00)")
+    );
+}
+
+#[test]
+fn repeat_count_one_past_max_is_too_large() {
+    assert_eq!(
+        err("65536x(1:00@5:00)"),
+        Some((0, ParseErrorKind::TooLarge))
+    );
+}
+
+#[test]
+fn repeat_count_zero_is_refused() {
+    assert_eq!(
+        err("1:00@5:00 + 0x(1:00@5:00)"),
+        Some((12, ParseErrorKind::ZeroCount))
+    );
+}
+
+#[test]
+fn empty_input_is_refused() {
+    assert_eq!(err(""), Some((0, ParseErrorKind::Empty)));
+    assert_eq!(err("   "), Some((3, ParseErrorKind::Empty)));
+}
+
+#[test]
+fn empty_repeat_is_refused() {
+    assert_eq!(err("3x( )"), Some((3, ParseErrorKind::EmptyRepeat)));
+}
+
+#[test]
+fn nested_repeat_is_refused() {
+    assert_eq!(
+        err("2x(3x(1:00@5:00))"),
+        Some((3, ParseErrorKind::NestedRepeat))
+    );
+    assert_eq!(
+        err("2x((1:00@5:00))"),
+        Some((3, ParseErrorKind::NestedRepeat))
+    );
+}
+
+#[test]
+fn missing_close_paren_is_reported_at_the_end() {
+    assert_eq!(
+        err("2x(1:00@5:00"),
+        Some((12, ParseErrorKind::Expected(Expected::PlusOrClose)))
+    );
+}
+
+#[test]
+fn missing_open_paren_is_reported() {
+    assert_eq!(
+        err("2x 1:00@5:00"),
+        Some((3, ParseErrorKind::Expected(Expected::Open)))
+    );
+}
+
+#[test]
+fn missing_at_is_reported() {
+    assert_eq!(
+        err("1:00 5:00"),
+        Some((5, ParseErrorKind::Expected(Expected::At)))
+    );
+}
+
+#[test]
+fn missing_target_is_reported() {
+    assert_eq!(
+        err("1:00@"),
+        Some((5, ParseErrorKind::Expected(Expected::Target)))
+    );
+}
+
+#[test]
+fn trailing_plus_is_reported() {
+    assert_eq!(
+        err("1:00@5:00 +"),
+        Some((11, ParseErrorKind::Expected(Expected::Item)))
+    );
+}
+
+#[test]
+fn junk_after_a_step_is_reported() {
+    assert_eq!(
+        err("1:00@5:00 x"),
+        Some((10, ParseErrorKind::Expected(Expected::PlusOrEnd)))
+    );
+}
+
+#[test]
+fn item_must_start_like_a_step() {
+    assert_eq!(
+        err("@5:00"),
+        Some((0, ParseErrorKind::Expected(Expected::Item)))
+    );
+}
+
+#[test]
+fn distance_without_unit_is_reported() {
+    assert_eq!(
+        err("800@5:00"),
+        Some((3, ParseErrorKind::Expected(Expected::Unit)))
+    );
+}
+
+#[test]
+fn speed_without_unit_is_reported() {
+    assert_eq!(
+        err("1:00@12.5"),
+        Some((9, ParseErrorKind::Expected(Expected::Unit)))
+    );
+}
+
+#[test]
+fn incline_needs_a_number_and_percent() {
+    assert_eq!(
+        err("1:00@5:00,"),
+        Some((10, ParseErrorKind::Expected(Expected::Incline)))
+    );
+    assert_eq!(
+        err("1:00@5:00,2"),
+        Some((11, ParseErrorKind::Expected(Expected::Unit)))
+    );
+}
+
+#[test]
+fn seconds_must_have_two_digits() {
+    assert_eq!(
+        err("1:0@5:00"),
+        Some((3, ParseErrorKind::Expected(Expected::Digit)))
+    );
+    assert_eq!(
+        err("1:@5:00"),
+        Some((2, ParseErrorKind::Expected(Expected::Digit)))
+    );
+}
+
+#[test]
+fn seconds_of_60_are_out_of_range() {
+    assert_eq!(err("1:59@5:00"), None);
+    assert_eq!(err("1:60@5:00"), Some((2, ParseErrorKind::FieldOutOfRange)));
+    assert_eq!(err("1:00@4:60"), Some((7, ParseErrorKind::FieldOutOfRange)));
+}
+
+#[test]
+fn zero_time_is_refused() {
+    assert_eq!(err("0:00@5:00"), Some((0, ParseErrorKind::ZeroLength)));
+}
+
+#[test]
+fn shortest_time_and_distance_are_accepted() {
+    assert_eq!(
+        canonical("0:01@5:00 + 1m@5:00").as_deref(),
+        Some("0:01@5:00 + 1m@5:00")
+    );
+}
+
+#[test]
+fn zero_distance_is_refused() {
+    assert_eq!(err("0m@5:00"), Some((0, ParseErrorKind::ZeroLength)));
+    assert_eq!(err("0.000km@5:00"), Some((0, ParseErrorKind::ZeroLength)));
+}
+
+#[test]
+fn zero_pace_is_refused() {
+    assert_eq!(err("1:00@0:00"), Some((5, ParseErrorKind::ZeroPace)));
+}
+
+#[test]
+fn zero_speed_is_allowed() {
+    assert_eq!(canonical("1:00@0kmh").as_deref(), Some("1:00@0kmh"));
+}
+
+#[test]
+fn pace_max_is_accepted_and_one_past_is_too_large() {
+    // u16::MAX s = 1092:15.
+    assert_eq!(canonical("1:00@1092:15").as_deref(), Some("1:00@1092:15"));
+    assert_eq!(err("1:00@1092:16"), Some((5, ParseErrorKind::TooLarge)));
+}
+
+#[test]
+fn speed_max_is_accepted_and_one_past_is_too_large() {
+    assert_eq!(
+        canonical("1:00@655.35kmh").as_deref(),
+        Some("1:00@655.35kmh")
+    );
+    assert_eq!(err("1:00@655.36kmh"), Some((5, ParseErrorKind::TooLarge)));
+}
+
+#[test]
+fn distance_max_is_accepted_and_one_past_is_too_large() {
+    assert_eq!(
+        canonical("4294967295m@5:00").as_deref(),
+        Some("4294967295m@5:00")
+    );
+    assert_eq!(err("4294967296m@5:00"), Some((0, ParseErrorKind::TooLarge)));
+}
+
+#[test]
+fn incline_limits() {
+    assert_eq!(
+        canonical("1:00@keep,-3276.8%").as_deref(),
+        Some("1:00@keep,-3276.8%")
+    );
+    assert_eq!(
+        err("1:00@keep,3276.8%"),
+        Some((10, ParseErrorKind::TooLarge))
+    );
+}
+
+#[test]
+fn huge_number_overflow_is_too_large() {
+    assert_eq!(
+        err("99999999999999999999:00@5:00"),
+        Some((0, ParseErrorKind::TooLarge))
+    );
+}
+
+#[test]
+fn too_many_decimals_are_refused() {
+    assert_eq!(
+        err("1.0001km@5:00"),
+        Some((2, ParseErrorKind::TooManyDecimals))
+    );
+    assert_eq!(err("1.5m@5:00"), Some((3, ParseErrorKind::TooManyDecimals)));
+    assert_eq!(
+        err("1:00@12.345kmh"),
+        Some((8, ParseErrorKind::TooManyDecimals))
+    );
+}
+
+#[test]
+fn named_id_longer_than_32_digits_is_too_large() {
+    let id = "1".repeat(33);
+    assert_eq!(
+        err(&format!("1:00@#{id}")),
+        Some((6, ParseErrorKind::TooLarge))
+    );
+}
+
+#[test]
+fn non_ascii_input_reports_a_position_without_panicking() {
+    assert_eq!(
+        err("1:00@5:00 + ×"),
+        Some((12, ParseErrorKind::Expected(Expected::Item)))
+    );
+}
+
+#[test]
+fn errors_display_with_position() {
+    let e = "2x(3x(1:00@5:00))"
+        .parse::<QuickEntry>()
+        .err()
+        .map(|e| e.to_string());
+    assert_eq!(
+        e.as_deref(),
+        Some("repeat groups nest one level only, at position 3")
+    );
+}
+
+#[test]
+fn parsed_workouts_validate() {
+    let blocks = parse("15:00@5:30 + 10x(0:40@3:35 + 3:00@6:35) + 10:00@5:30").unwrap_or_default();
+    let w = crate::workout::model::Workout {
+        id: crate::workout::model::WorkoutId::from_u128(1),
+        name: String::new(),
+        blocks,
+    };
+    assert_eq!(w.validate(), Ok(()));
+}

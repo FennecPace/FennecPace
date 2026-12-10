@@ -1,0 +1,523 @@
+// The whole app inside the window: run screen during a run, otherwise the pages with the
+// desktop sidebar or the phone bottom bar. This is the only component that reads the host
+// globals (`globals.slint`); it passes their values to the screens as properties and forwards
+// the screens' callbacks, so every screen previews on its own (see `previews/`).
+
+import { Theme } from "theme/tokens.slint";
+import { Connection, History, Nav, Notices, Run, Settings, SimConsole, Workouts } from "globals.slint";
+import { Page, RunMode } from "types.slint";
+import { DevicesPage } from "screens/devices.slint";
+import { WorkoutsPage } from "screens/workouts.slint";
+import { HistoryPage } from "screens/history.slint";
+import { SettingsPage } from "screens/settings.slint";
+import { RunScreen, RunMetrics } from "screens/run-screen.slint";
+import { ToastStack } from "components/toasts.slint";
+import { SimConsolePanel, SimConsoleMetrics } from "screens/sim-console.slint";
+import { Sidebar } from "screens/desktop/sidebar.slint";
+import { BottomBar } from "screens/phone/bottom-bar.slint";
+
+// Phone layout when `phone` is set.
+export component AppRoot inherits Rectangle {
+    in property <bool> phone;
+
+    property <bool> in-run: Run.mode != RunMode.none;
+    // Narrow desktop window: the sidebar folds to icons.
+    property <bool> rail: !root.phone && root.width < Theme.rail-breakpoint;
+
+    background: Theme.background;
+
+    // The density rule needs the window width (see `Theme.dense`).
+    init => {
+        Theme.window-width = self.width;
+    }
+    changed width => {
+        Theme.window-width = self.width;
+    }
+
+    // ------------------------------------------------ simulated console placement (session)
+    //
+    // Closed: a chip docked in the run top bar or the sidebar. Open: a floating panel dragged
+    // by its header. Its position is kept for the session (not across restarts) and survives
+    // folding, page and run changes; it is clamped to the window on every resize and never
+    // covers the column (desktop) or row (phone) that holds Stop and Pause during a run.
+    in-out property <bool> sim-open: false;
+    // Requested top-left corner; negative = default place (beside the sidebar or rail, never
+    // over its Sim toggle).
+    property <length> sim-req-x: -1px;
+    property <length> sim-req-y: -1px;
+    property <length> sim-margin: Theme.space-sm;
+    // Desktop run: never wider than the space left of the run controls.
+    property <length> sim-w: root.in-run && !root.phone
+        ? min(SimConsoleMetrics.width, RunMetrics.controls-left(root.width, root.height) - 2 * root.sim-margin)
+        : SimConsoleMetrics.width;
+    // Phone bottom bar: a tile button and its padding (see `BottomBar`).
+    property <length> bar-height: Theme.height-tile + Theme.space-xs + Theme.space-sm;
+    // Allowed area for the panel.
+    property <length> sim-max-x: root.in-run && !root.phone
+        ? RunMetrics.controls-left(root.width, root.height) - root.sim-w - root.sim-margin
+        : root.width - root.sim-w - root.sim-margin;
+    property <length> sim-bottom: root.in-run && root.phone
+        ? root.height - RunMetrics.phone-controls-height() - root.sim-margin
+        : root.phone ? root.height - root.bar-height - root.sim-margin
+        : root.height - root.sim-margin;
+    // Default: bottom-left, over the run chart band (desktop) or above the control row (phone).
+    property <length> sim-x: max(root.sim-margin, min(root.sim-req-x < 0 ? root.sim-margin + (root.in-run || root.phone ? 0 : root.rail ? Theme.rail-width : Theme.sidebar-width) : root.sim-req-x, root.sim-max-x));
+
+    // ---------------------------------------------------------------- run (no navigation)
+
+    if root.in-run: RunScreen {
+        compact: root.phone;
+        mode: Run.mode;
+        phase: Run.phase;
+        telemetry: Run.telemetry;
+        targets: Run.targets;
+        quick-speeds: Run.quick-speeds;
+        quick-inclines: Run.quick-inclines;
+        cap-speed: Settings.cap-speed;
+        cap-incline: Settings.cap-incline;
+        laps: Run.laps;
+        lap-flash: Run.lap-flash;
+        workout: Run.workout;
+        steps: Run.steps;
+        chart: Run.chart;
+        chart-markers: Run.chart-markers;
+        chart-has-hr: Run.chart-has-hr;
+        hr-zones: Settings.hr-zones;
+        hr-zones-enabled: Settings.hr-zones-enabled;
+        ramp-rate: Run.ramp-rate;
+        countdown: Run.countdown;
+        speed-note: Run.speed-note;
+        toasts: Notices.toasts;
+        recent: Notices.recent;
+        sim-available: SimConsole.visible;
+        sim-open: root.sim-open;
+        toggle-sim => {
+            root.sim-open = !root.sim-open;
+        }
+        dismiss-toast(id) => {
+            Notices.dismiss-toast(id);
+        }
+        hold-toast(id, on) => {
+            Notices.hold-toast(id, on);
+        }
+        treadmill-name: Connection.treadmill-name;
+        link: Connection.link;
+        start-confirm: Notices.start-confirm;
+        console-override: Notices.console-override;
+        link-lost: Notices.link-lost;
+        reconnect: Notices.reconnect;
+        command-failure: Notices.command-failure;
+        close: Notices.close;
+        stop-latched: Run.stop-latched;
+        speed-writable: Run.speed-writable;
+        incline-writable: Run.incline-writable;
+        full-screen <=> Nav.run-full-screen;
+        phone-page <=> Nav.run-phone-page;
+
+        request-speed(v) => {
+            Run.request-speed(v);
+        }
+        request-speed-delta(d) => {
+            Run.request-speed-delta(d);
+        }
+        request-incline(v) => {
+            Run.request-incline(v);
+        }
+        request-incline-delta(d) => {
+            Run.request-incline-delta(d);
+        }
+        lap => {
+            Run.lap();
+        }
+        pause => {
+            Run.pause();
+        }
+        resume => {
+            Run.resume();
+        }
+        stop => {
+            Run.stop();
+        }
+        skip-step => {
+            Run.skip-step();
+        }
+        extend-step(s) => {
+            Run.extend-step(s);
+        }
+        add-rep => {
+            Run.add-rep();
+        }
+        set-today-offset(s) => {
+            Run.set-today-offset(s);
+        }
+        confirm-start => {
+            Notices.confirm-start();
+        }
+        cancel-start => {
+            Notices.cancel-start();
+        }
+        keep-console-value => {
+            Notices.keep-console-value();
+        }
+        back-to-plan => {
+            Notices.back-to-plan();
+        }
+        dismiss-console-override => {
+            Notices.dismiss-console-override();
+        }
+        retry-link => {
+            Notices.retry-link();
+        }
+        end-run-and-save => {
+            Notices.end-run-and-save();
+        }
+        send-and-resume => {
+            Notices.send-and-resume();
+        }
+        keep-belt-as-is => {
+            Notices.keep-belt-as-is();
+        }
+        dismiss-command-failure => {
+            Notices.dismiss-command-failure();
+        }
+        confirm-close => {
+            Notices.confirm-close();
+        }
+        cancel-close => {
+            Notices.cancel-close();
+        }
+    }
+
+    // ---------------------------------------------------------------- outside a run
+
+    if !root.in-run: VerticalLayout {
+        HorizontalLayout {
+            vertical-stretch: 1;
+
+            if !root.phone: Sidebar {
+                rail: root.rail;
+                sim-available: SimConsole.visible;
+                sim-open: root.sim-open;
+                toggle-sim => {
+                    root.sim-open = !root.sim-open;
+                }
+                page: Nav.page;
+                treadmill-name: Connection.treadmill-name;
+                link: Connection.link;
+                heart-rate: Connection.heart-rate;
+                heart-rate-source: Connection.heart-rate-source;
+                navigate(p) => {
+                    Nav.page = p;
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+
+                if Nav.page == Page.devices: DevicesPage {
+                    compact: root.phone;
+                    scan-state: Connection.scan-state;
+                    scan-message: Connection.scan-message;
+                    devices: Connection.devices;
+                    hr-sensors-enabled: Connection.hr-sensors-enabled;
+                    heart-rate: Connection.heart-rate;
+                    heart-rate-source: Connection.heart-rate-source;
+                    heart-rate-detail: Connection.heart-rate-detail;
+                    simulator-enabled: Connection.simulator-enabled;
+                    simulator-status: Connection.simulator-status;
+                    link: Connection.link;
+                    capabilities: Connection.capabilities;
+                    control-result: Connection.control-result;
+                    control-detail: Connection.control-detail;
+                    cap-speed: Settings.cap-speed;
+                    cap-incline: Settings.cap-incline;
+                    treadmill-name: Connection.treadmill-name;
+                    start-scan => {
+                        Connection.start-scan();
+                    }
+                    stop-scan => {
+                        Connection.stop-scan();
+                    }
+                    connect(id) => {
+                        Connection.connect(id);
+                    }
+                    connect-simulator => {
+                        Connection.connect-simulator();
+                    }
+                    disconnect(id) => {
+                        Connection.disconnect(id);
+                    }
+                    request-control => {
+                        Connection.request-control();
+                    }
+                    start-free-run => {
+                        Run.start-free-run();
+                    }
+                    open-workouts => {
+                        Nav.page = Page.workouts;
+                    }
+                    change-cap-speed(d) => {
+                        Settings.change-cap-speed(d);
+                    }
+                    change-cap-incline(d) => {
+                        Settings.change-cap-incline(d);
+                    }
+                }
+
+                if Nav.page == Page.workouts: WorkoutsPage {
+                    compact: root.phone;
+                    workouts: Workouts.workouts;
+                    selected-index <=> Workouts.selected-index;
+                    selected-builtin: Workouts.selected-builtin;
+                    selected-name: Workouts.selected-name;
+                    rows: Workouts.editor-rows;
+                    selected-duration-s: Workouts.selected-duration-s;
+                    selected-distance-m: Workouts.selected-distance-m;
+                    selected-peak-speed: Workouts.selected-peak-speed;
+                    selected-within-limits: Workouts.selected-within-limits;
+                    cap-message: Workouts.cap-message;
+                    can-start: Workouts.can-start;
+                    name-error: Workouts.name-error;
+                    shorthand: Workouts.shorthand;
+                    paste-error: Workouts.paste-error;
+                    undo-text: Workouts.undo-text;
+                    cap-speed: Settings.cap-speed;
+                    open-caps => {
+                        Nav.page = Page.settings;
+                    }
+                    select(i) => {
+                        Workouts.select(i);
+                    }
+                    new-workout => {
+                        Workouts.new-workout();
+                    }
+                    duplicate(i) => {
+                        Workouts.duplicate(i);
+                    }
+                    rename(i, n) => {
+                        Workouts.rename(i, n);
+                    }
+                    delete(i) => {
+                        Workouts.delete(i);
+                    }
+                    undo-delete => {
+                        Workouts.undo-delete();
+                    }
+                    dismiss-undo => {
+                        Workouts.dismiss-undo();
+                    }
+                    add-step => {
+                        Workouts.add-step();
+                    }
+                    add-repeat => {
+                        Workouts.add-repeat();
+                    }
+                    add-step-to-repeat(b) => {
+                        Workouts.add-step-to-repeat(b);
+                    }
+                    remove(b, s) => {
+                        Workouts.remove(b, s);
+                    }
+                    move(b, s, d) => {
+                        Workouts.move(b, s, d);
+                    }
+                    set-kind(b, s, k) => {
+                        Workouts.set-kind(b, s, k);
+                    }
+                    set-end(b, s, e) => {
+                        Workouts.set-end(b, s, e);
+                    }
+                    set-target(b, s, t) => {
+                        Workouts.set-target(b, s, t);
+                    }
+                    set-field(b, s, f, t) => {
+                        Workouts.set-field(b, s, f, t);
+                    }
+                    set-skip-last-recovery(b, on) => {
+                        Workouts.set-skip-last-recovery(b, on);
+                    }
+                    paste-edited(t) => {
+                        Workouts.paste-edited(t);
+                    }
+                    paste-apply(t) => {
+                        Workouts.paste-apply(t);
+                    }
+                    start-selected => {
+                        Workouts.start-selected();
+                    }
+                }
+
+                if Nav.page == Page.history: HistoryPage {
+                    compact: root.phone;
+                    runs: History.runs;
+                    selected-index <=> History.selected-index;
+                    detail: History.detail;
+                    hr-zones: Settings.hr-zones;
+                    hr-zones-enabled: Settings.hr-zones-enabled;
+                    select(i) => {
+                        History.select(i);
+                    }
+                }
+
+                if Nav.page == Page.settings: SettingsPage {
+                    compact: root.phone;
+                    units: Settings.units;
+                    auto-lap: Settings.auto-lap;
+                    auto-lap-custom-m: Settings.auto-lap-custom-m;
+                    lap-sound: Settings.lap-sound;
+                    auto-lap-in-workouts: Settings.auto-lap-in-workouts;
+                    countdown-beeps: Settings.countdown-beeps;
+                    sounds: Settings.sounds;
+                    volume: Settings.volume;
+                    sound-available: Settings.sound-available;
+                    voice-cues: Settings.voice-cues;
+                    keep-screen-on: Settings.keep-screen-on;
+                    gentle-stop: Settings.gentle-stop;
+                    cap-speed: Settings.cap-speed;
+                    cap-incline: Settings.cap-incline;
+                    ramp-rate: Settings.ramp-rate;
+                    density: Settings.density;
+                    set-density(d) => {
+                        Settings.set-density(d);
+                    }
+                    set-volume(v) => {
+                        Settings.set-volume(v);
+                    }
+                    test-sound => {
+                        Settings.test-sound();
+                    }
+                    machine-max-speed: Connection.capabilities.known ? Connection.capabilities.speed-max : 0;
+                    machine-max-incline: Connection.capabilities.known ? Connection.capabilities.incline-max : 0;
+                    quick-speeds: Run.quick-speeds;
+                    quick-inclines: Run.quick-inclines;
+                    features: Settings.features;
+                    hr-zones-enabled: Settings.hr-zones-enabled;
+                    hr-max: Settings.hr-max;
+                    hr-zones: Settings.hr-zones;
+                    change-hr-max(d) => {
+                        Settings.change-hr-max(d);
+                    }
+                    change-hr-zone-upper(n, d) => {
+                        Settings.change-hr-zone-upper(n, d);
+                    }
+                    reset-hr-zones => {
+                        Settings.reset-hr-zones();
+                    }
+                    set-units(u) => {
+                        Settings.set-units(u);
+                    }
+                    set-auto-lap(a) => {
+                        Settings.set-auto-lap(a);
+                    }
+                    set-option(o, on) => {
+                        Settings.set-option(o, on);
+                    }
+                    change-cap-speed(d) => {
+                        Settings.change-cap-speed(d);
+                    }
+                    change-cap-incline(d) => {
+                        Settings.change-cap-incline(d);
+                    }
+                    change-ramp-rate(d) => {
+                        Settings.change-ramp-rate(d);
+                    }
+                    set-feature(k, on) => {
+                        Settings.set-feature(k, on);
+                    }
+                }
+            }
+        }
+
+        if root.phone: BottomBar {
+            page: Nav.page;
+            sim-available: SimConsole.visible;
+            sim-open: root.sim-open;
+            toggle-sim => {
+                root.sim-open = !root.sim-open;
+            }
+            navigate(p) => {
+                Nav.page = p;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- toasts (pages)
+
+    // Outside a run: bottom-right corner over the page, never moving it. The run screen
+    // places its own.
+    if !root.in-run: ToastStack {
+        x: root.width - self.width - Theme.space-lg;
+        y: root.height * 0.4;
+        width: min(Theme.reading-width / 2, root.width - 2 * Theme.space-lg);
+        height: root.height * 0.6 - (root.phone ? root.bar-height + Theme.space-lg : Theme.space-lg);
+        touch: !Theme.dense;
+        toasts: Notices.toasts;
+        dismiss(id) => {
+            Notices.dismiss-toast(id);
+        }
+        hold(id, on) => {
+            Notices.hold-toast(id, on);
+        }
+    }
+
+    // ---------------------------------------------------------------- simulator console
+
+    // Last child, so it draws above both layouts.
+    if SimConsole.visible && root.sim-open: sim := SimConsolePanel {
+        x: root.sim-x;
+        width: root.sim-w;
+        // Clamped with the panel's own height, so it never leaves the window.
+        y: max(root.sim-margin, min(root.sim-req-y < 0 ? root.height : root.sim-req-y, root.sim-bottom - self.height));
+        touch: root.phone;
+        running: SimConsole.running;
+        speed: SimConsole.speed;
+        target-speed: SimConsole.target-speed;
+        incline: SimConsole.incline;
+        safety-key-in: SimConsole.safety-key-in;
+        link-dropped: SimConsole.link-dropped;
+        sensor-available: SimConsole.sensor-available;
+        sensor-contact: SimConsole.sensor-contact;
+        sensor-in-range: SimConsole.sensor-in-range;
+        set-sensor-contact(on) => {
+            SimConsole.set-sensor-contact(on);
+        }
+        set-sensor-in-range(on) => {
+            SimConsole.set-sensor-in-range(on);
+        }
+        dragged(dx, dy) => {
+            root.sim-req-x = root.sim-x + dx;
+            root.sim-req-y = self.y + dy;
+        }
+        hide => {
+            root.sim-open = false;
+        }
+        reset-position => {
+            root.sim-req-x = -1px;
+            root.sim-req-y = -1px;
+        }
+        start-belt => {
+            SimConsole.start-belt();
+        }
+        stop-belt => {
+            SimConsole.stop-belt();
+        }
+        change-speed(d) => {
+            SimConsole.change-speed(d);
+        }
+        change-incline(d) => {
+            SimConsole.change-incline(d);
+        }
+        pull-key => {
+            SimConsole.pull-key();
+        }
+        insert-key => {
+            SimConsole.insert-key();
+        }
+        drop-link => {
+            SimConsole.drop-link();
+        }
+        restore-link => {
+            SimConsole.restore-link();
+        }
+    }
+}

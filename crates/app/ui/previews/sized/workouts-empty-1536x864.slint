@@ -1,0 +1,14 @@
+// Preview only: workouts at 1536 x 864 without saved workouts (empty list, a template open).
+// The page alone, without the sidebar.
+
+import { WorkoutsHost } from "../workouts-page.slint";
+
+export component Preview inherits Window {
+    width: 1304px;
+    height: 864px;
+
+    WorkoutsHost {
+        window: 1536px;
+        empty: true;
+    }
+}

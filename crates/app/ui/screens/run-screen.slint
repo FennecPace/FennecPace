@@ -1,0 +1,903 @@
+// Run screen for free runs and workouts. Full screen on the desktop (no sidebar), no bottom
+// bar on the phone. One component with two layouts so the host interface is wired once:
+// `compact` picks the phone layout. The pieces are in `run/parts.slint`.
+//
+// Desktop (1024 x 640 up to 2560 x 1440 and larger): one layout scaled by `k`
+// (`RunMetrics.scale`). Top bar; left column with the speed and incline tiles, the quick
+// tiles, and a band of stats and chart; right column with the workout or the laps, then
+// Lap / Pause / Skip and Stop. Text and figures follow `k`; buttons follow `kc` and never
+// shrink below their touch size.
+// Phone: header, speed and incline tiles with -/+ either side, quick tiles or the workout,
+// stats; Lap or Skip, Pause and Stop in a row at the bottom that nothing ever covers.
+//
+// Nothing aimed at moves while running: every row has a fixed height, rows of equal items have
+// equal, content-independent widths, changing text sits in fixed slots, and notices, toasts and
+// the lap flash lie over reserved or non-interactive areas.
+//
+// Safety obligations handled here:
+// - Stop is on screen in every state and layout; sheets, notices and the lap flash never cover
+//   it (desktop: sheets in the left column, the flash over the stats band or the lap table,
+//   notices over the top bar; phone: all above the control row).
+// - Hero numbers are measured values; targets appear only when the host marks them accepted.
+// - The UI emits requests only (`request-speed(1200)`); it never clamps or ramps.
+// - While the reconnect, start or close sheet is up, `controls-enabled` is false and every
+//   target control is off. Stop stays usable in every state: with the link down the host
+//   latches it for one minute and sends it if the treadmill can be reached again in time.
+// - A close request during a run opens the close sheet; the window stays until the run ended.
+
+import { Theme } from "../theme/tokens.slint";
+import { Format } from "../format.slint";
+import {
+    ChartMarker, ChartPoint, CloseConfirm, CommandFailure, ConsoleOverride, HrZone, Lap, LapFlash, LinkLost, LinkState,
+    QuickButton, ReconnectConfirm, RunMode, RunPhase, RunStep, SpeedNote, StartConfirm, Targets, Telemetry, Toast,
+    WorkoutProgress,
+} from "../types.slint";
+import {
+    Button, ButtonKind, ButtonSize, Chip, HoldStopButton, IconName, Lead, Numeral, Pager, Panel, RecentNotices, RunChart,
+    ScrollColumn, SectionLabel, Small, StatusLine, Title, ToastStack, Tone,
+} from "../components/kit.slint";
+import {
+    HeroTile, LapTable, QuickPanel, RunButtons, RunLapFlash, RunNotices, RunSheets, RunStat, StatGrid, StepAdjust,
+    WaitingForBelt, WorkoutPane,
+} from "run/parts.slint";
+
+// Geometry of the desktop run layout, shared with `AppRoot` so the floating simulator console
+// stays clear of the column with Stop and Pause.
+export global RunMetrics {
+    // 1 at 1536 x 864; from 0.74 (1024 x 640) up to 1.45 (2560 x 1440 and larger).
+    public pure function scale(w: length, h: length) -> float {
+        max(0.74, min(1.45, min(w / 1536px, h / 864px)))
+    }
+
+    public pure function pad(w: length, h: length) -> length {
+        Theme.space-3xl * min(1, root.scale(w, h))
+    }
+
+    public pure function gap(w: length, h: length) -> length {
+        Theme.space-2xl * min(1, root.scale(w, h))
+    }
+
+    // Right column: workout or laps, then Lap, Pause, Skip and Stop. 450 px at 1536 x 864.
+    public pure function panel-width(w: length, h: length) -> length {
+        min(7.5 * Theme.height-md * max(1, root.scale(w, h)), w * 0.36)
+    }
+
+    // Left edge of the right column.
+    public pure function controls-left(w: length, h: length) -> length {
+        w - root.pad(w, h) - root.panel-width(w, h)
+    }
+
+    // Phone: height of the control row at the bottom.
+    public pure function phone-controls-height() -> length {
+        Theme.height-lg + 2 * Theme.space-md
+    }
+}
+
+export component RunScreen inherits Rectangle {
+    in property <bool> compact;
+
+    in property <RunMode> mode: RunMode.free;
+    in property <RunPhase> phase: RunPhase.running;
+    in property <Telemetry> telemetry;
+    in property <Targets> targets;
+    in property <[QuickButton]> quick-speeds;
+    in property <[QuickButton]> quick-inclines;
+    in property <int> cap-speed;
+    in property <int> cap-incline;
+    in property <[Lap]> laps;
+    in property <LapFlash> lap-flash;
+    in property <WorkoutProgress> workout;
+    in property <[RunStep]> steps;
+    in property <[ChartPoint]> chart;
+    in property <[ChartMarker]> chart-markers;
+    // Some chart point has a heart rate: the chart draws its line.
+    in property <bool> chart-has-hr;
+    // Heart-rate zones (feature `heart-rate-zones`): chart bands and the zone in the bpm tile.
+    in property <[HrZone]> hr-zones;
+    in property <bool> hr-zones-enabled;
+    // Ramp rate in force, 0.01 km/h per second (100 = 1.0 km/h/s).
+    in property <int> ramp-rate: 100;
+    // Cues on screen: the countdown second before a step change (0 = none) and the speed state.
+    in property <int> countdown;
+    in property <SpeedNote> speed-note: SpeedNote.none;
+    in property <[Toast]> toasts;
+    in property <[Toast]> recent;
+    // The simulated treadmill is connected: a button in the top bar opens its console.
+    in property <bool> sim-available;
+    in property <bool> sim-open;
+
+    in property <string> treadmill-name;
+    in property <LinkState> link: LinkState.in-control;
+
+    in property <StartConfirm> start-confirm;
+    in property <ConsoleOverride> console-override;
+    in property <LinkLost> link-lost;
+    in property <ReconnectConfirm> reconnect;
+    in property <CommandFailure> command-failure;
+    in property <CloseConfirm> close;
+    in property <bool> stop-latched;
+    // False when the treadmill cannot take that target (no control point, or no support for it).
+    in property <bool> speed-writable: true;
+    in property <bool> incline-writable: true;
+
+    in-out property <bool> full-screen: true;
+    // Phone: page of the stats box (0 stats, 1 chart).
+    in-out property <int> phone-page: 0;
+
+    callback request-speed(int);
+    callback request-speed-delta(int);
+    callback request-incline(int);
+    callback request-incline-delta(int);
+    callback lap();
+    callback pause();
+    callback resume();
+    callback stop();
+    callback skip-step();
+    callback extend-step(int);
+    callback add-rep();
+    callback set-today-offset(int);
+
+    callback confirm-start();
+    callback cancel-start();
+    callback keep-console-value();
+    callback back-to-plan();
+    callback dismiss-console-override();
+    callback retry-link();
+    callback end-run-and-save();
+    callback send-and-resume();
+    callback keep-belt-as-is();
+    callback dismiss-command-failure();
+    callback confirm-close();
+    callback cancel-close();
+    callback toggle-sim();
+    callback dismiss-toast(int);
+    callback hold-toast(int, bool);
+
+    // Target controls (quick, fine, Pause, Skip, Lap, workout changes) are on only with live
+    // data and no safety sheet open.
+    out property <bool> controls-enabled: telemetry.live && !reconnect.visible && !start-confirm.visible && !close.visible;
+    // Stop can be held in every state (safety rule: Stop is always on screen). Without a link nothing can be sent;
+    // the host latches the Stop and the button says so.
+    out property <bool> stop-enabled: true;
+    property <bool> run-enabled: controls-enabled && !waiting;
+
+    property <bool> workout-mode: mode == RunMode.workout;
+    property <bool> waiting: phase == RunPhase.waiting-for-belt;
+    property <bool> paused: phase == RunPhase.paused;
+    property <bool> stale: !telemetry.live;
+    property <bool> any-notice: link-lost.visible || console-override.visible || command-failure.visible || close.stopping;
+    property <bool> has-next: workout.step-index + 1 < steps.length;
+
+    // Lap flash: shown for `Theme.lap-flash-time` after `lap-flash.serial` changes.
+    property <int> dismissed-flash: 0;
+    property <bool> flash-visible: lap-flash.serial != 0 && lap-flash.serial != dismissed-flash;
+
+    property <string> title: workout-mode ? workout.name : "Free run";
+    property <string> subtitle: workout-mode
+        ? "Step \{workout.step-index + 1} / \{workout.step-count}" + (paused || workout.timer-paused ? " · paused" : "")
+            + (workout.today-offset-s != 0 ? " · today " + Format.offset(workout.today-offset-s) : "")
+        : (waiting ? "waiting for the belt" : paused ? "paused" : "no plan");
+    property <string> clock: workout-mode && workout.total-s > 0
+        ? Format.duration(workout.total-elapsed-s) : Format.duration(telemetry.elapsed-s);
+    property <string> clock-total: workout-mode && workout.total-s > 0 ? " / " + Format.duration(workout.total-s) : "";
+    property <string> link-text: link == LinkState.lost ? "no link"
+        : link == LinkState.in-control ? "in control"
+        : link == LinkState.connected ? "connected, not in control"
+        : link == LinkState.connecting ? "connecting" : "not connected";
+    property <Tone> link-tone: link == LinkState.lost || link == LinkState.disconnected ? Tone.danger
+        : link == LinkState.in-control ? Tone.ok : Tone.warning;
+    property <string> shortcut-hint: workout-mode ? "Space pause · → skip · L lap · hold S stop" : "Space pause · L lap · hold S stop";
+
+    // Stats. The heart-rate zone takes the bpm tile's caption slot (no resize when it appears).
+    property <bool> zone-shown: hr-zones-enabled && telemetry.heart-rate > 0 && telemetry.hr-zone > 0 && telemetry.hr-zone <= hr-zones.length;
+    property <RunStat> stat-hr: {
+        value: telemetry.heart-rate > 0 ? "\{telemetry.heart-rate}" : "—",
+        unit: zone-shown ? "Z\{telemetry.hr-zone} " + hr-zones[telemetry.hr-zone - 1].name : "bpm",
+        heart: true,
+    };
+    property <RunStat> stat-distance: { value: Format.distance(telemetry.distance-m), unit: Format.distance-unit() };
+    property <RunStat> stat-pace: { value: Format.avg-pace(telemetry.distance-m, telemetry.elapsed-s), unit: "avg pace" };
+    property <[RunStat]> stats: [
+        stat-distance, stat-pace, stat-hr,
+        { value: Format.duration(telemetry.lap-elapsed-s), unit: "lap \{telemetry.lap-number}" },
+        { value: "\{telemetry.kcal}", unit: "kcal" },
+        workout-mode && workout.total-s > 0
+            ? { value: Format.duration(max(0, workout.total-s - workout.total-elapsed-s)), unit: "left" }
+            : { value: "\{telemetry.climb-m} m", unit: "climb" },
+    ];
+
+    background: Theme.background;
+
+    // True while S is held down (hold-to-stop from the keyboard).
+    property <bool> stop-key-held;
+
+    // Space pause/resume, Right skip, L lap, hold S stop. Takes focus when the run screen
+    // appears; it has no text fields and its buttons take no focus during a run
+    // (`Theme.keyboard-nav`), so it keeps it. Shortcuts obey the buttons' enabled rules.
+    FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        init => { self.focus(); }
+
+        key-pressed(event) => {
+            if (event.text == "s" || event.text == "S") {
+                root.stop-key-held = true;
+                return accept;
+            }
+            if (event.repeat) {
+                return reject;
+            }
+            if (event.text == " ") {
+                if (root.run-enabled) {
+                    if (root.paused) { root.resume(); } else { root.pause(); }
+                }
+                return accept;
+            }
+            if (event.text == Key.RightArrow) {
+                if (root.workout-mode && root.run-enabled && root.has-next) {
+                    root.skip-step();
+                }
+                return accept;
+            }
+            if (event.text == "l" || event.text == "L") {
+                if (root.run-enabled) {
+                    root.lap();
+                }
+                return accept;
+            }
+            reject
+        }
+
+        key-released(event) => {
+            if (event.text == "s" || event.text == "S") {
+                root.stop-key-held = false;
+                return accept;
+            }
+            reject
+        }
+
+        // A hold must not survive losing focus: the release would never arrive.
+        focus-changed-event => {
+            if (!self.has-focus) {
+                root.stop-key-held = false;
+            }
+        }
+    }
+
+    // Size of the lap time in a box: as large as it fits, up to three times its token.
+    pure function flash-scale(w: length, h: length) -> float {
+        min((h - 4 * Theme.font-small) / (1.25 * Theme.font-flash), (w - 2 * Theme.space-lg) / (4.5 * Theme.font-flash), 3 * root.k)
+    }
+
+    Timer {
+        interval: Theme.lap-flash-time;
+        running: root.flash-visible;
+        triggered => { root.dismissed-flash = root.lap-flash.serial; }
+    }
+
+    // ---------------------------------------------------------------- desktop
+
+    property <float> k: RunMetrics.scale(root.width, root.height);
+    property <float> kc: max(1, root.k);
+    property <length> pad: RunMetrics.pad(root.width, root.height);
+    property <length> panel-w: RunMetrics.panel-width(root.width, root.height);
+    property <length> left-w: root.width - 2 * root.pad - RunMetrics.gap(root.width, root.height) - root.panel-w;
+    property <length> bar-h: Theme.height-lg * root.k;
+    property <length> body-top: root.bar-h + Theme.border-width + root.row-gap * 1.5;
+    property <length> body-bottom: root.pad * 0.75;
+    property <length> row-gap: Theme.space-md * root.k;
+    property <length> hero-h: 3.5 * Theme.height-lg * root.k;
+    property <length> tile-pad: Theme.space-xl * min(1, root.k);
+    // Speed tile 1.6 shares, incline tile 1 share.
+    property <length> speed-w: (root.left-w - root.row-gap) * 1.6 / 2.6;
+    property <length> incline-w: root.left-w - root.row-gap - root.speed-w;
+    property <length> round-size: min(Theme.height-lg * root.kc, (root.hero-h - 2 * root.tile-pad - Theme.space-md) / 2);
+    property <length> detail-size: max(Theme.font-small, Theme.font-unit * root.k);
+    // Room for a hero figure: the tile minus its label and two detail lines.
+    property <length> figure-h: root.hero-h - 2 * root.tile-pad - 1.3 * Theme.font-small * root.kc - 2.6 * root.detail-size - 3 * Theme.space-xs - Theme.space-sm;
+    property <length> button-room: 2 * root.tile-pad + root.round-size + Theme.space-md;
+    property <length> stats-h: Theme.height-tile * root.k;
+    // Least chart height worth stacking under the stat row: room for five zone bands.
+    property <length> chart-min-h: 2.5 * root.stats-h;
+    property <length> control-h: Theme.height-lg * root.kc;
+
+    if !root.compact: VerticalLayout {
+        HorizontalLayout {
+            height: root.bar-h;
+            padding-left: root.pad;
+            padding-right: root.pad;
+            spacing: Theme.space-xl * root.k;
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                min-width: 0;
+
+                Title { text: root.title; font-size: Theme.font-title * root.kc; overflow: elide; }
+
+                Small {
+                    text: root.subtitle;
+                    font-size: Theme.font-small * root.kc;
+                    color: Theme.text-muted;
+                    overflow: elide;
+                }
+            }
+
+            // Fixed slot: the clock never pushes anything.
+            HorizontalLayout {
+                width: 7 * Theme.font-stat * root.kc;
+                alignment: center;
+                accessible-role: AccessibleRole.text;
+                accessible-label: "Elapsed";
+                accessible-value: root.clock + root.clock-total;
+
+                Numeral {
+                    text: root.clock;
+                    font-size: Theme.font-stat * root.kc;
+                    color: root.stale ? Theme.text-stale : Theme.text;
+                    vertical-alignment: center;
+                }
+
+                Lead {
+                    text: root.clock-total;
+                    font-size: Theme.font-lead * root.kc;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+            }
+
+            StatusLine {
+                width: 16 * Theme.font-small * root.kc;
+                scale: root.kc;
+                text: root.treadmill-name + " · " + root.link-text;
+                tone: root.link-tone;
+            }
+
+            // Docked button of the simulated console (developer feature): a reserved place,
+            // so the console never has to float over the run when closed.
+            if root.sim-available: VerticalLayout {
+                alignment: center;
+
+                Button {
+                    width: 9 * Theme.font-small * root.kc;
+                    size: ButtonSize.small;
+                    scale: root.kc;
+                    kind: root.sim-open ? ButtonKind.primary : ButtonKind.secondary;
+                    text: root.sim-open ? "Hide console" : "Sim console";
+                    clicked => { root.toggle-sim(); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+
+                RecentNotices { size: ButtonSize.small; scale: root.kc; recent: root.recent; }
+            }
+
+            VerticalLayout {
+                alignment: center;
+
+                Button {
+                    round: true;
+                    size: ButtonSize.small;
+                    scale: root.kc;
+                    icon: IconName.full-screen;
+                    label: root.full-screen ? "Leave full screen" : "Full screen";
+                    clicked => { root.full-screen = !root.full-screen; }
+                }
+            }
+        }
+
+        Rectangle { height: Theme.border-width; background: Theme.border; }
+
+        HorizontalLayout {
+            padding-left: root.pad;
+            padding-right: root.pad;
+            padding-top: root.body-top - root.bar-h - Theme.border-width;
+            padding-bottom: root.body-bottom;
+            spacing: RunMetrics.gap(root.width, root.height);
+
+            // Left column. The safety sheets cover only this column (see below).
+            if root.waiting: WaitingForBelt {
+                width: root.left-w;
+                telemetry: root.telemetry;
+                scale: root.kc;
+                inner-padding: Theme.space-page * root.k;
+            }
+
+            if !root.waiting: VerticalLayout {
+                width: root.left-w;
+                spacing: root.row-gap;
+
+                HorizontalLayout {
+                    height: root.hero-h;
+                    spacing: root.row-gap;
+
+                    HeroTile {
+                        width: root.speed-w;
+                        inner-padding: root.tile-pad;
+                        telemetry: root.telemetry;
+                        targets: root.targets;
+                        ramp-rate: root.ramp-rate;
+                        speed-note: root.speed-note;
+                        writable: root.speed-writable;
+                        enabled: root.controls-enabled;
+                        value-size: min(Theme.font-hero * root.k, (root.speed-w - root.button-room) / 2.1, root.figure-h);
+                        detail-size: root.detail-size;
+                        label-size: Theme.font-small * root.kc;
+                        button-size: root.round-size;
+                        nudge(d) => { root.request-speed-delta(d); }
+                    }
+
+                    HeroTile {
+                        incline: true;
+                        inner-padding: root.tile-pad;
+                        telemetry: root.telemetry;
+                        targets: root.targets;
+                        writable: root.incline-writable;
+                        enabled: root.controls-enabled;
+                        value-size: min(Theme.font-hero-secondary * root.k, (root.incline-w - root.button-room) / 2.6, root.figure-h);
+                        detail-size: root.detail-size;
+                        label-size: Theme.font-small * root.kc;
+                        button-size: root.round-size;
+                        nudge(d) => { root.request-incline-delta(d); }
+                    }
+                }
+
+                QuickPanel {
+                    scale: root.kc;
+                    tile-scale: root.kc;
+                    speeds: root.quick-speeds;
+                    inclines: root.quick-inclines;
+                    cap-speed: root.cap-speed;
+                    cap-incline: root.cap-incline;
+                    selected-speed: root.targets.speed-accepted ? root.targets.speed : -1;
+                    selected-incline: root.targets.incline-accepted ? root.targets.incline : -1;
+                    speed-enabled: root.controls-enabled && root.speed-writable;
+                    incline-enabled: root.controls-enabled && root.incline-writable;
+                    speed(v) => { root.request-speed(v); }
+                    incline(v) => { root.request-incline(v); }
+                }
+
+                // Band of stats and chart. Nothing in it is a control, so in a workout the lap
+                // flash takes it over for a few seconds. Tall windows (2560 x 1440) stack a row
+                // of six stats over the chart. Where that would leave the chart too flat for its
+                // heart-rate zones (1536 x 864), the stats go into a 3 x 2 block on the left and
+                // the chart takes the band's full height beside them. Below two stat rows
+                // (1024 x 640) the band holds one stat row and the chart only if there is room.
+                band := Rectangle {
+                    vertical-stretch: 1;
+                    min-height: root.stats-h;
+
+                    property <length> two-rows: 2 * root.stats-h + root.row-gap;
+                    property <bool> side: self.height - root.stats-h - root.row-gap < root.chart-min-h && self.height >= self.two-rows;
+
+                    if !band.side: VerticalLayout {
+                        spacing: root.row-gap;
+
+                        StatGrid {
+                            height: root.stats-h;
+                            columns: 6;
+                            scale: root.k;
+                            stale: root.stale;
+                            stats: root.stats;
+                        }
+
+                        // The chart needs some height to say anything; below that the band
+                        // holds the stats only.
+                        Rectangle {
+                            vertical-stretch: 1;
+
+                            if self.height >= Theme.height-tile: RunChart {
+                                points: root.chart;
+                                markers: root.chart-markers;
+                                speed-max: root.cap-speed;
+                                incline-max: root.cap-incline;
+                                font-size: max(Theme.font-caption, Theme.font-small * root.k);
+                                show-hr: root.chart-has-hr;
+                                hr-zones: root.hr-zones;
+                                show-zones: root.hr-zones-enabled;
+                            }
+                        }
+                    }
+
+                    if band.side: HorizontalLayout {
+                        spacing: root.row-gap;
+
+                        VerticalLayout {
+                            width: root.left-w * 0.4;
+                            alignment: start;
+
+                            StatGrid {
+                                height: band.two-rows;
+                                scale: root.k;
+                                stale: root.stale;
+                                stats: root.stats;
+                            }
+                        }
+
+                        RunChart {
+                            points: root.chart;
+                            markers: root.chart-markers;
+                            speed-max: root.cap-speed;
+                            incline-max: root.cap-incline;
+                            font-size: max(Theme.font-caption, Theme.font-small * root.k);
+                            show-hr: root.chart-has-hr;
+                            hr-zones: root.hr-zones;
+                            show-zones: root.hr-zones-enabled;
+                        }
+                    }
+
+                    if root.flash-visible && root.workout-mode: RunLapFlash {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        lap: root.lap-flash;
+                        scale: root.flash-scale(self.width, self.height);
+                    }
+                }
+            }
+
+            // Right column: workout or laps, then the run controls and Stop.
+            Panel {
+                width: root.panel-w;
+                sunken: true;
+                inner-padding: Theme.space-lg * root.k;
+                inner-spacing: Theme.space-md * root.k;
+
+                // Takes the height left over and clips or scrolls in its own box. Toasts appear
+                // over its lower part.
+                Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+
+                    VerticalLayout {
+                        spacing: Theme.space-md * root.k;
+
+                        if root.workout-mode: WorkoutPane {
+                            vertical-stretch: 1;
+                            scale: root.k;
+                            countdown: root.countdown;
+                            workout: root.workout;
+                            steps: root.steps;
+                            stale: root.stale;
+                            cap-speed: root.cap-speed;
+                        }
+
+                        if !root.workout-mode: SectionLabel { scale: root.kc; text: "Laps"; note: "auto + manual"; }
+
+                        // Scrolls; cut to whole rows (`LapTable.row-height`).
+                        if !root.workout-mode: Rectangle {
+                            vertical-stretch: 1;
+
+                            ScrollColumn {
+                                y: 0;
+                                height: floor(parent.height / lap-table.row-height) * lap-table.row-height;
+                                inner-spacing: 0;
+
+                                lap-table := LapTable {
+                                    scale: root.kc;
+                                    laps: root.laps;
+                                    telemetry: root.telemetry;
+                                }
+                            }
+                        }
+
+                        // Keyboard hints, where there is room for them (mouse desktops).
+                        if root.k >= 1: Small {
+                            text: root.shortcut-hint;
+                            font-size: Theme.font-small * root.kc;
+                            color: Theme.text-muted;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    // Free run: the lap flash lies over the lap table, its natural place.
+                    if root.flash-visible && !root.workout-mode: RunLapFlash {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: min(parent.height, self.width * 0.75);
+                        lap: root.lap-flash;
+                        scale: root.flash-scale(self.width, self.height);
+                    }
+
+                    ToastStack {
+                        x: 0;
+                        y: parent.height * 0.3;
+                        width: parent.width;
+                        height: parent.height * 0.7 - Theme.font-small * 2 * root.k;
+                        touch: true;
+                        toasts: root.toasts;
+                        dismiss(id) => { root.dismiss-toast(id); }
+                        hold(id, on) => { root.hold-toast(id, on); }
+                    }
+                }
+
+                if root.workout-mode: StepAdjust {
+                    scale: root.kc;
+                    enabled: root.controls-enabled;
+                    in-repeat: root.workout.in-repeat;
+                    today-offset-s: root.workout.today-offset-s;
+                    extend-step(s) => { root.extend-step(s); }
+                    add-rep => { root.add-rep(); }
+                    set-today-offset(s) => { root.set-today-offset(s); }
+                }
+
+                RunButtons {
+                    scale: root.kc;
+                    workout: root.workout-mode;
+                    paused: root.paused;
+                    enabled: root.run-enabled;
+                    can-skip: root.has-next;
+                    lap => { root.lap(); }
+                    pause => { root.pause(); }
+                    resume => { root.resume(); }
+                    skip => { root.skip-step(); }
+                }
+
+                HoldStopButton {
+                    height: root.control-h * 1.15;
+                    target-height: self.height;
+                    font-size: Theme.font-title * root.kc;
+                    scale: root.kc;
+                    text: root.stop-latched ? "Stop is held ready" : "Stop";
+                    hint: root.stop-latched ? "for 1 min · use the console now"
+                        : root.link-lost.visible ? "hold 1 s · held ready for 1 min"
+                        : "hold 1 s · ramps down to a walk first";
+                    enabled: root.stop-enabled;
+                    key-held: root.stop-key-held;
+                    stop-requested => { root.stop(); }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- phone
+
+    if root.compact: VerticalLayout {
+        // Header and content; notices, toasts and sheets lie over this part only.
+        VerticalLayout {
+            padding-left: Theme.space-md;
+            padding-right: Theme.space-md;
+            padding-top: Theme.space-sm;
+            spacing: Theme.space-sm;
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0;
+
+                    Title { text: root.title; overflow: elide; }
+                    Small { text: root.subtitle; color: Theme.text-muted; overflow: elide; }
+                }
+
+                // Clock over the link chip, both right-aligned.
+                VerticalLayout {
+                    alignment: center;
+                    spacing: Theme.space-xs;
+
+                    Lead {
+                        text: root.clock + root.clock-total;
+                        color: root.stale ? Theme.text-stale : Theme.text;
+                        horizontal-alignment: right;
+                        accessible-label: "Elapsed";
+                    }
+
+                    HorizontalLayout {
+                        alignment: end;
+
+                        Chip {
+                            text: root.console-override.visible ? "Following console"
+                                : root.link == LinkState.lost ? "No link"
+                                : root.link == LinkState.in-control ? "In control" : root.link-text;
+                            tone: root.console-override.visible ? Tone.warning : root.link-tone;
+                        }
+                    }
+                }
+            }
+
+            if root.waiting: WaitingForBelt { vertical-stretch: 1; telemetry: root.telemetry; }
+
+            // Takes the spare height in a free run (the workout pane takes it in a workout).
+            if !root.waiting: HeroTile {
+                vertical-stretch: root.workout-mode ? 0 : 1;
+                flank: true;
+                inner-padding: Theme.space-md;
+                telemetry: root.telemetry;
+                targets: root.targets;
+                ramp-rate: root.ramp-rate;
+                speed-note: root.speed-note;
+                writable: root.speed-writable;
+                enabled: root.controls-enabled;
+                nudge(d) => { root.request-speed-delta(d); }
+            }
+
+            if !root.waiting: HeroTile {
+                incline: true;
+                flank: true;
+                inner-padding: Theme.space-sm;
+                telemetry: root.telemetry;
+                targets: root.targets;
+                writable: root.incline-writable;
+                enabled: root.controls-enabled;
+                button-size: Theme.height-md;
+                nudge(d) => { root.request-incline-delta(d); }
+            }
+
+            if !root.waiting && root.workout-mode: WorkoutPane {
+                vertical-stretch: 1;
+                countdown: root.countdown;
+                workout: root.workout;
+                steps: root.steps;
+                stale: root.stale;
+                cap-speed: root.cap-speed;
+            }
+
+            if !root.waiting && !root.workout-mode: QuickPanel {
+                columns: 4;
+                speeds: root.quick-speeds;
+                inclines: root.quick-inclines;
+                cap-speed: root.cap-speed;
+                cap-incline: root.cap-incline;
+                selected-speed: root.targets.speed-accepted ? root.targets.speed : -1;
+                selected-incline: root.targets.incline-accepted ? root.targets.incline : -1;
+                speed-enabled: root.controls-enabled && root.speed-writable;
+                incline-enabled: root.controls-enabled && root.incline-writable;
+                speed(v) => { root.request-speed(v); }
+                incline(v) => { root.request-incline(v); }
+            }
+
+            // Stats or a compact chart (heart rate with its zones when there are readings, else
+            // speed and incline), one at a time in a fixed box; a tap turns the page. The lap
+            // flash lies over it.
+            Rectangle {
+                vertical-stretch: 0;
+                height: 2 * phone-stats-row.min-height + Theme.space-sm + phone-pager.dots-height + Theme.space-xs;
+
+                // Not shown: measures the height of one stat row for the box.
+                phone-stats-row := StatGrid {
+                    visible: false;
+                    width: 0;
+                    height: 0;
+                    stats: [root.stat-distance];
+                }
+
+                phone-pager := Pager {
+                    width: parent.width;
+                    height: parent.height;
+                    label: "Stats or chart";
+                    current <=> root.phone-page;
+
+                    if phone-pager.current == 0: StatGrid {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: phone-pager.content-height;
+                        stale: root.stale;
+                        stats: root.stats;
+                    }
+
+                    if phone-pager.current == 1: RunChart {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: phone-pager.content-height;
+                        points: root.chart;
+                        markers: root.chart-markers;
+                        speed-max: root.cap-speed;
+                        incline-max: root.cap-incline;
+                        font-size: Theme.font-caption;
+                        show-hr: root.chart-has-hr;
+                        hr-zones: root.hr-zones;
+                        show-zones: root.hr-zones-enabled;
+                    }
+                }
+
+                if root.flash-visible: RunLapFlash {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    lap: root.lap-flash;
+                }
+            }
+
+            if !root.waiting && root.workout-mode: StepAdjust {
+                enabled: root.controls-enabled;
+                in-repeat: root.workout.in-repeat;
+                today-offset-s: root.workout.today-offset-s;
+                extend-step(s) => { root.extend-step(s); }
+                add-rep => { root.add-rep(); }
+                set-today-offset(s) => { root.set-today-offset(s); }
+            }
+
+        }
+
+        // Control row: never covered. Stop takes a fixed share, so Lap and Pause keep room for
+        // their labels whatever Stop says.
+        RunButtons {
+            padding: Theme.space-md;
+            workout: root.workout-mode;
+            paused: root.paused;
+            enabled: root.run-enabled;
+            can-skip: root.has-next;
+            lap => { root.lap(); }
+            pause => { root.pause(); }
+            resume => { root.resume(); }
+            skip => { root.skip-step(); }
+
+            HoldStopButton {
+                width: (root.width - 2 * Theme.space-md) * 0.36;
+                text: root.stop-latched ? "Stop held" : "Stop";
+                hint: root.stop-latched ? "ready for 1 min" : "hold 1 s";
+                disabled-hint: "use the console";
+                enabled: root.stop-enabled;
+                key-held: root.stop-key-held;
+                stop-requested => { root.stop(); }
+            }
+        }
+    }
+
+    // Phone: informational toasts, the newest one at the top, over the header only.
+    if root.compact && !root.any-notice: ToastStack {
+        x: Theme.space-sm;
+        y: Theme.space-xs;
+        width: root.width - 2 * Theme.space-sm;
+        height: 2 * Theme.height-md;
+        from-bottom: false;
+        touch: true;
+        toasts: root.toasts.length > 0 ? [root.toasts[root.toasts.length - 1]] : [];
+        dismiss(id) => { root.dismiss-toast(id); }
+        hold(id, on) => { root.hold-toast(id, on); }
+    }
+
+    // Blocking notices over the header: never in the flow, never over Stop (desktop: over the
+    // top bar, far above Stop at the bottom of the right column; phone: above the control row).
+    if root.any-notice: RunNotices {
+        scale: root.compact ? 1 : root.kc;
+        x: root.compact ? Theme.space-sm : root.pad;
+        y: Theme.space-sm;
+        width: root.width - 2 * (root.compact ? Theme.space-sm : root.pad);
+        height: self.preferred-height;
+        link-lost: root.link-lost;
+        console-override: root.console-override;
+        failure: root.command-failure;
+        closing: root.close.stopping;
+        stop-latched: root.stop-latched;
+        retry-link => { root.retry-link(); }
+        end-run-and-save => { root.end-run-and-save(); }
+        keep-console-value => { root.keep-console-value(); }
+        back-to-plan => { root.back-to-plan(); }
+        dismiss-console-override => { root.dismiss-console-override(); }
+        dismiss-failure => { root.dismiss-command-failure(); }
+    }
+
+    // Safety sheets over the left column (desktop) or the content above the control row (phone).
+    RunSheets {
+        bottom: root.compact;
+        scale: root.compact ? 1 : root.kc;
+        x: root.compact ? 0 : root.pad;
+        y: root.compact ? 0 : root.body-top;
+        width: root.compact ? root.width : root.left-w;
+        height: root.compact ? root.height - RunMetrics.phone-controls-height() : root.height - root.body-top - root.body-bottom;
+        start: root.start-confirm;
+        reconnect: root.reconnect;
+        close: root.close;
+        confirm-start => { root.confirm-start(); }
+        cancel-start => { root.cancel-start(); }
+        set-today-offset(s) => { root.set-today-offset(s); }
+        send-and-resume => { root.send-and-resume(); }
+        keep-belt-as-is => { root.keep-belt-as-is(); }
+        confirm-close => { root.confirm-close(); }
+        cancel-close => { root.cancel-close(); }
+    }
+}

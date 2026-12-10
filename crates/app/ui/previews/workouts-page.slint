@@ -1,0 +1,61 @@
+// Preview helper: the Workouts page alone, fed from the `Workouts` global sample data (no
+// sidebar), so the phone editor page, a template and the empty list can be shown too. This
+// preview: a template at 1536 x 864 (page width without the sidebar).
+
+import { Theme } from "../theme/tokens.slint";
+import { Settings, Workouts } from "../globals.slint";
+import { WorkoutsPage } from "../screens/workouts.slint";
+
+export component WorkoutsHost inherits Rectangle {
+    in property <bool> phone;
+    in property <bool> editor;
+    in property <bool> template;
+    // No saved workouts: the empty state of the list (implies `template`).
+    in property <bool> empty;
+    // Width of the whole window (the page itself is narrower by the sidebar).
+    in property <length> window: self.width;
+
+    background: Theme.background;
+
+    init => {
+        Theme.window-width = self.window;
+        Theme.phone-layout = self.phone;
+        if (self.empty) {
+            Workouts.workouts[0].builtin = true;
+            Workouts.workouts[1].builtin = true;
+        }
+    }
+
+    WorkoutsPage {
+        width: parent.width;
+        height: parent.height;
+        compact: root.phone;
+        phone-editor: root.editor;
+        workouts: Workouts.workouts;
+        selected-index: root.template || root.empty ? 2 : 0;
+        selected-builtin: root.template || root.empty;
+        selected-name: root.template || root.empty ? Workouts.workouts[2].name : Workouts.selected-name;
+        rows: Workouts.editor-rows;
+        selected-duration-s: Workouts.selected-duration-s;
+        selected-distance-m: Workouts.selected-distance-m;
+        selected-peak-speed: Workouts.selected-peak-speed;
+        selected-within-limits: Workouts.selected-within-limits;
+        cap-message: Workouts.cap-message;
+        can-start: Workouts.can-start;
+        name-error: Workouts.name-error;
+        shorthand: Workouts.shorthand;
+        paste-error: Workouts.paste-error;
+        undo-text: Workouts.undo-text;
+        cap-speed: Settings.cap-speed;
+    }
+}
+
+export component Preview inherits Window {
+    width: 1304px;
+    height: 864px;
+
+    WorkoutsHost {
+        window: 1536px;
+        template: true;
+    }
+}

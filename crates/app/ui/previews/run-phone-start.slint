@@ -1,0 +1,27 @@
+// Preview only: phone start confirmation before a workout moves the belt.
+
+import { Theme } from "../theme/tokens.slint";
+import { Run, Notices } from "../globals.slint";
+import { RunMode } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Run.mode = RunMode.workout;
+        Run.workout.step-index = 0;
+        Run.telemetry.speed = 600;
+        Run.telemetry.incline = 0;
+        Run.targets.speed-accepted = false;
+        Run.targets.incline-accepted = false;
+        Run.lap-flash.serial = 0;
+        Notices.start-confirm.visible = true;
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

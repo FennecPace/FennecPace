@@ -1,0 +1,17 @@
+// Preview only: desktop free run with the lap flash.
+
+import { Run } from "../globals.slint";
+import { RunMode } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Run.mode = RunMode.free;
+    }
+
+    AppRoot {
+    }
+}

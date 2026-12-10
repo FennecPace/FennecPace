@@ -1,0 +1,107 @@
+// Formatting of the integer host units (see `types.slint`) for display. Pure functions only.
+// Display units follow `Settings.units`; the treadmill always gets km/h.
+
+import { Settings } from "globals.slint";
+import { UnitSystem } from "types.slint";
+
+export global Format {
+    out property <bool> imperial: Settings.units == UnitSystem.imperial;
+
+    // Metres per display distance unit, km/h per display speed unit.
+    property <float> metres-per-unit: imperial ? 1609.344 : 1000;
+    property <float> kmh-per-unit: imperial ? 1.609344 : 1;
+
+    public pure function two-digits(v: int) -> string {
+        (v < 10 ? "0" : "") + v
+    }
+
+    // 0.01 km/h -> "10.5" in the display unit, one decimal.
+    public pure function speed(v: int) -> string {
+        let tenths = Math.round(v / 10 / kmh-per-unit);
+        (tenths < 0 ? "−" : "") + floor(abs(tenths) / 10) + "." + mod(abs(tenths), 10)
+    }
+
+    // Quick-button form: "10" for whole numbers, else "10.5".
+    public pure function speed-short(v: int) -> string {
+        let tenths = Math.round(v / 10 / kmh-per-unit);
+        mod(tenths, 10) == 0 ? "\{floor(tenths / 10)}" : speed(v)
+    }
+
+    public pure function speed-unit() -> string {
+        imperial ? "mph" : "km/h"
+    }
+
+    // 0.1 % -> "5.0".
+    public pure function incline(v: int) -> string {
+        (v < 0 ? "−" : "") + floor(abs(v) / 10) + "." + mod(abs(v), 10)
+    }
+
+    // "5" for whole numbers, else "4.5".
+    public pure function incline-short(v: int) -> string {
+        mod(abs(v), 10) == 0 ? (v < 0 ? "−" : "") + floor(abs(v) / 10) : incline(v)
+    }
+
+    // Metres -> "2.85" in km or mi.
+    public pure function distance(m: int) -> string {
+        let hundredths = Math.round(m / metres-per-unit * 100);
+        floor(hundredths / 100) + "." + two-digits(mod(hundredths, 100))
+    }
+
+    public pure function distance-unit() -> string {
+        imperial ? "mi" : "km"
+    }
+
+    // Step and lap lengths: "400 m", "1 km", "1.5 km" (metres are always metres; the
+    // treadmill measures them).
+    public pure function length(m: int) -> string {
+        m < 1000 ? "\{m} m"
+            : mod(m, 1000) == 0 ? "\{floor(m / 1000)} km"
+            : "\{Math.round(m / 10) / 100} km"
+    }
+
+    // Seconds -> "4:05" or "1:02:03".
+    public pure function duration(s: int) -> string {
+        s >= 3600
+            ? floor(s / 3600) + ":" + two-digits(mod(floor(s / 60), 60)) + ":" + two-digits(mod(s, 60))
+            : floor(s / 60) + ":" + two-digits(mod(s, 60))
+    }
+
+    // Step list form: "5′" for whole minutes, else "0:40".
+    public pure function minutes(s: int) -> string {
+        mod(s, 60) == 0 ? "\{floor(s / 60)}′" : duration(s)
+    }
+
+    // Pace for a belt speed (0.01 km/h) -> "5:27"; "--:--" when standing.
+    public pure function pace-of-speed(v: int) -> string {
+        v <= 0 ? "--:--" : duration(Math.round(360000 / v * kmh-per-unit))
+    }
+
+    // Average pace for a distance and a time -> "5:31".
+    // A dash until 100 m are done: below that the average swings wildly.
+    public pure function avg-pace(m: int, s: int) -> string {
+        m < 100 ? "—" : duration(Math.round(s / (m / metres-per-unit)))
+    }
+
+    // A pace target in s/km -> "5:30" in the display unit.
+    public pure function pace(s-per-km: int) -> string {
+        s-per-km <= 0 ? "--:--" : duration(Math.round(s-per-km * (metres-per-unit / 1000)))
+    }
+
+    public pure function pace-unit() -> string {
+        imperial ? "/mi" : "/km"
+    }
+
+    // Lap time in ms: "5:54" and ".37" (hundredths), drawn at two sizes.
+    public pure function lap-main(ms: int) -> string {
+        duration(floor(ms / 1000))
+    }
+
+    public pure function lap-fraction(ms: int) -> string {
+        "." + two-digits(floor(mod(ms, 1000) / 10))
+    }
+
+    // Today offset, always in s/km as the workout model stores it.
+    public pure function offset(s: int) -> string {
+        s == 0 ? "as planned" : (s < 0 ? "−" : "+") + abs(s) + " s/km"
+    }
+}

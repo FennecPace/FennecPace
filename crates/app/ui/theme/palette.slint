@@ -1,0 +1,55 @@
+// Primitive layer: raw colour values taken from the logo (brand lime) and the mocks (`mocks/desktop-run.html` and
+// `mocks/desktop-menu.html` `:root`, `mocks/phone.html` rules). No meaning here: components
+// must not read this global, only `Theme` in `tokens.slint`.
+
+export global BasePalette {
+    // Neutrals, darkest first.
+    out property <color> ink-950: #0b0e12;  // --bg
+    out property <color> ink-900: #0f1317;  // sidebar and run side panel
+    out property <color> ink-875: #12171d;  // --panel
+    out property <color> ink-825: #1a2028;  // --btn
+    out property <color> ink-750: #232a33;  // --line
+    out property <color> ink-725: #2a323c;  // selected segment
+    out property <color> ink-700: #2b333d;  // --btnl
+    out property <color> ink-450: #5d6875;  // disabled button text
+    out property <color> ink-400: #8f9aa8;  // muted text: 4.5:1 or more on every surface and tint
+    out property <color> ink-300: #aab4c0;  // secondary body text
+    out property <color> ink-100: #e9edf2;  // --txt
+    out property <color> ink-black: #111111; // text on lime
+    out property <color> white: #ffffff;    // current-step outline
+    out property <color> scrim: #05070ab8;  // behind sheets (72 % of a near-black)
+    out property <color> shadow: #00000099; // drop shadows of popups and toasts
+
+    // Lime: brand, speed and primary actions. The three stops of the logo chevrons
+    // (`assets/logo/fennecpace-mark.svg`). Replaces the orange of the mocks.
+    out property <color> lime-300: #b4ff2e;
+    out property <color> lime-400: #7dee1c;
+    out property <color> lime-500: #3fd40f;
+    out property <color> lime-tint: #17260c; // selected chip / nav item background
+    out property <color> lime-deep: #12300a; // small text on lime
+
+    // Blue: incline.
+    out property <color> blue-500: #5b8dd6;   // --bl
+    out property <color> blue-400: #7aa7e8;   // recovery step bar
+    out property <color> blue-300: #9cc0f5;   // --bl2
+    out property <color> blue-tint: #14243a;  // selected incline button
+
+    // Green: connection, lap flash.
+    out property <color> green-400: #5be38a;  // --gr
+    out property <color> green-tint: #16341f; // connected pill
+    out property <color> green-deep: #10221a; // lap flash background
+    out property <color> green-muted: #9fb3a6; // lap flash fraction digits
+
+    // Red: heart rate, Stop, link lost.
+    out property <color> red-400: #ff6b6b;    // --rd
+    out property <color> red-200: #ffb3b3;    // alert bar text
+    out property <color> red-muted: #c98b8b;  // Stop hint text
+    out property <color> red-tint: #1f1214;   // Stop button background
+    out property <color> red-deep: #2a1113;   // alert bar background
+
+    // Amber: warnings, placeholders.
+    out property <color> amber-400: #ffbf47;  // --am
+    out property <color> amber-200: #ffd98a;  // warning text
+    out property <color> amber-600: #b8862b;  // warning border
+    out property <color> amber-deep: #2e2410; // warning background
+}

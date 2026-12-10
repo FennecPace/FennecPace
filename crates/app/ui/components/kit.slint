@@ -1,0 +1,34 @@
+// The UI kit: import everything a screen needs from this one file.
+//
+//     import { Button, ButtonKind, ListRow, Panel, Body, ... } from "../components/kit.slint";
+//
+// Rules for screens
+// - One component per job. Anything clickable is a `Button` (Stop excepted: `HoldStopButton`,
+//   hold-to-stop). Lists and settings are `ListRow`s in a `Panel`. Status labels are `Chip`s.
+// - Text through the text styles (`Caption`, `Overline`, `Small`, `Body`, `Lead`, `Title`,
+//   `Heading`, `Numeral`, `Mono`, `SectionLabel`); no `font-size`/`font-weight` literals. The
+//   run screen may scale a token with the window (`Theme.font-hero * k`).
+// - Sizes, spacing, corners and colours from `Theme` (`theme/tokens.slint`), never literals.
+// - Nothing aimed at moves: widths of controls and live values never follow their text
+//   (`fill: true`, `StatTile`, fixed slots).
+// - A screen-local component is fine for layout (a column set, a chart) but never for a new
+//   kind of button, row, field or card.
+//
+// Interaction (`Pressable`, shared by every pressable part): hover, press, keyboard focus ring
+// (Tab focus, outside a run only), disabled; activation by pointer, touch, Enter or Space.
+
+export { Theme } from "../theme/tokens.slint";
+export { Icon, IconName } from "icon.slint";
+export { Caption, Overline, Small, Body, Lead, Title, Heading, Numeral, Figure, Mono, SectionLabel } from "text.slint";
+export { Button, ButtonKind, ButtonTint, ButtonSize, ButtonMetrics } from "button.slint";
+export { HoldStopButton } from "hold-stop-button.slint";
+export { Segmented, Switch, Stepper } from "controls.slint";
+export { TextField, Choice } from "fields.slint";
+export { Tone, ToneStyle, Panel, Chip, ListRow, ListRowStyle, StatTile, StatusLine, KeyValue, ProgressBar, StepColors, StepBar } from "display.slint";
+export { Banner, Scrim, Sheet, LapFlashCard } from "feedback.slint";
+export { ToastCard, ToastStack, RecentNotices } from "toasts.slint";
+export { PageHeader, ScrollColumn, ScrollThumb } from "page.slint";
+export { Pager } from "pager.slint";
+export { HeroValue } from "hero-value.slint";
+export { RunChart, HrZoneColors } from "run-chart.slint";
+export { WorkoutProfile } from "workout-profile.slint";
