@@ -1,0 +1,28 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# Rust
+target/
+
+# Node
+node_modules/
+
+# Python
+__pycache__/
+.venv/
+
+# Android
+*.apk
+*.aab
+*.keystore
+local.properties
+.gradle/
+build/
+
+# Secrets
+.env
+.env.*
