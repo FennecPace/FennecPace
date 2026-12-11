@@ -1,0 +1,26 @@
+// Preview only: phone, the summary of a workout that was stopped part way.
+
+import { Theme } from "../theme/tokens.slint";
+import { History, Run, Workouts } from "../globals.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Run.finished = {
+            visible: true,
+            workout: true,
+            detail: History.detail,
+            plan: Workouts.workouts[0].profile,
+            plan-peak: Workouts.workouts[0].peak-speed,
+            plan-note: "stopped in step 7 of 21",
+        };
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

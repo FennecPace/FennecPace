@@ -379,6 +379,7 @@ mod tests {
 
     use super::*;
     use crate::model::types::Units;
+    use crate::model::voice::{VoiceCategory, VoiceMessages};
     use crate::model::zones::HrZones;
 
     /// A fresh directory under the system temp dir.
@@ -481,6 +482,108 @@ mod tests {
     }
 
     #[test]
+    fn a_file_without_the_profile_key_shows_the_profile() {
+        let path = temp_dir().join(FILE_NAME);
+        fs::write(&path, r#"{"units":"metric"}"#).expect("written");
+        let Loaded::Read(settings) = load(&path) else {
+            panic!("readable");
+        };
+        assert!(!settings.workout_profile_collapsed);
+        assert!(!Settings::default().workout_profile_collapsed);
+    }
+
+    #[test]
+    fn a_folded_profile_loads_back() {
+        let path = temp_dir().join(FILE_NAME);
+        let settings = Settings {
+            workout_profile_collapsed: true,
+            ..Settings::default()
+        };
+        save(&path, &settings).expect("saved");
+        let text = fs::read_to_string(&path).expect("read");
+        assert!(text.contains(r#""workout-profile-collapsed": true"#));
+        assert!(matches!(load(&path), Loaded::Read(s) if s == settings));
+    }
+
+    #[test]
+    fn a_profile_key_that_is_not_a_bool_counts_as_corrupt() {
+        let path = temp_dir().join(FILE_NAME);
+        fs::write(&path, r#"{"workout-profile-collapsed":"yes"}"#).expect("written");
+        assert!(matches!(load(&path), Loaded::Corrupt { .. }));
+    }
+
+    #[test]
+    fn an_older_file_without_voice_messages_loads_their_defaults() {
+        let path = temp_dir().join(FILE_NAME);
+        // Voice cues then needed the flag too (see the migration tests).
+        fs::write(
+            &path,
+            r#"{"units":"metric","voice-cues":true,"features":["voice-cues"]}"#,
+        )
+        .expect("written");
+        let Loaded::Read(settings) = load(&path) else {
+            panic!("readable");
+        };
+        assert!(settings.voice_cues);
+        assert_eq!(settings.voice_messages, VoiceMessages::default());
+        assert!(!settings.voice_messages.treadmill_changes);
+        assert!(settings.voice_messages.connection_lost);
+    }
+
+    #[test]
+    fn voice_messages_load_back() {
+        let path = temp_dir().join(FILE_NAME);
+        let mut settings = Settings::default();
+        settings
+            .voice_messages
+            .set(VoiceCategory::TreadmillChanges, true);
+        settings
+            .voice_messages
+            .set(VoiceCategory::ConnectionLost, false);
+        save(&path, &settings).expect("saved");
+        let text = fs::read_to_string(&path).expect("read");
+        assert!(text.contains(r#""voice-messages""#), "{text}");
+        assert!(text.contains(r#""treadmill-changes": true"#), "{text}");
+        assert!(text.contains(r#""connection-lost": false"#), "{text}");
+        assert!(matches!(load(&path), Loaded::Read(s) if s == settings));
+    }
+
+    #[test]
+    fn a_partial_voice_object_keeps_the_other_defaults_and_ignores_unknown_keys() {
+        let path = temp_dir().join(FILE_NAME);
+        fs::write(
+            &path,
+            r#"{"voice-messages":{"next-step":false,"from-the-future":true}}"#,
+        )
+        .expect("written");
+        let Loaded::Read(settings) = load(&path) else {
+            panic!("readable");
+        };
+        let mut expected = VoiceMessages::default();
+        expected.set(VoiceCategory::NextStep, false);
+        assert_eq!(settings.voice_messages, expected);
+    }
+
+    #[test]
+    fn an_empty_voice_object_loads_the_defaults() {
+        let path = temp_dir().join(FILE_NAME);
+        fs::write(&path, r#"{"voice-messages":{}}"#).expect("written");
+        assert!(matches!(
+            load(&path),
+            Loaded::Read(s) if s.voice_messages == VoiceMessages::default()
+        ));
+    }
+
+    #[test]
+    fn a_voice_key_that_is_not_a_bool_counts_as_corrupt() {
+        let path = temp_dir().join(FILE_NAME);
+        fs::write(&path, r#"{"voice-messages":{"step-start":"yes"}}"#).expect("written");
+        assert!(matches!(load(&path), Loaded::Corrupt { .. }));
+        fs::write(&path, r#"{"voice-messages":true}"#).expect("written");
+        assert!(matches!(load(&path), Loaded::Corrupt { .. }));
+    }
+
+    #[test]
     fn an_older_file_without_cue_settings_loads_with_sounds_on() {
         let path = temp_dir().join(FILE_NAME);
         // Written before the cue sounds existed; the two switches were stored already.
@@ -496,6 +599,27 @@ mod tests {
         assert_eq!(settings.volume, crate::model::Volume::Normal);
         assert!(!settings.lap_sound);
         assert!(!settings.countdown_beeps);
+    }
+
+    #[test]
+    fn machine_check_switched_on_while_experimental_loads_and_stays_on() {
+        use fennecpace_core::features::Feature;
+        let path = temp_dir().join(FILE_NAME);
+        // Written when "Check my treadmill" was experimental and switched on by hand.
+        fs::write(
+            &path,
+            r#"{"units":"metric","features":["simulated-treadmill","machine-check"]}"#,
+        )
+        .expect("written");
+        let Loaded::Read(mut settings) = load(&path) else {
+            panic!("readable");
+        };
+        assert!(settings.flags().is_enabled(Feature::MachineCheck));
+        // The next change rewrites the lists: on is the default now, so the key is dropped.
+        assert!(settings.set_feature("simulated-treadmill", true));
+        assert_eq!(settings.features, ["simulated-treadmill"]);
+        assert!(settings.features_off.is_empty());
+        assert!(settings.flags().is_enabled(Feature::MachineCheck));
     }
 
     #[test]
@@ -543,7 +667,7 @@ mod tests {
         let path = temp_dir().join(FILE_NAME);
         let settings = Settings {
             hr_sensor: Some("AA:BB:CC:DD:EE:FF".to_owned()),
-            features_off: vec!["heart-rate-zones".to_owned(), "from-the-future".to_owned()],
+            features_off: vec!["machine-check".to_owned(), "from-the-future".to_owned()],
             ..Settings::default()
         };
         save(&path, &settings).expect("saved");
@@ -554,16 +678,184 @@ mod tests {
             panic!("readable");
         };
         assert_eq!(loaded, settings);
-        assert!(!loaded.flags().is_enabled(Feature::HeartRateZones));
+        assert!(!loaded.flags().is_enabled(Feature::MachineCheck));
         // Switching a feature keeps the unknown off-key.
-        assert!(loaded.set_feature("heart-rate-zones", true));
+        assert!(loaded.set_feature("machine-check", true));
         assert_eq!(loaded.features_off, ["from-the-future"]);
-        assert!(loaded.set_feature("heart-rate-sensor", false));
-        assert_eq!(
-            loaded.features_off,
-            ["from-the-future", "heart-rate-sensor"]
-        );
+        assert!(loaded.set_feature("machine-check", false));
+        assert_eq!(loaded.features_off, ["from-the-future", "machine-check"]);
         assert!(loaded.features.is_empty());
+    }
+
+    /// Settings read from an older file (no version) with these flags on and off.
+    fn migrated(text: &str) -> Settings {
+        let settings = settings_from_text(text).expect("readable");
+        assert_eq!(settings.version, crate::model::settings::SETTINGS_VERSION);
+        settings
+    }
+
+    #[test]
+    fn migration_voice_cues_need_flag_and_setting() {
+        // (flag on, setting on) -> on. Each other case was "off" in effect, and stays off.
+        for (flag, setting, on) in [
+            (true, true, true),
+            (true, false, false),
+            (false, true, false),
+            (false, false, false),
+        ] {
+            let features = if flag { r#"["voice-cues"]"# } else { "[]" };
+            let s = migrated(&format!(
+                r#"{{"voice-cues":{setting},"features":{features}}}"#
+            ));
+            assert_eq!(s.voice_cues, on, "flag {flag}, setting {setting}");
+            assert!(s.features.is_empty(), "the old key leaves the list");
+        }
+    }
+
+    #[test]
+    fn migration_foot_pod_needs_flag_and_setting() {
+        for (flag, setting, on) in [
+            (true, true, true),
+            (true, false, false),
+            (false, true, false),
+            (false, false, false),
+        ] {
+            let features = if flag { r#"["foot-pod"]"# } else { "[]" };
+            let s = migrated(&format!(
+                r#"{{"foot-pod":{setting},"features":{features}}}"#
+            ));
+            assert_eq!(s.foot_pod, on, "flag {flag}, setting {setting}");
+            assert!(s.features.is_empty());
+        }
+    }
+
+    #[test]
+    fn migration_keep_screen_on_is_off_if_either_was_off() {
+        // The flag was preview: on unless its key is in "features-off".
+        for (flag_off, setting, on) in [
+            (false, true, true),
+            (false, false, false),
+            (true, true, false),
+            (true, false, false),
+        ] {
+            let off = if flag_off {
+                r#"["keep-screen-on"]"#
+            } else {
+                "[]"
+            };
+            let s = migrated(&format!(
+                r#"{{"keep-screen-on":{setting},"features-off":{off}}}"#
+            ));
+            assert_eq!(
+                s.keep_screen_on, on,
+                "flag off {flag_off}, setting {setting}"
+            );
+            assert!(s.features_off.is_empty());
+        }
+        // A file without the key: the default, on.
+        assert!(migrated("{}").keep_screen_on);
+    }
+
+    #[test]
+    fn migration_heart_rate_switches_follow_their_old_flags() {
+        for (sensor_off, zones_off) in [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let mut off = Vec::new();
+            if sensor_off {
+                off.push("\"heart-rate-sensor\"");
+            }
+            if zones_off {
+                off.push("\"heart-rate-zones\"");
+            }
+            let s = migrated(&format!(r#"{{"features-off":[{}]}}"#, off.join(",")));
+            assert_eq!(s.heart_rate_sensors, !sensor_off);
+            assert_eq!(
+                s.heart_rate_zones, !zones_off,
+                "the zones' own choice is kept"
+            );
+            assert_eq!(s.zones_on(), !sensor_off && !zones_off);
+            assert!(s.features_off.is_empty());
+        }
+        // Zones switched on by hand when they were experimental: on.
+        let s = migrated(r#"{"features":["heart-rate-zones"]}"#);
+        assert!(s.zones_on());
+        assert!(s.features.is_empty());
+    }
+
+    #[test]
+    fn migration_session_log_is_one_switch() {
+        for (flag, record, on) in [
+            (true, true, true),
+            (true, false, false),
+            (false, true, false),
+            (false, false, false),
+        ] {
+            let features = if flag { r#"["run-log"]"# } else { "[]" };
+            let s = migrated(&format!(
+                r#"{{"record-logs":{record},"features":{features}}}"#
+            ));
+            assert_eq!(s.record_logs, on, "flag {flag}, record {record}");
+            assert_eq!(
+                s.flags()
+                    .is_enabled(fennecpace_core::features::Feature::RunLog),
+                on
+            );
+        }
+    }
+
+    #[test]
+    fn migration_drops_moved_keys_and_keeps_the_rest() {
+        let s = migrated(
+            r#"{"features":["simulated-treadmill","machine-check","from-the-future","ramp-lead"],
+                "features-off":["quick-button-editor","removed-flag"]}"#,
+        );
+        assert_eq!(
+            s.features,
+            ["simulated-treadmill", "from-the-future", "ramp-lead"]
+        );
+        assert_eq!(s.features_off, ["removed-flag"]);
+        let flags = s.flags();
+        use fennecpace_core::features::Feature;
+        assert!(flags.is_enabled(Feature::MachineCheck), "preview now: on");
+        assert!(
+            flags.is_enabled(Feature::QuickButtonEditor),
+            "stable: always"
+        );
+    }
+
+    #[test]
+    fn migration_runs_once() {
+        // A file written by this build: nothing is migrated again, so a user's later choice
+        // (voice cues on, no flag any more) stays.
+        let s = migrated(r#"{"version":1,"voice-cues":true,"features-off":["heart-rate-zones"]}"#);
+        assert!(s.voice_cues);
+        assert_eq!(s.features_off, ["heart-rate-zones"], "not touched");
+        assert!(s.heart_rate_zones);
+        // A newer version's number is kept.
+        let s = settings_from_text(r#"{"version":7}"#).expect("readable");
+        assert_eq!(s.version, 7);
+        // A new install starts at the current version: Default is not migrated.
+        assert_eq!(Settings::default().sanitized(), Settings::default());
+    }
+
+    #[test]
+    fn migrated_settings_load_back_unchanged() {
+        let dir = temp_dir();
+        let path = dir.join(FILE_NAME);
+        fs::write(
+            &path,
+            r#"{"voice-cues":true,"features":["voice-cues"],"features-off":["heart-rate-sensor"]}"#,
+        )
+        .expect("written");
+        let Loaded::Read(first) = load(&path) else {
+            panic!("readable");
+        };
+        save(&path, &first).expect("saved");
+        let Loaded::Read(again) = load(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(again, first);
+        assert!(again.voice_cues && !again.heart_rate_sensors);
     }
 
     #[test]
@@ -657,7 +949,7 @@ mod tests {
         };
         assert_eq!(settings.cap_speed, 2500);
         assert_eq!(settings.cap_incline, 0);
-        assert_eq!(settings.ramp_rate, 20);
+        assert_eq!(settings.ramp_rate, 10);
         assert_eq!(settings.auto_lap_custom_m, 100);
         fs::write(&path, r#"{"ramp-rate":65535}"#).expect("written");
         let Loaded::Read(settings) = load(&path) else {

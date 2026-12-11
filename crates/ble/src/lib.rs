@@ -9,6 +9,10 @@
 //! - [`heart_rate`]: tells treadmills from heart-rate sensors in a scan
 //!   ([`Advertisement::kind`]) and sets up a sensor link ([`heart_rate::set_up`]). A sensor is a
 //!   second, independent connection next to the treadmill.
+//! - [`rsc`]: Running Speed and Cadence values (foot pod measurement, features, control
+//!   point), encoded and decoded. Pure; the app's foot pod sends what it encodes.
+//! - [`peripheral`]: the computer as a foot pod (GATT server and advertisement through BlueZ
+//!   on Linux, WinRT on Windows), for the app's "Send speed to a watch" and the dev tool's `foot-pod`.
 //! - [`BleTransport`] implements `fennecpace_ftms::transport::Transport`: read, write with
 //!   response, subscribe (notify or indicate, whichever the characteristic has), the
 //!   notification stream, and a prompt `TransportError::Disconnected` when the link drops.
@@ -26,6 +30,8 @@ pub mod android;
 mod error;
 pub mod gatt;
 pub mod heart_rate;
+pub mod peripheral;
+pub mod rsc;
 mod scan;
 mod transport;
 

@@ -151,14 +151,11 @@ fn without_saved_workouts_showing_templates_selects_the_first() {
     assert_eq!(view.selected_index, 0);
     assert!(view.selected_builtin);
     assert_eq!(view.selected_name, "Anaerobic intervals");
-    assert!(!view.can_start, "above the default cap");
-    assert_eq!(
-        view.cap_message,
-        "Step 2 (Run) asks 16.7 km/h; your speed cap is 12.0 km/h."
-    );
+    assert!(view.can_start, "within the default cap");
+    assert_eq!(view.cap_message, "");
     assert_eq!(
         view.shorthand,
-        "15:00@5:30 + 10x(0:40@3:35 + 3:00@6:35) + 10:00@5:30"
+        "15:00@7:30 + 10x(0:40@5:30 + 3:00@9:00) + 10:00@7:30"
     );
 }
 
@@ -208,6 +205,8 @@ fn every_edit_of_a_template_is_ignored() {
 fn new_workouts_get_unique_names_and_one_default_step() {
     let mut rig = Rig::new(SimConfig::full_control());
     rig.ui(UiIntent::NewWorkout);
+    assert_eq!(saves(&rig), 0, "a new workout is a draft");
+    rig.ui(UiIntent::SaveWorkout);
     rig.ui(UiIntent::NewWorkout);
     let view = rig.view().workouts;
     assert_eq!(view.workouts[0].name, "New workout");
@@ -220,7 +219,8 @@ fn new_workouts_get_unique_names_and_one_default_step() {
     assert_eq!(row.target, TargetMode::Keep);
     assert_eq!(row.incline_text, "");
     assert!(view.can_start);
-    assert_eq!(last_save(&rig).map(|l| l.len()), Some(2));
+    assert!(view.selected_new && view.dirty && view.can_save);
+    assert_eq!(last_save(&rig).map(|l| l.len()), Some(1));
 }
 
 #[test]
@@ -229,6 +229,7 @@ fn duplicate_copies_a_template_under_its_name_and_hides_the_templates() {
     rig.ui(UiIntent::ShowTemplates(true));
     rig.ui(UiIntent::DuplicateWorkout(1));
     assert!(!rig.view().workouts.templates_shown);
+    rig.ui(UiIntent::SaveWorkout);
     rig.ui(UiIntent::ShowTemplates(true));
     // Index 2 is the template again (one saved workout in front of it now).
     rig.ui(UiIntent::DuplicateWorkout(2));
@@ -238,6 +239,7 @@ fn duplicate_copies_a_template_under_its_name_and_hides_the_templates() {
     assert_eq!(view.workouts[1].name, "Hill pyramid 2");
     assert_eq!(view.selected_index, 1);
     assert!(!view.selected_builtin);
+    rig.ui(UiIntent::SaveWorkout);
     let list = last_save(&rig).unwrap();
     assert_eq!(list.len(), 2);
     assert_ne!(list[0].id, list[1].id);
@@ -246,18 +248,30 @@ fn duplicate_copies_a_template_under_its_name_and_hides_the_templates() {
 #[test]
 fn rename_trims_cuts_and_allows_duplicates() {
     let mut rig = rig_with(vec![saved(0x100, "A"), saved(0x101, "B")]);
+    rig.ui(UiIntent::RenameWorkout(1, "C".to_owned()));
+    assert_eq!(names(&rig)[1], "B", "only the selected workout is renamed");
+    rig.ui(UiIntent::SelectWorkout(1));
     rig.ui(UiIntent::RenameWorkout(1, "  A  ".to_owned()));
     assert_eq!(
         names(&rig)[1],
         "A",
         "trimmed; the same name twice is allowed"
     );
+    assert_eq!(saves(&rig), 0, "renaming is part of the draft");
+    rig.ui(UiIntent::SaveWorkout);
+    rig.ui(UiIntent::SelectWorkout(0));
     let long = "ü".repeat(61);
     rig.ui(UiIntent::RenameWorkout(0, long));
     assert_eq!(names(&rig)[0], "ü".repeat(60));
     rig.ui(UiIntent::RenameWorkout(0, "x".repeat(60)));
     assert_eq!(names(&rig)[0], "x".repeat(60), "60 characters are kept");
-    assert_eq!(saves(&rig), 3);
+    rig.ui(UiIntent::SaveWorkout);
+    assert_eq!(saves(&rig), 2);
+    let stored = last_save(&rig).unwrap();
+    assert_eq!(
+        (stored[0].name.as_str(), stored[1].name.as_str()),
+        ("x".repeat(60).as_str(), "A")
+    );
 }
 
 #[test]
@@ -388,6 +402,8 @@ fn refused_field_edit_keeps_the_step_and_marks_the_row_until_fixed() {
     let row = &rig.view().workouts.editor_rows[0];
     assert_eq!(row.end_text, "2:30");
     assert_eq!(row.error, "");
+    assert_eq!(saves(&rig), saves_before, "edits change the draft only");
+    rig.ui(UiIntent::SaveWorkout);
     assert_eq!(saves(&rig), saves_before + 1);
 }
 
@@ -479,7 +495,10 @@ fn an_empty_workout_cannot_start() {
     let view = rig.view().workouts;
     assert!(view.editor_rows.is_empty());
     assert!(!view.can_start);
-    assert_eq!(last_save(&rig).map(|l| l[0].blocks.len()), Some(0));
+    assert!(view.dirty);
+    assert!(!view.can_save, "an empty workout cannot be saved");
+    rig.ui(UiIntent::SaveWorkout);
+    assert_eq!(saves(&rig), 0);
 }
 
 #[test]
@@ -495,6 +514,7 @@ fn moves_reach_the_stored_workout() {
     assert_eq!(rows.len(), 4);
     assert_eq!(rows[1].kind, EditorRowKind::Step);
     assert!(!rows[1].in_repeat, "the first group step left the group");
+    rig.ui(UiIntent::SaveWorkout);
     let stored = last_save(&rig).unwrap();
     assert_eq!(stored[0].blocks.len(), 3);
 }
@@ -507,6 +527,7 @@ fn paste_on_a_saved_workout_replaces_its_steps_and_keeps_the_name() {
     assert_eq!(view.selected_name, "Mine");
     assert_eq!(view.shorthand, "10:00@6:00 + 5:00@keep");
     assert_eq!(view.workouts.len(), 1, "no new workout");
+    rig.ui(UiIntent::SaveWorkout);
     assert_eq!(last_save(&rig).map(|l| l[0].blocks.len()), Some(2));
 }
 
@@ -530,6 +551,8 @@ fn paste_with_nothing_selected_makes_a_new_workout() {
     let view = rig.view().workouts;
     assert_eq!(names(&rig), ["Pasted workout"]);
     assert_eq!(view.selected_index, 0);
+    assert_eq!(saves(&rig), 0);
+    rig.ui(UiIntent::SaveWorkout);
     assert_eq!(last_save(&rig).map(|l| l.len()), Some(1));
 }
 
@@ -552,6 +575,7 @@ fn invalid_paste_is_not_applied() {
 fn only_saved_workouts_are_stored() {
     let mut rig = Rig::new(SimConfig::full_control());
     rig.ui(UiIntent::NewWorkout);
+    rig.ui(UiIntent::SaveWorkout);
     let list = last_save(&rig).unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].name, "New workout");

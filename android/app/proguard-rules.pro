@@ -5,9 +5,16 @@
 -keep class com.nonpolynomial.** { *; }
 -keep class io.github.gedgygedgy.** { *; }
 
-# Called by crates/app-android (setRunActive, shareReport); the native method is kept by the
-# default rules.
--keepclassmembers class io.fennecpace.app.MainActivity {
-    public void setRunActive(boolean);
-    public void shareReport(java.lang.String);
+# The activity is the app's whole JNI surface: crates/app-android calls its methods by name
+# (setRunActive, shareFile, setKeepScreenOn, speak, stopSpeaking, pickDataFile, footPodStart,
+# footPodStop, footPodSend) and implements its `external` ones (nativeBluetoothPermission,
+# nativeDataFile*). All of its members are kept, so a method added for the native side needs no
+# rule of its own; a list of names went stale once and R8 removed the method behind it.
+-keep class io.fennecpace.app.MainActivity { *; }
+
+# The foot pod server's native methods are found by class and method name
+# (Java_io_fennecpace_app_FootPodServer_nativeFootPodState, ..._nativeFootPodNote,
+# ..._nativeFootPodHint).
+-keep class io.fennecpace.app.FootPodServer {
+    native <methods>;
 }

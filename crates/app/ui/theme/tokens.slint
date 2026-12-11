@@ -36,7 +36,7 @@ export global Theme {
         || (Settings.density == Density.auto && window-width >= auto-compact-width));
     // The pages use compact sizes. Never during a run: the run screen keeps its large Stop,
     // Pause and speed controls in every density (safety: a runner hits them at arm's length).
-    out property <bool> dense: dense-preferred && Run.mode == RunMode.none;
+    out property <bool> dense: dense-preferred && Run.mode == RunMode.none && !Run.finished.visible;
     // Compact sizes are drawn for a ~1920 px wide window. On a wider one (a 1440p or 4K monitor)
     // they grow with the window, so a page fills the display instead of sitting in a corner of
     // it. 1 outside compact density. Width thresholds and width literals in screens are meant
@@ -178,6 +178,7 @@ export global Theme {
 
     out property <duration> motion-fast: 150ms;
     out property <duration> hold-to-stop: 1s;  // Safety rule: Stop needs a 1 s hold.
+    out property <duration> hold-cancelled-time: 2s; // Stop says for this long that a hold ended early.
     out property <duration> lap-flash-time: 5s; // Lap flash stays 5 s.
 
     // ------------------------------------------------------------------------- type

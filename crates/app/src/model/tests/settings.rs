@@ -16,7 +16,16 @@ fn simulator_entry_needs_the_feature_flag() {
     assert!(rig.commands.is_empty(), "no entry, no connect");
     rig.ui(UiIntent::SetFeature("simulated-treadmill".to_owned(), true));
     assert!(rig.view().connection.simulator_enabled);
-    assert!(rig.view().settings.features[0].enabled);
+    let settings = rig.view().settings;
+    assert_eq!(settings.developer_features[0].key, "simulated-treadmill");
+    assert!(settings.developer_features[0].enabled);
+    assert!(
+        settings
+            .features
+            .iter()
+            .all(|f| f.key != "simulated-treadmill"),
+        "under Developer, not Experimental"
+    );
     assert!(rig.commands.iter().any(|c| matches!(
         c,
         Command::SaveSettings(s) if s.features == ["simulated-treadmill"]
@@ -37,37 +46,202 @@ fn environment_override_enables_without_storing() {
 }
 
 #[test]
+fn environment_override_still_switches_the_flags_that_remain() {
+    let rig = Rig::with(
+        Settings::default(),
+        Some("ramp-lead,simulated-treadmill,voice-cues,heart-rate-sensor"),
+        SimConfig::full_control(),
+    );
+    let view = rig.view().settings;
+    let on = |list: &[crate::model::view::FeatureFlag], key: &str| {
+        list.iter().any(|f| f.key == key && f.enabled)
+    };
+    assert!(on(&view.features, "ramp-lead"));
+    assert!(on(&view.developer_features, "simulated-treadmill"));
+    // Keys of features that became settings are accepted and change no setting.
+    assert!(!view.voice_cues);
+    assert!(view.heart_rate_sensors);
+    assert!(rig.app.settings().features.is_empty(), "nothing stored");
+}
+
+#[test]
+fn the_switch_lists_hold_only_experiments() {
+    let view = Rig::new(SimConfig::full_control()).view().settings;
+    let keys = |list: &[crate::model::view::FeatureFlag]| {
+        list.iter().map(|f| f.key.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&view.features), ["ramp-lead", "run-log"]);
+    assert_eq!(keys(&view.developer_features), ["simulated-treadmill"]);
+    assert!(view.features.iter().all(|f| !f.enabled), "off by default");
+    assert!(view.machine_check, "preview: on by default");
+    assert!(view.heart_rate_sensors && view.heart_rate_zones && view.hr_zones_enabled);
+}
+
+#[test]
+fn machine_check_switches_in_settings_and_is_stored_off() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::SetFeature("machine-check".to_owned(), false));
+    assert!(!rig.view().settings.machine_check);
+    assert!(!rig.view().check.enabled, "no entry on the Devices page");
+    assert!(rig.commands.iter().any(|c| matches!(
+        c,
+        Command::SaveSettings(s) if s.features_off == ["machine-check"]
+    )));
+}
+
+#[test]
 fn unknown_feature_key_is_ignored() {
     let mut rig = Rig::new(SimConfig::full_control());
     rig.ui(UiIntent::SetFeature("no-such-feature".to_owned(), true));
     assert!(rig.commands.is_empty());
 }
 
+/// A rig whose stored caps lie above the simulator's 20.0 km/h and 15.0 %.
+fn rig_with_caps(cap_speed: u16, cap_incline: i16) -> Rig {
+    let settings = Settings {
+        cap_speed,
+        cap_incline,
+        ..Settings::default()
+    };
+    Rig::with(
+        settings,
+        Some("simulated-treadmill"),
+        SimConfig::full_control(),
+    )
+}
+
+fn caps_of(rig: &Rig) -> (i32, i32) {
+    let view = rig.view().settings;
+    (view.cap_speed, view.cap_incline)
+}
+
 #[test]
-fn speed_cap_never_goes_above_the_machine_maximum() {
+fn speed_cap_reaches_the_app_maximum_with_a_slower_machine_connected() {
+    // The simulator reports 20.0 km/h; the cap is the user's choice up to 25.0 km/h.
     let mut rig = Rig::connected();
-    rig.ui(UiIntent::ChangeCapSpeed(i32::MAX));
-    assert_eq!(rig.view().settings.cap_speed, 2000);
-    rig.ui(UiIntent::ChangeCapSpeed(i32::MIN));
-    // Not below the machine minimum either: a cap below it would block every speed write.
+    rig.ui(UiIntent::ChangeCapSpeed(2500 - 1200));
+    assert_eq!(rig.view().settings.cap_speed, 2500);
+}
+
+#[test]
+fn speed_cap_one_past_the_app_maximum_holds_at_it() {
+    let mut rig = rig_with_caps(2500, 100);
+    rig.connect();
+    rig.ui(UiIntent::ChangeCapSpeed(1));
+    assert_eq!(rig.view().settings.cap_speed, 2500);
+}
+
+#[test]
+fn speed_cap_reaches_the_app_minimum_with_a_machine_connected() {
+    let mut rig = Rig::connected();
+    rig.ui(UiIntent::ChangeCapSpeed(100 - 1200));
     assert_eq!(rig.view().settings.cap_speed, 100);
 }
 
 #[test]
-fn stored_cap_above_the_machine_is_lowered_on_connect() {
-    let settings = Settings {
-        cap_speed: 2500,
-        cap_incline: 400,
-        ..Settings::default()
-    };
-    let mut rig = Rig::with(
-        settings,
-        Some("simulated-treadmill"),
-        SimConfig::full_control(),
-    );
+fn speed_cap_one_below_the_app_minimum_holds_at_it() {
+    let mut rig = rig_with_caps(100, 100);
     rig.connect();
-    let view = rig.view().settings;
-    assert_eq!((view.cap_speed, view.cap_incline), (2000, 150));
+    rig.ui(UiIntent::ChangeCapSpeed(-1));
+    assert_eq!(rig.view().settings.cap_speed, 100);
+}
+
+#[test]
+fn speed_cap_saturates_on_the_largest_steps() {
+    let mut rig = Rig::connected();
+    rig.ui(UiIntent::ChangeCapSpeed(i32::MAX));
+    assert_eq!(rig.view().settings.cap_speed, 2500);
+    rig.ui(UiIntent::ChangeCapSpeed(i32::MIN));
+    assert_eq!(rig.view().settings.cap_speed, 100);
+}
+
+#[test]
+fn stored_caps_above_the_machine_stay_as_stored_on_connect() {
+    let mut rig = rig_with_caps(2500, 400);
+    rig.connect();
+    assert_eq!(caps_of(&rig), (2500, 400));
+    // Nothing rewrote the stored settings either.
+    assert!(!rig.commands.iter().any(
+        |c| matches!(c, Command::SaveSettings(s) if s.cap_speed != 2500 || s.cap_incline != 400)
+    ));
+    // The controller of this link holds the user's caps; the machine range bounds its writes.
+    assert_eq!(rig.app.live_caps(), (2500, 400));
+}
+
+#[test]
+fn stored_caps_above_the_machine_stay_as_stored_after_disconnect() {
+    let mut rig = rig_with_caps(2200, 200);
+    rig.connect();
+    rig.ui(UiIntent::Disconnect("simulator".to_owned()));
+    rig.advance(secs(1));
+    assert_eq!(caps_of(&rig), (2200, 200));
+    assert!(!rig.commands.iter().any(
+        |c| matches!(c, Command::SaveSettings(s) if s.cap_speed != 2200 || s.cap_incline != 200)
+    ));
+}
+
+#[test]
+fn speed_written_with_a_cap_above_the_machine_is_the_machine_maximum_and_never_more() {
+    let mut rig = rig_with_caps(2500, 100);
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    let before = rig.write_count();
+    rig.ui(UiIntent::RequestSpeed(2500));
+    rig.advance(secs(40));
+    let highest = rig
+        .writes_since(before)
+        .iter()
+        .filter_map(|r| match r {
+            Request::SetTargetSpeed(speed) => Some(*speed),
+            _ => None,
+        })
+        .max();
+    assert_eq!(highest, Some(2000), "the simulator's maximum");
+    assert_eq!(rig.sim_target(), 2000);
+}
+
+#[test]
+fn incline_written_with_a_cap_above_the_machine_is_the_machine_maximum_and_never_more() {
+    let mut rig = rig_with_caps(1200, 400);
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    let before = rig.write_count();
+    rig.ui(UiIntent::RequestInclineDelta(400));
+    rig.advance(secs(40));
+    let written: Vec<i16> = rig
+        .writes_since(before)
+        .iter()
+        .filter_map(|r| match r {
+            Request::SetTargetInclination(incline) => Some(*incline),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(written.iter().max(), Some(&150), "the simulator's maximum");
+    assert_eq!(rig.device.sim.state().target_incline, 150);
+}
+
+#[test]
+fn speed_cap_below_the_machine_maximum_still_limits() {
+    let mut rig = rig_with_caps(1500, 100);
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(2000));
+    rig.advance(secs(40));
+    assert_eq!(rig.sim_target(), 1500, "held at the cap");
+}
+
+#[test]
+fn cap_raised_above_the_machine_during_a_run_never_raises_the_written_speed_above_it() {
+    let mut rig = Rig::connected();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::ChangeCapSpeed(2500 - 1200));
+    rig.ui(UiIntent::RequestSpeed(2500));
+    rig.advance(secs(40));
+    assert_eq!(rig.sim_target(), 2000);
 }
 
 #[test]
@@ -181,7 +355,7 @@ fn ramp_rate_is_sanitized_on_load() {
         ramp_rate: u16::MAX,
         ..Settings::default()
     };
-    assert_eq!(low.sanitized().ramp_rate, 20);
+    assert_eq!(low.sanitized().ramp_rate, 10);
     assert_eq!(high.sanitized().ramp_rate, 300);
     let rig = Rig::with(
         Settings {
@@ -193,7 +367,7 @@ fn ramp_rate_is_sanitized_on_load() {
     );
     assert_eq!(
         rig.view().run.ramp_rate,
-        20,
+        10,
         "the controller gets the sanitized rate"
     );
 }
@@ -294,17 +468,30 @@ fn speed_cap_without_a_machine_uses_the_app_range() {
 }
 
 #[test]
-fn incline_cap_is_held_to_the_machine_maximum_and_the_app_range() {
-    let mut rig = Rig::new(SimConfig::full_control());
-    rig.ui(UiIntent::ChangeCapIncline(i32::MAX));
-    assert_eq!(
-        rig.view().settings.cap_incline,
-        400,
-        "no machine: the app range"
-    );
+fn incline_cap_reaches_the_app_maximum_with_a_flatter_machine_connected() {
+    // The simulator reports 15.0 %; the cap is the user's choice up to 40.0 %.
+    let mut rig = Rig::connected();
+    rig.ui(UiIntent::ChangeCapIncline(400 - 100));
+    assert_eq!(rig.view().settings.cap_incline, 400);
+}
+
+#[test]
+fn incline_cap_one_past_each_end_of_the_app_range_holds_there() {
+    let mut rig = rig_with_caps(1200, 400);
+    rig.connect();
+    rig.ui(UiIntent::ChangeCapIncline(1));
+    assert_eq!(rig.view().settings.cap_incline, 400);
+    let mut rig = rig_with_caps(1200, 0);
+    rig.connect();
+    rig.ui(UiIntent::ChangeCapIncline(-1));
+    assert_eq!(rig.view().settings.cap_incline, 0);
+}
+
+#[test]
+fn incline_cap_saturates_on_the_largest_steps() {
     let mut rig = Rig::connected();
     rig.ui(UiIntent::ChangeCapIncline(i32::MAX));
-    assert_eq!(rig.view().settings.cap_incline, 150, "the machine maximum");
+    assert_eq!(rig.view().settings.cap_incline, 400);
     rig.ui(UiIntent::ChangeCapIncline(i32::MIN));
     assert_eq!(rig.view().settings.cap_incline, 0);
 }
@@ -319,4 +506,188 @@ fn density_is_saved() {
         c,
         Command::SaveSettings(s) if s.density == Density::Compact
     )));
+}
+
+// --- custom ramp rate ---------------------------------------------------------------------
+
+#[test]
+fn custom_ramp_rate_steps_by_a_tenth_from_the_rate_in_force() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::ChangeRampRate(10));
+    let view = rig.view();
+    assert_eq!(
+        (view.settings.ramp_rate, view.settings.ramp_preset),
+        (110, -1)
+    );
+    assert_eq!(view.run.ramp_rate, 110, "the controller has it at once");
+    assert_eq!(view.settings.ramp_rate_text, "1.1 km/h/s");
+    assert!(rig.commands.iter().any(|c| matches!(
+        c,
+        Command::SaveSettings(s) if s.ramp_rate == 110
+    )));
+}
+
+#[test]
+fn custom_ramp_rate_equal_to_a_preset_is_that_preset() {
+    let mut rig = Rig::with(
+        Settings {
+            ramp_rate: 60,
+            ..Settings::default()
+        },
+        None,
+        SimConfig::full_control(),
+    );
+    assert_eq!(rig.view().settings.ramp_preset, -1);
+    rig.ui(UiIntent::ChangeRampRate(-10));
+    // The rule: a rate equal to a preset shows that preset (Settings picks it when it opens
+    // again; while open, the page keeps "Custom" selected).
+    assert_eq!(rig.view().settings.ramp_rate, 50);
+    assert_eq!(rig.view().settings.ramp_preset, 0);
+}
+
+#[test]
+fn custom_ramp_rate_accepts_both_limits_and_holds_there() {
+    let mut rig = Rig::with(
+        Settings {
+            ramp_rate: 20,
+            ..Settings::default()
+        },
+        None,
+        SimConfig::full_control(),
+    );
+    rig.ui(UiIntent::ChangeRampRate(-10));
+    let view = rig.view().settings;
+    assert_eq!(view.ramp_rate, 10, "0.1 km/h per second is accepted");
+    assert!(!view.ramp_can_lower);
+    assert!(view.ramp_can_raise);
+    let saves = rig.commands.len();
+    rig.ui(UiIntent::ChangeRampRate(-10));
+    rig.ui(UiIntent::ChangeRampRate(i32::MIN));
+    assert_eq!(rig.view().settings.ramp_rate, 10, "0.0 is clamped to 0.1");
+    assert_eq!(rig.commands.len(), saves, "nothing stored at the limit");
+    rig.ui(UiIntent::ChangeRampRate(i32::MAX));
+    let view = rig.view().settings;
+    assert_eq!(view.ramp_rate, 300, "3.0 km/h per second is accepted");
+    assert!(!view.ramp_can_raise);
+    rig.ui(UiIntent::ChangeRampRate(10));
+    assert_eq!(rig.view().settings.ramp_rate, 300, "3.1 is clamped to 3.0");
+    assert_eq!(rig.view().run.ramp_rate, 300);
+}
+
+#[test]
+fn custom_ramp_rate_off_the_grid_snaps_to_it_on_the_first_step() {
+    let mut rig = Rig::with(
+        Settings {
+            ramp_rate: 155,
+            ..Settings::default()
+        },
+        None,
+        SimConfig::full_control(),
+    );
+    assert_eq!(rig.view().settings.ramp_rate_text, "1.55 km/h/s");
+    rig.ui(UiIntent::ChangeRampRate(10));
+    assert_eq!(rig.view().settings.ramp_rate, 170);
+}
+
+#[test]
+fn ramp_rate_limits_hold_at_load() {
+    for (stored, loaded) in [(0, 10), (9, 10), (10, 10), (20, 20), (300, 300), (310, 300)] {
+        let settings: Settings =
+            serde_json::from_str(&format!(r#"{{"ramp-rate":{stored}}}"#)).expect("valid");
+        assert_eq!(settings.sanitized().ramp_rate, loaded, "{stored}");
+    }
+}
+
+#[test]
+fn an_old_settings_file_with_the_old_lowest_rate_keeps_it() {
+    let settings: Settings = serde_json::from_str(r#"{"ramp-rate":20}"#).expect("valid");
+    let rig = Rig::with(settings, None, SimConfig::full_control());
+    let view = rig.view();
+    assert_eq!(view.settings.ramp_rate, 20);
+    assert_eq!(view.settings.ramp_preset, -1);
+    assert_eq!(view.run.ramp_rate, 20);
+}
+
+#[test]
+fn ramp_rate_reads_in_imperial_units_with_two_decimals() {
+    let mut rig = Rig::with(
+        Settings {
+            ramp_rate: 10,
+            units: crate::model::Units::Imperial,
+            ..Settings::default()
+        },
+        None,
+        SimConfig::full_control(),
+    );
+    assert_eq!(rig.view().settings.ramp_rate_text, "0.06 mph/s");
+    rig.ui(UiIntent::ChangeRampRate(10));
+    assert_eq!(rig.view().settings.ramp_rate_text, "0.12 mph/s");
+}
+
+#[test]
+fn slowest_ramp_rate_reaches_a_quick_speed_and_stops_on_it() {
+    let mut rig = Rig::with(
+        Settings {
+            ramp_rate: 10,
+            ..Settings::default()
+        },
+        Some("simulated-treadmill"),
+        SimConfig::full_control(),
+    );
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.advance(secs(5));
+    let before = rig.write_count();
+    let from = rig.view().run.telemetry.speed;
+    rig.ui(UiIntent::RequestSpeed(from + 50));
+    rig.advance(secs(20));
+    let speeds: Vec<u16> = rig
+        .writes_since(before)
+        .iter()
+        .filter_map(|r| match r {
+            Request::SetTargetSpeed(v) => Some(*v),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(speeds.len(), 5, "0.1 km/h per write: {speeds:?}");
+    assert!(speeds.windows(2).all(|w| w[1] - w[0] == 10), "{speeds:?}");
+    assert_eq!(i32::from(rig.sim_target()), from + 50);
+    let after = rig.write_count();
+    rig.advance(secs(10));
+    assert_eq!(rig.write_count(), after, "nothing more once there");
+}
+
+#[test]
+fn profile_is_shown_by_default() {
+    let rig = Rig::new(SimConfig::full_control());
+    assert!(!rig.view().workouts.profile_collapsed);
+}
+
+#[test]
+fn folding_the_profile_is_stored_and_shown() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::SetProfileCollapsed(true));
+    assert!(rig.view().workouts.profile_collapsed);
+    assert!(rig.commands.iter().any(|c| matches!(
+        c,
+        Command::SaveSettings(s) if s.workout_profile_collapsed
+    )));
+    rig.ui(UiIntent::SetProfileCollapsed(false));
+    assert!(!rig.view().workouts.profile_collapsed);
+    assert!(matches!(
+        rig.commands.last(),
+        Some(Command::SaveSettings(s)) if !s.workout_profile_collapsed
+    ));
+}
+
+#[test]
+fn folding_the_profile_again_stores_nothing() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::SetProfileCollapsed(false));
+    assert!(
+        !rig.commands
+            .iter()
+            .any(|c| matches!(c, Command::SaveSettings(_)))
+    );
 }

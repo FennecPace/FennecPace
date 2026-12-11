@@ -1,0 +1,40 @@
+// Preview only: phone free run in mph, 360 dp: 25.0 km/h (15.5 mph) measured, ramping
+// to 8 mph (12.9 km/h; no button matches, none marked).
+
+import { Theme } from "../theme/tokens.slint";
+import { Run, Settings } from "../globals.slint";
+import { QuickState, RunMode, UnitSystem } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 780px;
+
+    init => {
+        Theme.phone-layout = true;
+        Settings.units = UnitSystem.imperial;
+        Run.mode = RunMode.free;
+        Run.lap-flash.serial = 0;
+        Run.telemetry.speed = 2500;
+        Run.telemetry.incline = 40;
+        Run.targets = { speed: 2300, speed-accepted: true, speed-pending: true, speed-requested: 1287, incline: 40, incline-accepted: true };
+        Run.ramp-rate = 300;
+        Run.quick-speeds = [
+            { value: 400, label: "walk" },
+            { value: 600, label: "jog" },
+            { value: 800, label: "easy" },
+            { value: 1000, label: "steady" },
+            { value: 1200, label: "tempo" },
+            { value: 1400, label: "fast" },
+            { value: 1600, label: "sprint", locked: true },
+        ];
+        Run.quick-inclines = [
+            { value: 0 }, { value: 20 }, { value: 40, state: QuickState.reached }, { value: 50 },
+            { value: 60 }, { value: 80 }, { value: 100 }, { value: 120, locked: true },
+        ];
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

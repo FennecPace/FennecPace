@@ -19,9 +19,13 @@ fennecpace-ble = { path = "crates/ble" }
 # The library only; the command-line tool is its default feature `cli`.
 fennecpace-scan = { path = "crates/scan", default-features = false }
 fennecpace = { path = "crates/app" }
+# Test-only: replays a session log as the treadmill. Never a normal dependency of the app.
+fennecpace-replay = { path = "crates/replay" }
 fennecpace-fit = { path = "crates/fit" }
 slint = "1.19"
 slint-build = "1.19"
+# Puts the icon into the Windows program file.
+winresource = "0.1"
 # Headless Slint platform for the app smoke test; must match the slint version exactly.
 i-slint-backend-testing = "=1.19.1"
 btleplug = "0.13"
@@ -34,6 +38,16 @@ serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", default-features = false }
 uuid = "1"
+# Keeping the screen on during a run: the desktop's idle inhibit over the session bus (Linux;
+# already linked through btleplug) and the thread execution state (Windows).
+dbus = "0.9"
+# The foot pod on Linux: BlueZ calls the app's GATT objects back over the system bus. The same
+# dbus-tokio as btleplug's BlueZ backend; crossroads serves the objects.
+dbus-tokio = "0.7"
+dbus-crossroads = "0.5"
+windows-sys = "0.61"
+# The foot pod on Windows (WinRT GATT server). The version and features btleplug already uses.
+windows = "0.62"
 # The debug export of the app: one zip of session logs and app facts. Deflate only.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 

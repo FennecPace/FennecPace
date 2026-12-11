@@ -1,0 +1,30 @@
+// Preview only: Devices at 1024 x 640 with the Watch section (feature `foot-pod`) on a
+// device without a foot pod (the desktop): the switch is disabled.
+
+import { Connection, Nav } from "../../globals.slint";
+import { DeviceKind, DeviceStatus, Page, ScanState, WatchTone } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1024px;
+    height: 640px;
+
+    init => {
+        Nav.page = Page.devices;
+        Connection.scan-state = ScanState.idle;
+        Connection.devices = [
+            { id: "tm-1", name: "Treadmill", detail: "FTMS · −54 dBm", kind: DeviceKind.treadmill, status: DeviceStatus.in-control },
+        ];
+        Connection.watch = {
+            enabled: true,
+            available: false,
+            on: false,
+            status: "Not available on this device yet",
+            tone: WatchTone.off,
+            action: "",
+        };
+    }
+
+    AppRoot {
+    }
+}

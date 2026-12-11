@@ -16,8 +16,9 @@ The Android app, for maintainers. The UI and the whole app logic are the Rust cr
 - The Java side of the Bluetooth library is compiled from the library's crate sources (found with
   `cargo metadata`), so it always matches the Rust version in `Cargo.lock`.
 - `app/proguard-rules.pro`: keeps the classes that Rust calls through JNI.
-- Icons: `icons/generate.sh` renders the adaptive launcher foreground from
-  `assets/logo/fennecpace-mark.svg` (needs `resvg` and python3). Commit the results.
+- Icons: `icons/generate.sh` renders the adaptive launcher foreground and the status bar icon
+  from `assets/logo/fennecpace-fox-icon.png`, `fennecpace-fox-mark.svg` and
+  `fennecpace-fox-head.svg` (the status bar icon; needs `resvg` and python3). Commit the results.
 
 | | |
 |---|---|
@@ -62,11 +63,9 @@ replaces its release candidates.
 
 ## Signing
 
-Branch builds are development builds signed with a debug key. CI keeps that key in its cache, so
-a newer branch build installs over an older one; if the cache is lost (or on another branch that
-has no cache entry yet) the key changes and the old development build must be uninstalled first.
-
-Tag builds are signed with the release key from these repository secrets (Settings, Secrets and
+Every CI build, branch or tag, is signed with the release key from these repository secrets, so any
+build installs over the one before. Branch builds are development builds (`io.fennecpace.app.dev`)
+and install next to the release. Secrets (Settings, Secrets and
 variables, Actions):
 
 | Secret | Content |
@@ -76,7 +75,7 @@ variables, Actions):
 | `ANDROID_KEY_ALIAS` | key alias, e.g. `fennecpace` |
 | `ANDROID_KEY_PASSWORD` | key password (PKCS12 keystores: the same as the keystore password) |
 
-Without `ANDROID_KEYSTORE_BASE64` a tag still builds, signed with the debug key, and the file is
+Without `ANDROID_KEYSTORE_BASE64` it still builds, signed with a debug key, and the file is
 named `fennecpace-<label>-android-arm64-debug-signed.apk`.
 
 Create the key once, on a trusted machine, and keep the keystore and passwords in a backup outside

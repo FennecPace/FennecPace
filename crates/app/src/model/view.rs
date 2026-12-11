@@ -315,6 +315,8 @@ pub struct ConnectionView {
     pub last_machine_note: String,
     pub control_result: ControlResult,
     pub control_detail: String,
+    /// Feature `foot-pod`: the Watch section.
+    pub watch: super::foot_pod::WatchView,
 }
 
 /// `Telemetry`.
@@ -359,6 +361,20 @@ pub struct QuickButton {
     pub value: i32,
     pub label: String,
     pub locked: bool,
+    pub state: QuickState,
+}
+
+/// `QuickState`: what a quick button says about the target the belt controller is heading
+/// for. Taken from the controller's targets, never from the tap alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuickState {
+    /// Not the target.
+    #[default]
+    None,
+    /// The belt is heading for this value (the clamped goal), not there yet.
+    Requested,
+    /// The goal is reached: the machine accepted it and the measured value is there.
+    Reached,
 }
 
 /// `Lap`.
@@ -440,6 +456,12 @@ pub struct RunView {
     pub steps: Vec<RunStep>,
     /// A Stop is latched: it is sent as soon as the treadmill can be reached again.
     pub stop_latched: bool,
+    /// A Stop the user asked for is being carried out: the belt slows down first, or the
+    /// machine was told to stop. The run ends when the belt stands.
+    pub stopping: bool,
+    /// The summary of the run that just ended. While it is `visible` no run is open (`mode`
+    /// is [`RunMode::None`]) and nothing is sent to the belt.
+    pub finished: FinishedView,
     /// Ramp rate of the belt controller in force, 0.01 km/h per second.
     pub ramp_rate: i32,
     /// Measured values of the run so far, downsampled, oldest first.
@@ -503,6 +525,9 @@ pub struct StartConfirm {
     pub cap_incline: i32,
     pub today_offset_s: i32,
     pub over_cap: bool,
+    /// Says that this machine cannot reach the workout's highest step, which is within the
+    /// caps; empty otherwise.
+    pub machine_note: String,
 }
 
 /// `ConsoleOverride`.
@@ -516,6 +541,8 @@ pub struct ConsoleOverride {
     pub target: TargetKind,
     pub console_value: i32,
     pub plan_value: i32,
+    /// The step plans a value for this axis: "back to plan" can be offered.
+    pub has_plan: bool,
     pub in_workout: bool,
 }
 
@@ -695,7 +722,16 @@ pub struct WorkoutsView {
     pub shorthand: String,
     pub paste_error: String,
     pub undo_text: String,
+    pub profile_collapsed: bool,
+    pub dirty: bool,
+    pub can_save: bool,
+    pub selected_new: bool,
+    pub save_error: String,
+    pub leave_prompt: LeavePrompt,
+    pub editor_closed: i32,
 }
+
+pub use super::workouts::LeavePrompt;
 
 /// `RunSummary`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -711,6 +747,24 @@ pub struct RunSummary {
     pub simulated: bool,
 }
 
+/// `RunFinished`: the summary of the run that just ended.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FinishedView {
+    /// The summary is on screen: a run ended and was saved, and the user has not finished
+    /// or discarded it yet.
+    pub visible: bool,
+    /// The run was a workout.
+    pub workout: bool,
+    /// The run's figures, laps and chart: what the History shows for it.
+    pub detail: RunDetail,
+    /// The planned profile of the workout that was run; empty after a free run.
+    pub plan: Vec<ProfileBar>,
+    /// Fastest planned belt speed, 0.01 km/h: the scale of `plan`.
+    pub plan_peak: i32,
+    /// How far the plan was run, in words; "" after a free run.
+    pub plan_note: String,
+}
+
 /// `RunDetail`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[allow(missing_docs, reason = "fields mirror `RunDetail` in ui/types.slint")]
@@ -718,6 +772,8 @@ pub struct RunDetail {
     pub title: String,
     pub distance_m: i32,
     pub duration_s: i32,
+    /// Wall-clock time from opening the run to its end, pauses included.
+    pub elapsed_s: i32,
     pub avg_hr: i32,
     pub max_hr: i32,
     pub kcal: i32,
@@ -779,6 +835,18 @@ pub struct FeatureFlag {
     pub enabled: bool,
 }
 
+/// `VoiceMessage`: one voice cue category in Settings, in `VoiceCategory::ALL` order.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(
+    missing_docs,
+    reason = "fields mirror `VoiceMessage` in ui/types.slint"
+)]
+pub struct VoiceMessage {
+    pub title: String,
+    pub description: String,
+    pub on: bool,
+}
+
 /// The `Settings` global.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[allow(missing_docs, reason = "fields mirror the `Settings` global")]
@@ -794,18 +862,61 @@ pub struct SettingsView {
     pub voice_cues: bool,
     pub keep_screen_on: bool,
     pub gentle_stop: bool,
+    pub export_fit_on_finish: bool,
     pub density: Density,
     pub cap_speed: i32,
     pub cap_incline: i32,
     pub ramp_rate: i32,
-    /// Place of the ramp rate in `RampPreset::ALL`; -1 for a custom rate.
+    /// Place of the ramp rate in `RampPreset::ALL`; -1 for a custom rate (a rate equal to a
+    /// preset is that preset).
     pub ramp_preset: i32,
+    /// The experimental features: the "Experimental" section, off by default.
     pub features: Vec<FeatureFlag>,
-    /// Feature `heart-rate-zones` is on.
+    /// The developer-only experiments ("Developer" section): the simulated treadmill.
+    pub developer_features: Vec<FeatureFlag>,
+    /// "Check my treadmill" (preview feature `machine-check`) is on.
+    pub machine_check: bool,
+    /// The setting "Heart-rate sensors".
+    pub heart_rate_sensors: bool,
+    /// The setting "Heart-rate zones" as switched; in use only with sensors on.
+    pub heart_rate_zones: bool,
+    /// Heart-rate zones are in use (both switches on): the zone editor, run and history
+    /// show them.
     pub hr_zones_enabled: bool,
     pub hr_max: i32,
     /// Always five, lowest first.
     pub hr_zones: Vec<HrZone>,
+    /// The platform can keep the screen on; otherwise the setting says it cannot.
+    pub keep_screen_on_supported: bool,
+    pub quick_speed_edit: QuickEditView,
+    pub quick_incline_edit: QuickEditView,
+    /// The ramp rate in the display units ("1.0 km/h/s", "0.62 mph/s").
+    pub ramp_rate_text: String,
+    /// The custom ramp rate stepper can go down / up (not at 0.1 / 3.0 km/h per second).
+    pub ramp_can_lower: bool,
+    pub ramp_can_raise: bool,
+    /// The platform can speak; without it the switch shows as unavailable.
+    pub voice_available: bool,
+    /// Without speech: why, in plain words (what to install, or "Not available on this device
+    /// yet"); empty when the platform can speak.
+    pub voice_unavailable: String,
+    /// The voice cue categories, in `VoiceCategory::ALL` order.
+    pub voice_messages: Vec<VoiceMessage>,
+}
+
+/// `QuickEdit`: the quick button editor for one list. Each `can_` says whether that edit
+/// would change the list (it is at a limit otherwise).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `QuickEdit` in ui/types.slint")]
+pub struct QuickEditView {
+    /// Place of the selected button in the list.
+    pub selected: i32,
+    pub can_lower: bool,
+    pub can_raise: bool,
+    pub can_add: bool,
+    pub can_remove: bool,
+    /// The list is the defaults: "Reset to defaults" would change nothing.
+    pub is_default: bool,
 }
 
 /// The `SimConsole` global: the simulator panel.
@@ -980,6 +1091,9 @@ pub struct View {
     pub quit: bool,
     pub troubleshooting: TroubleshootingView,
     pub data: DataView,
+    /// The display should stay on now ([`super::App::screen_on_wanted`]). Read by the
+    /// platform's screen keeper, not shown.
+    pub screen_on: bool,
 }
 
 /// Whether the session log is being written. `LogStatus` in ui/types.slint.
@@ -1000,9 +1114,9 @@ pub enum LogStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[allow(missing_docs, reason = "fields mirror the `Troubleshooting` global")]
 pub struct TroubleshootingView {
-    /// The feature is on: Settings shows the section.
+    /// The feature `run-log` ("Session log") is on.
     pub enabled: bool,
-    /// "Record session logs" is on.
+    /// Session logs are recorded (the same switch since settings version 1).
     pub recording: bool,
     /// Set by the driver from its log tap; the model leaves it `Off`.
     pub status: LogStatus,
@@ -1018,6 +1132,8 @@ pub struct TroubleshootingView {
 pub struct DataView {
     /// The platform has a place to import from; without it the import is not offered.
     pub import_available: bool,
+    /// Where the platform's picker takes the file from, one sentence.
+    pub import_hint: String,
     /// An export or import is under way; `busy_text` says which.
     pub busy: bool,
     pub busy_text: String,

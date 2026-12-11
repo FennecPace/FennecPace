@@ -8,6 +8,10 @@
 //! fennecpace-dev --max-speed 9 --max-incline 2 --raw --script probe.txt
 //! ```
 //!
+//! `fennecpace-dev foot-pod [--speed <km/h>]` is a separate subcommand that moves nothing: the
+//! computer acts as a Bluetooth foot pod with a constant speed (the app's "Send speed to a
+//! watch", without a treadmill), see [`foot_pod`]. It asks for no confirmation.
+//!
 //! # Before anything moves
 //!
 //! On start the tool shows a warning (someone next to the belt, safety key in and within reach)
@@ -123,6 +127,7 @@ pub mod args;
 pub mod command;
 pub mod consent;
 pub mod engine;
+pub mod foot_pod;
 pub mod log;
 pub mod num;
 pub mod raw;

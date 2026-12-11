@@ -390,7 +390,7 @@ pub enum IntentSource {
     Workout,
     /// The check's control test.
     Check,
-    /// The app itself, for example the caps fitted to a machine at connect.
+    /// The app itself: an intent that no user action, workout step or check asked for.
     App,
     /// A value from a newer writer.
     #[serde(other)]

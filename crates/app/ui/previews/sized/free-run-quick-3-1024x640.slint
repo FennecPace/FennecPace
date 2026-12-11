@@ -1,0 +1,28 @@
+// Preview only: free run, 1024 x 640, with 3 quick speed and 3 quick incline
+// buttons (custom lists; the locked ones lie above the cap). Every tile of a row has the same
+// width.
+
+import { Run } from "../../globals.slint";
+import { RunMode } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1024px;
+    height: 640px;
+
+    init => {
+        Run.mode = RunMode.free;
+        Run.telemetry.speed = 1000;
+        Run.telemetry.incline = 50;
+        Run.targets.speed = 1000;
+        Run.targets.incline = 50;
+        Run.telemetry.distance-m = 1870;
+        Run.telemetry.elapsed-s = 619;
+        Run.lap-flash.serial = 0;
+        Run.quick-speeds = [{ value: 600, label: "brisk" }, { value: 1000, label: "steady" }, { value: 2500, label: "hard", locked: true }];
+        Run.quick-inclines = [{ value: 0 }, { value: 50 }, { value: 200, locked: true }];
+    }
+
+    AppRoot {
+    }
+}

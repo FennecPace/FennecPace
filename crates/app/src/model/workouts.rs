@@ -4,7 +4,15 @@
 //!
 //! A fresh install lists nothing: the templates are hidden until shown. Templates are
 //! read-only: every edit of one is ignored; Duplicate makes an editable copy.
-//! Every method that changes the saved workouts returns `true`; the caller then stores them.
+//!
+//! Editing works on a draft: the first edit of a saved workout copies it, and New, Duplicate and
+//! a paste onto a template or onto nothing make a new draft that is listed after the saved
+//! workouts but is not one of them. The saved workouts change only on [`Catalogue::save`] (once
+//! the store confirms the write, [`Catalogue::write_done`]), on delete and on undo. Whatever
+//! leaves a changed draft (another selection, New, Duplicate, the templates, undo, Back, another
+//! page, Start) is held as a [`Leave`] and asks the user first: save, discard or keep editing.
+//! Methods that change the saved workouts themselves (delete, undo) return `true`; the caller
+//! then stores them. Closing or killing the app drops a draft: it is never written.
 
 use std::time::Duration;
 
@@ -62,6 +70,64 @@ struct Deleted {
     workout: Workout,
 }
 
+/// The workout being edited: a copy of the saved workout at `index`, or (`new`) a workout that
+/// is not saved yet, listed at `index == saved.len()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Draft {
+    index: usize,
+    new: bool,
+    /// UI key of the workout ([`id_key`]).
+    key: String,
+    workout: Workout,
+}
+
+/// Something that leaves the workout being edited. Indices as in the list when it was asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Leave {
+    /// Select another entry.
+    Select(i32),
+    /// Make a new workout.
+    NewWorkout,
+    /// Copy an entry as a new workout.
+    Duplicate(i32),
+    /// List the templates (selects the first).
+    ShowTemplates,
+    /// Bring back the workout deleted last (selects it).
+    UndoDelete,
+    /// Phone: back to the list.
+    Back,
+    /// Another page of the app.
+    Page(view::Page),
+    /// Start the selected workout.
+    Start,
+}
+
+/// The question a held [`Leave`] asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LeavePrompt {
+    /// Nothing asked.
+    #[default]
+    None,
+    /// "Save your changes?": Save, Discard, Keep editing.
+    Leave,
+    /// Start with unsaved changes: Save and start, Keep editing.
+    Start,
+}
+
+/// A save of the draft sent to the store and not confirmed yet.
+#[derive(Debug, Clone)]
+struct Saving {
+    /// The draft as written.
+    draft: Draft,
+    /// Writes sent before this one and not confirmed yet.
+    ahead: u32,
+    /// What to do once it is stored.
+    then: Option<Leave>,
+}
+
+/// Shown when the store refuses the save; the draft is kept.
+pub const SAVE_FAILED: &str = "Not saved: ";
+
 /// The list, the selection and the editor state. See the [module documentation](self).
 #[derive(Debug, Clone)]
 pub struct Catalogue {
@@ -80,6 +146,16 @@ pub struct Catalogue {
     edit_error: Option<(StepRef, String)>,
     deleted: Option<Deleted>,
     next_id: u128,
+    /// The workout being edited; `None` while the selection is as saved.
+    draft: Option<Draft>,
+    /// A leave waiting for the user's answer.
+    held: Option<Leave>,
+    /// The draft's save, waiting for the store.
+    saving: Option<Saving>,
+    /// Writes of the saved workouts sent and not confirmed yet.
+    writes_in_flight: u32,
+    /// Why the last save failed, "" when it did not.
+    save_error: String,
 }
 
 impl Default for Catalogue {
@@ -125,6 +201,11 @@ impl Catalogue {
             edit_error: None,
             deleted: None,
             next_id: FIRST_SAVED_ID,
+            draft: None,
+            held: None,
+            saving: None,
+            writes_in_flight: 0,
+            save_error: String::new(),
         }
     }
 
@@ -155,10 +236,183 @@ impl Catalogue {
         &self.saved
     }
 
-    /// Number of entries: the saved workouts, plus the templates while they are shown.
+    /// Number of entries: the saved workouts, a new draft, plus the templates while they are
+    /// shown.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.saved.len() + self.shown_templates().len()
+        self.saved.len() + self.new_count() + self.shown_templates().len()
+    }
+
+    /// 1 while a new (never saved) workout is being edited, else 0.
+    fn new_count(&self) -> usize {
+        usize::from(self.draft.as_ref().is_some_and(|d| d.new))
+    }
+
+    /// The draft differs from the saved workout, or is a new one: leaving asks first.
+    #[must_use]
+    pub fn dirty(&self) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|d| d.new || self.saved.get(d.index) != Some(&d.workout))
+    }
+
+    /// The selected entry is a new workout that was never saved.
+    #[must_use]
+    pub fn selected_is_new(&self) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|d| d.new && d.index == self.selected)
+    }
+
+    /// Save is possible: there are unsaved changes, the draft is a valid workout, and no save
+    /// is waiting for the store. A workout above the caps can be saved (only Start is held).
+    #[must_use]
+    pub fn can_save(&self) -> bool {
+        self.saving.is_none()
+            && self.dirty()
+            && self
+                .draft
+                .as_ref()
+                .is_some_and(|d| d.workout.validate().is_ok())
+    }
+
+    /// A save is waiting for the store.
+    #[must_use]
+    pub const fn saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// Why the last save failed, "" when it did not.
+    #[must_use]
+    pub fn save_error(&self) -> &str {
+        &self.save_error
+    }
+
+    /// The question waiting for the user, if any.
+    #[must_use]
+    pub const fn prompt(&self) -> LeavePrompt {
+        match self.held {
+            None => LeavePrompt::None,
+            Some(Leave::Start) => LeavePrompt::Start,
+            Some(_) => LeavePrompt::Leave,
+        }
+    }
+
+    /// The user wants to leave the workout being edited. Without unsaved changes the leave is
+    /// returned to be done now (an unchanged copy is dropped); with changes it is held and
+    /// [`Self::prompt`] asks. Selecting the entry already selected leaves nothing.
+    pub fn leave(&mut self, leave: Leave) -> Option<Leave> {
+        let stays =
+            matches!(leave, Leave::Select(i) if usize::try_from(i).ok() == Some(self.selected));
+        if stays || !self.dirty() {
+            if !stays {
+                self.draft = None;
+            }
+            self.held = None;
+            return Some(leave);
+        }
+        self.held = Some(leave);
+        None
+    }
+
+    /// "Keep editing": the held leave is dropped, the draft stays.
+    pub fn keep_editing(&mut self) {
+        self.held = None;
+    }
+
+    /// "Discard": the draft goes (a new workout disappears from the list) and the held leave
+    /// is returned to be done now, its index adjusted to the list without the new workout.
+    pub fn discard(&mut self) -> Option<Leave> {
+        let held = self.held.take();
+        let Some(draft) = self.draft.take() else {
+            return held;
+        };
+        self.save_error.clear();
+        self.name_error.clear();
+        self.edit_error = None;
+        if !draft.new {
+            return held;
+        }
+        // The new workout sat at `saved.len()`: later entries move up by one.
+        let gone = draft.index;
+        if self.selected >= gone {
+            self.selected = if self.selected > gone {
+                self.selected - 1
+            } else {
+                gone.saturating_sub(1)
+            };
+        }
+        let shift = |i: i32| match usize::try_from(i) {
+            Ok(at) if at > gone => i - 1,
+            _ => i,
+        };
+        held.map(|leave| match leave {
+            Leave::Select(i) => Leave::Select(shift(i)),
+            Leave::Duplicate(i) => Leave::Duplicate(shift(i)),
+            other => other,
+        })
+    }
+
+    /// "Save" (also from the prompt): the saved workouts with the draft in place, to be
+    /// written; `None` when [`Self::can_save`] is false. The draft stays the draft until
+    /// [`Self::write_done`] confirms the write; the held leave waits for it too.
+    pub fn save(&mut self) -> Option<Vec<Workout>> {
+        if !self.can_save() {
+            return None;
+        }
+        let draft = self.draft.clone()?;
+        let mut list = self.saved.clone();
+        if draft.new {
+            list.push(draft.workout.clone());
+        } else if let Some(slot) = list.get_mut(draft.index) {
+            slot.clone_from(&draft.workout);
+        }
+        self.save_error.clear();
+        self.saving = Some(Saving {
+            draft,
+            ahead: self.writes_in_flight,
+            then: self.held.take(),
+        });
+        self.note_write();
+        Some(list)
+    }
+
+    /// A write of the saved workouts was sent to the store.
+    pub const fn note_write(&mut self) {
+        self.writes_in_flight = self.writes_in_flight.saturating_add(1);
+    }
+
+    /// The store answered the oldest write sent. When that was the draft's save: on success
+    /// the draft becomes the saved workout and the held leave is returned to be done now; on
+    /// failure the draft stays, the leave is dropped and [`Self::save_error`] says why.
+    pub fn write_done(&mut self, result: Result<(), String>) -> Option<Leave> {
+        self.writes_in_flight = self.writes_in_flight.saturating_sub(1);
+        let saving = self.saving.as_mut()?;
+        if saving.ahead > 0 {
+            saving.ahead -= 1;
+            return None;
+        }
+        let Saving { draft, then, .. } = self.saving.take()?;
+        if let Err(error) = result {
+            self.save_error = format!("{SAVE_FAILED}{error}");
+            return None;
+        }
+        if draft.new {
+            self.saved.push(draft.workout.clone());
+        } else if let Some(slot) = self.saved.get_mut(draft.index) {
+            slot.clone_from(&draft.workout);
+        }
+        self.rekey();
+        if self
+            .draft
+            .as_ref()
+            .is_some_and(|current| current.workout == draft.workout)
+        {
+            self.draft = None;
+        } else if let Some(current) = &mut self.draft {
+            current.new = false;
+        }
+        then
     }
 
     fn shown_templates(&self) -> &[(String, Workout)] {
@@ -182,9 +436,11 @@ impl Catalogue {
             return;
         }
         self.templates_shown = on;
+        let first_template = self.saved.len() + self.new_count();
         if on {
-            self.select_index(self.saved.len());
-        } else if self.selected >= self.saved.len() {
+            self.draft = self.draft.take().filter(|d| d.new);
+            self.select_index(first_template);
+        } else if self.selected >= first_template {
             self.select_index(0);
         }
     }
@@ -198,6 +454,14 @@ impl Catalogue {
     /// The entry at `index`.
     #[must_use]
     pub fn entry(&self, index: usize) -> Option<Entry<'_>> {
+        let draft = self.draft.as_ref().filter(|d| d.index == index);
+        if let Some(d) = draft {
+            return Some(Entry {
+                key: &d.key,
+                workout: &d.workout,
+                builtin: false,
+            });
+        }
         if let Some(workout) = self.saved.get(index) {
             return Some(Entry {
                 key: self.saved_keys.get(index).map_or("", String::as_str),
@@ -205,7 +469,10 @@ impl Catalogue {
                 builtin: false,
             });
         }
-        let (key, workout) = self.shown_templates().get(index - self.saved.len())?;
+        let first_template = self.saved.len() + self.new_count();
+        let (key, workout) = self
+            .shown_templates()
+            .get(index.checked_sub(first_template)?)?;
         Some(Entry {
             key,
             workout,
@@ -269,8 +536,13 @@ impl Catalogue {
     }
 
     /// Selects an entry; an index outside the list is ignored. Clears the editor messages.
+    /// Called once the draft is resolved ([`Self::leave`]): an unchanged copy of another entry
+    /// is dropped.
     pub fn select(&mut self, index: i32) {
         if let Some(index) = Self::index(index, self.len()) {
+            if index != self.selected && !self.draft.as_ref().is_some_and(|d| d.new) {
+                self.draft = None;
+            }
             self.select_index(index);
         }
     }
@@ -279,6 +551,7 @@ impl Catalogue {
         self.selected = index;
         self.name_error.clear();
         self.paste_error.clear();
+        self.save_error.clear();
         self.edit_error = None;
     }
 
@@ -313,31 +586,33 @@ impl Catalogue {
             .unwrap_or_else(|| fields::cut(base, MAX_NAME_CHARS))
     }
 
-    /// Appends a saved workout and selects it. The templates are hidden again: the new
-    /// workout is what the user works on now.
-    fn add_saved(&mut self, name: &str, blocks: Vec<Block>) {
+    /// A new workout (a draft, not saved) after the saved ones, selected. The templates are
+    /// hidden again: the new workout is what the user works on now. Called once the draft is
+    /// resolved; an unchanged copy is replaced.
+    fn add_new(&mut self, name: &str, blocks: Vec<Block>) {
         self.templates_shown = false;
-        let workout = Workout {
-            id: self.fresh_id(),
-            name: self.unique_name(name),
-            blocks,
-        };
-        self.saved.push(workout);
-        self.rekey();
-        self.select_index(self.saved.len() - 1);
+        let id = self.fresh_id();
+        let name = self.unique_name(name);
+        let index = self.saved.len();
+        self.draft = Some(Draft {
+            index,
+            new: true,
+            key: id_key(id),
+            workout: Workout { id, name, blocks },
+        });
+        self.select_index(index);
     }
 
-    /// A new saved workout "New workout" with one step (Work, 5:00, keep), selected.
-    pub fn new_workout(&mut self) -> bool {
-        self.add_saved("New workout", vec![Block::Step(editor::default_step())]);
-        true
+    /// A new workout "New workout" with one step (Work, 5:00, keep), selected, not saved.
+    pub fn new_workout(&mut self) {
+        self.add_new("New workout", vec![Block::Step(editor::default_step())]);
     }
 
-    /// A copy of any entry, saved and selected: a saved workout as "<name> copy", a template
-    /// under its own name.
-    pub fn duplicate(&mut self, index: i32) -> bool {
+    /// A copy of any entry, selected and not saved: a saved workout as "<name> copy", a
+    /// template under its own name.
+    pub fn duplicate(&mut self, index: i32) {
         let Some(entry) = Self::index(index, self.len()).and_then(|i| self.entry(i)) else {
-            return false;
+            return;
         };
         let name = if entry.builtin {
             entry.workout.name.clone()
@@ -345,43 +620,66 @@ impl Catalogue {
             format!("{} copy", entry.workout.name)
         };
         let blocks = entry.workout.blocks.clone();
-        self.add_saved(&name, blocks);
-        true
+        self.add_new(&name, blocks);
     }
 
-    /// Renames a saved workout: trimmed and cut to [`MAX_NAME_CHARS`]. An empty name is
-    /// refused with [`NAME_REQUIRED`]; templates are ignored.
+    /// Renames the selected workout's draft: trimmed and cut to [`MAX_NAME_CHARS`]. An empty
+    /// name is refused with [`NAME_REQUIRED`]; templates and other entries are ignored.
+    /// Returns whether the draft changed.
     pub fn rename(&mut self, index: i32, name: &str) -> bool {
-        let Some(workout) =
-            Self::index(index, self.saved.len()).and_then(|i| self.saved.get_mut(i))
-        else {
-            return false;
-        };
-        let name = name.trim();
-        if name.is_empty() {
-            NAME_REQUIRED.clone_into(&mut self.name_error);
+        if usize::try_from(index).ok() != Some(self.selected) {
             return false;
         }
-        self.name_error.clear();
+        let name = name.trim();
+        if name.is_empty() {
+            if self.editable().is_some() {
+                NAME_REQUIRED.clone_into(&mut self.name_error);
+            }
+            return false;
+        }
+        let Some(workout) = self.editable() else {
+            return false;
+        };
         let name = fields::cut(name, MAX_NAME_CHARS);
         if workout.name == name {
+            self.name_error.clear();
             return false;
         }
         workout.name = name;
+        self.name_error.clear();
         true
     }
 
-    /// Deletes a saved workout and keeps it for one undo. A selected workout that is deleted
-    /// passes the selection to the entry now at its index if that is saved, else to the
-    /// previous saved one, else to the first shown template, else to nothing. Another
-    /// selection stays on its workout.
+    /// Deletes a saved workout and keeps it for one undo (its draft goes with it). A new
+    /// workout's index drops it without undo and returns `false` (nothing stored changes). A
+    /// selected workout that is deleted passes the selection to the entry now at its index if
+    /// that is saved, else to the previous saved one, else to the first shown template, else to
+    /// nothing. Another selection stays on its workout.
     pub fn delete(&mut self, index: i32) -> bool {
+        if self
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.new && usize::try_from(index).ok() == Some(d.index))
+        {
+            self.held = None;
+            let _ = self.discard();
+            return false;
+        }
         let Some(index) = Self::index(index, self.saved.len()) else {
             return false;
         };
         let workout = self.saved.remove(index);
         self.rekey();
         self.deleted = Some(Deleted { index, workout });
+        if self
+            .draft
+            .as_ref()
+            .is_some_and(|d| !d.new && d.index == index)
+        {
+            self.draft = None;
+        } else if let Some(d) = self.draft.as_mut().filter(|d| d.index > index) {
+            d.index -= 1;
+        }
         if self.selected == index {
             let next = if index < self.saved.len() {
                 index
@@ -414,14 +712,25 @@ impl Catalogue {
         self.deleted = None;
     }
 
-    /// The selected saved workout's blocks; `None` for a template.
-    fn editable(&mut self) -> Option<&mut Vec<Block>> {
-        self.saved.get_mut(self.selected).map(|w| &mut w.blocks)
+    /// The selected workout's draft, made from the saved workout on the first edit; `None`
+    /// for a template or with nothing selected.
+    fn editable(&mut self) -> Option<&mut Workout> {
+        let selected = self.selected;
+        if !self.draft.as_ref().is_some_and(|d| d.index == selected) {
+            let workout = self.saved.get(selected)?.clone();
+            self.draft = Some(Draft {
+                index: selected,
+                new: false,
+                key: self.saved_keys.get(selected).cloned().unwrap_or_default(),
+                workout,
+            });
+        }
+        self.draft.as_mut().map(|d| &mut d.workout)
     }
 
     /// A structural edit (add, remove, move): row positions change, so a field error goes.
     pub fn edit_structure(&mut self, edit: impl FnOnce(&mut Vec<Block>) -> bool) -> bool {
-        let Some(blocks) = self.editable() else {
+        let Some(blocks) = self.editable().map(|w| &mut w.blocks) else {
             return false;
         };
         let changed = edit(blocks);
@@ -438,7 +747,7 @@ impl Catalogue {
         at: StepRef,
         edit: impl FnOnce(&mut Vec<Block>) -> Result<bool, String>,
     ) -> bool {
-        let Some(blocks) = self.editable() else {
+        let Some(blocks) = self.editable().map(|w| &mut w.blocks) else {
             return false;
         };
         match edit(blocks) {
@@ -537,8 +846,9 @@ impl Catalogue {
         };
     }
 
-    /// Applies pasted shorthand: replaces a saved workout's steps (name kept); on a template a
-    /// new saved workout "Pasted workout" is made and selected. Empty text does nothing.
+    /// Applies pasted shorthand to the draft: replaces the selected workout's steps (name kept);
+    /// on a template or nothing a new workout "Pasted workout" is made and selected (not saved).
+    /// Empty text does nothing. Returns whether the draft changed.
     pub fn paste_apply(&mut self, text: &str) -> bool {
         if text.trim().is_empty() {
             self.paste_error.clear();
@@ -554,8 +864,8 @@ impl Catalogue {
         self.paste_error.clear();
         self.edit_error = None;
         match self.editable() {
-            Some(current) => *current = blocks,
-            None => self.add_saved("Pasted workout", blocks),
+            Some(current) => current.blocks = blocks,
+            None => self.add_new("Pasted workout", blocks),
         }
         true
     }
@@ -841,6 +1151,27 @@ mod tests {
 
     fn metres(m: u32) -> StepEnd {
         StepEnd::Distance(Distance::from_metres(m))
+    }
+
+    #[test]
+    fn every_template_stays_below_the_default_caps() {
+        use super::super::settings::{DEFAULT_CAP_INCLINE, DEFAULT_CAP_SPEED};
+        let list = Catalogue::new();
+        assert_eq!(list.templates.len(), 5);
+        for (key, w) in &list.templates {
+            let f = figures(&Plan::new(w), TodayOffset::NONE, PREVIEW_INCREMENT);
+            assert!(f.peak_speed > 0, "{key}");
+            assert!(
+                f.peak_speed < DEFAULT_CAP_SPEED,
+                "{key}: fastest step {} is not below the default cap {DEFAULT_CAP_SPEED}",
+                f.peak_speed
+            );
+            assert!(
+                f.peak_incline < DEFAULT_CAP_INCLINE,
+                "{key}: steepest step {} is not below the default cap {DEFAULT_CAP_INCLINE}",
+                f.peak_incline
+            );
+        }
     }
 
     fn workout(blocks: Vec<Block>) -> Workout {

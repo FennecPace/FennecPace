@@ -64,6 +64,10 @@
 //!   import.
 //! - [`sound`]: the cue sounds: tone synthesis (always built) and the audio output (cargo
 //!   feature `sound`; without it a silent player).
+//! - [`speech`]: where voice cues are said (feature `voice-cues`): the platform's
+//!   [`speech::Speaker`]; on the desktop a speech program (Linux) or SAPI (Windows).
+//! - [`foot_pod`]: where the foot pod runs (feature `foot-pod`, "Send speed to a watch"):
+//!   the platform's [`foot_pod::FootPodLink`]: BlueZ on Linux, WinRT on Windows.
 
 // Generated code from `build.rs`, public so tests can build the window. The generator emits
 // `todo!` in code paths for Rust-implemented components, which this UI does not use.
@@ -83,12 +87,15 @@ pub mod backup;
 mod bind;
 mod driver;
 pub mod export;
+pub mod foot_pod;
 pub mod model;
 pub mod persist;
 pub mod run_export;
 pub mod runlog;
+pub mod screen;
 pub mod simulator;
 pub mod sound;
+pub mod speech;
 
 use std::thread::JoinHandle;
 
@@ -140,10 +147,19 @@ pub struct Options {
     /// Where an exported report goes; `None`: a file in the user's documents or downloads
     /// folder ([`export::FileExporter`]).
     pub exporter: Option<std::sync::Arc<dyn export::ReportExporter>>,
-    /// Folders searched for a data file to import (the newest `fennecpace-data-*.json`).
-    /// `None`: the folders of [`export::FileExporter`] when `exporter` is `None` too (the
-    /// desktop), otherwise no import is offered.
-    pub import_from: Option<Vec<std::path::PathBuf>>,
+    /// How a data file to import is picked ([`backup::pick`]). `None`: the newest
+    /// `fennecpace-data-*.json` in the folders of [`export::FileExporter`] when `exporter` is
+    /// `None` too (the desktop), otherwise no import is offered.
+    pub import_from: Option<std::sync::Arc<dyn backup::pick::ImportPicker>>,
+    /// What keeps the display on during a run; `None`: the keeper of this platform
+    /// ([`screen::platform`]), if it has one.
+    pub screen: Option<std::sync::Arc<dyn screen::ScreenKeeper>>,
+    /// Who says the voice cues; `None`: nobody ([`speech::NoSpeech`]).
+    /// [`Self::from_env`] takes the desktop's ([`speech::platform`]).
+    pub speaker: Option<std::sync::Arc<dyn speech::Speaker>>,
+    /// The foot pod that sends speed to a watch; `None`: none ([`foot_pod::NoFootPod`]).
+    /// [`Self::from_env`] takes the desktop's ([`foot_pod::platform`]).
+    pub foot_pod: Option<std::sync::Arc<dyn foot_pod::FootPodLink>>,
 }
 
 impl Options {
@@ -155,6 +171,9 @@ impl Options {
             features: std::env::var(fennecpace_core::features::ENV_VAR).ok(),
             exporter: None,
             import_from: None,
+            screen: None,
+            speaker: Some(speech::platform()),
+            foot_pod: foot_pod::platform(),
         }
     }
 }
@@ -176,12 +195,12 @@ pub fn attach(window: &ui::AppWindow, options: Options) -> std::io::Result<Contr
         .exporter
         .is_none()
         .then(|| export::FileExporter::platform(fallback));
-    // A data file to import is looked for where exports go.
-    let import_from = options.import_from.unwrap_or_else(|| {
+    // On the desktop a data file to import is looked for where exports go.
+    let import = options.import_from.or_else(|| {
         desktop
             .as_ref()
-            .map(|d| d.folders().to_vec())
-            .unwrap_or_default()
+            .and_then(|d| backup::pick::NewestDataFile::new(d.folders().to_vec()))
+            .map(|p| std::sync::Arc::new(p) as std::sync::Arc<dyn backup::pick::ImportPicker>)
     });
     // Session logs live next to the settings file; without one there is no place for them.
     let logs = options
@@ -217,20 +236,50 @@ pub fn attach(window: &ui::AppWindow, options: Options) -> std::io::Result<Contr
     report_workouts(&loaded);
     let (devices, loaded) = store.load_devices();
     report_devices(&loaded);
+    let keeper = options.screen.or_else(screen::platform);
+    let speaker = options
+        .speaker
+        .unwrap_or_else(|| std::sync::Arc::new(speech::NoSpeech));
+    let foot_pod = options
+        .foot_pod
+        .unwrap_or_else(|| std::sync::Arc::new(foot_pod::NoFootPod));
     let app = App::new(settings, options.features.as_deref())
         .with_workouts(saved)
         .with_saved_devices(devices)
-        .with_data_import(!import_from.is_empty());
+        .with_data_import(import.as_ref().map(|p| p.hint()))
+        .with_screen_keeper(keeper.is_some())
+        .with_voice(speaker.available())
+        .with_voice_hint(speaker.install_hint())
+        .with_foot_pod(foot_pod.available());
 
     let (messages, rx) = tokio::sync::mpsc::unbounded_channel();
     bind::wire(window, &messages);
-    let push = bind::pusher(window.as_weak());
-    let player = sound::default_player();
+    let mut show = bind::pusher(window.as_weak());
+    // The display is kept on from the view the window gets; the keeper's own thread does the
+    // asking. Without a thread the run goes on with the screen as the system keeps it.
+    let mut screen = keeper.and_then(|keeper| match screen::ScreenLink::spawn(keeper) {
+        Ok(link) => Some(link),
+        Err(error) => {
+            eprintln!("fennecpace: the screen cannot be kept on: {error}");
+            None
+        }
+    });
+    let push = move |view: model::view::View| {
+        if let Some(screen) = screen.as_mut() {
+            screen.want(view.screen_on);
+        }
+        show(view);
+    };
+    let audio = driver::Audio {
+        player: sound::default_player(),
+        voice: speech::Voice::new(speaker),
+        pod: foot_pod::Pod::new(foot_pod),
+    };
     let thread = std::thread::Builder::new()
         .name("fennecpace-controller".to_owned())
         .spawn(move || {
-            let folders = driver::Folders { logs, import_from };
-            if let Err(error) = driver::run(app, store, rx, push, player, exporter, folders) {
+            let folders = driver::Folders { logs, import };
+            if let Err(error) = driver::run(app, store, rx, push, audio, exporter, folders) {
                 eprintln!("fennecpace: controller stopped: {error}");
             }
         })?;
@@ -244,7 +293,13 @@ pub fn attach(window: &ui::AppWindow, options: Options) -> std::io::Result<Contr
     // A kill by the operating system never gets here and cannot be intercepted: the link just
     // drops and the belt keeps whatever the console says.
     let close = messages.clone();
+    let weak = window.as_weak();
     window.window().on_close_requested(move || {
+        // Text still typed in a workout editor field is committed first (queued before the
+        // close request, so it is handled first).
+        if let Some(window) = weak.upgrade() {
+            window.global::<ui::Workouts>().invoke_flush_draft();
+        }
         if close.send(Message::Ui(UiIntent::CloseRequested)).is_ok() {
             slint::CloseRequestResponse::KeepWindowShown
         } else {

@@ -39,8 +39,10 @@ use crate::units::{Incline, Speed};
 pub struct RampRate(u16);
 
 impl RampRate {
-    /// The slowest rate: 0.20 km/h per second.
-    pub const MIN: Self = Self(20);
+    /// The slowest rate: 0.10 km/h per second. One write per second still moves the target by
+    /// at least one 0.01 km/h step of FTMS, and by at least the machine increment (see
+    /// [`ramp_step`]), so every ramp reaches its goal.
+    pub const MIN: Self = Self(10);
     /// The fastest rate: 3.00 km/h per second.
     pub const MAX: Self = Self(300);
     /// The rate of a fresh installation: 1.00 km/h per second (the owner's choice).
@@ -646,28 +648,44 @@ mod tests {
     fn ramp_rate_is_clamped_at_both_limits() {
         let rate = |value| RampRate::from_centi_kmh_per_s(value).centi_kmh_per_s();
         // Minimum, one below, zero.
-        assert_eq!(rate(20), 20);
-        assert_eq!(rate(19), 20);
-        assert_eq!(rate(0), 20);
+        assert_eq!(rate(10), 10);
+        assert_eq!(rate(9), 10);
+        assert_eq!(rate(0), 10);
         // Maximum, one above, the largest value.
         assert_eq!(rate(300), 300);
         assert_eq!(rate(301), 300);
         assert_eq!(rate(u16::MAX), 300);
         // Inside the range nothing changes.
-        assert_eq!(rate(21), 21);
+        assert_eq!(rate(11), 11);
         assert_eq!(rate(299), 299);
-        assert_eq!(RampRate::MIN.centi_kmh_per_s(), 20);
+        assert_eq!(RampRate::MIN.centi_kmh_per_s(), 10);
         assert_eq!(RampRate::MAX.centi_kmh_per_s(), 300);
+    }
+
+    #[test]
+    fn slowest_rate_reaches_an_off_grid_goal_exactly_on_a_fine_grid() {
+        // 0.01 km/h increment: each write moves 0.10 km/h, the last one is shortened.
+        let bounds = bounds(100, 2000, 1, 2000);
+        let step = RampConfig::from_rate(RampRate::MIN).step;
+        let goal = bounds.at_or_below(1033);
+        let mut from = 1000;
+        let mut writes = Vec::new();
+        while from != 1033 && writes.len() < 10 {
+            from = ramp_step(&bounds, from, goal, step).centi_kmh();
+            writes.push(from);
+        }
+        assert_eq!(writes, [1010, 1020, 1030, 1033]);
+        assert_eq!(ramp_step(&bounds, 1033, goal, step).centi_kmh(), 1033);
     }
 
     #[test]
     fn signed_ramp_rate_saturates_for_negative_and_oversized_values() {
         let rate = |value| RampRate::saturating_from_i32(value).centi_kmh_per_s();
-        assert_eq!(rate(-1), 20);
-        assert_eq!(rate(i32::MIN), 20);
-        assert_eq!(rate(0), 20);
-        assert_eq!(rate(19), 20);
-        assert_eq!(rate(20), 20);
+        assert_eq!(rate(-1), 10);
+        assert_eq!(rate(i32::MIN), 10);
+        assert_eq!(rate(0), 10);
+        assert_eq!(rate(9), 10);
+        assert_eq!(rate(10), 10);
         assert_eq!(rate(150), 150);
         assert_eq!(rate(300), 300);
         assert_eq!(rate(301), 300);
@@ -712,7 +730,7 @@ mod tests {
         // Slower again.
         plan.set_ramp(RampConfig::from_rate(RampRate::MIN));
         plan.elapsed(Duration::from_secs(1));
-        assert_eq!(write(plan.next(&bounds, speed(1260), None)), Some(1280));
+        assert_eq!(write(plan.next(&bounds, speed(1260), None)), Some(1270));
     }
 
     #[test]

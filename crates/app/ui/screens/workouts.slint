@@ -7,16 +7,26 @@
 // Size classes (page width in unzoomed px, see `Theme.zoom`): wide (>= 1500 px): list | editor
 // with a tall chart, one line per step and the shorthand beside the table. Medium: the same two
 // panes, a shorter chart, two or three lines per step. Phone (`compact`): the list page; a tap
-// opens the editor page (Back), steps as cards, Start pinned at the bottom.
+// opens the editor page: one scrolling column (name, status, profile, steps, actions), so the
+// chart scrolls away and the steps get the full height; the profile folds to one line on a tap
+// of its header (stored); steps as cards, Start pinned at the bottom.
+//
+// Edits change a draft; Save (beside the name) stores it. Leaving unsaved changes (Back, another
+// workout, New, Duplicate, the templates, undo, another page) asks first in a sheet: Save,
+// Discard or Keep editing; Start asks Save and start or Keep editing. The host decides.
+//
+// Typed text counts once its field commits (Enter or leaving the field). Text still in a field
+// is kept as the `draft` and committed before any other action of this page, so a tap on Back
+// or Start never drops it; the app root commits it before navigating away.
 
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
-import { EditorField, EditorRow, EditorRowKind, StepEnd, StepKind, TargetMode, WorkoutSummary } from "../types.slint";
+import { EditorDraft, EditorField, LeavePrompt, EditorRow, EditorRowKind, StepEnd, StepKind, TargetMode, WorkoutSummary } from "../types.slint";
 import {
     Banner, Body, Button, ButtonKind, ButtonSize, Chip, IconName, ListRow, ListRowStyle, Mono, Overline, PageHeader,
-    Panel, ScrollColumn, SectionLabel, Small, StatTile, StepColors, TextField, Tone, WorkoutProfile,
+    Panel, Scrim, ScrollColumn, SectionLabel, Sheet, Small, StatTile, TextField, Tone, WorkoutProfile,
 } from "../components/kit.slint";
-import { Columns, EditorLine, EditorText, PasteBox, RowMode } from "workouts/editor-line.slint";
+import { Columns, EditorStatus, EditorText, PasteBox, RowMode, StepRows } from "workouts/editor-line.slint";
 
 export component WorkoutsPage inherits Rectangle {
     in property <bool> compact;
@@ -41,6 +51,19 @@ export component WorkoutsPage inherits Rectangle {
     in property <int> cap-speed;
     // Phone: the editor page is open (else the list).
     in-out property <bool> phone-editor;
+    // Phone: the profile chart folded to its header line.
+    in property <bool> profile-collapsed;
+    // Text typed into a field and not committed yet.
+    in-out property <EditorDraft> draft;
+    // Phone editor: scroll position of the column (previews set it).
+    in-out property <length> editor-scroll;
+    // Explicit save: see the `Workouts` global.
+    in property <bool> dirty;
+    in property <bool> can-save;
+    in property <bool> selected-new;
+    in property <string> save-error;
+    in property <LeavePrompt> leave-prompt;
+    in property <int> editor-closed;
 
     callback select(int);
     callback new-workout();
@@ -65,6 +88,12 @@ export component WorkoutsPage inherits Rectangle {
     callback start-selected();
     // Opens Settings at the caps.
     callback open-caps();
+    callback set-profile-collapsed(bool);
+    callback save();
+    callback discard();
+    callback keep-editing();
+    // Phone Back: the host asks first with unsaved changes, then counts `editor-closed` up.
+    callback leave-editor();
 
     property <bool> paste-open;
     property <bool> copied;
@@ -92,32 +121,98 @@ export component WorkoutsPage inherits Rectangle {
 
     // Status line: what blocks Start, or that all is fine.
     property <bool> over-cap: !root.selected-within-limits && root.cap-message != "";
-    property <Tone> status-tone: root.name-error != "" || (!root.over-cap && !root.can-start) ? Tone.danger
+    property <Tone> status-tone: root.save-error != "" || root.name-error != "" || (!root.over-cap && !root.can-start) ? Tone.danger
         : root.over-cap ? Tone.warning : Tone.ok;
-    property <string> status-text: root.name-error != "" ? root.name-error
+    property <string> status-text: root.save-error != "" ? root.save-error
+        : root.name-error != "" ? root.name-error
         : root.over-cap ? root.cap-message + (root.compact ? "" : " Start stays off until the workout fits.")
         : !root.can-start ? (root.rows.length == 0 ? "Add a step to start." : "Fix the marked steps to start.")
         : root.cap-speed > 0 ? "Every step stays within your cap of " + Format.speed(root.cap-speed) + " " + Format.speed-unit() + "."
         : "Every step stays within your caps.";
+    property <string> status-chip: root.save-error != "" ? "Not saved" : root.name-error != "" ? "Name" : root.over-cap ? "Over cap" : root.can-start ? "Ready" : "Not ready";
+    // A repeat header lights its whole group on the chart.
+    property <int> lit-block: root.lit-row >= 0 && root.lit-row < root.rows.length
+        && root.rows[root.lit-row].kind == EditorRowKind.repeat ? root.rows[root.lit-row].block + 1 : 0;
 
     function copy-shorthand() {
+        root.flush();
         copy-source.select-all();
         copy-source.copy();
         root.copied = true;
     }
 
     function pick(i: int) {
+        root.flush();
         root.selected-index = i;
         root.select(i);
         root.phone-editor = true;
     }
 
+    // Commits the typed text still in a field, if any. Called first by every other action.
+    function flush() {
+        if (!root.draft.pending) {
+            return;
+        }
+        root.draft.pending = false;
+        if (root.draft.name) {
+            root.rename(root.draft.index, root.draft.text);
+        } else {
+            root.set-field(root.draft.block, root.draft.step, root.draft.field, root.draft.text);
+        }
+    }
+
+    function same-field(block: int, step: int, field: EditorField) -> bool {
+        root.draft.pending && !root.draft.name && root.draft.block == block && root.draft.step == step
+            && root.draft.field == field
+    }
+
+    function type-step(block: int, step: int, field: EditorField, text: string) {
+        if (!root.same-field(block, step, field)) {
+            root.flush();
+        }
+        root.draft = { pending: true, name: false, index: root.selected-index, block: block, step: step, field: field, text: text };
+    }
+
+    function commit-step(block: int, step: int, field: EditorField, text: string) {
+        if (root.same-field(block, step, field)) {
+            root.draft.pending = false;
+        } else {
+            root.flush();
+        }
+        root.set-field(block, step, field, text);
+    }
+
+    function type-name(text: string) {
+        if (root.draft.pending && !root.draft.name) {
+            root.flush();
+        }
+        root.draft = { pending: true, name: true, index: root.selected-index, text: text };
+    }
+
+    function commit-name(text: string) {
+        if (root.draft.pending && root.draft.name) {
+            root.draft.pending = false;
+        } else {
+            root.flush();
+        }
+        root.rename(root.selected-index, text);
+    }
+
     accessible-role: main;
     accessible-label: "Workouts";
 
-    // Copy shorthand: a hidden read-only field selects and copies the text.
+    // Phone: Back went through (saved, discarded or nothing to save).
+    changed editor-closed => {
+        root.phone-editor = false;
+    }
+
+    // Copy shorthand: a hidden read-only field selects and copies the text. Placed: an unplaced
+    // child gives the page its minimum width, and a text input's minimum is its text, so a long
+    // shorthand made the page (editor and list) wider than a phone.
     copy-source := TextInput {
         visible: false;
+        x: 0;
+        y: 0;
         width: 0;
         height: 0;
         read-only: true;
@@ -155,6 +250,7 @@ export component WorkoutsPage inherits Rectangle {
                     icon: IconName.plus;
                     kind: ButtonKind.primary;
                     clicked => {
+                        root.flush();
                         root.new-workout();
                         root.phone-editor = true;
                     }
@@ -195,6 +291,7 @@ export component WorkoutsPage inherits Rectangle {
                         icon: IconName.plus;
                         fill: true;
                         clicked => {
+                            root.flush();
                             root.new-workout();
                             root.phone-editor = true;
                         }
@@ -221,7 +318,8 @@ export component WorkoutsPage inherits Rectangle {
                             selected: i == root.selected-index;
                             title: w.name;
                             subtitle: EditorText.totals(w.duration-s, w.distance-m, w.peak-speed);
-                            tag: w.over-cap ? "over cap" : "";
+                            tag: i == root.selected-index && root.dirty ? (root.selected-new ? "new · unsaved" : "unsaved")
+                                : w.over-cap ? "over cap" : "";
                             clicked => {
                                 root.pick(i);
                             }
@@ -245,6 +343,7 @@ export component WorkoutsPage inherits Rectangle {
                             kind: ButtonKind.ghost;
                             fill: true;
                             clicked => {
+                                root.flush();
                                 root.show-templates(!root.templates-shown);
                             }
                         }
@@ -266,6 +365,7 @@ export component WorkoutsPage inherits Rectangle {
                     size: ButtonSize.small;
                     fill: Theme.small;
                     clicked => {
+                        root.flush();
                         root.undo-delete();
                     }
                 }
@@ -309,7 +409,9 @@ export component WorkoutsPage inherits Rectangle {
             }
         }
 
-        if (!root.compact || root.phone-editor) && root.has-selection: VerticalLayout {
+        // Wide and medium pages: name and actions, status, the chart, then the step table in
+        // its own scroll area filling the rest of the height.
+        if !root.compact && root.has-selection: VerticalLayout {
             horizontal-stretch: 1;
             min-width: 0;
             spacing: Theme.gap;
@@ -317,14 +419,6 @@ export component WorkoutsPage inherits Rectangle {
             // Name and the actions; Start is the main one. The name field gives way.
             HorizontalLayout {
                 spacing: Theme.space-sm;
-
-                if root.compact: Button {
-                    text: "‹ Workouts";
-                    kind: ButtonKind.ghost;
-                    clicked => {
-                        root.phone-editor = false;
-                    }
-                }
 
                 VerticalLayout {
                     alignment: center;
@@ -336,13 +430,30 @@ export component WorkoutsPage inherits Rectangle {
                         enabled: !root.selected-builtin;
                         invalid: root.name-error != "";
                         size: ButtonSize.regular;
+                        edited(t) => {
+                            root.type-name(t);
+                        }
                         committed(t) => {
-                            root.rename(root.selected-index, t);
+                            root.commit-name(t);
                         }
                     }
                 }
 
-                for b[i] in root.compact ? [] : ["Duplicate", "Delete"]: VerticalLayout {
+                VerticalLayout {
+                    alignment: center;
+
+                    Button {
+                        text: "Save";
+                        kind: ButtonKind.primary;
+                        enabled: root.can-save;
+                        clicked => {
+                            root.flush();
+                            root.save();
+                        }
+                    }
+                }
+
+                for b[i] in ["Duplicate", "Delete"]: VerticalLayout {
                     alignment: center;
 
                     Button {
@@ -350,6 +461,7 @@ export component WorkoutsPage inherits Rectangle {
                         kind: i == 1 ? ButtonKind.danger : ButtonKind.secondary;
                         enabled: i == 0 || !root.selected-builtin;
                         clicked => {
+                            root.flush();
                             if (i == 0) {
                                 root.duplicate(root.selected-index);
                             } else {
@@ -359,7 +471,7 @@ export component WorkoutsPage inherits Rectangle {
                     }
                 }
 
-                if !root.compact: Button {
+                Button {
                     min-width: Theme.dense ? 4 * Theme.height-lg : 2.5 * Theme.height-md;
                     size: root.height / Theme.zoom >= 760px ? ButtonSize.large : ButtonSize.regular;
                     text: "Start";
@@ -368,55 +480,19 @@ export component WorkoutsPage inherits Rectangle {
                     kind: ButtonKind.primary;
                     enabled: root.can-start;
                     clicked => {
+                        root.flush();
                         root.start-selected();
                     }
                 }
             }
 
-            // Status: fixed height, so a new message never moves the chart and the table. Phone:
-            // the message gets the full width under the chip and the button, two lines.
-            GridLayout {
-                spacing: Theme.space-xs;
-                spacing-horizontal: Theme.gap;
-
-                VerticalLayout {
-                    row: 0;
-                    col: 0;
-                    alignment: center;
-
-                    Chip {
-                        text: root.name-error != "" ? "Name" : root.over-cap ? "Over cap" : root.can-start ? "Ready" : "Not ready";
-                        tone: root.status-tone;
-                    }
-                }
-
-                Small {
-                    row: root.compact ? 1 : 0;
-                    col: root.compact ? 0 : 1;
-                    colspan: root.compact ? 3 : 1;
-                    height: root.compact ? 3 * Theme.font-small : max(Theme.height-sm, 2.8 * Theme.font-small);
-                    text: root.status-text;
-                    color: root.status-tone == Tone.warning ? Theme.warning-text
-                        : root.status-tone == Tone.danger ? Theme.danger-text : Theme.text-secondary;
-                    vertical-alignment: root.compact ? top : center;
-                    wrap: word-wrap;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                }
-
-                VerticalLayout {
-                    row: 0;
-                    col: 2;
-                    alignment: center;
-
-                    Button {
-                        text: "Change caps";
-                        size: ButtonSize.small;
-                        kind: ButtonKind.ghost;
-                        clicked => {
-                            root.open-caps();
-                        }
-                    }
+            EditorStatus {
+                chip: root.status-chip;
+                text: root.status-text;
+                tone: root.status-tone;
+                open-caps => {
+                    root.flush();
+                    root.open-caps();
                 }
             }
 
@@ -428,7 +504,7 @@ export component WorkoutsPage inherits Rectangle {
                     : EditorText.totals(root.selected-duration-s, root.selected-distance-m, root.selected-peak-speed);
                 inner-spacing: Theme.space-sm;
 
-                chart := WorkoutProfile {
+                WorkoutProfile {
                     min-height: root.chart-height;
                     vertical-stretch: 1;
                     detailed: true;
@@ -438,9 +514,7 @@ export component WorkoutsPage inherits Rectangle {
                     cap-speed: root.cap-speed;
                     duration-s: root.selected-duration-s;
                     highlight: root.lit-row;
-                    // A repeat header lights its whole group.
-                    highlight-block: root.lit-row >= 0 && root.lit-row < root.rows.length
-                        && root.rows[root.lit-row].kind == EditorRowKind.repeat ? root.rows[root.lit-row].block + 1 : 0;
+                    highlight-block: root.lit-block;
                     changed hover-row => {
                         root.hover-row = self.hover-row;
                     }
@@ -520,6 +594,7 @@ export component WorkoutsPage inherits Rectangle {
                             icon: i == 0 ? IconName.plus : IconName.repeat;
                             size: ButtonSize.small;
                             clicked => {
+                                root.flush();
                                 if (i == 0) {
                                     root.add-step();
                                 } else {
@@ -546,89 +621,35 @@ export component WorkoutsPage inherits Rectangle {
                     ScrollColumn {
                         vertical-stretch: 1;
                         preferred-height: min(self.content-height, root.height * 0.45);
-                        inner-spacing: root.compact ? Theme.space-sm : 0;
+                        inner-spacing: 0;
 
-                        if root.rows.length == 0: Small {
-                            text: "No steps yet. Add a step or a repeat, or paste shorthand.";
-                            wrap: word-wrap;
-                        }
-
-                        for r[i] in root.rows: Rectangle {
-                            property <bool> lit: i == root.active-row || i == root.hover-row;
-
-                            // Table line: tinted when edited or pointed at on the chart; the steps
-                            // of a repeat hang off a rail under their header. Phone: a card.
-                            background: root.compact ? transparent
-                                : r.kind == EditorRowKind.repeat ? Theme.primary-tint.with-alpha(self.lit ? 0.7 : 0.35)
-                                : self.lit ? Theme.control-selected : transparent;
-                            border-radius: Theme.radius-sm;
-                            border-width: !root.compact && (r.error != "" || r.over-cap) ? Theme.border-width : 0;
-                            border-color: r.error != "" ? Theme.stop : Theme.warning-border;
-
-                            if r.in-repeat && !root.compact: Rectangle {
-                                x: Columns.indent / 2;
-                                width: Theme.border-width-strong;
-                                background: Theme.primary.with-alpha(0.6);
-                            }
-
-                            VerticalLayout {
-                                padding: root.compact ? 0 : Theme.space-xs;
-                                padding-left: root.compact ? 0 : Theme.space-sm + (r.in-repeat ? Columns.indent : 0);
-                                padding-right: root.compact ? 0 : Theme.space-sm + (r.in-repeat ? 0 : Columns.indent);
-
-                                if root.compact: ListRow {
-                                    style: ListRowStyle.card;
-                                    stacked: true;
-                                    selected: lit;
-                                    title: r.kind == EditorRowKind.repeat ? "Repeat"
-                                        : (r.in-repeat ? "In repeat · " : "") + StepColors.name(r.step-kind) + (r.end-text != "" ? " · " + r.end-text : "");
-                                    subtitle: r.kind == EditorRowKind.repeat ? "" : EditorText.belt(r);
-                                    subtitle-color: r.over-cap ? Theme.warning : Theme.text-muted;
-                                    tag: r.over-cap ? "over cap" : "";
-
-                                    EditorLine {
-                                        data: r;
-                                        read-only: root.selected-builtin;
-                                        mode: RowMode.stacked;
-                                        set-kind(k) => { root.set-kind(r.block, r.step, k); }
-                                        set-end(e) => { root.set-end(r.block, r.step, e); }
-                                        set-target(t) => { root.set-target(r.block, r.step, t); }
-                                        set-field(f, t) => { root.set-field(r.block, r.step, f, t); }
-                                        set-skip(on) => { root.set-skip-last-recovery(r.block, on); }
-                                        add-to-repeat => { root.add-step-to-repeat(r.block); }
-                                        move(d) => { root.move(r.block, r.step, d); }
-                                        remove => { root.remove(r.block, r.step); }
-                                        focused => { root.active-row = i; }
-                                    }
-                                }
-
-                                if !root.compact: EditorLine {
-                                    data: r;
-                                    read-only: root.selected-builtin;
-                                    mode: root.row-mode;
-                                    set-kind(k) => { root.set-kind(r.block, r.step, k); }
-                                    set-end(e) => { root.set-end(r.block, r.step, e); }
-                                    set-target(t) => { root.set-target(r.block, r.step, t); }
-                                    set-field(f, t) => { root.set-field(r.block, r.step, f, t); }
-                                    set-skip(on) => { root.set-skip-last-recovery(r.block, on); }
-                                    add-to-repeat => { root.add-step-to-repeat(r.block); }
-                                    move(d) => { root.move(r.block, r.step, d); }
-                                    remove => { root.remove(r.block, r.step); }
-                                    focused => { root.active-row = i; }
-                                }
-                            }
+                        StepRows {
+                            rows: root.rows;
+                            mode: root.row-mode;
+                            read-only: root.selected-builtin;
+                            active-row: root.active-row;
+                            hover-row: root.hover-row;
+                            set-kind(b, s, k) => { root.flush(); root.set-kind(b, s, k); }
+                            set-end(b, s, e) => { root.flush(); root.set-end(b, s, e); }
+                            set-target(b, s, t) => { root.flush(); root.set-target(b, s, t); }
+                            set-field(b, s, f, t) => { root.commit-step(b, s, f, t); }
+                            typing(b, s, f, t) => { root.type-step(b, s, f, t); }
+                            set-skip-last-recovery(b, on) => { root.flush(); root.set-skip-last-recovery(b, on); }
+                            add-step-to-repeat(b) => { root.flush(); root.add-step-to-repeat(b); }
+                            move(b, s, d) => { root.flush(); root.move(b, s, d); }
+                            remove(b, s) => { root.flush(); root.remove(b, s); }
+                            focused(i) => { root.active-row = i; }
                         }
 
                         // Shorthand after the steps (beside the table when there is room).
                         if !root.side: HorizontalLayout {
                             padding-top: Theme.space-sm;
                             spacing: Theme.space-sm;
-                            alignment: root.compact ? stretch : start;
+                            alignment: start;
 
                             Button {
-                                fill: root.compact;
                                 min-width: 9 * Theme.font-small;
-                                kind: root.compact ? ButtonKind.secondary : ButtonKind.ghost;
+                                kind: ButtonKind.ghost;
                                 text: root.copied ? "Copied" : "Copy shorthand";
                                 enabled: root.shorthand != "";
                                 clicked => {
@@ -637,9 +658,8 @@ export component WorkoutsPage inherits Rectangle {
                             }
 
                             Button {
-                                fill: root.compact;
                                 min-width: 9 * Theme.font-small;
-                                kind: root.compact ? ButtonKind.secondary : ButtonKind.ghost;
+                                kind: ButtonKind.ghost;
                                 selected: root.paste-open;
                                 text: "Paste shorthand";
                                 clicked => {
@@ -651,35 +671,12 @@ export component WorkoutsPage inherits Rectangle {
                         if !root.side && root.paste-open: PasteBox {
                             builtin: root.selected-builtin;
                             error: root.paste-error;
-                            size: root.compact ? ButtonSize.regular : ButtonSize.small;
                             edited(t) => {
                                 root.paste-edited(t);
                             }
                             apply(t) => {
+                                root.flush();
                                 root.paste-apply(t);
-                            }
-                        }
-
-                        if root.compact: HorizontalLayout {
-                            spacing: Theme.space-sm;
-
-                            Button {
-                                fill: true;
-                                text: "Duplicate";
-                                clicked => {
-                                    root.duplicate(root.selected-index);
-                                }
-                            }
-
-                            Button {
-                                fill: true;
-                                text: "Delete";
-                                kind: ButtonKind.danger;
-                                enabled: !root.selected-builtin;
-                                clicked => {
-                                    root.delete(root.selected-index);
-                                    root.phone-editor = false;
-                                }
                             }
                         }
 
@@ -724,6 +721,7 @@ export component WorkoutsPage inherits Rectangle {
                             root.paste-edited(t);
                         }
                         apply(t) => {
+                            root.flush();
                             root.paste-apply(t);
                         }
                     }
@@ -733,9 +731,228 @@ export component WorkoutsPage inherits Rectangle {
                     }
                 }
             }
+        }
 
-            // Phone: Start pinned under the steps.
-            if root.compact: Button {
+        // Phone: the whole editor is one scrolling column (no inner scroll area, so the profile
+        // scrolls away and the steps use the full height); Start stays pinned at the bottom.
+        if root.compact && root.phone-editor && root.has-selection: VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0;
+            spacing: Theme.gap;
+
+            ScrollColumn {
+                vertical-stretch: 1;
+                min-height: 0;
+                inner-spacing: Theme.gap;
+                content-y <=> root.editor-scroll;
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+
+                    Button {
+                        text: "‹ Workouts";
+                        kind: ButtonKind.ghost;
+                        clicked => {
+                            root.flush();
+                            root.leave-editor();
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        TextField {
+                            label: "Workout name";
+                            value: root.selected-name;
+                            placeholder: "Name";
+                            enabled: !root.selected-builtin;
+                            invalid: root.name-error != "";
+                            size: ButtonSize.regular;
+                            edited(t) => {
+                                root.type-name(t);
+                            }
+                            committed(t) => {
+                                root.commit-name(t);
+                            }
+                        }
+                    }
+
+                    if !root.selected-builtin: Button {
+                        text: "Save";
+                        kind: ButtonKind.primary;
+                        enabled: root.can-save;
+                        clicked => {
+                            root.flush();
+                            root.save();
+                        }
+                    }
+                }
+
+                EditorStatus {
+                    compact: true;
+                    chip: root.status-chip;
+                    text: root.status-text;
+                    tone: root.status-tone;
+                    open-caps => {
+                        root.flush();
+                        root.open-caps();
+                    }
+                }
+
+                // Tap the header to fold the chart to its one-line summary (stored).
+                Panel {
+                    title: "Profile";
+                    note: EditorText.totals(root.selected-duration-s, root.selected-distance-m, root.selected-peak-speed);
+                    inner-spacing: Theme.space-sm;
+                    collapsible: true;
+                    collapsed: root.profile-collapsed;
+                    toggled => {
+                        root.set-profile-collapsed(!root.profile-collapsed);
+                    }
+
+                    if !root.profile-collapsed: WorkoutProfile {
+                        height: root.chart-height;
+                        detailed: true;
+                        bars: root.current.profile;
+                        peak: root.current.peak-speed;
+                        peak-incline: root.current.peak-incline;
+                        cap-speed: root.cap-speed;
+                        duration-s: root.selected-duration-s;
+                        highlight: root.lit-row;
+                        highlight-block: root.lit-block;
+                        changed hover-row => {
+                            root.hover-row = self.hover-row;
+                        }
+                    }
+                }
+
+                Panel {
+                    inner-spacing: Theme.space-sm;
+
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+
+                        SectionLabel {
+                            text: "Steps";
+                            horizontal-stretch: 1;
+                        }
+
+                        if root.selected-builtin: VerticalLayout {
+                            alignment: center;
+
+                            Chip {
+                                text: "Template · read-only";
+                                icon: IconName.lock;
+                            }
+                        }
+
+                        if root.selected-builtin: Button {
+                            text: "Use template";
+                            kind: ButtonKind.primary;
+                            size: ButtonSize.small;
+                            clicked => {
+                                root.duplicate(root.selected-index);
+                            }
+                        }
+
+                        for b[i] in root.selected-builtin ? [] : ["Step", "Repeat"]: Button {
+                            text: b;
+                            icon: i == 0 ? IconName.plus : IconName.repeat;
+                            size: ButtonSize.small;
+                            clicked => {
+                                root.flush();
+                                if (i == 0) {
+                                    root.add-step();
+                                } else {
+                                    root.add-repeat();
+                                }
+                            }
+                        }
+                    }
+
+                    StepRows {
+                        compact: true;
+                        rows: root.rows;
+                        mode: RowMode.stacked;
+                        read-only: root.selected-builtin;
+                        active-row: root.active-row;
+                        hover-row: root.hover-row;
+                        set-kind(b, s, k) => { root.flush(); root.set-kind(b, s, k); }
+                        set-end(b, s, e) => { root.flush(); root.set-end(b, s, e); }
+                        set-target(b, s, t) => { root.flush(); root.set-target(b, s, t); }
+                        set-field(b, s, f, t) => { root.commit-step(b, s, f, t); }
+                        typing(b, s, f, t) => { root.type-step(b, s, f, t); }
+                        set-skip-last-recovery(b, on) => { root.flush(); root.set-skip-last-recovery(b, on); }
+                        add-step-to-repeat(b) => { root.flush(); root.add-step-to-repeat(b); }
+                        move(b, s, d) => { root.flush(); root.move(b, s, d); }
+                        remove(b, s) => { root.flush(); root.remove(b, s); }
+                        focused(i) => { root.active-row = i; }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+
+                    Button {
+                        fill: true;
+                        text: root.copied ? "Copied" : "Copy shorthand";
+                        enabled: root.shorthand != "";
+                        clicked => {
+                            root.copy-shorthand();
+                        }
+                    }
+
+                    Button {
+                        fill: true;
+                        selected: root.paste-open;
+                        text: "Paste shorthand";
+                        clicked => {
+                            root.paste-open = !root.paste-open;
+                        }
+                    }
+                }
+
+                if root.paste-open: PasteBox {
+                    builtin: root.selected-builtin;
+                    error: root.paste-error;
+                    size: ButtonSize.regular;
+                    edited(t) => {
+                        root.paste-edited(t);
+                    }
+                    apply(t) => {
+                        root.flush();
+                        root.paste-apply(t);
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    padding-bottom: Theme.space-sm;
+
+                    Button {
+                        fill: true;
+                        text: "Duplicate";
+                        clicked => {
+                            root.flush();
+                            root.duplicate(root.selected-index);
+                        }
+                    }
+
+                    Button {
+                        fill: true;
+                        text: "Delete";
+                        kind: ButtonKind.danger;
+                        enabled: !root.selected-builtin;
+                        clicked => {
+                            root.flush();
+                            root.delete(root.selected-index);
+                            root.phone-editor = false;
+                        }
+                    }
+                }
+            }
+
+            Button {
                 fill: true;
                 size: ButtonSize.large;
                 text: "Start";
@@ -744,7 +961,70 @@ export component WorkoutsPage inherits Rectangle {
                 kind: ButtonKind.primary;
                 enabled: root.can-start;
                 clicked => {
+                    root.flush();
                     root.start-selected();
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- unsaved prompt
+    // Before leaving unsaved changes: Save, Discard or Keep editing; before Start: Save and
+    // start or Keep editing. It never closes on a tap outside.
+    property <bool> asking: root.leave-prompt != LeavePrompt.none;
+    property <length> sheet-width: min(root.width - 2 * Theme.space-page, 480px * Theme.zoom);
+
+    if root.asking: Scrim {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if root.asking: VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: root.compact ? end : center;
+        padding-left: (root.width - root.sheet-width) / 2;
+        padding-right: self.padding-left;
+        padding-bottom: root.compact ? Theme.space-page : 0;
+
+        Sheet {
+            title: "Unsaved workout";
+            text: !root.can-save ? "These changes cannot be saved as they are (" + (root.rows.length == 0 ? "no steps" : "fix the marked steps") + "). Discard them, or keep editing."
+                : root.leave-prompt == LeavePrompt.start ? "Save your changes and start?"
+                : "Save your changes?";
+
+            if root.leave-prompt == LeavePrompt.start || root.can-save: Button {
+                text: root.leave-prompt == LeavePrompt.start ? "Save and start" : "Save";
+                kind: ButtonKind.primary;
+                size: ButtonSize.large;
+                enabled: root.can-save;
+                clicked => {
+                    root.save();
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.gap;
+
+                if root.leave-prompt == LeavePrompt.leave: Button {
+                    text: "Discard";
+                    kind: ButtonKind.danger;
+                    fill: true;
+                    clicked => {
+                        root.discard();
+                    }
+                }
+
+                Button {
+                    text: "Keep editing";
+                    fill: true;
+                    clicked => {
+                        root.keep-editing();
+                    }
                 }
             }
         }

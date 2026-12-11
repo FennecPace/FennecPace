@@ -1,0 +1,23 @@
+// Preview only: the summary of a workout at 1024 x 640 (density Auto).
+
+import { History, Run, Workouts } from "../../globals.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1024px;
+    height: 640px;
+
+    init => {
+        Run.finished = {
+            visible: true,
+            workout: true,
+            detail: History.detail,
+            plan: Workouts.workouts[0].profile,
+            plan-peak: Workouts.workouts[0].peak-speed,
+            plan-note: "all 21 steps done",
+        };
+    }
+
+    AppRoot {
+    }
+}

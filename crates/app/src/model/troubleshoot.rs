@@ -51,8 +51,9 @@ impl DebugExport {
 }
 
 impl App {
-    /// Whether session logs are recorded: the feature `run-log` is on and the user switched
-    /// "Record session logs" on. The driver's log tap follows this.
+    /// Whether session logs are recorded: the feature `run-log` is on (stored or by the
+    /// environment) and the user's "Session log" switch is on. The driver's log tap follows
+    /// this.
     #[must_use]
     pub fn recording(&self) -> bool {
         self.settings.record_logs && self.feature(Feature::RunLog)
@@ -64,19 +65,23 @@ impl App {
         self.journal.take()
     }
 
+    /// The one switch "Session log" (under Experimental): the stored flag and the recording
+    /// choice move together, so one switch shows and sets both. With the environment
+    /// override `run-log` the flag stays on for the session; the choice still governs.
     pub(super) fn set_record_logs(&mut self, on: bool) {
-        // The entry point is the feature's gate; switching off is always possible.
-        if on && !self.feature(Feature::RunLog) {
+        let flag = self.settings.flags().is_enabled(Feature::RunLog);
+        if self.settings.record_logs == on && flag == on {
             return;
         }
-        if self.settings.record_logs != on {
-            self.settings.record_logs = on;
-            self.save();
-        }
+        self.settings.record_logs = on;
+        let _known = self.settings.set_feature(Feature::RunLog.key(), on);
+        self.save();
     }
 
+    /// Writes the debug zip. Always offered: without a session log it still holds the
+    /// settings and the last treadmill check.
     pub(super) fn export_debug(&mut self) {
-        if !self.feature(Feature::RunLog) || self.debug_export == DebugExport::Writing {
+        if self.debug_export == DebugExport::Writing {
             return;
         }
         let stamp =
@@ -224,13 +229,9 @@ impl App {
             recording: self.recording(),
             // The driver knows whether the log is being written; it sets this.
             status: LogStatus::Off,
-            exporting: exporting && enabled,
-            export_ok: export_ok && enabled,
-            export_message: if enabled {
-                export_message
-            } else {
-                String::new()
-            },
+            exporting,
+            export_ok,
+            export_message,
         }
     }
 }

@@ -1,0 +1,35 @@
+// Preview only: Settings at 1536 x 1100, the Cues panel with "Voice cues" and one switch per
+// voice cue category under it. Voice cues on.
+
+import { Theme } from "../../theme/tokens.slint";
+import { Run, Settings } from "../../globals.slint";
+import { SettingsPage } from "../../screens/settings.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 1100px;
+    background: Theme.background;
+
+    init => {
+        Theme.phone-layout = false;
+        Theme.window-width = self.width;
+    }
+
+    SettingsPage {
+        cap-speed: Settings.cap-speed;
+        cap-incline: Settings.cap-incline;
+        ramp-rate: 100;
+        ramp-preset: 1;
+        ramp-rate-text: "1.0 km/h/s";
+        gentle-stop: true;
+        sounds: true;
+        sound-available: true;
+        countdown-beeps: true;
+        lap-sound: true;
+        quick-speeds: Run.quick-speeds;
+        quick-inclines: Run.quick-inclines;
+        voice-available: true;
+        voice-cues: true;
+        voice-messages: Settings.voice-messages;
+    }
+}

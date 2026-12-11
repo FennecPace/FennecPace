@@ -253,7 +253,7 @@ export component Gallery inherits Rectangle {
             }
             ListRow {
                 style: ListRowStyle.card;
-                icon: IconName.mark;
+                icon: IconName.treadmill;
                 icon-tone: Tone.info;
                 title: "Treadmill 4.0";
                 subtitle: "FTMS · -62 dBm";
@@ -334,7 +334,8 @@ export component Gallery inherits Rectangle {
                 for n in [IconName.check, IconName.cross, IconName.plus, IconName.minus, IconName.pause, IconName.play,
                     IconName.skip, IconName.stop, IconName.lap, IconName.lock, IconName.devices, IconName.workouts,
                     IconName.history, IconName.settings, IconName.heart, IconName.full-screen, IconName.mark,
-                    IconName.repeat, IconName.up, IconName.down]: Icon { name: n; size: Theme.icon-size-small; }
+                    IconName.repeat, IconName.up, IconName.down, IconName.back, IconName.console, IconName.treadmill,
+                    IconName.info, IconName.pending]: Icon { name: n; size: Theme.icon-size-small; }
             }
         }
 

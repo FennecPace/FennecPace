@@ -37,8 +37,10 @@
 //! [`MAX_RUNS`](crate::model::history::MAX_RUNS) bound drops the oldest beyond it. The model
 //! refuses an import while a treadmill is connected or a run is open.
 //!
-//! On the desktop the file to import is the newest `fennecpace-data-*.json` in the folders
-//! exports go to ([`find_newest`]); its name is shown before anything is written.
+//! How the file is picked is the platform's ([`pick::ImportPicker`]): on the desktop the newest
+//! `fennecpace-data-*.json` in the folders exports go to ([`find_newest`]), on Android the
+//! document the user chooses in the system's picker. Either way it is read and checked by
+//! [`pick::open`], and its name is shown before anything is written.
 
 use std::collections::HashSet;
 use std::fs;
@@ -66,6 +68,9 @@ pub const MIME: &str = "application/json";
 /// Largest file read for an import. 500 runs of 24 h would be far bigger; 500 runs of 2 h are
 /// about 100 MB.
 pub const MAX_IMPORT_BYTES: u64 = 512 * 1024 * 1024;
+
+/// One megabyte, as sizes are shown.
+const MB: u64 = 1024 * 1024;
 
 /// Suffix of the copy of the settings file kept by an import.
 pub const BEFORE_IMPORT: &str = ".before-import";
@@ -246,9 +251,22 @@ pub fn parse(text: &str) -> Result<DataFile, String> {
 ///
 /// It cannot be read, is too big, or fails [`parse`].
 pub fn read(path: &Path) -> Result<DataFile, String> {
+    read_at_most(path, MAX_IMPORT_BYTES)
+}
+
+/// Reads and checks the data file at `path` if it has at most `max_bytes`.
+///
+/// # Errors
+///
+/// It cannot be read, has more than `max_bytes`, or fails [`parse`].
+pub fn read_at_most(path: &Path, max_bytes: u64) -> Result<DataFile, String> {
     let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if size > MAX_IMPORT_BYTES {
-        return Err(format!("the file is too big ({} MB)", size / (1024 * 1024)));
+    if size > max_bytes {
+        return Err(format!(
+            "the file is too big ({} MB; at most {} MB)",
+            size.div_ceil(MB),
+            max_bytes / MB
+        ));
     }
     let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
     parse(&text)
@@ -367,6 +385,8 @@ pub fn counts(workouts: usize, devices: usize, runs: usize) -> String {
         n(runs, "run", "runs")
     )
 }
+
+pub mod pick;
 
 #[cfg(test)]
 mod tests;

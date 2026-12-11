@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Between the two stops of the dark tile in assets/logo/fennecpace-icon.svg. -->
-    <color name="ic_launcher_background">#121416</color>
+    <!-- The dark tile of assets/logo/fennecpace-fox-icon.png, as printed by
+         android/icons/generate.sh. -->
+    <color name="ic_launcher_background">#131517</color>
 </resources>

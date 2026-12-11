@@ -11,6 +11,7 @@ use fennecpace_ble::{Advertisement, BleTransport};
 use fennecpace_devtool::args::{self, Args, Parsed};
 use fennecpace_devtool::consent::{self, BeltConsent, RawConsent};
 use fennecpace_devtool::engine::{Engine, Operator, Settings};
+use fennecpace_devtool::foot_pod;
 use fennecpace_devtool::log::{Log, ms};
 use fennecpace_devtool::read_script;
 use fennecpace_ftms::transport::Transport;
@@ -26,7 +27,11 @@ use tokio::sync::mpsc;
 const RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn main() -> ExitCode {
-    let args = match args::parse(std::env::args().skip(1)) {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().map(String::as_str) == Some(foot_pod::NAME) {
+        return foot_pod_main(argv.get(1..).unwrap_or_default());
+    }
+    let args = match args::parse(argv) {
         Ok(Parsed::Run(args)) => args,
         Ok(Parsed::Help) => {
             print!("{}", args::usage());
@@ -301,4 +306,95 @@ async fn bluetooth(
         () = abort.wait() => return Err("interrupted".to_owned()),
     };
     Ok((connection.transport, device))
+}
+
+/// `fennecpace-dev foot-pod`: see `fennecpace_devtool::foot_pod`.
+fn foot_pod_main(args: &[String]) -> ExitCode {
+    let speed = match foot_pod::parse(args.iter().cloned()) {
+        Ok(foot_pod::Parsed::Run(speed)) => speed,
+        Ok(foot_pod::Parsed::Help) => {
+            print!("{}", foot_pod::usage());
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            eprintln!("error: {e}\n\n{}", foot_pod::usage());
+            return ExitCode::from(2);
+        }
+    };
+    run_foot_pod(speed)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn run_foot_pod(_speed: u16) -> ExitCode {
+    eprintln!("error: foot-pod runs on Linux and Windows only");
+    ExitCode::from(2)
+}
+
+/// Runs the pod until Ctrl-C or until it cannot go on. Exit code 0 after Ctrl-C, 1 when the
+/// pod became unavailable or failed.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn run_foot_pod(speed: u16) -> ExitCode {
+    use fennecpace_ble::peripheral::{Config, FootPodPeripheral, PeripheralState, Signal};
+
+    let say = |text: &str| println!("{}", foot_pod::line(SystemTime::now(), text));
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("error: cannot start the async runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let pod = FootPodPeripheral::new(Config {
+        software_revision: env!("CARGO_PKG_VERSION").to_owned(),
+    });
+    let (tx, mut signals) = mpsc::unbounded_channel();
+    let code = runtime.block_on(async {
+        say(&format!(
+            "foot pod: {} km/h, one measurement a second; Ctrl-C stops",
+            fennecpace_devtool::num::kmh(speed)
+        ));
+        if let Err(e) = pod.start(Arc::new(move |signal| {
+            let _ = tx.send(signal);
+        })) {
+            say(&format!("error: {e}"));
+            return 1;
+        }
+        let mut ticker = tokio::time::interval(foot_pod::SEND_EVERY);
+        let mut seconds: u64 = 0;
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {
+                    let _ = pod.send(&foot_pod::measurement(speed, seconds));
+                    if seconds.is_multiple_of(10) {
+                        say(&foot_pod::sending(speed, seconds));
+                    }
+                    seconds = seconds.saturating_add(1);
+                }
+                signal = signals.recv() => {
+                    let Some(signal) = signal else { return 1 };
+                    say(&foot_pod::describe(&signal));
+                    if matches!(
+                        signal,
+                        Signal::State(PeripheralState::Unavailable(_) | PeripheralState::Failed(_))
+                    ) {
+                        return 1;
+                    }
+                }
+                _ = tokio::signal::ctrl_c() => {
+                    say("Ctrl-C: stopping");
+                    return 0;
+                }
+            }
+        }
+    });
+    if !pod.stop_and_wait(foot_pod::STOP_TIMEOUT) {
+        say("the pod did not stop in time; the system withdraws it when this program exits");
+    }
+    while let Ok(signal) = signals.try_recv() {
+        say(&foot_pod::describe(&signal));
+    }
+    ExitCode::from(code)
 }

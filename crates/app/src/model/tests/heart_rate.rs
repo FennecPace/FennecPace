@@ -1,16 +1,17 @@
-//! Heart rate from the treadmill: telemetry, chart, history, and the zones behind the
-//! `heart-rate-zones` flag (preview: on unless switched off).
+//! Heart rate from the treadmill: telemetry, chart, history, and the zones with their switch in
+//! the Heart rate panel of Settings (on by default; in use only with heart-rate sensors on).
 
 use fennecpace_sim::{HR_REST, SimConfig};
 
 use super::{Rig, running_free, secs};
 use crate::model::settings::Settings;
-use crate::model::types::{Command, SimOp, UiIntent};
+use crate::model::types::{Command, SettingKey, SimOp, UiIntent};
 use crate::model::zones::HrZones;
 
 const BOTH: &str = "simulated-treadmill,heart-rate-zones";
 
-/// A free run at 10 km/h and 2 % with the zones switched on by the environment.
+/// A free run at 10 km/h and 2 % with the zones on (the default; the old flag key in the
+/// environment changes nothing).
 fn running_with_zones() -> Rig {
     let mut rig = Rig::with(Settings::default(), Some(BOTH), SimConfig::full_control());
     rig.connect();
@@ -25,7 +26,7 @@ fn running_with_zones() -> Rig {
 /// A free run at 10 km/h with the zones switched off in the settings.
 fn running_without_zones() -> Rig {
     let settings = Settings {
-        features_off: vec!["heart-rate-zones".to_owned()],
+        heart_rate_zones: false,
         ..Settings::default()
     };
     let mut rig = Rig::with(
@@ -81,11 +82,11 @@ fn stale_data_drops_the_heart_rate_instead_of_holding_it() {
 }
 
 #[test]
-fn the_current_zone_shows_only_with_the_flag() {
+fn the_current_zone_shows_only_with_zones_on() {
     let rig = running_without_zones();
     let view = rig.view();
     assert!(view.run.telemetry.heart_rate > 0);
-    assert_eq!(view.run.telemetry.hr_zone, 0, "flag off");
+    assert_eq!(view.run.telemetry.hr_zone, 0, "zones off");
     assert!(!view.settings.hr_zones_enabled);
 
     let rig = running_with_zones();
@@ -130,7 +131,7 @@ fn history_detail_has_the_heart_rate_chart_laps_and_time_in_zones() {
 }
 
 #[test]
-fn history_has_no_time_in_zones_without_the_flag() {
+fn history_has_no_time_in_zones_with_zones_off() {
     let mut rig = running_without_zones();
     finish(&mut rig);
     let detail = rig.view().history.detail;
@@ -186,4 +187,82 @@ fn zones_are_on_by_default() {
     let view = rig.view();
     assert!(view.settings.hr_zones_enabled);
     assert!(view.run.telemetry.hr_zone > 0);
+}
+
+// --- the switches in the Heart rate panel -----------------------------------------------------
+
+#[test]
+fn zones_need_heart_rate_sensors_on() {
+    let mut rig = running_with_zones();
+    assert!(rig.view().run.telemetry.hr_zone > 0);
+    rig.ui(UiIntent::SetOption(SettingKey::HeartRateSensors, false));
+    let view = rig.view();
+    assert!(!view.settings.heart_rate_sensors);
+    assert!(
+        view.settings.heart_rate_zones,
+        "the zones' own choice is kept"
+    );
+    assert!(!view.settings.hr_zones_enabled, "but they are out of use");
+    assert_eq!(view.run.telemetry.hr_zone, 0);
+    assert!(
+        view.run.telemetry.heart_rate > 0,
+        "the treadmill's reading stays"
+    );
+    // Back on: the zones come back with them.
+    rig.ui(UiIntent::SetOption(SettingKey::HeartRateSensors, true));
+    assert!(rig.view().settings.hr_zones_enabled);
+    assert!(rig.view().run.telemetry.hr_zone > 0);
+}
+
+#[test]
+fn zones_cannot_be_switched_on_while_sensors_are_off() {
+    let settings = Settings {
+        heart_rate_sensors: false,
+        heart_rate_zones: false,
+        ..Settings::default()
+    };
+    let mut rig = Rig::with(
+        settings,
+        Some("simulated-treadmill"),
+        SimConfig::full_control(),
+    );
+    let from = rig.commands.len();
+    rig.ui(UiIntent::SetOption(SettingKey::HeartRateZones, true));
+    assert!(!rig.app.settings().heart_rate_zones, "refused");
+    assert_eq!(rig.commands.len(), from, "nothing stored");
+    // Off is always possible.
+    rig.ui(UiIntent::SetOption(SettingKey::HeartRateSensors, true));
+    rig.ui(UiIntent::SetOption(SettingKey::HeartRateZones, true));
+    assert!(rig.view().settings.hr_zones_enabled);
+    rig.ui(UiIntent::SetOption(SettingKey::HeartRateZones, false));
+    assert!(!rig.view().settings.hr_zones_enabled);
+    assert!(rig.commands.iter().any(
+        |c| matches!(c, Command::SaveSettings(s) if s.heart_rate_sensors && !s.heart_rate_zones)
+    ));
+}
+
+#[test]
+fn the_old_flag_keys_switch_nothing() {
+    let mut rig = running_with_zones();
+    rig.ui(UiIntent::SetFeature("heart-rate-zones".to_owned(), false));
+    rig.ui(UiIntent::SetFeature("heart-rate-sensor".to_owned(), false));
+    let view = rig.view();
+    assert!(view.settings.hr_zones_enabled);
+    assert!(view.connection.hr_sensors_enabled);
+}
+
+/// Safety tripwire: the heart-rate switches never reach the belt: the controller's
+/// configuration and caps are the same whatever they are.
+#[test]
+fn tripwire_heart_rate_switches_never_change_the_belt_configuration() {
+    let base = Settings::default();
+    for (sensors, zones) in [(false, false), (false, true), (true, false), (true, true)] {
+        let s = Settings {
+            heart_rate_sensors: sensors,
+            heart_rate_zones: zones,
+            ..base.clone()
+        };
+        assert_eq!(s.control_config(), base.control_config());
+        assert_eq!(s.caps(), base.caps());
+    }
 }

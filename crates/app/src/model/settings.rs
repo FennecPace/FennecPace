@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use fennecpace_core::cues::CueSettings;
 
+use super::quick::{self, DEFAULT_QUICK_INCLINES, DEFAULT_QUICK_SPEEDS};
 use super::types::{AutoLapChoice, Density, SettingKey, Units, Volume};
+use super::voice::VoiceMessages;
 use super::zones::HrZones;
 
 /// Speed cap the app starts with, 0.01 km/h.
@@ -22,13 +24,14 @@ pub const DEFAULT_CAP_SPEED: u16 = 1200;
 /// Incline cap the app starts with, 0.1 %. Same reasoning as [`DEFAULT_CAP_SPEED`].
 pub const DEFAULT_CAP_INCLINE: i16 = 100;
 
-/// Lowest and highest speed cap the settings accept while no machine range is known. Once a
-/// machine is connected the cap is also held at or below its maximum.
+/// Lowest and highest speed cap the settings accept, with or without a machine. The cap is the
+/// user's choice and is not narrowed to the connected machine's range: the belt controller
+/// bounds every write by the lower of the cap and that range.
 pub const CAP_SPEED_RANGE: (u16, u16) = (100, 2500);
-/// Lowest and highest incline cap while no machine range is known.
+/// Lowest and highest incline cap, as [`CAP_SPEED_RANGE`].
 pub const CAP_INCLINE_RANGE: (i16, i16) = (0, 400);
-/// Ramp rate range, 0.01 km/h per second: [`RampRate::MIN`] to [`RampRate::MAX`] (0.2 to
-/// 3.0 km/h per second).
+/// Ramp rate range, 0.01 km/h per second: [`RampRate::MIN`] to [`RampRate::MAX`] (0.1 to
+/// 3.0 km/h per second). The same limits hold at load, at import and in the Settings stepper.
 pub const RAMP_RATE_RANGE: (u16, u16) = (
     RampRate::MIN.centi_kmh_per_s(),
     RampRate::MAX.centi_kmh_per_s(),
@@ -36,6 +39,8 @@ pub const RAMP_RATE_RANGE: (u16, u16) = (
 /// Ramp rate the app starts with, 0.01 km/h per second: [`RampRate::DEFAULT`] (1.0 km/h per
 /// second).
 pub const DEFAULT_RAMP_RATE: u16 = RampRate::DEFAULT.centi_kmh_per_s();
+/// Step of the custom ramp rate in Settings, 0.01 km/h per second: 0.1 km/h per second.
+pub const RAMP_RATE_STEP: u16 = 10;
 /// The ramp rates offered in Settings. Chosen, not measured: replace with what a real
 /// treadmill shows to be comfortable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,12 +76,20 @@ impl RampPreset {
     }
 
     /// The place in [`Self::ALL`] of the preset with exactly this rate; `None` for any other
-    /// rate (a custom one, kept from an older settings file).
+    /// rate (a custom one). A custom rate equal to a preset is that preset: Settings shows it
+    /// selected the next time it opens.
     #[must_use]
     pub fn index_of_rate(rate: u16) -> Option<usize> {
         Self::ALL.iter().position(|p| p.rate() == rate)
     }
 }
+
+/// Version of the settings layout this build writes. A file without a version is from before
+/// version 1 and is migrated once when it is read ([`Settings::sanitized`]).
+///
+/// - 1: working features are switched by one setting each, no longer by a feature flag too
+///   (see [`Settings::migrate_feature_switches`]).
+pub const SETTINGS_VERSION: u32 = 1;
 
 /// Custom auto lap range, metres.
 pub const CUSTOM_LAP_RANGE: (u32, u32) = (100, 100_000);
@@ -85,6 +98,10 @@ pub const CUSTOM_LAP_RANGE: (u32, u32) = (100, 100_000);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Settings {
+    /// Layout version, [`SETTINGS_VERSION`] when written by this build. Missing in older files,
+    /// which then read as 0 (not as the default of a new file) and are migrated.
+    #[serde(default)]
+    pub version: u32,
     /// Display units.
     pub units: Units,
     /// Auto lap.
@@ -103,12 +120,17 @@ pub struct Settings {
     pub sounds: bool,
     /// Loudness of every cue sound.
     pub volume: Volume,
-    /// Spoken cues (stored; not built).
+    /// Spoken cues (only where the platform can speak). The one switch of voice cues.
     pub voice_cues: bool,
-    /// Keep the screen on during a run (stored; not built).
+    /// Which kinds of voice cue are said, by category; the master switch [`Self::voice_cues`]
+    /// wins. Only speech: tones and on-screen notices do not depend on it.
+    pub voice_messages: VoiceMessages,
+    /// Keep the screen on while a run is open. The one switch of that feature.
     pub keep_screen_on: bool,
     /// Gentle stop.
     pub gentle_stop: bool,
+    /// Export a FIT file when a run is finished on its summary.
+    pub export_fit_on_finish: bool,
     /// Display density outside a run.
     pub density: Density,
     /// Speed cap, 0.01 km/h.
@@ -117,23 +139,50 @@ pub struct Settings {
     pub cap_incline: i16,
     /// Ramp rate, 0.01 km/h per second.
     pub ramp_rate: u16,
-    /// Experimental features switched on, by key. Keys this version does not know are kept,
+    /// Experimental features switched on, by key (Experimental and Developer in Settings). Keys this version does not know are kept,
     /// so a newer version's flags survive a round trip.
     pub features: Vec<String>,
-    /// Preview features (on by default) switched off, by key. Unknown keys are kept as above.
+    /// Preview features (on by default) switched off, by key ("Check my treadmill"). Unknown
+    /// keys are kept as above.
     pub features_off: Vec<String>,
-    /// The heart-rate sensor used last, by key, to reconnect when it is seen again. `None`: no
-    /// sensor, or the user disconnected it.
+    /// The heart-rate sensor the user connected last, by key. Nothing connects from it: a
+    /// sensor connects only on the user's tap, like a treadmill. `None`: no sensor, or the user
+    /// disconnected or forgot it.
     pub hr_sensor: Option<String>,
-    /// Maximum heart rate and the heart-rate zones (feature `heart-rate-zones`).
+    /// Heart-rate sensors: external sensors are listed on the Devices page and the stored one
+    /// reconnects. The treadmill's own heart-rate field is shown either way. On by default.
+    pub heart_rate_sensors: bool,
+    /// Heart-rate zones as the user switched them. They are in use only while
+    /// [`Self::heart_rate_sensors`] is on too ([`Self::zones_on`]); the choice is kept while
+    /// sensors are off, so it comes back with them. On by default.
+    pub heart_rate_zones: bool,
+    /// Maximum heart rate and the heart-rate zones.
     pub hr_zones: HrZones,
-    /// Record session logs (feature `run-log`). Off unless the user switches it on.
+    /// Session logs are recorded while the feature `run-log` is on too. Since version 1 the
+    /// one switch "Session log" sets both together; before, "Record session logs" was a
+    /// second switch next to the flag.
     pub record_logs: bool,
+    /// The quick speed buttons, 0.01 km/h: 3 to 8, ascending, no duplicates, 1.0 to 25.0 km/h
+    /// in 0.1 km/h steps. Read leniently: a broken list is repaired, never the whole file
+    /// lost (see [`quick::repaired`]).
+    #[serde(deserialize_with = "quick::deserialize_speeds")]
+    pub quick_speeds: Vec<u16>,
+    /// The quick incline buttons, 0.1 %: as [`Self::quick_speeds`], -5.0 to 20.0 % in 0.5 %
+    /// steps.
+    #[serde(deserialize_with = "quick::deserialize_inclines")]
+    pub quick_inclines: Vec<i16>,
+    /// Phone workout editor: the profile chart folded to its one-line header. Off (shown) by
+    /// default and in files written before it existed.
+    pub workout_profile_collapsed: bool,
+    /// "Send speed to a watch" on the Devices page, the one switch of the foot pod: the phone
+    /// acts as a foot pod while a treadmill is connected. Off unless the user switches it on.
+    pub foot_pod: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            version: SETTINGS_VERSION,
             units: Units::Metric,
             auto_lap: AutoLapChoice::OneKm,
             auto_lap_custom_m: 400,
@@ -143,8 +192,10 @@ impl Default for Settings {
             sounds: true,
             volume: Volume::Normal,
             voice_cues: false,
+            voice_messages: VoiceMessages::default(),
             keep_screen_on: true,
             gentle_stop: true,
+            export_fit_on_finish: false,
             density: Density::Auto,
             cap_speed: DEFAULT_CAP_SPEED,
             cap_incline: DEFAULT_CAP_INCLINE,
@@ -152,17 +203,29 @@ impl Default for Settings {
             features: Vec::new(),
             features_off: Vec::new(),
             hr_sensor: None,
+            heart_rate_sensors: true,
+            heart_rate_zones: true,
             hr_zones: HrZones::default(),
             record_logs: false,
+            quick_speeds: DEFAULT_QUICK_SPEEDS.to_vec(),
+            quick_inclines: DEFAULT_QUICK_INCLINES.to_vec(),
+            workout_profile_collapsed: false,
+            foot_pod: false,
         }
     }
 }
 
 impl Settings {
-    /// The same settings with every number inside its range. Applied after loading, so a hand-
-    /// edited file cannot set a cap of 100 km/h.
+    /// The same settings with every number inside its range, migrated to [`SETTINGS_VERSION`]
+    /// if older. Applied after loading and importing, so a hand-edited file cannot set a cap of
+    /// 100 km/h.
     #[must_use]
     pub fn sanitized(mut self) -> Self {
+        if self.version < 1 {
+            self.migrate_feature_switches();
+        }
+        // A newer version's number is kept, so it is not migrated again by an older build.
+        self.version = self.version.max(SETTINGS_VERSION);
         self.cap_speed = self.cap_speed.clamp(CAP_SPEED_RANGE.0, CAP_SPEED_RANGE.1);
         self.cap_incline = self
             .cap_incline
@@ -173,7 +236,67 @@ impl Settings {
             .clamp(CUSTOM_LAP_RANGE.0, CUSTOM_LAP_RANGE.1);
         self.hr_zones = self.hr_zones.sanitized();
         self.hr_sensor = self.hr_sensor.filter(|key| !key.is_empty());
+        self.quick_speeds = quick::repaired_speeds(&self.quick_speeds);
+        self.quick_inclines = quick::repaired_inclines(&self.quick_inclines);
         self
+    }
+
+    /// Heart-rate zones are in use: switched on, and heart-rate sensors are on.
+    #[must_use]
+    pub const fn zones_on(&self) -> bool {
+        self.heart_rate_sensors && self.heart_rate_zones
+    }
+
+    /// Version 0 to 1: a working feature had a flag and often a setting too; now the setting
+    /// is its one switch. What the user had in effect is kept:
+    ///
+    /// - voice cues, foot pod (flags were experimental, off by default): on only if the flag
+    ///   was on and the setting was on. Flag off and setting on was "off" in effect, so off.
+    /// - keep the screen on (preview flag, on by default): on unless the flag was switched off
+    ///   or the setting was off.
+    /// - heart-rate sensors, heart-rate zones (preview flags, no setting before): on unless the
+    ///   flag was switched off.
+    /// - session log: the flag `run-log` and "Record session logs" become one switch: on (both
+    ///   stored on) only if both were on, else both off.
+    /// - quick button editor: nothing to keep; the editor is always there.
+    /// - check my treadmill (experimental, now preview and on by default): a stored "on" is
+    ///   the default now and is dropped.
+    ///
+    /// The keys of the moved flags leave both lists; unknown keys stay.
+    pub fn migrate_feature_switches(&mut self) {
+        let on = |key: &str| self.features.iter().any(|k| k == key);
+        let off = |key: &str| self.features_off.iter().any(|k| k == key);
+        let voice_cues = self.voice_cues && on(Feature::VoiceCues.key());
+        let foot_pod = self.foot_pod && on(Feature::FootPod.key());
+        let keep_screen_on = self.keep_screen_on && !off(Feature::KeepScreenOn.key());
+        let sensors = !off(Feature::HeartRateSensor.key());
+        let zones = !off(Feature::HeartRateZones.key());
+        let run_log = self.record_logs && on(Feature::RunLog.key());
+
+        self.voice_cues = voice_cues;
+        self.foot_pod = foot_pod;
+        self.keep_screen_on = keep_screen_on;
+        self.heart_rate_sensors = sensors;
+        self.heart_rate_zones = zones;
+        self.record_logs = run_log;
+        let moved = [
+            Feature::VoiceCues,
+            Feature::FootPod,
+            Feature::KeepScreenOn,
+            Feature::HeartRateSensor,
+            Feature::HeartRateZones,
+            Feature::QuickButtonEditor,
+            Feature::MachineCheck,
+            Feature::RunLog,
+        ];
+        let kept = |list: &mut Vec<String>| {
+            list.retain(|k| !moved.iter().any(|f| f.key() == k));
+        };
+        kept(&mut self.features);
+        kept(&mut self.features_off);
+        if run_log {
+            self.features.push(Feature::RunLog.key().to_owned());
+        }
     }
 
     /// The caps for the belt controller.
@@ -243,7 +366,10 @@ impl Settings {
             SettingKey::Sounds => self.sounds = on,
             SettingKey::VoiceCues => self.voice_cues = on,
             SettingKey::KeepScreenOn => self.keep_screen_on = on,
+            SettingKey::HeartRateSensors => self.heart_rate_sensors = on,
+            SettingKey::HeartRateZones => self.heart_rate_zones = on,
             SettingKey::GentleStop => self.gentle_stop = on,
+            SettingKey::ExportFitOnFinish => self.export_fit_on_finish = on,
         }
     }
 

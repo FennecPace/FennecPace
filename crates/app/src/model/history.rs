@@ -331,6 +331,21 @@ impl History {
         }
     }
 
+    /// Where this run is in the list.
+    #[must_use]
+    pub fn index_of(&self, id: RunId) -> Option<usize> {
+        self.position(id)
+    }
+
+    /// The detail of this run, as [`Self::view`] gives it for the selected one. `None` if it
+    /// is not listed.
+    #[must_use]
+    pub fn detail_of(&self, id: RunId, zones: Option<&HrZones>) -> Option<RunDetail> {
+        self.position(id)
+            .and_then(|i| self.runs.get(i))
+            .map(|e| detail(e, zones))
+    }
+
     /// Selects a run; an index outside the list is ignored. The series of other runs that were
     /// loaded from the store are let go.
     pub fn select(&mut self, index: i32) {
@@ -486,6 +501,7 @@ fn detail(entry: &Entry, zones: Option<&HrZones>) -> RunDetail {
         title: format!("{} · {}", date(run.start), run.name),
         distance_m: int(run.distance.metres()),
         duration_s: view::secs(run.moving_time),
+        elapsed_s: view::secs(run.elapsed()),
         avg_hr: run.avg_hr.map_or(0, i32::from),
         max_hr: run.max_hr.map_or(0, i32::from),
         kcal: int(run.kcal.unwrap_or(0)),

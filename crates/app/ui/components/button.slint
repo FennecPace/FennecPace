@@ -12,8 +12,10 @@
 //   tint         neutral | speed | incline: accent colour of `primary` and of `selected`.
 //   size         small | regular | large | tile; heights `Theme.height-sm/-md/-lg/-tile`.
 //                `tile`: big centred figure over the caption (quick speed and incline tiles).
-//   selected     the chosen one of a group (accepted quick target, current page). Colour only,
-//                never size.
+//   selected     the chosen one of a group (requested quick target, current page): accent
+//                outline and tint. Colour only, never size.
+//   current      with `selected`: the chosen one is in force (a quick target the belt has
+//                reached): solid accent fill, as `primary`. Never size.
 //   enabled      false: dimmed, no hover, press, focus or activation.
 //   round        circle icon button, `width == height`. Needs `label`.
 //   fill         share the row: min-width 0, preferred-width 0, horizontal-stretch 1, so
@@ -21,6 +23,8 @@
 //                (use only for static labels; changing labels need `fill` or a fixed width).
 //   align        content alignment, `center` (default) or `left` (navigation lists).
 //   scale        run screen only: multiplies height, text, icon and padding with the window.
+//   max-text-size  largest size of the text (quick tiles: what fits the tile, worked out by
+//                the caller from the row's width). Height and caption stay.
 //   label        accessible label; defaults to `text`.
 //   description  accessible description; defaults to `caption`.
 // Callback
@@ -79,11 +83,13 @@ export component Button {
     in property <ButtonTint> tint: ButtonTint.neutral;
     in property <ButtonSize> size: ButtonSize.regular;
     in property <bool> selected;
+    in property <bool> current;
     in property <bool> enabled: true;
     in property <bool> round;
     in property <bool> fill;
     in property <TextHorizontalAlignment> align: TextHorizontalAlignment.center;
     in property <float> scale: 1;
+    in property <length> max-text-size: 1000px;
     in property <string> label;
     in property <string> description;
     callback clicked();
@@ -103,8 +109,10 @@ export component Button {
         : root.tint == ButtonTint.speed ? Theme.speed-text : Theme.primary-text;
     property <color> accent-tint: root.tint == ButtonTint.incline ? Theme.incline-tint : Theme.primary-tint;
     property <bool> show-selected: root.selected && root.kind != ButtonKind.primary && root.enabled;
+    property <bool> show-current: root.show-selected && root.current && root.kind != ButtonKind.ghost;
 
     property <color> base: !root.enabled ? (root.kind == ButtonKind.ghost ? transparent : Theme.control)
+        : root.show-current ? root.accent
         : root.show-selected ? root.accent-tint
         : root.kind == ButtonKind.primary ? root.accent
         : root.kind == ButtonKind.danger ? Theme.stop-tint
@@ -117,12 +125,14 @@ export component Button {
         : root.kind == ButtonKind.ghost ? transparent
         : Theme.control-border;
     property <color> ink: !root.enabled ? Theme.control-disabled-text
+        : root.show-current ? Theme.on-primary
         : root.show-selected ? root.accent-text
         : root.kind == ButtonKind.primary ? Theme.on-primary
         : root.kind == ButtonKind.danger ? Theme.stop
         : root.kind == ButtonKind.ghost ? (press.hovered ? Theme.text : Theme.text-secondary)
         : Theme.text;
     property <color> caption-color: !root.enabled ? Theme.control-disabled-text
+        : root.show-current ? Theme.on-primary-muted
         : root.show-selected ? root.accent-text
         : root.kind == ButtonKind.primary ? Theme.on-primary-muted
         : Theme.text-muted;
@@ -190,7 +200,7 @@ export component Button {
 
                 if root.text != "": Text {
                     text: root.text;
-                    font-size: root.font-size;
+                    font-size: min(root.font-size, root.max-text-size);
                     font-weight: root.tile ? Theme.weight-heavy : Theme.weight-bold;
                     horizontal-alignment: root.at-start ? left : center;
                     color: root.ink;

@@ -1,0 +1,21 @@
+// Preview only: Settings at 1536 x 864 (two columns) with heart-rate zones off. Compare with
+// settings-zones-on-1536x864: every panel sits in the same place; only the body of
+// Heart rate (the zone editor) folds.
+
+import { Nav, Settings } from "../../globals.slint";
+import { Page } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.settings;
+        Settings.heart-rate-zones = false;
+        Settings.hr-zones-enabled = false;
+    }
+
+    AppRoot {
+    }
+}

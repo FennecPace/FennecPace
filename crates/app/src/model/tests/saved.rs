@@ -401,6 +401,96 @@ fn nothing_connects_by_itself() {
     assert_eq!(card(&rig, "tm").status, DeviceStatus::Available);
 }
 
+#[test]
+fn a_scan_with_the_stored_sensor_in_range_connects_nothing_until_a_tap() {
+    let settings = Settings {
+        hr_sensor: Some("hr".to_owned()),
+        ..Settings::default()
+    };
+    let mut rig = rig_with(
+        vec![saved("hr", FoundKind::HeartRateSensor, "Strap", START)],
+        settings,
+    );
+    rig.input(Input::ScanResult(vec![found(
+        "hr",
+        FoundKind::HeartRateSensor,
+        "Strap",
+        -50,
+    )]));
+    rig.advance(secs(30));
+    assert_eq!(connects(&rig.commands), 0, "{:?}", rig.commands);
+    let strap = card(&rig, "hr");
+    assert_eq!(strap.status, DeviceStatus::Available);
+    assert!(
+        strap.saved,
+        "listed as a saved device with its one-tap connect"
+    );
+    assert_eq!(rig.view().connection.heart_rate, 0);
+
+    rig.ui(UiIntent::Connect("hr".to_owned()));
+    rig.advance(secs(2));
+    assert_eq!(connects(&rig.commands), 1);
+    assert_eq!(card(&rig, "hr").status, DeviceStatus::Connected);
+    assert!(rig.view().connection.heart_rate > 0);
+}
+
+// --- the treadmill leaves the sensor alone ----------------------------------------------------
+
+/// The saved treadmill and sensor, both connected by the user.
+fn treadmill_and_sensor_connected() -> Rig {
+    let mut rig = rig_with_two();
+    rig.ui(UiIntent::Connect("tm".to_owned()));
+    rig.ui(UiIntent::Connect("hr".to_owned()));
+    rig.advance(secs(2));
+    assert_eq!(card(&rig, "tm").status, DeviceStatus::InControl);
+    assert_eq!(card(&rig, "hr").status, DeviceStatus::Connected);
+    assert_eq!(rig.app.settings().hr_sensor.as_deref(), Some("hr"));
+    rig
+}
+
+/// The sensor is still connected, stored and saved, and its heart rate keeps arriving.
+fn assert_sensor_untouched(rig: &mut Rig, from: usize) {
+    assert!(
+        !rig.commands[from..]
+            .iter()
+            .any(|c| matches!(c, Command::DisconnectSensor | Command::ConnectSensor(_))),
+        "{:?}",
+        &rig.commands[from..]
+    );
+    assert_eq!(card(rig, "hr").status, DeviceStatus::Connected);
+    assert!(card(rig, "hr").saved);
+    assert_eq!(rig.app.settings().hr_sensor.as_deref(), Some("hr"));
+    assert!(rig.app.saved_devices().iter().any(|d| d.id == "hr"));
+    // Fresh readings: older ones would have gone stale after this long.
+    rig.advance(secs(20));
+    let view = rig.view().connection;
+    assert!(view.heart_rate > 0);
+    assert_eq!(view.heart_rate_source, "chest strap");
+}
+
+#[test]
+fn disconnecting_the_treadmill_leaves_the_sensor_connected_and_stored() {
+    let mut rig = treadmill_and_sensor_connected();
+    let from = rig.commands.len();
+    rig.ui(UiIntent::Disconnect("tm".to_owned()));
+    rig.advance(secs(5));
+    assert_eq!(card(&rig, "tm").status, DeviceStatus::Available);
+    assert_sensor_untouched(&mut rig, from);
+}
+
+#[test]
+fn a_lost_treadmill_link_leaves_the_sensor_connected_and_stored() {
+    let mut rig = treadmill_and_sensor_connected();
+    let from = rig.commands.len();
+    // The treadmill's link breaks and it stays out of reach: its reconnects fail.
+    rig.absent.push("tm".to_owned());
+    rig.link = None;
+    rig.input(Input::LinkDown);
+    rig.advance(secs(5));
+    assert_eq!(card(&rig, "tm").status, DeviceStatus::Connecting);
+    assert_sensor_untouched(&mut rig, from);
+}
+
 // --- forgetting -----------------------------------------------------------------------------
 
 #[test]
@@ -525,14 +615,14 @@ fn the_cap_can_be_set_to_any_allowed_value_before_connecting() {
         2000,
         "shown only"
     );
-    // With a link the live range limits the cap, as before: lowered to the machine's 20 km/h
-    // and not raised above it.
+    // With a link it is the same: the cap is the user's choice and stays as set, above the
+    // machine's 20 km/h, and can still be raised. The belt controller bounds what is written.
     rig.ui(UiIntent::Connect("tm".to_owned()));
     rig.advance(secs(1));
     assert!(rig.view().connection.capabilities.known);
-    assert_eq!(rig.app.settings().cap_speed, 2000);
+    assert_eq!(rig.app.settings().cap_speed, 2400);
     rig.ui(UiIntent::ChangeCapSpeed(50));
-    assert_eq!(rig.app.settings().cap_speed, 2000);
+    assert_eq!(rig.app.settings().cap_speed, 2450);
 }
 
 /// A stored maximum below the live one never narrows anything: the live range decides.
@@ -726,12 +816,11 @@ fn after_a_disconnect_the_facts_are_shown_as_the_last_connections() {
     let view = rig.view().connection;
     assert!(!view.capabilities.known, "nothing live without a link");
     assert_eq!(view.last_machine.speed_max, 2000);
-    // As before this change: the range of the last link still bounds the cap until the next
-    // connect or start.
+    // The range of the last link does not bound the cap, no more than a live one does.
     for _ in 0..20 {
         rig.ui(UiIntent::ChangeCapSpeed(50));
     }
-    assert_eq!(rig.app.settings().cap_speed, 2000);
+    assert_eq!(rig.app.settings().cap_speed, 2200);
 }
 
 // --- recognising a saved device seen again --------------------------------------------------

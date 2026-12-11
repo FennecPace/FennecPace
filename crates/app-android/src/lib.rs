@@ -16,8 +16,17 @@
 //! - The activity (`MainActivity.kt`) asks for the Bluetooth permissions and reports the answer
 //!   here; while a run is open it is told so, and keeps a foreground service running so the
 //!   link survives a switched-off screen.
+//! - "Import data" opens the system's document picker (`pick`): the activity copies the chosen
+//!   document into its cache and hands the copy back here; it is checked exactly as on the
+//!   desktop.
+//! - "Send speed to a watch" (feature `foot-pod`) runs the app's own GATT server and advertiser
+//!   (`foot_pod`, `FootPodServer.kt`): the phone acts as a foot pod. Desktops have none.
 //!
 //! On every other target this library is empty, so host builds and checks are not affected.
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "android")]
+mod foot_pod;
+#[cfg(target_os = "android")]
+mod pick;

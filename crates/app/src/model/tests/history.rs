@@ -152,7 +152,9 @@ fn a_run_finished_before_the_list_came_stays_on_top() {
 fn delete_and_undo_bring_the_file_back() {
     let mut rig = Rig::connected();
     free_run(&mut rig, 30);
+    rig.ui(UiIntent::FinishRun);
     free_run(&mut rig, 30);
+    rig.ui(UiIntent::FinishRun);
     assert_eq!(rig.stored_runs.len(), 2);
     let newest = rig.app.history().runs()[0].id;
     rig.ui(UiIntent::DeleteRun(0));
@@ -406,7 +408,9 @@ fn one_export_at_a_time_and_none_without_runs() {
 fn selecting_another_run_lets_the_export_result_go() {
     let mut rig = Rig::connected();
     free_run(&mut rig, 10);
+    rig.ui(UiIntent::FinishRun);
     free_run(&mut rig, 10);
+    rig.ui(UiIntent::FinishRun);
     rig.ui(UiIntent::ExportRun(RunFormat::Fit));
     assert!(rig.view().history.export_ok);
     rig.ui(UiIntent::SelectRun(1));

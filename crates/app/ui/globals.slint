@@ -16,13 +16,14 @@
 
 import {
     AutoLap, Capabilities, CloseAsk, CloseConfirm, CommandFailure, ConsoleOverride, ControlResult, Device,
-    DeviceKind, DeviceStatus, FeatureFlag, Lap, LapFlash, LinkLost, LinkState, Page, QuickButton,
-    ReconnectConfirm, RunDetail, RunMode, RunPhase, RunStep, RunSummary, ScanState, SettingOption,
+    DeviceKind, DeviceStatus, FeatureFlag, Lap, LapFlash, LinkLost, LinkState, Page, QuickButton, QuickState,
+    ReconnectConfirm, RunDetail, RunFinished, RunMode, RunPhase, RunStep, RunSummary, ScanState, SettingOption,
     StartConfirm, StepEnd, StepKind, StepState, Support, Targets, TargetKind, Telemetry, UnitSystem,
     WorkoutProgress, WorkoutSummary, EditorRow, EditorRowKind, EditorField, TargetMode, Density, ChartPoint,
     ChartMarker, ChartMarkerKind, Toast, HrZone, SpeedNote, Volume, CheckStage, CheckVerdict, Fact,
-    StepMark, TestRow, LogStatus,
+    StepMark, TestRow, LogStatus, QuickAxis, QuickEdit, EditorDraft, LeavePrompt,
 } from "types.slint";
+import { Watch, WatchTone, VoiceMessage } from "types.slint";
 
 // Navigation outside a run. Run screens replace the whole window while `Run.mode` is not
 // `none`; there is no navigation during a run.
@@ -96,6 +97,20 @@ export global Connection {
     callback forget(/* device id */ string);
     // Request Control again after it was refused or timed out.
     callback request-control();
+
+    // Feature `foot-pod`: the Watch section of the Devices page.
+    in property <Watch> watch: {
+        enabled: false,
+        available: true,
+        on: true,
+        status: "Sending speed",
+        tone: WatchTone.sending,
+        action: "",
+    };
+    // Switch "Send speed to a watch".
+    callback set-watch(bool);
+    // The button beside the Watch status: ask again (permission refused, failure).
+    callback watch-retry();
 }
 
 // The run in progress. `mode == none` outside a run.
@@ -118,14 +133,14 @@ export global Run {
     in property <[QuickButton]> quick-speeds: [
         { value: 600, label: "walk" },
         { value: 800, label: "easy" },
-        { value: 1000, label: "steady" },
+        { value: 1000, label: "steady", state: QuickState.reached },
         { value: 1100, label: "long" },
         { value: 1200, label: "tempo" },
         { value: 1400, label: "fast" },
         { value: 2000, label: "over cap", locked: true },
     ];
     in property <[QuickButton]> quick-inclines: [
-        { value: 0 }, { value: 20 }, { value: 40 }, { value: 50 },
+        { value: 0 }, { value: 20 }, { value: 40, state: QuickState.reached }, { value: 50 },
         { value: 60 }, { value: 80 }, { value: 100 }, { value: 120, locked: true },
     ];
     in property <[Lap]> laps: [
@@ -142,6 +157,12 @@ export global Run {
     // reconnect until the user confirms), if that is
     // within one minute; after that it drops the Stop and ends the run.
     in property <bool> stop-latched: false;
+    // A Stop is being carried out: the belt slows down first, or the machine was told to stop
+    // and has not confirmed yet. The run ends when the belt stands.
+    in property <bool> stopping: false;
+    // The summary of the run that just ended. While it is `visible` no run is open (`mode` is
+    // `none`) and nothing is sent to the belt; it stays until `finish-run` or `discard-run`.
+    in property <RunFinished> finished;
     // Ramp rate in force for this connection, 0.01 km/h per second (shown as a hint).
     in property <int> ramp-rate: 100;
 
@@ -240,11 +261,18 @@ export global Run {
     callback request-speed-delta(/* 0.01 km/h */ int);
     callback request-incline(/* 0.1 % */ int);
     callback request-incline-delta(/* 0.1 % */ int);
+    // A quick tile was tapped: requested like `request-speed`, unless the host has it locked.
+    callback quick-speed(/* 0.01 km/h */ int);
+    callback quick-incline(/* 0.1 % */ int);
     callback lap();
     callback pause();
     callback resume();
     // Emitted only after Stop was held for `Theme.hold-to-stop`.
     callback stop();
+    // Run summary: close it (the run is saved already and stays in the History), or delete
+    // the run for good and close it.
+    callback finish-run();
+    callback discard-run();
     callback skip-step();
     callback extend-step(/* seconds */ int);
     callback add-rep();
@@ -266,7 +294,7 @@ export global Notices {
     };
     in property <ConsoleOverride> console-override: {
         visible: false, target: TargetKind.speed,
-        console-value: 900, plan-value: 1100, in-workout: true,
+        console-value: 900, plan-value: 1100, has-plan: true, in-workout: true,
     };
     in property <LinkLost> link-lost: { visible: false, attempt: 3, data-age-s: 12 };
     in property <ReconnectConfirm> reconnect: {
@@ -496,6 +524,48 @@ export global Workouts {
 
     // Opens the run with the start-confirm sheet; nothing moves before the user confirms.
     callback start-selected();
+
+    // Editing works on a draft; the stored workout changes only on Save. `dirty`: the draft
+    // differs from the stored workout (a new workout always does). `can-save`: dirty, valid
+    // and no save waiting. `selected-new`: the selection is a new workout never saved.
+    // `save-error`: why the last save failed ("" = it did not); the draft is kept.
+    in property <bool> dirty: false;
+    in property <bool> can-save: false;
+    in property <bool> selected-new: false;
+    in property <string> save-error: "";
+    callback save();
+    // The question before leaving unsaved changes, and its answers. Discard and Save (once
+    // stored) go on with what was asked; Keep editing stays.
+    in property <LeavePrompt> leave-prompt: LeavePrompt.none;
+    callback discard();
+    callback keep-editing();
+    // Leaving the editor (phone Back) and leaving the page: the host asks first when there are
+    // unsaved changes, else does it at once. `editor-closed` counts the times Back went through;
+    // the page closes the editor when it changes. The page change comes as `Nav.page`.
+    callback leave-editor();
+    callback leave-to-page(Page);
+    in property <int> editor-closed: 0;
+
+    // Phone editor: the profile chart folded to its header (stored in the settings).
+    in property <bool> profile-collapsed: false;
+    callback set-profile-collapsed(bool);
+
+    // UI state: text typed into an editor field and not committed yet (see `EditorDraft`).
+    in-out property <EditorDraft> draft;
+
+    // Commits the draft, if any, through `rename` or `set-field`. Called before the page is
+    // left (navigation) and by the host before the window closes.
+    public function flush-draft() {
+        if (!self.draft.pending) {
+            return;
+        }
+        self.draft.pending = false;
+        if (self.draft.name) {
+            self.rename(self.draft.index, self.draft.text);
+        } else {
+            self.set-field(self.draft.block, self.draft.step, self.draft.field, self.draft.text);
+        }
+    }
 }
 
 export global History {
@@ -510,7 +580,7 @@ export global History {
     in-out property <int> selected-index: 0;
     in property <RunDetail> detail: {
         title: "Wed 9 Dec · Hill pyramid",
-        distance-m: 5620, duration-s: 1920, avg-hr: 152, max-hr: 177, kcal: 402, climb-m: 96,
+        distance-m: 5620, duration-s: 1920, elapsed-s: 2015, avg-hr: 152, max-hr: 177, kcal: 402, climb-m: 96,
         max-speed: 1250, max-incline: 80,
         chart: [
             { t-s: 0, speed: 0, incline: 0, heart-rate: 90 }, { t-s: 8, speed: 600, incline: 0, heart-rate: 92 }, { t-s: 16, speed: 600, incline: 0, heart-rate: 96 }, { t-s: 24, speed: 600, incline: 0, heart-rate: 101 },
@@ -634,8 +704,36 @@ export global Settings {
     // This build can play sound (cargo feature `sound`); without it cues are on screen only.
     in property <bool> sound-available: true;
     in property <bool> voice-cues: true;
+    // The platform can speak; without it the voice cues switch is disabled.
+    in property <bool> voice-available: true;
+    // Without speech: why, in plain words (what to install, or not available on this device).
+    in property <string> voice-unavailable: "Not available on this device yet";
+    // The voice cue categories, connection first; the host owns the order and the texts.
+    in property <[VoiceMessage]> voice-messages: [
+        { title: "Connection lost", description: "\"Treadmill connection lost.\" The warning tone and the notice on screen stay either way.", on: true },
+        { title: "Next step", description: "\"Next: 1 minute at 4:30 per kilometre.\" 10 seconds before a step.", on: true },
+        { title: "Step start", description: "\"Recover, 3 minutes at 9 kilometres per hour.\" As each step starts.", on: true },
+        { title: "End of workout", description: "\"Next: finish.\" and \"Workout complete.\"", on: true },
+        { title: "Changes on the treadmill", description: "\"Speed changed on the treadmill.\" When speed or incline is changed on the treadmill itself.", on: false },
+    ];
+    // One category on or off, by its place in `voice-messages`.
+    callback set-voice-message(/* index */ int, bool);
     in property <bool> keep-screen-on: true;
+    // This platform can keep the screen on.
+    in property <bool> keep-screen-on-supported: true;
+    // Quick button editor; the lists are `Run.quick-speeds` and `Run.quick-inclines`. Values
+    // change by one step (0.1 km/h, 0.5 %); the host keeps each list sorted, without
+    // duplicates, 3 to 8 long.
+    in property <QuickEdit> quick-speed-edit: { selected: 2, can-lower: true, can-raise: true, can-add: true, can-remove: true, is-default: true };
+    in property <QuickEdit> quick-incline-edit: { selected: 0, can-raise: true, can-remove: true, is-default: true };
+    callback quick-select(QuickAxis, /* place */ int);
+    callback quick-step(QuickAxis, /* steps */ int);
+    callback quick-add(QuickAxis);
+    callback quick-remove(QuickAxis);
+    callback quick-reset(QuickAxis);
     in property <bool> gentle-stop: true;
+    // Finishing a run on its summary also exports its FIT file.
+    in property <bool> export-fit-on-finish: false;
     // Display density outside a run (see `Theme.dense`).
     in property <Density> density: Density.auto;
 
@@ -648,15 +746,20 @@ export global Settings {
     // Place of `ramp-rate` among the presets (0 slow, 1 normal, 2 fast); -1 for a custom rate.
     in property <int> ramp-preset: 1;
 
-    // Experimental features, from the core's feature list.
+    // Experimental features ("Experimental", collapsed by default), from the core's list.
     in property <[FeatureFlag]> features: [
-        {
-            key: "simulated-treadmill",
-            name: "Simulated treadmill",
-            description: "Adds a simulated treadmill to the device list, so you can try the app without a treadmill. Nothing is sent over Bluetooth.",
-            enabled: false,
-        },
+        { key: "ramp-lead", name: "Ramp lead", description: "Speeds up before a faster workout step, so the belt is at pace.", enabled: false },
+        { key: "run-log", name: "Session log", description: "Records each session on this device, for troubleshooting.", enabled: false },
     ];
+    // Developer-only experiments ("Developer", collapsed by default, at the very bottom).
+    in property <[FeatureFlag]> developer-features: [
+        { key: "simulated-treadmill", name: "Simulated treadmill", description: "Adds a simulated treadmill to the device list.", enabled: false },
+    ];
+    // "Check my treadmill" on the Devices page (preview feature `machine-check`).
+    in property <bool> machine-check: true;
+    // Whether the Experimental and Developer sections are open. Kept for the session only.
+    in-out property <bool> experimental-open: false;
+    in-out property <bool> developer-open: false;
 
     callback set-units(UnitSystem);
     callback set-auto-lap(AutoLap);
@@ -666,14 +769,24 @@ export global Settings {
     callback change-cap-incline(/* 0.1 % */ int);
     // Ramp rate preset: 0 slow, 1 normal, 2 fast. The host owns the rates.
     callback set-ramp-preset(/* index */ int);
+    // Custom ramp rate (the fourth choice, "Custom"): one step, 0.1 km/h per second, either
+    // way; the host holds it within 0.1 to 3.0 km/h per second.
+    callback change-ramp-rate(/* 0.01 km/h per second */ int);
+    in property <string> ramp-rate-text: "1.0 km/h/s";
+    in property <bool> ramp-can-lower: true;
+    in property <bool> ramp-can-raise: true;
     callback set-feature(/* key */ string, bool);
     callback set-density(Density);
     callback set-volume(Volume);
     // Plays one cue sound at the chosen volume.
     callback test-sound();
 
-    // Heart-rate zones (experimental feature `heart-rate-zones`). `hr-zones` always has five
-    // entries, lowest first, derived from `hr-max` until the user moves a boundary.
+    // Heart rate. `heart-rate-sensors`: external sensors are listed on the Devices page.
+    // `heart-rate-zones`: the zones switch as set; zones are in use (`hr-zones-enabled`) only
+    // while sensors are on too. `hr-zones` always has five entries, lowest first, derived from
+    // `hr-max` until the user moves a boundary.
+    in property <bool> heart-rate-sensors: true;
+    in property <bool> heart-rate-zones: true;
     in property <bool> hr-zones-enabled: true;
     in property <int> hr-max: 190;
     in property <[HrZone]> hr-zones: [
@@ -697,6 +810,8 @@ export global Settings {
 export global YourData {
     // The platform has a place to import from; without it the import is not offered.
     in property <bool> import-available: true;
+    // Where the platform's picker takes the file from, one sentence.
+    in property <string> import-hint: "From the newest data file in your documents or downloads folder.";
     in property <bool> busy: false;
     in property <string> busy-text: "";
     in property <bool> ok: false;
@@ -814,7 +929,8 @@ export global Check {
     callback set-sim-profile(int);
 }
 
-// Troubleshooting (experimental feature `run-log`): the session log and the debug export.
+// Troubleshooting: the session log (experimental feature `run-log`, switched under
+// Experimental) and the debug export (always offered).
 // The log only observes; nothing here reaches the treadmill.
 export global Troubleshooting {
     // The feature is on: Settings shows the section.

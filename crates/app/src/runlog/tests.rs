@@ -802,11 +802,15 @@ fn the_driver_records_a_session_and_exports_it_while_it_runs() {
             Store::new(None),
             rx,
             push,
-            Box::new(crate::sound::Silent),
+            driver::Audio {
+                player: Box::new(crate::sound::Silent),
+                voice: crate::speech::Voice::new(Arc::new(crate::speech::NoSpeech)),
+                pod: crate::foot_pod::Pod::new(Arc::new(crate::foot_pod::NoFootPod)),
+            },
             exporter,
             driver::Folders {
                 logs: Some(logs_dir),
-                import_from: Vec::new(),
+                import: None,
             },
         )
         .expect("the driver ran");

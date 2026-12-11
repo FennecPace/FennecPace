@@ -3,8 +3,13 @@
 //! A new feature lands on `main` as [`Stage::Experimental`]. It stays off until the user switches it
 //! on in Settings ("Experimental" list) or the [`ENV_VAR`] override names it. A feature the owner
 //! wants everyone to see before it is proven can become [`Stage::Preview`]: on unless the user
-//! switches it off in Settings. Once it is ready it becomes [`Stage::Stable`]: always on, no longer
-//! switchable.
+//! switches it off in Settings. Once it works it becomes [`Stage::Stable`]: always on, no longer
+//! switchable as a flag.
+//!
+//! A flag is not a setting. Where the user should still be able to switch a working feature on
+//! or off (voice cues, keeping the screen on, heart-rate sensors and zones, the foot pod), the
+//! feature becomes [`Stage::Stable`] and the app holds that choice as an ordinary setting, with
+//! one switch where the feature lives. The app migrates a stored flag into that setting once.
 //!
 //! # What a flag gates
 //!
@@ -49,11 +54,13 @@ pub enum Feature {
     RampLead,
     /// Heart-rate zones: five zones from the maximum heart rate, shown as bands behind the
     /// heart-rate line, as the current zone during a run and as time in zones in the history.
-    /// Display only; it gates no control of the belt.
+    /// Display only; it gates no control of the belt. Stable: the user's choice is the app's
+    /// setting in the Heart rate panel.
     HeartRateZones,
     /// Lists Bluetooth heart-rate sensors on the Devices page, to connect one next to the
     /// treadmill. Gates only that entry point: a connected sensor's heart rate is always shown.
-    /// Display and recording only; it gates no control of the belt.
+    /// Display and recording only; it gates no control of the belt. Stable: the user's choice is
+    /// the app's setting in the Heart rate panel.
     HeartRateSensor,
     /// "Check my treadmill" on the Devices page: reads what a treadmill reports, listens to
     /// its live data, optionally tests control, and exports a report file. Gates only that
@@ -64,6 +71,23 @@ pub enum Feature {
     /// decisions in between, to a local file for troubleshooting. Observes only; it gates no
     /// control of the belt.
     RunLog,
+    /// Keeps the display on during a run. Stable: the setting "Keep the screen on" is the one
+    /// switch. It gates no control of the belt.
+    KeepScreenOn,
+    /// Editing the quick speed and incline buttons in Settings. Stable: always offered, nothing
+    /// to switch (stored lists were used whatever the flag). A quick button stays a requested
+    /// target like any other, clamped to the caps and the machine range.
+    QuickButtonEditor,
+    /// Voice cues: short spoken sentences for the next step, a step start and the end of a
+    /// workout, where the platform has a speech engine. Stable: the "Voice cues" setting in Cues
+    /// is the one switch. Output only; it gates no control of the belt, and the mandatory cue
+    /// tones sound regardless.
+    VoiceCues,
+    /// Foot pod: the phone advertises the Running Speed and Cadence service and sends the
+    /// treadmill's measured speed and the run's distance to a watch. Stable: "Send speed to a
+    /// watch" on the Devices page is the one switch. Data out only: nothing the watch writes
+    /// reaches the belt, and it gates no control of the belt.
+    FootPod,
 }
 
 /// Whether a feature is still opt-in or always on.
@@ -87,6 +111,10 @@ impl Feature {
         Self::HeartRateSensor,
         Self::MachineCheck,
         Self::RunLog,
+        Self::KeepScreenOn,
+        Self::QuickButtonEditor,
+        Self::VoiceCues,
+        Self::FootPod,
     ];
 
     /// Stable kebab-case key, used in the store and in [`ENV_VAR`]. Never changes.
@@ -99,10 +127,14 @@ impl Feature {
             Self::HeartRateSensor => "heart-rate-sensor",
             Self::MachineCheck => "machine-check",
             Self::RunLog => "run-log",
+            Self::KeepScreenOn => "keep-screen-on",
+            Self::QuickButtonEditor => "quick-button-editor",
+            Self::VoiceCues => "voice-cues",
+            Self::FootPod => "foot-pod",
         }
     }
 
-    /// Short user-facing name for the Settings list.
+    /// Short user-facing name for the Settings row.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -112,39 +144,27 @@ impl Feature {
             Self::HeartRateSensor => "Heart-rate sensors",
             Self::MachineCheck => "Check my treadmill",
             Self::RunLog => "Session log",
+            Self::KeepScreenOn => "Keep the screen on",
+            Self::QuickButtonEditor => "Quick button editor",
+            Self::VoiceCues => "Voice cues",
+            Self::FootPod => "Watch as foot pod",
         }
     }
 
-    /// One or two user-facing sentences for the Settings list.
+    /// One short user-facing line for the Settings row.
     #[must_use]
     pub const fn description(self) -> &'static str {
         match self {
-            Self::SimulatedTreadmill => {
-                "Adds a simulated treadmill to the device list, so you can try the app without a \
-                 treadmill. Nothing is sent over Bluetooth."
-            }
-            Self::RampLead => {
-                "In a workout, starts speeding up before a faster step begins, so the belt is at \
-                 pace when the step starts. Slower steps still begin at their start."
-            }
-            Self::HeartRateZones => {
-                "Splits your heart rate into five zones from your maximum heart rate. Shows the \
-                 current zone during a run and the time in each zone in the history."
-            }
-            Self::HeartRateSensor => {
-                "Lists Bluetooth heart-rate sensors (chest straps, arm bands, watches that share \
-                 heart rate) on the Devices page, so you can connect one next to the treadmill. \
-                 Display only: it never changes the belt."
-            }
-            Self::MachineCheck => {
-                "Adds \"Check my treadmill\" to the Devices page: reads what a treadmill reports, \
-                 listens to its data for 20 seconds and writes a report file you can send to \
-                 us. Read-only unless you start the control test, which moves the belt."
-            }
-            Self::RunLog => {
-                "Records what the treadmill reports and what the app sends, for troubleshooting. \
-                 The file stays on this device until you export it."
-            }
+            Self::SimulatedTreadmill => "Adds a simulated treadmill to the device list.",
+            Self::RampLead => "Speeds up before a faster workout step, so the belt is at pace.",
+            Self::HeartRateZones => "Five zones from your maximum heart rate, in runs and history.",
+            Self::HeartRateSensor => "Lists heart-rate sensors on the Devices page.",
+            Self::MachineCheck => "Offers a check of a treadmill on the Devices page.",
+            Self::RunLog => "Records each session on this device, for troubleshooting.",
+            Self::KeepScreenOn => "The display stays on while a run is open.",
+            Self::QuickButtonEditor => "Change the quick speed and incline buttons.",
+            Self::VoiceCues => "Says the next step, each step start and the end of a workout.",
+            Self::FootPod => "Sends the treadmill's speed and distance to a watch.",
         }
     }
 
@@ -152,10 +172,14 @@ impl Feature {
     #[must_use]
     pub const fn stage(self) -> Stage {
         match self {
-            Self::SimulatedTreadmill | Self::RampLead | Self::MachineCheck | Self::RunLog => {
-                Stage::Experimental
-            }
-            Self::HeartRateZones | Self::HeartRateSensor => Stage::Preview,
+            Self::SimulatedTreadmill | Self::RampLead | Self::RunLog => Stage::Experimental,
+            Self::MachineCheck => Stage::Preview,
+            Self::HeartRateZones
+            | Self::HeartRateSensor
+            | Self::KeepScreenOn
+            | Self::QuickButtonEditor
+            | Self::VoiceCues
+            | Self::FootPod => Stage::Stable,
         }
     }
 
@@ -404,16 +428,59 @@ mod tests {
         assert!(!flags.is_enabled(Feature::SimulatedTreadmill));
     }
 
+    /// A feature that works and is switched by an app setting: stable, always on as a flag,
+    /// its key still known (a stored key or an env override naming it is not "unknown") and
+    /// never written to the store again.
+    fn assert_stable_and_always_on(feature: Feature, key: &str) {
+        assert_eq!(feature.key(), key);
+        assert_eq!(key.parse::<Feature>(), Ok(feature));
+        assert_eq!(feature.stage(), Stage::Stable);
+        assert!(FeatureFlags::default().is_enabled(feature));
+        let (mut flags, skipped) = FeatureFlags::from_persisted([key]);
+        assert!(skipped.is_empty(), "{key}");
+        assert!(flags.apply_env_override(key).is_empty(), "{key}");
+        flags.set(feature, false);
+        assert!(flags.is_enabled(feature), "{key}");
+        assert_eq!(flags.persisted_keys().count(), 0, "{key}");
+        assert_eq!(flags.persisted_off_keys().count(), 0, "{key}");
+        assert_eq!(flags.apply_persisted_off([key]), [key]);
+    }
+
     #[test]
-    fn machine_check_is_experimental_and_off_by_default() {
+    fn voice_cues_is_stable_and_always_on() {
+        assert_stable_and_always_on(Feature::VoiceCues, "voice-cues");
+    }
+
+    #[test]
+    fn foot_pod_is_stable_and_always_on() {
+        assert_stable_and_always_on(Feature::FootPod, "foot-pod");
+    }
+
+    #[test]
+    fn machine_check_is_preview_and_on_by_default() {
         let feature = Feature::MachineCheck;
         assert_eq!(feature.key(), "machine-check");
         assert_eq!("machine-check".parse::<Feature>(), Ok(feature));
-        assert_eq!(feature.stage(), Stage::Experimental);
-        assert!(!FeatureFlags::default().is_enabled(feature));
+        assert_eq!(feature.stage(), Stage::Preview);
+        assert!(FeatureFlags::default().is_enabled(feature));
         let mut flags = FeatureFlags::default();
-        assert!(flags.apply_env_override("machine-check").is_empty());
-        assert!(flags.is_enabled(feature));
+        flags.set(feature, false);
+        assert!(!flags.is_enabled(feature));
+        assert_eq!(
+            flags.persisted_off_keys().collect::<Vec<_>>(),
+            ["machine-check"]
+        );
+    }
+
+    #[test]
+    fn machine_check_switched_on_while_experimental_still_loads() {
+        // A store written while the feature was experimental lists it as switched on.
+        let (flags, skipped) = FeatureFlags::from_persisted(["machine-check"]);
+        assert!(skipped.is_empty());
+        assert!(flags.is_enabled(Feature::MachineCheck));
+        // Saved again, it is no longer listed: on is the default now.
+        assert_eq!(flags.persisted_keys().count(), 0);
+        assert_eq!(flags.persisted_off_keys().count(), 0);
     }
 
     #[test]
@@ -430,21 +497,36 @@ mod tests {
     }
 
     #[test]
-    fn heart_rate_zones_is_preview_and_on_by_default() {
-        let feature = Feature::HeartRateZones;
-        assert_eq!(feature.key(), "heart-rate-zones");
-        assert_eq!("heart-rate-zones".parse::<Feature>(), Ok(feature));
-        assert_eq!(feature.stage(), Stage::Preview);
-        assert!(FeatureFlags::default().is_enabled(feature));
+    fn heart_rate_zones_is_stable_and_always_on() {
+        assert_stable_and_always_on(Feature::HeartRateZones, "heart-rate-zones");
     }
 
     #[test]
-    fn heart_rate_sensor_is_preview_and_on_by_default() {
-        let feature = Feature::HeartRateSensor;
-        assert_eq!(feature.key(), "heart-rate-sensor");
-        assert_eq!("heart-rate-sensor".parse::<Feature>(), Ok(feature));
-        assert_eq!(feature.stage(), Stage::Preview);
-        assert!(FeatureFlags::default().is_enabled(feature));
+    fn heart_rate_sensor_is_stable_and_always_on() {
+        assert_stable_and_always_on(Feature::HeartRateSensor, "heart-rate-sensor");
+    }
+
+    #[test]
+    fn keep_screen_on_is_stable_and_always_on() {
+        assert_stable_and_always_on(Feature::KeepScreenOn, "keep-screen-on");
+    }
+
+    #[test]
+    fn quick_button_editor_is_stable_and_always_on() {
+        assert_stable_and_always_on(Feature::QuickButtonEditor, "quick-button-editor");
+    }
+
+    #[test]
+    fn only_real_experiments_are_experimental() {
+        let experimental: Vec<_> = Feature::ALL
+            .iter()
+            .filter(|f| f.stage() == Stage::Experimental)
+            .map(|f| f.key())
+            .collect();
+        assert_eq!(
+            experimental,
+            ["simulated-treadmill", "ramp-lead", "run-log"]
+        );
     }
 
     #[test]
@@ -465,7 +547,7 @@ mod tests {
 
     #[test]
     fn preview_feature_switches_off_and_back_on() {
-        let feature = Feature::HeartRateZones;
+        let feature = Feature::MachineCheck;
         let mut flags = FeatureFlags::default();
         flags.set(feature, false);
         assert!(!flags.is_enabled(feature));
@@ -484,25 +566,31 @@ mod tests {
     #[test]
     fn persisted_off_keys_round_trip_and_skip_the_rest() {
         let mut flags = FeatureFlags::default();
-        flags.set(Feature::HeartRateSensor, false);
+        flags.set(Feature::MachineCheck, false);
         let off: Vec<_> = flags.persisted_off_keys().collect();
-        assert_eq!(off, ["heart-rate-sensor"]);
+        assert_eq!(off, ["machine-check"]);
 
         let mut loaded = FeatureFlags::default();
-        // An experimental key cannot be switched off this way: it is off already.
-        let skipped = loaded.apply_persisted_off(["unknown", "heart-rate-sensor", "ramp-lead"]);
-        assert_eq!(skipped, ["unknown", "ramp-lead"]);
+        // An experimental key cannot be switched off this way: it is off already. A stable
+        // key cannot either: a stable feature is always on.
+        let skipped = loaded.apply_persisted_off([
+            "unknown",
+            "machine-check",
+            "ramp-lead",
+            "heart-rate-zones",
+        ]);
+        assert_eq!(skipped, ["unknown", "ramp-lead", "heart-rate-zones"]);
         assert_eq!(loaded, flags);
-        assert!(!loaded.is_enabled(Feature::HeartRateSensor));
+        assert!(!loaded.is_enabled(Feature::MachineCheck));
         assert!(loaded.is_enabled(Feature::HeartRateZones));
     }
 
     #[test]
     fn env_override_marks_a_preview_feature_as_switched_on() {
         let mut flags = FeatureFlags::default();
-        assert!(!flags.is_switched_on(Feature::HeartRateZones));
-        assert!(flags.apply_env_override("heart-rate-zones").is_empty());
-        assert!(flags.is_switched_on(Feature::HeartRateZones));
+        assert!(!flags.is_switched_on(Feature::MachineCheck));
+        assert!(flags.apply_env_override("machine-check").is_empty());
+        assert!(flags.is_switched_on(Feature::MachineCheck));
     }
 
     #[test]

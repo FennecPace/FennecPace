@@ -67,6 +67,8 @@ pub enum ToastKey {
     ConnectFailed,
     /// The user's connect of a heart-rate sensor failed.
     SensorConnectFailed,
+    /// The FIT export of a finished run (setting "Export a FIT file when a run is finished").
+    RunExport,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,0 +1,31 @@
+// Preview only: free run, phone, with 7 quick speed and 7 quick incline
+// buttons (custom lists; the locked ones lie above the cap). Every tile of a row has the same
+// width.
+
+import { Theme } from "../../theme/tokens.slint";
+import { Run } from "../../globals.slint";
+import { RunMode } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Run.mode = RunMode.free;
+        Run.telemetry.speed = 1000;
+        Run.telemetry.incline = 50;
+        Run.targets.speed = 1000;
+        Run.targets.incline = 50;
+        Run.telemetry.distance-m = 1870;
+        Run.telemetry.elapsed-s = 619;
+        Run.lap-flash.serial = 0;
+        Run.quick-speeds = [{ value: 400, label: "walk" }, { value: 600, label: "brisk" }, { value: 800, label: "easy" }, { value: 1000, label: "steady" }, { value: 1250, label: "tempo" }, { value: 1400, label: "fast", locked: true }, { value: 1600, label: "hard", locked: true }];
+        Run.quick-inclines = [{ value: -20 }, { value: 0 }, { value: 15 }, { value: 30 }, { value: 50 }, { value: 80 }, { value: 120, locked: true }];
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

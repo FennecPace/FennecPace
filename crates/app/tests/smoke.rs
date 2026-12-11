@@ -3,8 +3,9 @@
 //!
 //! The Slint testing platform allows one event loop per process, so this file holds a single
 //! test that walks a short free run: connect the simulator, open a free run, start the belt on
-//! the simulator console, ask for 8.0 km/h, wait until the machine accepted it, stop, and find
-//! the run in the history. Then ask the window to close: with no run open it closes.
+//! the simulator console, ask for 8.0 km/h, wait until the machine accepted it, stop, find the
+//! run in the history and its summary on screen, and finish it. Then ask the window to close:
+//! with no run open it closes.
 
 #![expect(
     clippy::expect_used,
@@ -14,8 +15,10 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use fennecpace::screen::ScreenKeeper;
 use fennecpace::ui::{AppWindow, Connection, History, LinkState, Run, RunMode, SimConsole};
 use fennecpace::{Options, attach};
 use slint::{ComponentHandle, Model};
@@ -31,8 +34,23 @@ enum Stage {
     BeltRunning,
     SpeedAccepted,
     Stopped,
+    Finished,
     CloseAsked,
     Done,
+}
+
+/// Records what the app asks of the display, instead of asking the desktop.
+#[derive(Debug, Default)]
+struct Screen(Mutex<Vec<bool>>);
+
+impl ScreenKeeper for Screen {
+    fn keep_on(&self, on: bool) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(on);
+        Ok(())
+    }
 }
 
 fn temp_settings() -> PathBuf {
@@ -49,6 +67,7 @@ fn free_run_with_the_simulator_in_the_real_window() {
     i_slint_backend_testing::init_integration_test_with_system_time();
     let window = AppWindow::new().expect("window");
     let settings = temp_settings();
+    let screen = Arc::new(Screen::default());
     let controller = attach(
         &window,
         Options {
@@ -56,6 +75,9 @@ fn free_run_with_the_simulator_in_the_real_window() {
             features: Some("simulated-treadmill".to_owned()),
             exporter: None,
             import_from: None,
+            screen: Some(Arc::clone(&screen) as Arc<dyn ScreenKeeper>),
+            speaker: None,
+            foot_pod: None,
         },
     )
     .expect("controller");
@@ -107,6 +129,15 @@ fn free_run_with_the_simulator_in_the_real_window() {
                     }
                     Stage::Stopped
                         if run.get_mode() == RunMode::None
+                            && run.get_finished().visible
+                            && w.global::<History>().get_runs().row_count() == 1 =>
+                    {
+                        // The belt stands: the run is saved and its summary is up.
+                        run.invoke_finish_run();
+                        Some(Stage::Finished)
+                    }
+                    Stage::Finished
+                        if !run.get_finished().visible
                             && w.global::<History>().get_runs().row_count() == 1 =>
                     {
                         // What the window manager's close button does. No run is open, so the
@@ -150,6 +181,23 @@ fn free_run_with_the_simulator_in_the_real_window() {
         "the override must not be stored"
     );
     controller.shut_down();
+    // The screen was kept on while the run was open and let go when it ended (the keeper's
+    // thread may still be finishing: wait a bounded time).
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while screen
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .len()
+        < 2
+        && Instant::now() < deadline
+    {
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        *screen.0.lock().unwrap_or_else(PoisonError::into_inner),
+        [true, false]
+    );
     if let Some(dir) = settings.parent() {
         let _ = std::fs::remove_dir_all(dir);
     }

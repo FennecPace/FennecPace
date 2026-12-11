@@ -717,6 +717,23 @@ impl Engine {
         Desired { speed, incline }
     }
 
+    /// What the current step plans for the belt, whether or not a console change overrides it
+    /// right now: what "back to plan" brings back. Nothing before start and after the end. A
+    /// ramp lead is left out: the plan of this step, not of the next.
+    #[must_use]
+    pub fn planned(&self) -> Desired {
+        let (Phase::Running | Phase::Paused) = self.phase else {
+            return Desired::default();
+        };
+        let Some(step) = self.current_step() else {
+            return Desired::default();
+        };
+        Desired {
+            speed: self.resolve(step.target).speed(),
+            incline: step.incline,
+        }
+    }
+
     /// The state a run screen shows.
     #[must_use]
     pub fn snapshot(&self) -> Snapshot {

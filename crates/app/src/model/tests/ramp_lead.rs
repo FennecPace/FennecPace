@@ -24,6 +24,7 @@ fn running(lead: bool) -> Rig {
     rig.connect();
     rig.start_belt();
     rig.ui(UiIntent::PasteApply(WORKOUT.to_owned()));
+    rig.ui(UiIntent::SaveWorkout);
     rig.ui(UiIntent::StartSelected);
     rig.ui(UiIntent::ConfirmStart);
     rig.advance(secs(60));
@@ -128,6 +129,7 @@ fn flag_changes_neither_the_cap_nor_the_start_confirmation() {
         rig.connect();
         rig.start_belt();
         rig.ui(UiIntent::PasteApply(WORKOUT.to_owned()));
+        rig.ui(UiIntent::SaveWorkout);
         rig.ui(UiIntent::StartSelected);
         let before = rig.write_count();
         rig.advance(secs(150));

@@ -31,6 +31,14 @@ tokio = { workspace = true, features = ["rt", "time", "sync", "macros"] }
 cpal = { workspace = true, optional = true }
 zip.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Power"] }
+# Voice cues through SAPI (`ISpVoice`) on a COM thread of their own.
+windows = { workspace = true, features = ["Win32_Media_Speech", "Win32_System_Com"] }
+
 [features]
 # Cue sounds through the system's default audio output. Off by default: it needs the ALSA
 # development package to build on Linux (`libasound2-dev`, `alsa-lib`). Without it the cues are
@@ -39,12 +47,15 @@ sound = ["dep:cpal"]
 
 [dev-dependencies]
 fennecpace-fit = { workspace = true, features = ["test-support"] }
+# Test-only: the app against a replayed session log. Never a normal dependency.
+fennecpace-replay.workspace = true
 i-slint-backend-testing.workspace = true
 # A paused clock: the 20 s listen of a check runs at once in tests.
 tokio = { workspace = true, features = ["test-util"] }
 
 [build-dependencies]
 slint-build.workspace = true
+winresource.workspace = true
 
 [lints]
 workspace = true

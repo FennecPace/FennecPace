@@ -39,6 +39,9 @@
 //! - **Rule 8** (Stop and Pause depend on the machine): see [`Intent::Stop`] and
 //!   [`Intent::Pause`].
 //!
+//! One thing the controller does without being asked for it by an intent of its own: after a
+//! Stop it sets the deck level again, see [`ControlConfig::level_after_stop`].
+//!
 //! Two further choices, both on the careful side:
 //!
 //! - A belt-moving command is handed to the session only when the session has nothing in
@@ -117,16 +120,63 @@ pub struct ControlConfig {
     pub machine_commands: MachineCommands,
     /// Gentle stop, or `None` to stop at once.
     pub gentle_stop: Option<GentleStop>,
+    /// Whether the deck is set level again after a Stop: a run that ended leaves no incline
+    /// behind.
+    ///
+    /// # When
+    ///
+    /// After [`Intent::Stop`] or [`Intent::StopNow`], once the stop sequence is over and the
+    /// machine has confirmed or reported the stop, or reports the belt standing. So the
+    /// machine's Stop is written and answered first, and the incline target follows it. On a
+    /// machine without its own Stop the target follows the stop on the console. Never on
+    /// [`Intent::Pause`]: a paused run keeps its incline.
+    ///
+    /// The order is a choice. Before the Stop, the incline write would hold the Stop back for
+    /// up to a command timeout, because one command is in flight at a time. Together with the
+    /// Stop it would wait in the session's queue, which this controller keeps free of targets.
+    /// Waiting until the belt stands would gain nothing and would be late for a window that
+    /// closes when it does. FTMS 1.0 does not make the order matter: control permission ends
+    /// with the connection, with the status Control Permission Lost and with Reset
+    /// (§4.16.2.1), not with Stop or Pause (§4.16.2.9), and Set Target Inclination has no
+    /// condition on a running training session (§4.16.2.4). Any procedure may still be
+    /// answered with Operation Failed (Table 4.24), and what a real machine does after a Stop
+    /// has not been measured: it may level the deck by itself, refuse the target, or drop
+    /// control.
+    ///
+    /// # What is written
+    ///
+    /// One Set Target Inclination with [`InclineBounds::level`]: 0.0 % where the machine can
+    /// be set to it, else the writable value next to it. It passes [`LinkGate::authorize`]
+    /// like every incline target (rule 3). Nothing is written if the machine has no incline
+    /// control, or if the deck is level already as far as the machine has said: it holds that
+    /// target, or it holds no known target and reports that incline. If it has said neither,
+    /// the target is written.
+    ///
+    /// # What it never does
+    ///
+    /// - It never holds back, delays or replaces a Stop. The write is handed over only when
+    ///   the stop sequence is over and the session has nothing in flight and nothing queued.
+    /// - It is not part of the exception to rule 3. A Stop asked for while the gate is closed
+    ///   levels nothing, and neither does a stop that a link loss interrupted, not even after
+    ///   the reconnect was confirmed: only a latched Stop's speed reduction passes
+    ///   [`LinkGate::authorize_reduction`], and that path cannot build an incline write.
+    /// - It is not repeated. A refused or unanswered write is reported once as
+    ///   [`Effect::LevelFailed`], which is not a failure of the stop: the belt stopped.
+    /// - It does not fight (rule 4): a start, an incline set on the console or asked for by
+    ///   an intent, a reset, lost control or a lost link before the write drop it.
+    pub level_after_stop: bool,
 }
 
 impl Default for ControlConfig {
-    /// Default timeouts and ramp, machine commands probed, gentle stop on.
+    /// Default timeouts and ramp, machine commands probed, gentle stop on, deck levelled after
+    /// a Stop.
     fn default() -> Self {
         Self {
             session: SessionConfig::default(),
             targets: TargetConfig::default(),
             machine_commands: MachineCommands::Probe,
             gentle_stop: Some(GentleStop::default()),
+            level_after_stop: true,
         }
     }
 }
@@ -156,6 +206,9 @@ pub enum Intent {
     /// the command fails, [`Effect::StopOnConsole`] asks the user and the speed is ramped down
     /// to the machine minimum, as far as target writes are possible at all. A second `Stop`
     /// during a gentle ramp stops at once.
+    ///
+    /// Once the belt is stopped the deck is set level again, if the write gate was open when
+    /// the Stop was asked for: see [`ControlConfig::level_after_stop`].
     ///
     /// A `Stop` is never lost. While the link is down nothing can be sent, so it is latched
     /// ([`StopState::Latched`]) and [`Effect::StopOnConsole`] asks the user meanwhile. When the
@@ -390,6 +443,15 @@ pub enum Effect {
     PauseHoldsTimerOnly,
     /// Hold or release the plan timer.
     PlanTimer(PlanTimer),
+    /// The machine did not confirm the incline target that sets the deck level after a Stop
+    /// ([`ControlConfig::level_after_stop`]). To be logged, not shown as a failed command: the
+    /// stop itself is not in question, and the deck stays where the machine leaves it.
+    LevelFailed {
+        /// The incline that was written.
+        incline: Incline,
+        /// How it ended.
+        outcome: CommandOutcome,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -474,6 +536,11 @@ pub struct BeltController {
     machine_start_usable: bool,
     speed_write: Option<PendingWrite<BoundedSpeed>>,
     incline_write: Option<PendingWrite<BoundedIncline>>,
+    /// A Stop was asked for with the gate open: the deck is set level once the belt is
+    /// stopped ([`ControlConfig::level_after_stop`]).
+    level_armed: bool,
+    /// The incline write that sets the deck level, in flight.
+    level_write: Option<PendingWrite<BoundedIncline>>,
     stop_command: Option<CommandId>,
     pause_command: Option<CommandId>,
     start_command: Option<CommandId>,
@@ -515,6 +582,8 @@ impl BeltController {
             machine_start_usable: usable,
             speed_write: None,
             incline_write: None,
+            level_armed: false,
+            level_write: None,
             stop_command: None,
             pause_command: None,
             start_command: None,
@@ -757,6 +826,8 @@ impl BeltController {
             }
             return;
         }
+        // Asked for after the Stop: this incline, not a level deck.
+        self.level_armed = false;
         match self.incline_axis {
             Axis::Available(bounds) => {
                 fx.push(Effect::InclineResolved(bounds.resolve(incline)));
@@ -808,6 +879,8 @@ impl BeltController {
             });
             return;
         }
+        // The belt is to run again: the deck is not moved for a stop that is over.
+        self.level_armed = false;
         if self.start_command.is_some() {
             return;
         }
@@ -854,6 +927,14 @@ impl BeltController {
             // The exception to rule 3: a Stop asked for while the gate is closed is latched, so
             // it is carried out as soon as the link allows, without the confirmation.
             self.gate.latch_stop();
+        }
+        // The deck is set level after this stop only if the gate is open now. With the gate
+        // closed the Stop is latched, and levelling is not part of that exception: no incline
+        // is written before the user confirmed the reconnect, and none after it for this Stop.
+        self.level_armed = self.config.level_after_stop && self.gate.state() == GateState::Open;
+        if self.level_armed {
+            // An incline still on its way to the machine is not sent after the Stop.
+            self.incline_plan.cancel();
         }
         match self.stop {
             StopPhase::Commanded => return,
@@ -1154,6 +1235,14 @@ impl BeltController {
             }
         }
 
+        if self.level_due() && self.session_idle() && self.incline_write.is_none() {
+            // One attempt per Stop, whatever becomes of it.
+            self.level_armed = false;
+            if self.level_deck() {
+                changed = true;
+            }
+        }
+
         if self.session_idle()
             && self.incline_write.is_none()
             && let Axis::Available(bounds) = self.incline_axis
@@ -1186,6 +1275,49 @@ impl BeltController {
             }
         }
         changed
+    }
+
+    /// Whether the deck is to be set level now: a Stop was asked for with the gate open, its
+    /// stop sequence is over, and the machine has confirmed or reported the stop or reports
+    /// the belt standing. Never while a Stop is being carried out or is latched, and never
+    /// with the gate closed.
+    fn level_due(&self) -> bool {
+        self.level_armed
+            && self.stop == StopPhase::None
+            && !self.gate.stop_latched()
+            && self.gate.state() == GateState::Open
+            && (self.follower.motion() == Motion::Stopped
+                || self.follower.measured_speed() == Some(Speed::ZERO))
+    }
+
+    /// Writes the incline target of a level deck, through the gate like every target (rule 3:
+    /// a closed gate refuses it; there is no path around it for an incline). Returns whether a
+    /// write was handed to the session. None is if the machine takes no incline target, or if
+    /// the deck is level already as far as the machine has said.
+    fn level_deck(&mut self) -> bool {
+        let Axis::Available(bounds) = self.incline_axis else {
+            return false;
+        };
+        let level = bounds.level();
+        let known = self
+            .follower
+            .incline_target()
+            .or(self.follower.measured_incline());
+        if known == Some(level.incline()) {
+            return false;
+        }
+        let ticket = self.follower.incline_ticket();
+        // A refusal here means the link or the control permission went away in this very
+        // input; the deck stays as it is and the loss is reported by its own effect.
+        let Ok(id) = self.authorized(BeltWrite::Incline(level)) else {
+            return false;
+        };
+        self.level_write = Some(PendingWrite {
+            id,
+            value: level,
+            ticket,
+        });
+        true
     }
 
     /// Gate, then session: the only path of a target to the machine.
@@ -1330,11 +1462,14 @@ impl BeltController {
             }
             fx.push(Effect::StopOnConsole);
         }
-        // Rule 3: nothing pending survives the link.
+        // Rule 3: nothing pending survives the link. That includes the levelling of the deck
+        // after a Stop: it is not written on the next link, confirmed or not.
         self.speed_plan.cancel();
         self.incline_plan.cancel();
         self.speed_write = None;
         self.incline_write = None;
+        self.level_armed = false;
+        self.level_write = None;
         self.stop_command = None;
         self.pause_command = None;
         self.start_command = None;
@@ -1374,6 +1509,12 @@ impl BeltController {
         }
         if change.overrides_incline() {
             self.incline_plan.cancel();
+            // The console set the incline, or the machine was reset: the deck is the machine's.
+            self.level_armed = false;
+        }
+        if change == MachineChange::Started {
+            // The belt runs again: the stop the deck was to be levelled for is over.
+            self.level_armed = false;
         }
         match change {
             MachineChange::Started if self.pause == PauseState::Machine => {
@@ -1389,6 +1530,8 @@ impl BeltController {
     fn on_control_changed(&mut self, control: ControlState, fx: &mut Vec<Effect>) {
         self.refresh_axes();
         if matches!(control, ControlState::Denied(_)) {
+            // Nothing can be written now, and the deck is not moved whenever control returns.
+            self.level_armed = false;
             match self.stop {
                 StopPhase::GentleRamp { .. }
                 | StopPhase::GentleSettle { .. }
@@ -1408,6 +1551,8 @@ impl BeltController {
             self.speed_finished(write, outcome, fx);
         } else if let Some(write) = self.incline_write.take_if(|write| write.id == id) {
             self.incline_finished(write, outcome, fx);
+        } else if let Some(write) = self.level_write.take_if(|write| write.id == id) {
+            self.level_finished(write, outcome, fx);
         } else if self
             .stop_command
             .take_if(|command| *command == id)
@@ -1494,6 +1639,27 @@ impl BeltController {
             self.refresh_axes();
         }
         self.incline_plan.cancel();
+    }
+
+    /// The answer to the incline write that sets the deck level after a Stop. A failure is
+    /// reported for the log and has no other consequence: it is not a failed command of the
+    /// user's (the stop is done), it is not tried again, and it is not taken as "this machine
+    /// has no incline control", because an answer given while stopped says nothing certain
+    /// about a running machine.
+    fn level_finished(
+        &mut self,
+        write: PendingWrite<BoundedIncline>,
+        outcome: CommandOutcome,
+        fx: &mut Vec<Effect>,
+    ) {
+        if outcome.is_success() {
+            self.follower.incline_accepted(write.ticket, write.value);
+        } else {
+            fx.push(Effect::LevelFailed {
+                incline: write.value.incline(),
+                outcome,
+            });
+        }
     }
 
     fn stop_finished(&mut self, outcome: CommandOutcome, fx: &mut Vec<Effect>) {

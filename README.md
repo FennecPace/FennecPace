@@ -1,7 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/fennecpace-logo-dark.png">
-    <img alt="FennecPace" src="assets/logo/fennecpace-logo-light.png" width="420">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/fennecpace-fox-logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo/fennecpace-fox-logo-light.png">
+    <img alt="FennecPace" src="assets/logo/fennecpace-fox-logo-dark.png" width="520">
   </picture>
 </p>
 

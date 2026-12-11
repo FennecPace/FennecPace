@@ -19,15 +19,17 @@ license=('GPL-3.0-or-later')
 depends=('alsa-lib' 'dbus' 'fontconfig' 'gcc-libs' 'glibc' 'hicolor-icon-theme'
          'libglvnd' 'libx11' 'libxcursor' 'libxi' 'libxkbcommon' 'libxkbcommon-x11'
          'libxrender' 'wayland')
-optdepends=('bluez: Bluetooth treadmill connection')
+optdepends=('bluez: Bluetooth treadmill connection and the foot pod (send speed to a watch)'
+            'speech-dispatcher: voice cues (spd-say), the preferred speech program'
+            'espeak-ng: voice cues without speech-dispatcher')
 # Prebuilt binaries: nothing to compile, no separate debug package.
 options=('!debug' '!lto')
 _sizes=(16 24 32 48 64 128 256 512)
-source=('fennecpace' 'fennecpace-scan' 'fennecpace-dev' 'fennecpace.desktop' 'fennecpace.svg'
+source=('fennecpace' 'fennecpace-scan' 'fennecpace-dev' 'fennecpace.desktop'
         'LICENSE' 'icon-16.png' 'icon-24.png' 'icon-32.png' 'icon-48.png' 'icon-64.png'
         'icon-128.png' 'icon-256.png' 'icon-512.png')
 # The inputs come from the same CI run; there is nothing to download and check.
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP'
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP'
             'SKIP' 'SKIP')
 
 package() {
@@ -38,6 +40,5 @@ package() {
     install -Dm644 "icon-$size.png" \
       "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/fennecpace.png"
   done
-  install -Dm644 fennecpace.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/fennecpace.svg"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

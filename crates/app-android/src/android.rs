@@ -1,6 +1,7 @@
-//! The Android entry point and the three small links to the activity (`MainActivity.kt`):
-//! the Bluetooth permission answer (activity to Rust), whether a run is open (Rust to
-//! activity), and a file to share (Rust to activity).
+//! The Android entry point and the small links to the activity (`MainActivity.kt`): the
+//! Bluetooth permission answer (activity to Rust), whether a run is open (Rust to activity),
+//! a file to share (Rust to activity), whether to keep the screen on (Rust to activity), and
+//! the voice cues to say (Rust to activity).
 //!
 //! A report of "Check my treadmill" is written into the app's own storage (`files/reports/`)
 //! and handed to the system share sheet, so the user picks where it goes. The app needs no
@@ -8,20 +9,30 @@
 //! way from its own folder below (`files/reports/debug/`), so the two never push each other
 //! out.
 //!
+//! Voice cues go to the activity through `speak` and `stopSpeaking`: it says them with the
+//! system's text to speech. Nothing comes back from it.
+//!
+//! When the activity pauses, text still typed in a workout editor field is committed into the
+//! editor's draft (`Workouts.flush-draft`), as Back or a page change would; the draft itself is
+//! stored only on Save.
+//!
 //! Neither link sends anything to a treadmill: belt commands only ever come from the
 //! controller's belt controller, exactly as on the desktop.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use fennecpace::export::{FileKind, ReportExporter, write_new_bytes};
+use fennecpace::speech::Speaker;
 use fennecpace::{Options, persist, ui};
 use jni::objects::{JObject, JValue};
 use jni::{jni_sig, jni_str};
 use slint::ComponentHandle as _;
 use slint::android::AndroidApp;
+use slint::android::android_activity::{MainEvent, PollEvent};
 
 /// How often the UI thread looks whether a run is open, for the foreground service.
 const RUN_POLL: Duration = Duration::from_millis(500);
@@ -97,8 +108,17 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
     if settings_path.is_none() {
         eprintln!("fennecpace: no internal data directory; settings are not saved");
     }
-    slint::android::init(app.clone()).map_err(|e| slint::PlatformError::Other(e.to_string()))?;
+    // The window, once made: the pause listener commits typed editor text through it.
+    let shown: Rc<RefCell<Option<slint::Weak<ui::AppWindow>>>> = Rc::default();
+    let on_pause = Rc::clone(&shown);
+    slint::android::init_with_event_listener(app.clone(), move |event| {
+        if matches!(event, PollEvent::Main(MainEvent::Pause)) {
+            flush_typing(&on_pause);
+        }
+    })
+    .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
     let window = ui::AppWindow::new()?;
+    *shown.borrow_mut() = Some(window.as_weak());
     window.global::<ui::Theme>().set_compact(true);
     let exporter = ShareExporter {
         app: app.clone(),
@@ -108,9 +128,12 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
         settings_path,
         features: None,
         exporter: Some(Arc::new(exporter)),
-        // Picking a file needs the system's document picker, which is not wired up yet: the
-        // import is not offered.
-        import_from: None,
+        // The system's document picker (see `pick`).
+        import_from: Some(Arc::new(crate::pick::DocumentPicker::new(app.clone()))),
+        screen: Some(Arc::new(WindowKeeper { app: app.clone() })),
+        speaker: Some(Arc::new(TtsSpeaker { app: app.clone() })),
+        // The app's own GATT server and advertiser (see `foot_pod`).
+        foot_pod: Some(Arc::new(crate::foot_pod::ServerPod::new(app.clone()))),
     };
     let controller = fennecpace::attach(&window, options)
         .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
@@ -120,8 +143,18 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
     result
 }
 
-/// Tells the activity whenever a run opens or closes. The timer runs on the UI thread and only
-/// reads the run mode the controller already shows.
+/// The activity pauses: text still typed in a workout editor field goes into the draft. The
+/// listener runs on the UI thread, where the window lives.
+fn flush_typing(shown: &RefCell<Option<slint::Weak<ui::AppWindow>>>) {
+    let window = shown.borrow().as_ref().and_then(slint::Weak::upgrade);
+    if let Some(window) = window {
+        window.global::<ui::Workouts>().invoke_flush_draft();
+    }
+}
+
+/// Tells the activity whenever a run opens or closes. A run counts as open until its summary
+/// is left with Finish or Discard, so the foreground service covers the whole of it. The timer
+/// runs on the UI thread and only reads what the controller already shows.
 fn watch_run(window: &ui::AppWindow, app: AndroidApp) -> slint::Timer {
     let weak = window.as_weak();
     let reported = Cell::new(None);
@@ -130,7 +163,8 @@ fn watch_run(window: &ui::AppWindow, app: AndroidApp) -> slint::Timer {
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let active = window.global::<ui::Run>().get_mode() != ui::RunMode::None;
+        let run = window.global::<ui::Run>();
+        let active = run.get_mode() != ui::RunMode::None || run.get_finished().visible;
         if reported.get() == Some(active) {
             return;
         }
@@ -272,6 +306,111 @@ fn share_file(
                 JValue::Object(&kind),
             ],
         )?;
+        Ok(())
+    })
+}
+
+/// Keeps the display on during a run through the activity window's `FLAG_KEEP_SCREEN_ON`
+/// (`MainActivity.setKeepScreenOn`, which sets it on the activity's UI thread). Called on the
+/// screen keeper's own thread.
+struct WindowKeeper {
+    app: AndroidApp,
+}
+
+impl std::fmt::Debug for WindowKeeper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowKeeper").finish_non_exhaustive()
+    }
+}
+
+impl fennecpace::screen::ScreenKeeper for WindowKeeper {
+    fn keep_on(&self, on: bool) -> Result<(), String> {
+        let activity = self.app.activity_as_ptr().cast::<jni::sys::_jobject>();
+        jni::JavaVM::singleton()
+            .and_then(|vm| {
+                vm.attach_current_thread(|env| {
+                    // SAFETY: as in `set_run_active`: the glue keeps a global reference to the
+                    // activity until `onDestroy` has been handled, and the controller (whose
+                    // views drive this keeper) is shut down before the event loop's thread
+                    // returns.
+                    #[allow(
+                        unsafe_code,
+                        reason = "the activity is only available as a raw reference"
+                    )]
+                    let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
+                    env.call_method(
+                        &*activity,
+                        jni_str!("setKeepScreenOn"),
+                        jni_sig!("(Z)V"),
+                        &[JValue::Bool(on)],
+                    )?;
+                    Ok(())
+                })
+            })
+            .map_err(|e| e.to_string())
+    }
+}
+/// Says voice cues with the system's text to speech, through `MainActivity.speak(String)` and
+/// `MainActivity.stopSpeaking()`. The activity starts the engine on the first sentence (only
+/// sent while voice cues are on) and returns at once. Output only: a missing engine just stays
+/// silent, and nothing is reported back.
+struct TtsSpeaker {
+    app: AndroidApp,
+}
+
+impl std::fmt::Debug for TtsSpeaker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TtsSpeaker").finish_non_exhaustive()
+    }
+}
+
+impl Speaker for TtsSpeaker {
+    fn available(&self) -> bool {
+        true
+    }
+
+    fn speak(&self, text: &str) -> Result<(), String> {
+        speak(&self.app, text).map_err(|e| e.to_string())
+    }
+
+    fn stop(&self) -> Result<(), String> {
+        stop_speaking(&self.app).map_err(|e| e.to_string())
+    }
+}
+
+/// Calls `MainActivity.speak(String)`. Runs on the controller thread.
+fn speak(app: &AndroidApp, text: &str) -> jni::errors::Result<()> {
+    let activity = app.activity_as_ptr().cast::<jni::sys::_jobject>();
+    jni::JavaVM::singleton()?.attach_current_thread(|env| {
+        // SAFETY: as in `share_file`: the glue keeps a global reference to the activity until
+        // `onDestroy` has been handled, and the controller is shut down before then.
+        #[allow(
+            unsafe_code,
+            reason = "the activity is only available as a raw reference"
+        )]
+        let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
+        let text = env.new_string(text)?;
+        env.call_method(
+            &*activity,
+            jni_str!("speak"),
+            jni_sig!("(Ljava/lang/String;)V"),
+            &[JValue::Object(&text)],
+        )?;
+        Ok(())
+    })
+}
+
+/// Calls `MainActivity.stopSpeaking()`. Runs on the controller thread.
+fn stop_speaking(app: &AndroidApp) -> jni::errors::Result<()> {
+    let activity = app.activity_as_ptr().cast::<jni::sys::_jobject>();
+    jni::JavaVM::singleton()?.attach_current_thread(|env| {
+        // SAFETY: as in `speak`.
+        #[allow(
+            unsafe_code,
+            reason = "the activity is only available as a raw reference"
+        )]
+        let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
+        env.call_method(&*activity, jni_str!("stopSpeaking"), jni_sig!("()V"), &[])?;
         Ok(())
     })
 }

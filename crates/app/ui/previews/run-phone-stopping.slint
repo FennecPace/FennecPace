@@ -1,0 +1,24 @@
+// Preview only: phone free run after Stop was held: the belt slows down, Stop says "Stopping".
+
+import { Theme } from "../theme/tokens.slint";
+import { Run } from "../globals.slint";
+import { RunMode } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Run.mode = RunMode.free;
+        Run.telemetry.speed = 730;
+        Run.targets.speed = 400;
+        Run.lap-flash.serial = 0;
+        Run.stopping = true;
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

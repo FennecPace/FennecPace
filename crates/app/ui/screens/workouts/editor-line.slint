@@ -1,11 +1,13 @@
 // Parts of the Workouts page (`../workouts.slint`): the editor line (a step or a repeat header in
-// four layouts), its row tools, the column set of the one-line table and the paste box.
+// four layouts), its row tools, the column set of the one-line table, the list of lines
+// (`StepRows`), the status line and the paste box.
 
 import { Theme } from "../../theme/tokens.slint";
 import { Format } from "../../format.slint";
 import { EditorField, EditorRow, EditorRowKind, StepEnd, StepKind, TargetMode } from "../../types.slint";
 import {
-    Body, Button, ButtonKind, ButtonSize, Caption, Choice, Icon, IconName, Small, StepColors, Stepper, Switch, TextField,
+    Body, Button, ButtonKind, ButtonSize, Caption, Chip, Choice, Icon, IconName, ListRow, ListRowStyle, Small, StepColors,
+    Stepper, Switch, TextField, Tone,
 } from "../../components/kit.slint";
 
 export enum RowMode { wide, two-line, three-line, stacked }
@@ -79,7 +81,7 @@ export global EditorText {
 // One line of the editor: a step, or the header of a repeat group. Wide: one line on the shared
 // columns. Two-line: kind, end, length, belt, tools / target, value, incline, note. Three-line
 // (narrow editor): kind, end, length, tools / target, value, incline, belt / note. Stacked (phone
-// card): two fields per line, the tools last.
+// card): two fields per line, then the incline and the note on a line each, the tools last.
 export component EditorLine inherits VerticalLayout {
     in property <EditorRow> data;
     in property <bool> read-only;
@@ -94,6 +96,8 @@ export component EditorLine inherits VerticalLayout {
     callback remove();
     // A field of this line got the keyboard focus.
     callback focused();
+    // Text typed into a field, not committed yet (see `EditorDraft`).
+    callback typing(EditorField, string);
 
     property <bool> step: root.data.kind == EditorRowKind.step;
     property <bool> wide: root.mode == RowMode.wide;
@@ -123,7 +127,7 @@ export component EditorLine inherits VerticalLayout {
         Rectangle {
             row: 0;
             col: 0;
-            rowspan: root.at(1, 2, 3, 4);
+            rowspan: root.at(1, 2, 3, 5);
             width: Columns.stripe;
             border-radius: Columns.stripe / 2;
             background: StepColors.of(root.data.step-kind);
@@ -168,6 +172,9 @@ export component EditorLine inherits VerticalLayout {
             value: root.data.end-text;
             placeholder: root.data.end == StepEnd.open ? "until skip" : root.data.end == StepEnd.time ? "mm:ss" : "1 km";
             enabled: !root.read-only && root.data.end != StepEnd.open;
+            edited(t) => {
+                root.typing(EditorField.end, t);
+            }
             committed(t) => {
                 root.set-field(EditorField.end, t);
             }
@@ -202,6 +209,9 @@ export component EditorLine inherits VerticalLayout {
             value: root.data.target-text;
             placeholder: root.data.target == TargetMode.pace ? Format.pace-unit() : root.data.target == TargetMode.speed ? Format.speed-unit() : "keep";
             enabled: !root.read-only && (root.data.target == TargetMode.pace || root.data.target == TargetMode.speed);
+            edited(t) => {
+                root.typing(EditorField.target, t);
+            }
             committed(t) => {
                 root.set-field(EditorField.target, t);
             }
@@ -227,6 +237,8 @@ export component EditorLine inherits VerticalLayout {
         HorizontalLayout {
             row: root.at(0, 1, 1, 3);
             col: root.at(7, 3, 3, 1);
+            // Stacked: a line of its own.
+            colspan: root.at(1, 1, 1, 2);
             min-width: root.fixed(Columns.incline);
             max-width: root.cap(Columns.incline);
             spacing: Theme.space-xs;
@@ -237,6 +249,9 @@ export component EditorLine inherits VerticalLayout {
                 placeholder: "keep";
                 align: TextHorizontalAlignment.right;
                 enabled: !root.read-only;
+                edited(t) => {
+                    root.typing(EditorField.incline, t);
+                }
                 committed(t) => {
                     root.set-field(EditorField.incline, t);
                 }
@@ -254,14 +269,18 @@ export component EditorLine inherits VerticalLayout {
         }
 
         TextField {
-            row: root.at(0, 1, 2, 3);
-            col: root.at(8, 4, 1, 2);
-            colspan: root.at(1, 2, 4, 1);
+            // Stacked: the last field, over the whole line.
+            row: root.at(0, 1, 2, 4);
+            col: root.at(8, 4, 1, 1);
+            colspan: root.at(1, 2, 4, 2);
             min-width: root.fixed(Columns.note);
             label: "Note";
             value: root.data.note;
             placeholder: "note";
             enabled: !root.read-only;
+            edited(t) => {
+                root.typing(EditorField.note, t);
+            }
             committed(t) => {
                 root.set-field(EditorField.note, t);
             }
@@ -273,7 +292,7 @@ export component EditorLine inherits VerticalLayout {
         }
 
         if !root.read-only: RowTools {
-            row: root.at(0, 0, 0, 4);
+            row: root.at(0, 0, 0, 5);
             col: root.at(9, 5, 4, 1);
             colspan: root.at(1, 1, 1, 2);
             what: "step";
@@ -427,5 +446,157 @@ export component PasteBox inherits VerticalLayout {
         text: root.error != "" ? root.error : "time@pace or distance@pace joined with +; repeats as 10x( … ). Replaces the steps.";
         color: root.error != "" ? Theme.danger-text : Theme.text-muted;
         wrap: word-wrap;
+    }
+}
+
+// The editor's lines, one per step or repeat header, as children of a scroll area. Table lines
+// (`mode` not stacked): tinted when edited or pointed at on the chart, the steps of a repeat
+// hang off a rail under their header. Phone (`compact`): one card per line. `block`/`step` of
+// every callback as in `EditorRow`.
+export component StepRows inherits VerticalLayout {
+    in property <[EditorRow]> rows;
+    in property <bool> compact;
+    in property <RowMode> mode;
+    in property <bool> read-only;
+    // Line being edited (focus) and the line under the pointer on the chart.
+    in property <int> active-row: -1;
+    in property <int> hover-row: -1;
+    callback add-step-to-repeat(int);
+    callback remove(int, int);
+    callback move(int, int, int);
+    callback set-kind(int, int, StepKind);
+    callback set-end(int, int, StepEnd);
+    callback set-target(int, int, TargetMode);
+    callback set-field(int, int, EditorField, string);
+    callback typing(int, int, EditorField, string);
+    callback set-skip-last-recovery(int, bool);
+    // A field of line `index` got the keyboard focus.
+    callback focused(int);
+
+    spacing: root.compact ? Theme.space-sm : 0;
+
+    if root.rows.length == 0: Small {
+        text: "No steps yet. Add a step or a repeat, or paste shorthand.";
+        wrap: word-wrap;
+    }
+
+    for r[i] in root.rows: Rectangle {
+        property <bool> lit: i == root.active-row || i == root.hover-row;
+
+        background: root.compact ? transparent
+            : r.kind == EditorRowKind.repeat ? Theme.primary-tint.with-alpha(self.lit ? 0.7 : 0.35)
+            : self.lit ? Theme.control-selected : transparent;
+        border-radius: Theme.radius-sm;
+        border-width: !root.compact && (r.error != "" || r.over-cap) ? Theme.border-width : 0;
+        border-color: r.error != "" ? Theme.stop : Theme.warning-border;
+
+        if r.in-repeat && !root.compact: Rectangle {
+            x: Columns.indent / 2;
+            width: Theme.border-width-strong;
+            background: Theme.primary.with-alpha(0.6);
+        }
+
+        VerticalLayout {
+            padding: root.compact ? 0 : Theme.space-xs;
+            padding-left: root.compact ? 0 : Theme.space-sm + (r.in-repeat ? Columns.indent : 0);
+            padding-right: root.compact ? 0 : Theme.space-sm + (r.in-repeat ? 0 : Columns.indent);
+
+            if root.compact: ListRow {
+                style: ListRowStyle.card;
+                stacked: true;
+                selected: lit;
+                title: r.kind == EditorRowKind.repeat ? "Repeat"
+                    : (r.in-repeat ? "In repeat · " : "") + StepColors.name(r.step-kind) + (r.end-text != "" ? " · " + r.end-text : "");
+                subtitle: r.kind == EditorRowKind.repeat ? "" : EditorText.belt(r);
+                subtitle-color: r.over-cap ? Theme.warning : Theme.text-muted;
+                tag: r.over-cap ? "over cap" : "";
+
+                EditorLine {
+                    data: r;
+                    read-only: root.read-only;
+                    mode: RowMode.stacked;
+                    set-kind(k) => { root.set-kind(r.block, r.step, k); }
+                    set-end(e) => { root.set-end(r.block, r.step, e); }
+                    set-target(t) => { root.set-target(r.block, r.step, t); }
+                    set-field(f, t) => { root.set-field(r.block, r.step, f, t); }
+                    typing(f, t) => { root.typing(r.block, r.step, f, t); }
+                    set-skip(on) => { root.set-skip-last-recovery(r.block, on); }
+                    add-to-repeat => { root.add-step-to-repeat(r.block); }
+                    move(d) => { root.move(r.block, r.step, d); }
+                    remove => { root.remove(r.block, r.step); }
+                    focused => { root.focused(i); }
+                }
+            }
+
+            if !root.compact: EditorLine {
+                data: r;
+                read-only: root.read-only;
+                mode: root.mode;
+                set-kind(k) => { root.set-kind(r.block, r.step, k); }
+                set-end(e) => { root.set-end(r.block, r.step, e); }
+                set-target(t) => { root.set-target(r.block, r.step, t); }
+                set-field(f, t) => { root.set-field(r.block, r.step, f, t); }
+                typing(f, t) => { root.typing(r.block, r.step, f, t); }
+                set-skip(on) => { root.set-skip-last-recovery(r.block, on); }
+                add-to-repeat => { root.add-step-to-repeat(r.block); }
+                move(d) => { root.move(r.block, r.step, d); }
+                remove => { root.remove(r.block, r.step); }
+                focused => { root.focused(i); }
+            }
+        }
+    }
+}
+
+// Status of the editor: a chip, the message (what blocks Start, or that all is fine) and
+// "Change caps". Fixed height, so a new message never moves what is under it. Phone
+// (`compact`): the message gets the full width under the chip and the button, two lines.
+export component EditorStatus inherits GridLayout {
+    in property <bool> compact;
+    in property <string> chip;
+    in property <string> text;
+    in property <Tone> tone;
+    callback open-caps();
+
+    spacing: Theme.space-xs;
+    spacing-horizontal: Theme.gap;
+
+    VerticalLayout {
+        row: 0;
+        col: 0;
+        alignment: center;
+
+        Chip {
+            text: root.chip;
+            tone: root.tone;
+        }
+    }
+
+    Small {
+        row: root.compact ? 1 : 0;
+        col: root.compact ? 0 : 1;
+        colspan: root.compact ? 3 : 1;
+        height: root.compact ? 3 * Theme.font-small : max(Theme.height-sm, 2.8 * Theme.font-small);
+        text: root.text;
+        color: root.tone == Tone.warning ? Theme.warning-text
+            : root.tone == Tone.danger ? Theme.danger-text : Theme.text-secondary;
+        vertical-alignment: root.compact ? top : center;
+        wrap: word-wrap;
+        overflow: elide;
+        horizontal-stretch: 1;
+    }
+
+    VerticalLayout {
+        row: 0;
+        col: 2;
+        alignment: center;
+
+        Button {
+            text: "Change caps";
+            size: ButtonSize.small;
+            kind: ButtonKind.ghost;
+            clicked => {
+                root.open-caps();
+            }
+        }
     }
 }

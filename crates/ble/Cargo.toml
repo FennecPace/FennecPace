@@ -16,6 +16,26 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["time", "macros"] }
 uuid.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The foot pod (`peripheral`): a GATT application and an advertisement registered with BlueZ.
+dbus.workspace = true
+dbus-tokio.workspace = true
+dbus-crossroads.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "sync", "time", "macros"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# The foot pod (`peripheral`): a GATT service provider and its advertisement through WinRT. The
+# same features as btleplug's, so the crate is built once.
+windows = { workspace = true, features = [
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Devices_Radios",
+    "Foundation",
+    "Foundation_Collections",
+    "Storage_Streams",
+] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 # The same jni version as btleplug and the Android activity glue: they share one JavaVM.
 jni.workspace = true

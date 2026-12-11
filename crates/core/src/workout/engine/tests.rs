@@ -147,10 +147,10 @@ fn reference_workout_speeds_on_a_tenth_grid() {
             .find(|s| s.kind == kind)
             .and_then(|s| s.speed.speed())
     };
-    assert_eq!(speed_of(StepKind::Warmup), kmh(1090));
-    assert_eq!(speed_of(StepKind::Work), kmh(1670));
-    assert_eq!(speed_of(StepKind::Recover), kmh(910));
-    assert_eq!(speed_of(StepKind::Cooldown), kmh(1090));
+    assert_eq!(speed_of(StepKind::Warmup), kmh(800));
+    assert_eq!(speed_of(StepKind::Work), kmh(1090));
+    assert_eq!(speed_of(StepKind::Recover), kmh(670));
+    assert_eq!(speed_of(StepKind::Cooldown), kmh(800));
 }
 
 #[test]
@@ -574,6 +574,31 @@ fn console_incline_override_and_back_to_plan() {
     assert_eq!(e.desired().speed, kmh(1200));
     e.back_to_plan().expect("running");
     assert_eq!(e.desired().incline, Some(Incline::from_deci_percent(20)));
+}
+
+#[test]
+fn the_plan_stays_known_while_the_console_overrides_it() {
+    let mut e = started("1:00@5:00,2% + 1:00@4:00,3%");
+    assert_eq!(e.planned(), e.desired(), "the same without an override");
+    e.console_override(ConsoleChange::Speed).expect("running");
+    e.console_override(ConsoleChange::Incline).expect("running");
+    assert_eq!(e.desired(), Desired::default(), "nothing is desired");
+    let planned = e.planned();
+    assert_eq!(planned.speed, kmh(1200));
+    assert_eq!(planned.incline, Some(Incline::from_deci_percent(20)));
+    // The next step's plan after the boundary.
+    tick(&mut e, Duration::from_secs(60));
+    assert_eq!(e.planned().speed, kmh(1500));
+}
+
+#[test]
+fn nothing_is_planned_before_the_start_and_after_the_end() {
+    let mut e = engine_for(&workout("0:10@5:00"));
+    assert_eq!(e.planned(), Desired::default(), "before the start");
+    e.start().expect("ready");
+    assert_eq!(e.planned().speed, kmh(1200));
+    tick(&mut e, Duration::from_secs(10));
+    assert_eq!(e.planned(), Desired::default(), "after the end");
 }
 
 #[test]

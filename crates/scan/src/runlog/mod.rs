@@ -104,6 +104,25 @@ pub fn char_uuid(text: &str) -> Option<u128> {
     u128::from_str_radix(&hex, 16).ok()
 }
 
+/// Reads back a `hex` field: lower- or upper-case hex digits, two per octet, no separators.
+/// `None` for an odd length or any other character. An empty text is an empty value.
+#[must_use]
+pub fn hex_bytes(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            let pair = std::str::from_utf8(pair).ok()?;
+            if !pair.chars().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            u8::from_str_radix(pair, 16).ok()
+        })
+        .collect()
+}
+
 /// An error or free text made safe for the log: Bluetooth addresses and device ids removed.
 #[must_use]
 pub fn scrub(text: &str) -> String {

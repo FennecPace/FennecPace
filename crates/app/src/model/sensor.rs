@@ -7,10 +7,14 @@
 //!
 //! The sensor link is independent of the treadmill link: its own state, its own reconnect
 //! backoff, its own commands ([`Command::ConnectSensor`], [`Command::DisconnectSensor`]).
+//! Nothing the treadmill link does (connect, disconnect, loss) changes the sensor's link or
+//! its stored entry; only the sensor's own controls disconnect or forget it.
 //!
-//! - Connect: the user's connect is attempt 0; if it fails the card shows "Failed" and a toast
-//!   says why. A link that drops reconnects with backoff (1 s, 2 s, 4 s ... 30 s) until the user
-//!   disconnects.
+//! - Connect: only on the user's tap, like a treadmill; a scan or the start of the app never
+//!   connects a sensor, not even the stored one. The user's connect is attempt 0; if it fails
+//!   the card shows "Failed" and a toast says why. A link the user connected that drops
+//!   reconnects with backoff (1 s, 2 s, 4 s ... 30 s) until the user disconnects, as the
+//!   treadmill's does.
 //! - A measurement counts while it is fresh ([`SENSOR_STALE_AFTER`]) and the sensor reports
 //!   skin contact (or does not report contact at all). 0 bpm is no reading.
 
@@ -63,7 +67,7 @@ impl SensorId {
 enum Link {
     /// No sensor wanted.
     Idle,
-    /// A connect is under way. `attempt` 0 is the user's (or the automatic) connect.
+    /// A connect is under way. `attempt` 0 is the user's connect, above 0 a reconnect.
     Connecting { attempt: u32 },
     /// Connected and subscribed.
     Up,

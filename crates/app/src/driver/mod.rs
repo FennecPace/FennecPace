@@ -40,6 +40,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::backup::pick::{self, ImportPicker, Picked};
 use crate::export::ReportExporter;
 use crate::model::sensor::SensorId;
 use crate::model::view::View;
@@ -80,6 +81,14 @@ enum Event {
     Located(Box<ble::Located>),
     /// The debug export's thread is done: where the zip went, or why it could not be written.
     DebugExported(Result<String, String>),
+    /// The import picker answered; the file is read with at most this many bytes.
+    ImportPicked(Picked, u64),
+    /// The platform's foot pod reached this state.
+    FootPod(crate::foot_pod::PodState),
+    /// A diagnostics note of the platform's foot pod, for the session log.
+    FootPodNote(String),
+    /// A hint of the platform's foot pod for the user, or `None`: cleared.
+    FootPodHint(Option<crate::foot_pod::PodHint>),
 }
 
 struct LinkHandle {
@@ -110,20 +119,24 @@ struct Driver<P> {
     check_generation: u64,
     /// Where exported reports go.
     exporter: std::sync::Arc<dyn ReportExporter>,
-    /// Where a data file to import is looked for.
-    import_from: Vec<std::path::PathBuf>,
+    /// How a data file to import is picked; `None`: no import.
+    import: Option<std::sync::Arc<dyn ImportPicker>>,
     /// The checked data file waiting for the user's confirmation.
     pending_import: Option<Box<crate::backup::DataFile>>,
     scan: Option<JoinHandle<()>>,
     queue: VecDeque<Input>,
     /// Cue sounds; never blocks.
     player: Box<dyn CuePlayer>,
+    /// Voice cues; output only, never fails the caller.
+    voice: crate::speech::Voice,
     /// The session log's tap. It only observes: see [`runlog`].
     tap: Tap,
     /// Where the session logs are, for the debug export.
     logs: Option<std::path::PathBuf>,
     /// The monotonic clock the session log's timestamps come from.
     clock: Instant,
+    /// The platform's foot pod ("Send speed to a watch"); output only, never fails the caller.
+    pod: crate::foot_pod::Pod,
 }
 
 /// Wall clock in ms since the Unix epoch; 0 if the clock is before it.
@@ -160,14 +173,34 @@ fn report_close(outcome: CloseOutcome) {
 pub struct Folders {
     /// Where session logs go; `None`: none are written.
     pub logs: Option<std::path::PathBuf>,
-    /// Where a data file to import is looked for; empty: no import (the model does not
-    /// offer it either).
-    pub import_from: Vec<std::path::PathBuf>,
+    /// How a data file to import is picked; `None`: no import (the model does not offer it
+    /// either).
+    pub import: Option<std::sync::Arc<dyn ImportPicker>>,
+}
+
+/// What the driver plays, says and sends out: the outputs that nothing comes back from into
+/// a run.
+pub struct Audio {
+    /// Cue sounds.
+    pub player: Box<dyn CuePlayer>,
+    /// Voice cues.
+    pub voice: crate::speech::Voice,
+    /// The foot pod's measurements to a watch.
+    pub pod: crate::foot_pod::Pod,
+}
+
+impl std::fmt::Debug for Audio {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Audio")
+            .field("voice", &self.voice)
+            .field("pod", &self.pod)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Runs the model until [`Message::Quit`] or until the sender is dropped. Calls `push` with
-/// every new view and hands cue sounds to `player`. Blocks the calling thread; start it on a
-/// thread of its own.
+/// every new view and hands cue sounds, voice cues and the foot pod's measurements to `audio`.
+/// Blocks the calling thread; start it on a thread of its own.
 ///
 /// # Errors
 ///
@@ -177,11 +210,12 @@ pub fn run<P: FnMut(View)>(
     store: Store,
     messages: UnboundedReceiver<Message>,
     push: P,
-    player: Box<dyn CuePlayer>,
+    audio: Audio,
     exporter: std::sync::Arc<dyn ReportExporter>,
     folders: Folders,
 ) -> std::io::Result<()> {
-    let Folders { logs, import_from } = folders;
+    let Folders { logs, import } = folders;
+    let Audio { player, voice, pod } = audio;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()?;
@@ -203,14 +237,16 @@ pub fn run<P: FnMut(View)>(
         check_abort: None,
         check_generation: 0,
         exporter,
-        import_from,
+        import,
         pending_import: None,
         scan: None,
         queue: VecDeque::new(),
         player,
+        voice,
         tap: Tap::in_dir(logs.clone()),
         logs,
         clock: Instant::now(),
+        pod,
     };
     runtime.block_on(driver.main(messages, event_rx));
     Ok(())
@@ -272,7 +308,9 @@ impl<P: FnMut(View)> Driver<P> {
             let view = self.view();
             (self.push)(view);
         }
-        // Dropping the links' senders makes their tasks disconnect.
+        // Dropping the links' senders makes their tasks disconnect. The foot pod stops
+        // advertising and lets its watches go.
+        self.pod.stop();
         self.link = None;
         self.sensor_close = None;
         if let Some(check) = self.check_abort.take() {
@@ -425,6 +463,10 @@ impl<P: FnMut(View)> Driver<P> {
                 }
             }
             Event::DebugExported(result) => self.queue.push_back(Input::DebugExported(result)),
+            Event::ImportPicked(picked, max_bytes) => self.import_picked(picked, max_bytes),
+            Event::FootPod(state) => self.queue.push_back(Input::FootPod(state)),
+            Event::FootPodNote(text) => self.queue.push_back(Input::FootPodNote(text)),
+            Event::FootPodHint(hint) => self.queue.push_back(Input::FootPodHint(hint)),
         }
     }
 
@@ -446,6 +488,8 @@ impl<P: FnMut(View)> Driver<P> {
         match command {
             Command::Gatt(action) => self.gatt(action),
             Command::PlayCue(cue, volume) => self.player.play(cue, volume),
+            Command::Speak(text) => self.voice.speak(&text),
+            Command::StopSpeech => self.voice.stop(),
             Command::Connect(DeviceId::Simulator) => {
                 self.generation = self.generation.wrapping_add(1);
                 self.link = None;
@@ -524,9 +568,12 @@ impl<P: FnMut(View)> Driver<P> {
                 }
             }
             Command::SaveWorkouts(list) => {
-                if let Err(error) = self.store.save_workouts(&list) {
+                let result = self.store.save_workouts(&list);
+                if let Err(error) = &result {
                     eprintln!("fennecpace: workouts not saved: {error}");
                 }
+                self.queue
+                    .push_back(Input::WorkoutsSaved(result.map_err(|e| e.to_string())));
             }
             Command::SaveDevices(list) => {
                 if let Err(error) = self.store.save_devices(&list) {
@@ -630,17 +677,20 @@ impl<P: FnMut(View)> Driver<P> {
             }
             Command::FindImport => {
                 self.pending_import = None;
-                let result = find_import(&self.import_from).map(|(file, data)| {
-                    let preview = crate::model::data::Preview {
-                        file,
-                        workouts: data.workouts.len(),
-                        devices: data.devices.list().len(),
-                        runs: data.runs.len(),
-                    };
-                    self.pending_import = Some(Box::new(data));
-                    preview
-                });
-                self.queue.push_back(Input::ImportReady(result));
+                match &self.import {
+                    Some(picker) => {
+                        // Answered now (desktop) or later from another thread (Android); the
+                        // answer comes back as an event either way.
+                        let events = self.events.clone();
+                        let max_bytes = picker.max_bytes();
+                        picker.pick(Box::new(move |picked| {
+                            let _ = events.send(Event::ImportPicked(picked, max_bytes));
+                        }));
+                    }
+                    None => self.queue.push_back(Input::ImportReady(Err(
+                        "This device has no place to import from.".to_owned(),
+                    ))),
+                }
             }
             Command::ApplyImport => {
                 let result = match self.pending_import.take() {
@@ -656,7 +706,44 @@ impl<P: FnMut(View)> Driver<P> {
                 }
             }
             Command::ForgetImport => self.pending_import = None,
+            Command::FootPodStart => {
+                // States, notes and hints come from the platform's threads; they reach the model as
+                // events.
+                let events = self.events.clone();
+                self.pod.start(std::sync::Arc::new(move |signal| {
+                    let event = match signal {
+                        crate::foot_pod::PodSignal::State(state) => Event::FootPod(state),
+                        crate::foot_pod::PodSignal::Note(text) => Event::FootPodNote(text),
+                        crate::foot_pod::PodSignal::Hint(hint) => Event::FootPodHint(hint),
+                    };
+                    // As elsewhere: only a driver that is shutting down stops listening.
+                    let _ = events.send(event);
+                }));
+            }
+            Command::FootPodStop => self.pod.stop(),
+            Command::FootPodSend(measurement) => self.pod.send(&measurement),
         }
+    }
+
+    /// Reads and checks what the import picker gave (the same [`pick::open`] for every
+    /// platform) and tells the model: what it holds, why not, or that nothing was picked.
+    fn import_picked(&mut self, picked: Picked, max_bytes: u64) {
+        self.pending_import = None;
+        let Some(result) = pick::open(picked, max_bytes) else {
+            self.queue.push_back(Input::ImportCancelled);
+            return;
+        };
+        let result = result.map(|(file, data)| {
+            let preview = crate::model::data::Preview {
+                file,
+                workouts: data.workouts.len(),
+                devices: data.devices.list().len(),
+                runs: data.runs.len(),
+            };
+            self.pending_import = Some(Box::new(data));
+            preview
+        });
+        self.queue.push_back(Input::ImportReady(result));
     }
 
     /// Starts a sensor link next to the treadmill's. Never touches the treadmill link.
@@ -770,28 +857,6 @@ fn export_data(
         1 => format!("{said} One stored run could not be read and is not in it."),
         n => format!("{said} {n} stored runs could not be read and are not in it."),
     })
-}
-
-/// The newest data file in `folders`, checked: its name for the user and its content.
-fn find_import(
-    folders: &[std::path::PathBuf],
-) -> Result<(String, crate::backup::DataFile), String> {
-    let Some(path) = crate::backup::find_newest(folders) else {
-        let places: Vec<String> = folders.iter().map(|f| f.display().to_string()).collect();
-        return Err(format!(
-            "No data file found. Put a {}-….json file into {}.",
-            crate::backup::FORMAT,
-            if places.is_empty() {
-                "a folder the app can read".to_owned()
-            } else {
-                places.join(" or ")
-            }
-        ));
-    };
-    let shown = path.display().to_string();
-    crate::backup::read(&path)
-        .map(|data| (shown.clone(), data))
-        .map_err(|why| format!("{shown} cannot be imported: {why}"))
 }
 
 /// Says on stderr which run files were not listed.

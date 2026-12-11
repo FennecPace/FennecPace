@@ -6,6 +6,15 @@
 //   detail-strong     second line, drawn in `strong-color`, then `detail-after` (elides first).
 //   figure            Figure.hero (speed) or .hero-secondary (incline).
 //   value-size        run screen window scaling: `Theme.font-hero * k`; default from `figure`.
+//   fit-sample, fit-width  the widest value the readout must show ("00.0") and the width
+//                     the figure has (worked out by the caller from the window, not from the
+//                     layout, as `max-text-size` of the quick tiles). Set: the figure shrinks
+//                     below `value-size` until the sample (and the value itself, if wider)
+//                     fits that width, measured on the device's font, so it never elides. The
+//                     slot height follows the sample, never the value: nothing moves when the
+//                     value gets longer.
+//   detail-stacked    `detail-after` on a line of its own under `detail-strong` (narrow
+//                     tiles), so the strong part always shows in full.
 //   detail-size       default `Theme.font-unit` (desktop) / `font-small` (phone).
 //   label-size        default `Theme.font-small` (desktop) / `font-caption` (phone).
 //   value-color, strong-color, alignment
@@ -22,12 +31,28 @@ export component HeroValue {
     in property <string> detail-after;
     in property <Figure> figure: Figure.hero;
     in property <length> value-size: root.figure == Figure.hero ? Theme.font-hero : Theme.font-hero-secondary;
+    in property <string> fit-sample;
+    in property <length> fit-width;
+    in property <bool> detail-stacked;
     in property <length> detail-size: Theme.small ? Theme.font-small : Theme.font-unit;
     in property <length> label-size: Theme.small ? Theme.font-caption : Theme.font-small;
     in property <color> value-color: Theme.text;
     in property <color> strong-color: Theme.speed-text;
     in property <TextHorizontalAlignment> alignment: TextHorizontalAlignment.left;
     in property <string> spoken-value;
+
+    // Width of the sample, the value and the inline unit per px of figure size, measured with
+    // hidden probes at `probe-size` (no letter spacing, so a little wider than drawn).
+    property <length> probe-size: 100px;
+    property <float> sample-em: probe-sample.preferred-width / root.probe-size;
+    property <float> value-em: probe-value.preferred-width / root.probe-size;
+    property <float> unit-em: root.inline-unit == "" ? 0 : probe-unit.preferred-width / root.probe-size;
+    // Figure slot (fits the sample) and figure (smaller only for a value wider than the sample).
+    property <bool> fit: root.fit-sample != "" && root.fit-width > 0;
+    property <length> slot-size: !root.fit ? root.value-size
+        : min(root.value-size, root.fit-width / max(0.1, root.sample-em + root.unit-em));
+    property <length> figure-size: !root.fit ? root.value-size
+        : min(root.slot-size, root.fit-width / max(0.1, root.value-em + root.unit-em));
 
     accessible-role: AccessibleRole.text;
     accessible-label: root.label;
@@ -48,19 +73,45 @@ export component HeroValue {
             Numeral {
                 min-width: 0;
                 // One em high: the font's line gap would push the detail line out of the tile.
-                height: root.value-size;
+                height: root.slot-size;
                 text: root.value;
-                font-size: root.value-size;
+                font-size: root.figure-size;
                 color: root.value-color;
                 vertical-alignment: bottom;
             }
 
             if root.inline-unit != "": Numeral {
+                min-width: 0;
                 text: root.inline-unit;
-                font-size: root.value-size * 0.43;
+                font-size: root.figure-size * 0.43;
                 color: root.value-color;
                 vertical-alignment: bottom;
                 overflow: clip;
+            }
+
+            // Hidden probes for the fit, outside the flow (no width).
+            Rectangle {
+                width: 0;
+                height: 0;
+                visible: false;
+
+                probe-sample := Numeral {
+                    text: root.fit-sample;
+                    font-size: root.probe-size;
+                    letter-spacing: 0;
+                }
+
+                probe-value := Numeral {
+                    text: root.value;
+                    font-size: root.probe-size;
+                    letter-spacing: 0;
+                }
+
+                probe-unit := Numeral {
+                    text: root.inline-unit;
+                    font-size: root.probe-size * 0.43;
+                    letter-spacing: 0;
+                }
             }
         }
 
@@ -87,13 +138,23 @@ export component HeroValue {
                 color: root.strong-color;
             }
 
-            Body {
+            if !root.detail-stacked: Body {
                 text: root.detail-after;
                 font-size: root.detail-size;
                 color: Theme.text-muted;
                 overflow: elide;
                 min-width: 0;
             }
+        }
+
+        // Stacked: the least important part on a reserved line of its own.
+        if root.detail-stacked: Body {
+            height: self.font-size * 1.3;
+            text: root.detail-after;
+            horizontal-alignment: root.alignment;
+            font-size: root.detail-size;
+            color: Theme.text-muted;
+            overflow: elide;
         }
     }
 }

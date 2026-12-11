@@ -317,7 +317,8 @@ fn reconnect_sheet_offers_no_resume_after_a_latched_stop() {
     assert_eq!(rig.view().run.mode, RunMode::None);
 
     // The next run still has to confirm the reconnect, but the old 10 km/h and 2 %
-    // are not offered.
+    // are not offered. (It starts once the summary of the ended run was left.)
+    rig.ui(UiIntent::FinishRun);
     rig.ui(UiIntent::StartFreeRun);
     let sheet = rig.view().notices.reconnect;
     assert!(sheet.visible);
@@ -450,7 +451,8 @@ fn stop_held_for_longer_than_a_minute_without_a_link_expires_and_the_run_is_save
     assert_eq!(rig.view().history.runs.len(), 1);
 
     // The next run has to confirm the reconnect (no exception), and the sheet offers
-    // nothing of the ended run.
+    // nothing of the ended run. (It starts once the summary of the ended run was left.)
+    rig.ui(UiIntent::FinishRun);
     rig.ui(UiIntent::StartFreeRun);
     let sheet = rig.view().notices.reconnect;
     assert!(sheet.visible);

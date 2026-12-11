@@ -108,13 +108,15 @@ fn close_confirmed_in_a_free_run_ramps_down_stops_saves_and_only_then_closes() {
     assert!(!rig.view().quit);
     advance_until_quit(&mut rig, secs(60));
 
-    // Exactly what the Stop button does: gentle ramp to walking pace, then the machine's Stop.
+    // Exactly what the Stop button does: gentle ramp to walking pace, then the machine's Stop,
+    // and after it the deck is set level (the run was at 2 %).
     let mut expected: Vec<Request> = (400..=900)
         .rev()
         .step_by(100)
         .map(Request::SetTargetSpeed)
         .collect();
     expected.push(STOP);
+    expected.push(Request::SetTargetInclination(0));
     assert_eq!(rig.writes_since(before), expected.as_slice());
     assert_eq!(rig.device.sim.state().belt, BeltState::Stopped);
     assert_eq!(rig.app.close_outcome(), Some(CloseOutcome::BeltStopped));
@@ -385,13 +387,14 @@ fn second_close_request_during_the_stop_sequence_does_not_skip_it() {
     }
     assert!(!rig.stopped_by_app(before), "the ramp was not cut short");
     advance_until_quit(&mut rig, secs(60));
-    // The whole gentle ramp ran, step by step, before the Stop.
+    // The whole gentle ramp ran, step by step, before the Stop; the deck is set level after it.
     let mut expected: Vec<Request> = (400..=900)
         .rev()
         .step_by(100)
         .map(Request::SetTargetSpeed)
         .collect();
     expected.push(STOP);
+    expected.push(Request::SetTargetInclination(0));
     assert_eq!(rig.writes_since(before), expected.as_slice());
     assert_eq!(rig.app.close_outcome(), Some(CloseOutcome::BeltStopped));
 }

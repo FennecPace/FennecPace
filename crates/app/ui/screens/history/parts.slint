@@ -136,6 +136,18 @@ export component RunStats {
     }
 }
 
+// One line under the figures: the whole time of the run next to its moving time (the tile),
+// and the fastest belt speed. Always there, so nothing moves between runs.
+export component RunTimes inherits Small {
+    in property <RunDetail> detail;
+
+    text: "total time " + Format.duration(max(root.detail.elapsed-s, root.detail.duration-s))
+        + " · moving " + Format.duration(root.detail.duration-s)
+        + (root.detail.max-speed > 0 ? " · max " + Format.speed(root.detail.max-speed) + " " + Format.speed-unit() : "");
+    color: Theme.text-muted;
+    wrap: word-wrap;
+}
+
 // Column shares of the lap table: lap, time, distance, pace, heart rate.
 global LapColumns {
     out property <[float]> stretch: [0.7, 1.3, 1, 1, 0.8];
@@ -439,6 +451,10 @@ export component DetailColumn inherits ScrollColumn {
     RunStats {
         detail: root.detail;
         columns: root.columns;
+    }
+
+    RunTimes {
+        detail: root.detail;
     }
 
     RunDetailChart {

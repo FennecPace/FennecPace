@@ -25,7 +25,7 @@ fn first_step(s: &str) -> Option<Step> {
 
 #[test]
 fn reference_workout_round_trips() {
-    let text = "15:00@5:30 + 10x(0:40@3:35 + 3:00@6:35) + 10:00@5:30";
+    let text = "15:00@7:30 + 10x(0:40@5:30 + 3:00@9:00) + 10:00@7:30";
     let blocks = parse(text);
     let expected =
         crate::workout::templates::reference(crate::workout::model::WorkoutId::from_u128(0)).blocks;

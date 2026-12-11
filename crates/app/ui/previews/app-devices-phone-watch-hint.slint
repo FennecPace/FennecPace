@@ -1,0 +1,34 @@
+// Preview only: Devices page on the phone with the Watch section (feature `foot-pod`) on and
+// advertising, the hint that a paired device is linked but makes no request, and the phone's
+// line on what does not work.
+
+import { Theme } from "../theme/tokens.slint";
+import { Connection, Nav } from "../globals.slint";
+import { Page, WatchTone } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 780px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.devices;
+        Connection.devices = [];
+        Connection.watch = {
+            enabled: true,
+            available: true,
+            on: true,
+            status: "Waiting for the watch",
+            tone: WatchTone.waiting,
+            about: "The phone acts as a foot pod while a treadmill is connected. While this is on, nearby devices can see your speed and distance.",
+            limit: "A watch that is paired with this phone through its own app cannot also use this phone as its foot pod. Use a computer or another phone for that watch.",
+            hint-title: "Is the watch paired with this phone?",
+            hint: "A device paired with this phone is connected but has not used the foot pod. If it is your watch, paired through its own app, it cannot use this phone as a foot pod. Use a computer or another phone, or remove the watch from that app first.",
+        };
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

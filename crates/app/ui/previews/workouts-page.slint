@@ -4,6 +4,7 @@
 
 import { Theme } from "../theme/tokens.slint";
 import { Settings, Workouts } from "../globals.slint";
+import { EditorRow, EditorRowKind, LeavePrompt, StepEnd, StepKind, TargetMode } from "../types.slint";
 import { WorkoutsPage } from "../screens/workouts.slint";
 
 export component WorkoutsHost inherits Rectangle {
@@ -15,6 +16,31 @@ export component WorkoutsHost inherits Rectangle {
     in property <bool> empty;
     // Width of the whole window (the page itself is narrower by the sidebar).
     in property <length> window: self.width;
+    // Phone editor: the profile folded to its header.
+    in property <bool> collapsed;
+    // A long workout (12 lines with a repeat) instead of the sample rows.
+    in property <bool> long;
+    // Phone editor: scrolled down by this much.
+    in property <length> scroll;
+    // The workout has unsaved changes (Save on, "unsaved" in the list).
+    in property <bool> dirty;
+    // The unsaved prompt is open.
+    in property <LeavePrompt> prompt: LeavePrompt.none;
+
+    property <[EditorRow]> long-rows: [
+        { kind: EditorRowKind.step, block: 0, step: -1, step-kind: StepKind.warmup, end: StepEnd.time, end-text: "10:00", target: TargetMode.pace, target-text: "6:30", belt-speed: 920, belt-pace-s: 390, can-move-down: true },
+        { kind: EditorRowKind.step, block: 1, step: -1, step-kind: StepKind.work, end: StepEnd.distance, end-text: "400 m", target: TargetMode.pace, target-text: "5:00", belt-speed: 1200, belt-pace-s: 300, can-move-up: true, can-move-down: true },
+        { kind: EditorRowKind.step, block: 2, step: -1, step-kind: StepKind.recover, end: StepEnd.time, end-text: "1:30", target: TargetMode.pace, target-text: "7:00", belt-speed: 860, belt-pace-s: 419, can-move-up: true, can-move-down: true },
+        { kind: EditorRowKind.repeat, block: 3, step: -1, repeat-count: 6, skip-last-recovery: true, can-move-up: true, can-move-down: true },
+        { kind: EditorRowKind.step, block: 3, step: 0, in-repeat: true, step-kind: StepKind.work, end: StepEnd.time, end-text: "1:00", target: TargetMode.pace, target-text: "4:45", belt-speed: 1260, belt-pace-s: 286, can-move-down: true },
+        { kind: EditorRowKind.step, block: 3, step: 1, in-repeat: true, step-kind: StepKind.recover, end: StepEnd.time, end-text: "1:00", target: TargetMode.pace, target-text: "7:00", belt-speed: 860, belt-pace-s: 419, can-move-up: true },
+        { kind: EditorRowKind.step, block: 4, step: -1, step-kind: StepKind.other, end: StepEnd.time, end-text: "3:00", target: TargetMode.keep, target-text: "", incline-text: "4", can-move-up: true, can-move-down: true },
+        { kind: EditorRowKind.step, block: 5, step: -1, step-kind: StepKind.work, end: StepEnd.distance, end-text: "1 km", target: TargetMode.pace, target-text: "5:15", belt-speed: 1140, belt-pace-s: 316, can-move-up: true, can-move-down: true },
+        { kind: EditorRowKind.step, block: 6, step: -1, step-kind: StepKind.recover, end: StepEnd.time, end-text: "2:00", target: TargetMode.pace, target-text: "7:00", belt-speed: 860, belt-pace-s: 419, can-move-up: true, can-move-down: true },
+        { kind: EditorRowKind.step, block: 7, step: -1, step-kind: StepKind.work, end: StepEnd.distance, end-text: "1 km", target: TargetMode.pace, target-text: "5:10", belt-speed: 1160, belt-pace-s: 310, can-move-up: true, can-move-down: true },
+        { kind: EditorRowKind.step, block: 8, step: -1, step-kind: StepKind.recover, end: StepEnd.time, end-text: "2:00", target: TargetMode.pace, target-text: "7:00", belt-speed: 860, belt-pace-s: 419, can-move-up: true, can-move-down: true },
+        { kind: EditorRowKind.step, block: 9, step: -1, step-kind: StepKind.cooldown, end: StepEnd.time, end-text: "10:00", target: TargetMode.speed, target-text: "8.5", belt-speed: 850, belt-pace-s: 424, note: "Easy", can-move-up: true },
+    ];
 
     background: Theme.background;
 
@@ -33,7 +59,12 @@ export component WorkoutsHost inherits Rectangle {
         selected-index: root.empty ? -1 : root.template ? 2 : 0;
         selected-builtin: root.template;
         selected-name: root.template ? Workouts.workouts[2].name : Workouts.selected-name;
-        rows: Workouts.editor-rows;
+        rows: root.long ? root.long-rows : Workouts.editor-rows;
+        profile-collapsed: root.collapsed;
+        editor-scroll: -root.scroll;
+        dirty: root.dirty;
+        can-save: root.dirty;
+        leave-prompt: root.prompt;
         selected-duration-s: Workouts.selected-duration-s;
         selected-distance-m: Workouts.selected-distance-m;
         selected-peak-speed: Workouts.selected-peak-speed;

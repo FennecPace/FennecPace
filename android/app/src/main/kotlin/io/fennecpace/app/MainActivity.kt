@@ -2,15 +2,29 @@ package io.fennecpace.app
 
 import android.Manifest
 import android.app.NativeActivity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.view.WindowManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.core.content.FileProvider
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.Locale
+import kotlin.concurrent.thread
 
 /**
  * The app's only activity. The UI and everything else run in the native library
@@ -19,6 +33,12 @@ import java.io.File
  * - asks for the Bluetooth permissions and reports the answer to the library,
  * - keeps [RunService] running while the library says a run is open,
  * - opens the system share sheet for a report the library wrote into the app's storage,
+ * - keeps the screen on while the library asks for it (a run is open),
+ * - says the library's voice cues with the system's text to speech,
+ * - opens the system document picker for "Import data" and hands a copy of the chosen file to
+ *   the library,
+ * - starts and stops the foot pod ([FootPodServer], "Send speed to a watch") and asks for the
+ *   advertise permission it needs,
  * - turns Back into "move to the background", so Back never ends the app (and with it the link
  *   to the treadmill) during a run.
  */
@@ -66,6 +86,9 @@ class MainActivity : NativeActivity() {
         if (requestCode == REQUEST_PERMISSIONS) {
             reportPermission()
         }
+        if (requestCode == REQUEST_FOOT_POD) {
+            footPodAnswered()
+        }
     }
 
     override fun onDestroy() {
@@ -73,6 +96,8 @@ class MainActivity : NativeActivity() {
             backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
         }
         RunService.stop(this)
+        shutDownSpeech()
+        FootPodServer.stop()
         super.onDestroy()
     }
 
@@ -126,6 +151,291 @@ class MainActivity : NativeActivity() {
         }
     }
 
+    /**
+     * Called by the native library (on its own thread) when the display should stay on (a run
+     * is open and the setting is on) or may dim again. Sets or clears the window's
+     * FLAG_KEEP_SCREEN_ON on the UI thread; no permission is needed.
+     */
+    @Suppress("unused")
+    fun setKeepScreenOn(on: Boolean) {
+        runOnUiThread {
+            if (on) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
+    // --- voice cues --------------------------------------------------------------------------
+
+    /** The text-to-speech engine; started by the first sentence, so only with voice cues on. */
+    private var tts: TextToSpeech? = null
+
+    /** [tts] finished starting and speaks English. */
+    private var ttsReady = false
+
+    /** The newest sentence that arrived while [tts] was starting. Older ones are out of date. */
+    private var ttsPending: String? = null
+
+    /** Number of the last sentence handed to [tts], to release the audio focus only after it. */
+    private var utterance = 0L
+
+    private var focus: AudioFocusRequest? = null
+
+    private val speechAttributes: AudioAttributes by lazy {
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+    }
+
+    /**
+     * Called by the native library (on its own thread) with a voice cue to say, in English. A
+     * newer sentence cuts off the one being said (`QUEUE_FLUSH`); other audio (music) ducks
+     * while it speaks. Speech is output only: if there is no engine, or it has no English, the
+     * app stays silent and nothing is reported back.
+     */
+    @Suppress("unused")
+    fun speak(text: String) {
+        runOnUiThread {
+            val engine = tts
+            when {
+                engine == null -> {
+                    ttsPending = text
+                    tts = TextToSpeech(this) { status -> runOnUiThread { onSpeechReady(status) } }
+                }
+                !ttsReady -> ttsPending = text
+                else -> say(engine, text)
+            }
+        }
+    }
+
+    /** Called by the native library (on its own thread): stop speaking at once. */
+    @Suppress("unused")
+    fun stopSpeaking() {
+        runOnUiThread {
+            ttsPending = null
+            tts?.stop()
+            releaseFocus()
+        }
+    }
+
+    private fun onSpeechReady(status: Int) {
+        val engine = tts ?: return
+        val language = if (status == TextToSpeech.SUCCESS) engine.setLanguage(Locale.US) else null
+        if (language == null ||
+            language == TextToSpeech.LANG_MISSING_DATA ||
+            language == TextToSpeech.LANG_NOT_SUPPORTED
+        ) {
+            // No engine, or no English: stay silent. The next sentence tries again.
+            engine.shutdown()
+            tts = null
+            ttsPending = null
+            return
+        }
+        engine.setAudioAttributes(speechAttributes)
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+
+            override fun onDone(utteranceId: String?) = finished(utteranceId)
+
+            @Deprecated("Replaced by onError(String, Int) in the framework")
+            override fun onError(utteranceId: String?) = finished(utteranceId)
+
+            override fun onError(utteranceId: String?, errorCode: Int) = finished(utteranceId)
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) =
+                finished(utteranceId)
+        })
+        ttsReady = true
+        ttsPending?.let { say(engine, it) }
+        ttsPending = null
+    }
+
+    private fun say(engine: TextToSpeech, text: String) {
+        utterance += 1
+        requestFocus()
+        if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "cue-$utterance") !=
+            TextToSpeech.SUCCESS
+        ) {
+            releaseFocus()
+        }
+    }
+
+    /** A sentence ended (on a binder thread): give the focus back unless a newer one runs. */
+    private fun finished(utteranceId: String?) {
+        runOnUiThread {
+            if (utteranceId == "cue-$utterance") {
+                releaseFocus()
+            }
+        }
+    }
+
+    private fun requestFocus() {
+        val manager = getSystemService(AudioManager::class.java) ?: return
+        val request = focus ?: AudioFocusRequest.Builder(
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+        )
+            .setAudioAttributes(speechAttributes)
+            .build()
+            .also { focus = it }
+        manager.requestAudioFocus(request)
+    }
+
+    private fun releaseFocus() {
+        val request = focus ?: return
+        getSystemService(AudioManager::class.java)?.abandonAudioFocusRequest(request)
+    }
+
+    private fun shutDownSpeech() {
+        releaseFocus()
+        tts?.shutdown()
+        tts = null
+        ttsReady = false
+        ttsPending = null
+    }
+
+    /**
+     * Called by the native library (on its controller thread) when the user taps Import in
+     * Settings > Your data: opens the system's document picker. Exactly one of the three
+     * `nativeDataFile*` methods answers, from [onActivityResult] or right here. No storage
+     * permission is needed: the picker grants read access to the chosen document only.
+     */
+    @Suppress("unused")
+    fun pickDataFile() {
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            // Providers label a JSON file inconsistently (`application/json`, `text/plain`,
+            // `application/octet-stream`): JSON first, anything as the fallback. The library
+            // checks the content, not the label.
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(DATA_MIME, "*/*"))
+        }
+        runOnUiThread {
+            try {
+                startActivityForResult(pick, REQUEST_DATA_FILE)
+            } catch (e: ActivityNotFoundException) {
+                nativeDataFileFailed("", "no app on this device can pick a file")
+            }
+        }
+    }
+
+    // The framework Activity's result callback: NativeActivity is no ComponentActivity, so the
+    // Activity Result API of AndroidX is not available.
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_DATA_FILE) {
+            return
+        }
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) {
+            nativeDataFileCancelled()
+            return
+        }
+        // Up to 128 MB: off the UI thread.
+        thread(name = "fennecpace-import") { copyDataFile(uri) }
+    }
+
+    /**
+     * Copies the chosen document into `cache/import/` (at most [MAX_IMPORT_BYTES]) and hands
+     * the copy to the library, which reads, checks and then removes it. Any earlier copy is
+     * removed first.
+     */
+    private fun copyDataFile(uri: Uri) {
+        val folder = File(cacheDir, IMPORT_FOLDER)
+        folder.deleteRecursively()
+        val copy = File(folder, IMPORT_COPY)
+        var name = ""
+        val failure: String? = try {
+            val (shown, size) = describe(uri)
+            name = shown
+            if (size != null && size > MAX_IMPORT_BYTES) {
+                tooBig()
+            } else {
+                folder.mkdirs()
+                val input = contentResolver.openInputStream(uri)
+                    ?: throw IOException("the file could not be opened")
+                val complete = input.use { source ->
+                    copy.outputStream().use { target -> copyAtMost(source, target) }
+                }
+                if (complete) null else tooBig()
+            }
+        } catch (e: Exception) {
+            // IOException, SecurityException (grant gone), IllegalArgumentException (bad uri).
+            e.message ?: e.javaClass.simpleName
+        }
+        if (failure == null) {
+            nativeDataFilePicked(copy.path, name)
+        } else {
+            copy.delete()
+            nativeDataFileFailed(name, failure)
+        }
+    }
+
+    /** The document's display name and its size if the provider knows them. */
+    private fun describe(uri: Uri): Pair<String, Long?> {
+        val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        contentResolver.query(uri, columns, null, null, null)?.use { row ->
+            if (row.moveToFirst()) {
+                val nameAt = row.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeAt = row.getColumnIndex(OpenableColumns.SIZE)
+                val name = if (nameAt >= 0 && !row.isNull(nameAt)) row.getString(nameAt) else null
+                val size = if (sizeAt >= 0 && !row.isNull(sizeAt)) row.getLong(sizeAt) else null
+                return Pair(name ?: uri.lastPathSegment.orEmpty(), size)
+            }
+        }
+        return Pair(uri.lastPathSegment.orEmpty(), null)
+    }
+
+    // --- foot pod ("Send speed to a watch") ---------------------------------------------------
+
+    /**
+     * Called by the native library (on its controller thread) to start the foot pod
+     * ([FootPodServer]). Asks for the permissions it needs first (Android 12+: advertise and
+     * connect, "Nearby devices"); a refusal is reported as "permission refused", and the
+     * library's Allow button calls this again.
+     */
+    @Suppress("unused")
+    fun footPodStart() {
+        runOnUiThread {
+            if (hasFootPodPermission()) {
+                FootPodServer.start(applicationContext)
+            } else {
+                requestPermissions(footPodPermissions(), REQUEST_FOOT_POD)
+            }
+        }
+    }
+
+    /** Called by the native library (on its controller thread): stop the foot pod. */
+    @Suppress("unused")
+    fun footPodStop() {
+        FootPodServer.stop()
+    }
+
+    /** Called by the native library (on its controller thread) with one RSC Measurement. */
+    @Suppress("unused")
+    fun footPodSend(measurement: ByteArray) {
+        FootPodServer.send(measurement)
+    }
+
+    private fun hasFootPodPermission(): Boolean =
+        footPodPermissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+
+    private fun footPodAnswered() {
+        if (hasFootPodPermission()) {
+            FootPodServer.start(applicationContext)
+        } else {
+            FootPodServer.refused()
+        }
+    }
+
+    private external fun nativeDataFilePicked(path: String, name: String)
+
+    private external fun nativeDataFileFailed(name: String, reason: String)
+
+    private external fun nativeDataFileCancelled()
+
     private fun reportPermission() {
         nativeBluetoothPermission(hasBluetoothPermission())
     }
@@ -144,12 +454,59 @@ class MainActivity : NativeActivity() {
         /** Suffix of the FileProvider authority in the manifest (after the application id). */
         const val REPORTS_AUTHORITY = ".reports"
 
+        const val REQUEST_DATA_FILE = 2
+
+        /** MIME type of a data file. */
+        const val DATA_MIME = "application/json"
+
+        /**
+         * Largest document copied for an import: 128 MB. An export of 500 one-hour runs is 30
+         * to 60 MB. `MAX_DOCUMENT_BYTES` in `crates/app-android/src/pick.rs` is the same number.
+         */
+        const val MAX_IMPORT_BYTES = 128L * 1024 * 1024
+
+        /** Folder in the cache dir that holds the copy of the document being imported. */
+        const val IMPORT_FOLDER = "import"
+        const val IMPORT_COPY = "data.json"
+
+        fun tooBig(): String = "the file is too big (more than ${MAX_IMPORT_BYTES / (1024 * 1024)} MB)"
+
+        /** Copies at most [MAX_IMPORT_BYTES]; false if the source has more. */
+        fun copyAtMost(source: InputStream, target: OutputStream): Boolean {
+            val buffer = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                val read = source.read(buffer)
+                if (read < 0) {
+                    return true
+                }
+                total += read
+                if (total > MAX_IMPORT_BYTES) {
+                    return false
+                }
+                target.write(buffer, 0, read)
+            }
+        }
+
         /** What scanning and connecting need on this Android version. */
         fun bluetoothPermissions(): Array<String> =
             if (Build.VERSION.SDK_INT >= 31) {
                 arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
             } else {
                 arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+            }
+
+        const val REQUEST_FOOT_POD = 3
+
+        /**
+         * What the foot pod needs on this Android version and has to ask for: Android 12+
+         * advertise and connect; below, the install-time BLUETOOTH and BLUETOOTH_ADMIN only.
+         */
+        fun footPodPermissions(): Array<String> =
+            if (Build.VERSION.SDK_INT >= 31) {
+                arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT)
+            } else {
+                arrayOf()
             }
 
         /** Asked once at start: Bluetooth, and on Android 13+ the run notification. */

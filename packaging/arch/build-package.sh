@@ -28,7 +28,6 @@ trap 'rm -rf "$work"' EXIT
 sed "s/^pkgver=.*/pkgver=$ARCH_VERSION/" "$here/PKGBUILD" > "$work/PKGBUILD"
 cp "$bindir/fennecpace" "$bindir/fennecpace-scan" "$bindir/fennecpace-dev" "$work/"
 cp "$root/packaging/linux/fennecpace.desktop" "$root/LICENSE" "$work/"
-cp "$root/assets/logo/fennecpace-icon.svg" "$work/fennecpace.svg"
 for size in 16 24 32 48 64 128 256 512; do
   cp "$root/packaging/icons/hicolor/${size}x${size}/fennecpace.png" "$work/icon-$size.png"
 done

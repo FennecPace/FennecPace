@@ -121,6 +121,21 @@ pub fn speed_label(speed: Speed, units: Units) -> String {
     format!("{}.{} {unit}", tenths / 10, tenths % 10)
 }
 
+/// A ramp rate (0.01 km/h per second) for Settings: "1.0 km/h/s", "0.15 km/h/s" (metric, one
+/// decimal unless the rate has two); "0.62 mph/s" (imperial, always two decimals, so that the
+/// 0.1 km/h per second steps stay apart: 0.06, 0.12, 0.19 mph/s).
+#[must_use]
+pub fn ramp_rate_label(centi_kmh_per_s: u16, units: Units) -> String {
+    let centi = display_centi(Speed::from_centi_kmh(centi_kmh_per_s), units);
+    match units {
+        Units::Metric if centi.is_multiple_of(10) => {
+            format!("{}.{} km/h/s", centi / 100, centi / 10 % 10)
+        }
+        Units::Metric => format!("{}.{:02} km/h/s", centi / 100, centi % 100),
+        Units::Imperial => format!("{}.{:02} mph/s", centi / 100, centi % 100),
+    }
+}
+
 /// "12 %", "2.5 %", "−1 %": for messages.
 #[must_use]
 pub fn incline_label(incline: Incline) -> String {
@@ -361,6 +376,18 @@ pub fn parse_count(text: &str) -> Result<NonZeroU16, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ramp_rate_reads_in_the_display_units() {
+        assert_eq!(ramp_rate_label(10, Units::Metric), "0.1 km/h/s");
+        assert_eq!(ramp_rate_label(100, Units::Metric), "1.0 km/h/s");
+        assert_eq!(ramp_rate_label(300, Units::Metric), "3.0 km/h/s");
+        assert_eq!(ramp_rate_label(15, Units::Metric), "0.15 km/h/s");
+        assert_eq!(ramp_rate_label(10, Units::Imperial), "0.06 mph/s");
+        assert_eq!(ramp_rate_label(20, Units::Imperial), "0.12 mph/s");
+        assert_eq!(ramp_rate_label(100, Units::Imperial), "0.62 mph/s");
+        assert_eq!(ramp_rate_label(300, Units::Imperial), "1.86 mph/s");
+    }
 
     #[test]
     fn time_formats_below_and_above_an_hour() {

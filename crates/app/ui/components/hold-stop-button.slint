@@ -1,9 +1,21 @@
-// Stop for a run (safety rule: Stop is always on screen and needs a 1 s hold). Hold for `Theme.hold-to-stop`; a red fill shows the
-// progress. `stop-requested` fires once, only after a full hold. Releasing earlier cancels and
-// the fill runs back.
+// Stop for a run (safety rule: Stop is always on screen and needs a 1 s hold). Hold for
+// `Theme.hold-to-stop`; a red fill shows the progress from the first frame of the press.
+// `stop-requested` fires once per hold, only after a full hold. Releasing earlier cancels: the
+// fill runs back and the hint says so for a moment.
 //
-// The hold timing lives here, not in the host, so a slow host cannot shorten it. Keyboard
+// The hold is timed here, not in the host, so a slow host cannot shorten it, and it is timed in
+// one place: `tick` adds the time that passed since the tick before, and only while the
+// button is held. Every press starts from zero and its first tick only sets the mark, so
+// nothing of an earlier press can complete a later one, and a hold is never shorter than
+// `Theme.hold-to-stop` (it completes up to one tick later). The fill is drawn from the same
+// count: what the user sees is the state.
+//
+// A finger may move while it holds: the hold goes on anywhere on the button and within
+// `slack` around it. Leaving that area cancels the hold until the finger is lifted. Keyboard
 // holds come in through `key-held` (the run screen sets it while S is down).
+//
+// `busy` (a Stop is being carried out) only changes the look: the button stays live, and
+// another full hold asks for Stop again.
 //
 // Assistive technology: the default accessible action stops at once. A screen reader user
 // cannot hold, and the action is a deliberate one, not a stray touch.
@@ -24,16 +36,44 @@ export component HoldStopButton {
     // 1). Visual only: the hold time and behaviour do not change.
     in property <float> scale: 1;
     property <float> s: max(1, root.scale);
+    // A Stop is being carried out (the belt slows down first, or the machine was told to
+    // stop): the button shows it. Look only.
+    in property <bool> busy;
     callback stop-requested();
 
+    // How far outside the button a finger that holds it may stray.
+    property <length> slack: max(Theme.height-md, root.height / 2);
+    // The finger left the button and its slack during this press: no hold until it is lifted.
+    property <bool> strayed;
     // True while a finger, the mouse or the S key holds the button.
-    out property <bool> holding: root.enabled && (touch.pressed || root.key-held);
-    // Set when the hold completed; cleared on release so the next hold starts over.
-    property <bool> fired;
+    out property <bool> holding: root.enabled && ((touch.pressed && !root.strayed) || root.key-held);
+    // The hold so far: the time between the ticks seen during this hold.
+    property <duration> tick: 50ms;
+    property <duration> held;
+    // Time of the tick before; valid once `marked`.
+    property <duration> mark;
+    property <bool> marked;
+    // Set when the hold completed; cleared when the hold ends, so the next one starts over.
+    out property <bool> fired;
+    // A hold ended before it was complete; shown for `Theme.hold-cancelled-time`.
+    out property <bool> cancelled;
+    // 0 to 1, for the fill.
+    out property <float> progress: root.fired ? 1 : min(1, root.held / Theme.hold-to-stop);
+
+    function start-over() {
+        root.held = 0;
+        root.marked = false;
+        root.fired = false;
+    }
 
     changed holding => {
         if (!self.holding) {
-            root.fired = false;
+            if (!root.fired && root.marked) {
+                root.cancelled = true;
+            }
+            root.start-over();
+        } else {
+            root.cancelled = false;
         }
     }
 
@@ -51,43 +91,73 @@ export component HoldStopButton {
         }
     }
 
+    // The one clock of the hold. Time counts from the first tick of a hold, so the hold is
+    // never shorter than `Theme.hold-to-stop`; a late tick adds the time that really passed.
     Timer {
-        interval: Theme.hold-to-stop;
+        interval: root.tick;
         running: root.holding && !root.fired;
         triggered => {
-            root.fired = true;
-            root.stop-requested();
+            if (root.holding && !root.fired) {
+                if (root.marked) {
+                    root.held += animation-tick() - root.mark;
+                }
+                root.mark = animation-tick();
+                root.marked = true;
+                if (root.held >= Theme.hold-to-stop) {
+                    root.fired = true;
+                    root.stop-requested();
+                }
+            }
         }
+    }
+
+    Timer {
+        interval: Theme.hold-cancelled-time;
+        running: root.cancelled;
+        triggered => { root.cancelled = false; }
     }
 
     frame := Rectangle {
         border-radius: Theme.radius-lg;
-        border-width: Theme.border-width-strong;
+        // Thicker from the first frame of a press, before the fill has grown.
+        border-width: root.holding ? 2 * Theme.border-width-strong : Theme.border-width-strong;
         border-color: root.enabled ? Theme.stop : Theme.border;
-        background: root.enabled ? Theme.stop-tint : Theme.control;
+        background: !root.enabled ? Theme.control
+            : root.holding || root.busy ? Theme.stop.with-alpha(0.3) : Theme.stop-tint;
         clip: true;
 
-        // Hold progress, left to right.
+        // Hold progress, left to right. It follows the count one tick behind and runs back
+        // fast when the hold ends.
         Rectangle {
             x: 0;
             y: 0;
             height: parent.height;
-            width: root.holding ? parent.width : 0;
+            width: parent.width * root.progress;
             background: Theme.stop.with-alpha(0.45);
             animate width {
-                duration: root.holding ? Theme.hold-to-stop : Theme.motion-fast;
+                duration: root.holding ? root.tick : Theme.motion-fast;
                 easing: linear;
             }
         }
     }
 
+    // A narrow button (beside other controls on a phone) drops the icon and part of the
+    // padding, and the words shrink to the room that is left: no word is cut and nothing
+    // leaves the button. `0.62` and `0.55` are the widths of a heavy and a medium glyph as a
+    // share of the font size, on the wide side.
+    property <bool> narrow: root.width < 150px * root.s;
+    property <length> pad: root.narrow ? Theme.space-sm : Theme.space-md * root.s;
+    property <length> icon-room: root.narrow ? 0px : (Theme.icon-size-small + Theme.space-sm) * root.s;
+    property <length> room: max(1px, root.width - 2 * root.pad - root.icon-room);
+    property <string> shown-hint: !root.enabled ? root.disabled-hint : root.cancelled ? "not stopped · hold 1 s" : root.hint;
+
     HorizontalLayout {
-        padding-left: Theme.space-md * root.s;
-        padding-right: Theme.space-md * root.s;
+        padding-left: root.pad;
+        padding-right: root.pad;
         spacing: Theme.space-sm * root.s;
         alignment: center;
 
-        VerticalLayout {
+        if !root.narrow: VerticalLayout {
             alignment: center;
             Icon {
                 name: IconName.stop;
@@ -98,20 +168,24 @@ export component HoldStopButton {
 
         VerticalLayout {
             alignment: center;
+            width: root.room;
 
             Text {
                 text: root.text;
-                font-size: root.font-size;
+                font-size: min(root.font-size, root.room / (max(1, root.text.character-count) * 0.62));
                 font-weight: Theme.weight-heavy;
                 color: root.enabled ? Theme.stop : Theme.control-disabled-text;
                 horizontal-alignment: center;
+                overflow: elide;
             }
 
+            // One line where it fits at up to a fifth smaller; else it wraps inside the button.
             Text {
-                text: root.enabled ? root.hint : root.disabled-hint;
-                font-size: Theme.font-caption * root.s;
+                text: root.shown-hint;
+                font-size: max(0.8 * Theme.font-caption * root.s,
+                    min(Theme.font-caption * root.s, root.room / (max(1, root.shown-hint.character-count) * 0.55)));
                 font-weight: Theme.weight-medium;
-                color: root.enabled ? Theme.stop-hint : Theme.text-muted;
+                color: !root.enabled ? Theme.text-muted : root.cancelled ? Theme.text : Theme.stop-hint;
                 horizontal-alignment: center;
                 wrap: word-wrap;
             }
@@ -121,5 +195,22 @@ export component HoldStopButton {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+
+        // Every press starts from zero, also one that follows a release so closely that the
+        // change of `holding` was not seen in between.
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.strayed = false;
+                root.start-over();
+                root.cancelled = false;
+            }
+        }
+
+        moved => {
+            if (self.mouse-x < -root.slack || self.mouse-x > self.width + root.slack
+                || self.mouse-y < -root.slack || self.mouse-y > self.height + root.slack) {
+                root.strayed = true;
+            }
+        }
     }
 }

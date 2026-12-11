@@ -6,7 +6,8 @@
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
 import { Capabilities, ControlResult, Device, DeviceKind, DeviceStatus, LinkState, ScanState, Support } from "../types.slint";
-import { Banner, Button, ButtonKind, ButtonSize, Chip, IconName, KeyValue, ListRow, ListRowStyle, Mono, PageHeader, Panel, ScrollColumn, SectionLabel, Segmented, Small, Stepper, Tone } from "../components/kit.slint";
+import { Banner, Button, ButtonKind, ButtonSize, Chip, IconName, KeyValue, ListRow, ListRowStyle, Mono, PageHeader, Panel, ScrollColumn, SectionLabel, Segmented, Small, StatusLine, Stepper, Switch, Tone } from "../components/kit.slint";
+import { Watch, WatchTone } from "../types.slint";
 
 // Status of a device as a chip: text and tone. Available devices show no chip.
 global DeviceText {
@@ -353,6 +354,91 @@ component CheckPanel inherits Panel {
     }
 }
 
+// "Send speed to a watch" (feature `foot-pod`): the phone or the computer acts as a Bluetooth
+// foot pod. The card holds the switch; `WatchStatus` below it the status line, its button and
+// the how-to.
+component WatchCard inherits ListRow {
+    in property <Watch> watch;
+    callback set-watch(bool);
+
+    style: ListRowStyle.card;
+    icon: IconName.devices;
+    icon-tone: root.watch.on ? Tone.accent : Tone.neutral;
+    title: "Send speed to a watch";
+    subtitle: root.watch.available ? root.watch.about : "Not available on this device yet";
+    subtitle-lines: 0;
+
+    Switch {
+        label: "Send speed to a watch";
+        enabled: root.watch.available;
+        checked: root.watch.available && root.watch.on;
+        toggled(on) => {
+            root.set-watch(on);
+        }
+    }
+}
+
+// The Watch status under the card: the status line, the button in a slot that is always there
+// (so nothing moves when the button comes and goes), a hint when the platform suspects a paired
+// device is in the way, then how to set up the watch and what does not work on this device.
+component WatchStatus inherits VerticalLayout {
+    in property <Watch> watch;
+    callback retry();
+
+    property <length> action-width: (Theme.dense ? Theme.height-sm * 3.25 : Theme.height-sm * 2.5);
+    property <Tone> tone: root.watch.tone == WatchTone.sending ? Tone.accent
+        : root.watch.tone == WatchTone.connected ? Tone.ok
+        : root.watch.tone == WatchTone.waiting ? Tone.info
+        : root.watch.tone == WatchTone.attention ? Tone.warning
+        : Tone.neutral;
+
+    spacing: Theme.space-sm;
+
+    HorizontalLayout {
+        spacing: Theme.gap;
+        min-height: Theme.height-sm;
+
+        StatusLine {
+            horizontal-stretch: 1;
+            text: root.watch.status;
+            tone: root.tone;
+        }
+
+        Rectangle {
+            width: root.action-width;
+
+            if root.watch.action != "": Button {
+                width: parent.width;
+                size: ButtonSize.small;
+                kind: ButtonKind.ghost;
+                text: root.watch.action;
+                label: root.watch.action + ": send speed to a watch";
+                clicked => {
+                    root.retry();
+                }
+            }
+        }
+    }
+
+    if root.watch.hint-title != "": Banner {
+        title: root.watch.hint-title;
+        text: root.watch.hint;
+        tone: Tone.info;
+    }
+
+    Small {
+        text: "On the watch, add a sensor of type foot pod. Then set the foot pod's speed and distance to be used indoors.";
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+
+    if root.watch.limit != "": Small {
+        text: root.watch.limit;
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+}
+
 // The device lists: the saved devices and what the scan found, by kind (the host lists each
 // device once, saved ones first), then the simulated devices in a group of their own, so they
 // never sit between real ones.
@@ -371,6 +457,10 @@ component DeviceSections inherits VerticalLayout {
     callback disconnect(id: string);
     callback forget(id: string);
     callback connect-simulator();
+    // Feature `foot-pod`: the Watch section, after the devices the phone connects to.
+    in property <Watch> watch;
+    callback set-watch(bool);
+    callback watch-retry();
 
     spacing: Theme.gap;
 
@@ -386,7 +476,7 @@ component DeviceSections inherits VerticalLayout {
             if d.kind == DeviceKind.treadmill && !d.simulated: DeviceCard {
                 narrow: root.narrow;
                 saved: d.saved;
-                icon: IconName.mark;
+                icon: IconName.treadmill;
                 icon-tone: Tone.info;
                 title: d.name;
                 subtitle: d.detail;
@@ -456,7 +546,7 @@ component DeviceSections inherits VerticalLayout {
 
             DeviceCard {
                 narrow: root.narrow;
-                icon: IconName.mark;
+                icon: IconName.treadmill;
                 icon-tone: Tone.warning;
                 title: "Simulated treadmill";
                 subtitle: "Stands in for a treadmill.";
@@ -475,7 +565,7 @@ component DeviceSections inherits VerticalLayout {
 
             if d.simulated: DeviceCard {
                 narrow: root.narrow;
-                icon: d.kind == DeviceKind.heart-rate ? IconName.heart : IconName.mark;
+                icon: d.kind == DeviceKind.heart-rate ? IconName.heart : IconName.treadmill;
                 icon-tone: Tone.warning;
                 title: d.name;
                 subtitle: d.detail;
@@ -487,6 +577,25 @@ component DeviceSections inherits VerticalLayout {
                     root.disconnect(d.id);
                 }
             }
+        }
+    }
+
+    if root.watch.enabled: SectionLabel {
+        text: "Watch";
+        note: "Experimental";
+    }
+
+    if root.watch.enabled: WatchCard {
+        watch: root.watch;
+        set-watch(on) => {
+            root.set-watch(on);
+        }
+    }
+
+    if root.watch.enabled && root.watch.available: WatchStatus {
+        watch: root.watch;
+        retry => {
+            root.watch-retry();
         }
     }
 }
@@ -534,6 +643,10 @@ export component DevicesPage inherits Rectangle {
     callback open-workouts();
     callback change-cap-speed(int);
     callback change-cap-incline(int);
+    // Feature `foot-pod`: "Send speed to a watch".
+    in property <Watch> watch;
+    callback set-watch(bool);
+    callback watch-retry();
 
     // ------------------------------------------------------------------ state in words
 
@@ -685,6 +798,13 @@ export component DevicesPage inherits Rectangle {
                         }
                         connect-simulator => {
                             root.connect-simulator();
+                        }
+                        watch: root.watch;
+                        set-watch(on) => {
+                            root.set-watch(on);
+                        }
+                        watch-retry => {
+                            root.watch-retry();
                         }
                     }
                 }
@@ -887,6 +1007,13 @@ export component DevicesPage inherits Rectangle {
                 }
                 connect-simulator => {
                     root.connect-simulator();
+                }
+                watch: root.watch;
+                set-watch(on) => {
+                    root.set-watch(on);
+                }
+                watch-retry => {
+                    root.watch-retry();
                 }
             }
 

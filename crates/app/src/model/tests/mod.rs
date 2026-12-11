@@ -16,19 +16,27 @@ mod check;
 mod close;
 mod cues;
 mod data;
+mod drafts;
 mod editor;
+mod foot_pod;
 mod free_run;
 mod heart_rate;
 mod history;
 mod journal;
+mod level;
 mod limits;
 mod notices;
 mod profiles;
+mod quick;
 mod ramp_lead;
+mod replay;
 mod safety;
 mod saved;
+mod screen;
 mod sensor;
 mod settings;
+mod summary;
+mod voice;
 mod workout;
 
 use std::collections::VecDeque;
@@ -109,12 +117,17 @@ pub struct Rig {
     pub run_files: Vec<(String, Vec<u8>, String)>,
     /// What a run export answers with instead of success.
     pub run_export_error: Option<String>,
+    /// The store refuses workout writes with this message.
+    pub workouts_save_error: Option<String>,
     /// Every data export asked for: settings, workouts and devices handed over.
     pub data_exports: Vec<Command>,
     /// What a search for a data file to import finds.
     pub import_ready: Result<super::data::Preview, String>,
     /// What applying it gives back (as the driver's `backup::apply` would).
     pub import_applied: Option<crate::backup::Imported>,
+    /// The search is not answered at once, as with the system's picker on Android: the test
+    /// sends the answer itself.
+    pub import_later: bool,
 }
 
 /// The exporter of [`Rig`]: keeps the files, or fails as told.
@@ -172,9 +185,11 @@ impl Rig {
             debug_exports: Vec::new(),
             run_files: Vec::new(),
             run_export_error: None,
+            workouts_save_error: None,
             data_exports: Vec::new(),
             import_ready: Err("No data file found.".to_owned()),
             import_applied: None,
+            import_later: false,
         }
     }
 
@@ -313,6 +328,7 @@ impl Rig {
                     "Saved as /somewhere/data.json".to_owned()
                 ))]
             }
+            Command::FindImport if self.import_later => Vec::new(),
             Command::FindImport => vec![Input::ImportReady(self.import_ready.clone())],
             Command::ApplyImport => vec![Input::Imported(
                 self.import_applied
@@ -321,10 +337,16 @@ impl Rig {
                     .ok_or_else(|| "nothing to apply".to_owned()),
             )],
             Command::ForgetImport => Vec::new(),
+            // The platform's answers are the tests' to send (`Input::FootPod`).
+            Command::FootPodStart | Command::FootPodStop | Command::FootPodSend(_) => Vec::new(),
             Command::StopScan
             | Command::SaveSettings(_)
-            | Command::SaveWorkouts(_)
-            | Command::PlayCue(..) => Vec::new(),
+            | Command::PlayCue(..)
+            | Command::Speak(_)
+            | Command::StopSpeech => Vec::new(),
+            Command::SaveWorkouts(_) => vec![Input::WorkoutsSaved(
+                self.workouts_save_error.clone().map_or(Ok(()), Err),
+            )],
             Command::Sim(op @ (SimOp::SensorContact(_) | SimOp::SensorInRange(_))) => {
                 apply_sensor(&self.sensor, op);
                 Vec::new()

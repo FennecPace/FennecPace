@@ -33,8 +33,12 @@ fn repeat(count: NonZeroU16, steps: Vec<Step>) -> Block {
     })
 }
 
-/// The reference workout: warm-up 15:00 @ 5:30 /km, 10 × (0:40 @ 3:35 + recover 3:00
-/// @ 6:35), cool-down 10:00 @ 5:30. *Skip last recovery* is on, so it plans 58:40.
+/// The reference workout: warm-up 15:00 @ 7:30 /km, 10 × (0:40 @ 5:30 + recover 3:00
+/// @ 9:00), cool-down 10:00 @ 7:30. *Skip last recovery* is on, so it plans 58:40.
+///
+/// Paces suit an average recreational runner; the fastest step (5:30 /km, about 10.9 km/h)
+/// stays below the app's default speed cap of 12.0 km/h. Before 2026-12-11 it ran warm-up and
+/// cool-down at 5:30, work at 3:35 (16.7 km/h) and recovery at 6:35.
 #[must_use]
 pub fn reference(id: WorkoutId) -> Workout {
     let ten = NonZeroU16::new(10).unwrap_or(NonZeroU16::MIN);
@@ -42,23 +46,23 @@ pub fn reference(id: WorkoutId) -> Workout {
         id,
         name: "Anaerobic intervals".to_owned(),
         blocks: vec![
-            timed(StepKind::Warmup, mins(15), Target::Pace(pace(330))),
+            timed(StepKind::Warmup, mins(15), Target::Pace(pace(450))),
             repeat(
                 ten,
                 vec![
                     Step::new(
                         StepKind::Work,
                         StepEnd::Time(Duration::from_secs(40)),
-                        Target::Pace(pace(215)),
+                        Target::Pace(pace(330)),
                     ),
                     Step::new(
                         StepKind::Recover,
                         StepEnd::Time(mins(3)),
-                        Target::Pace(pace(395)),
+                        Target::Pace(pace(540)),
                     ),
                 ],
             ),
-            timed(StepKind::Cooldown, mins(10), Target::Pace(pace(330))),
+            timed(StepKind::Cooldown, mins(10), Target::Pace(pace(450))),
         ],
     }
 }
@@ -82,8 +86,9 @@ impl HillLevel {
 }
 
 /// Hill pyramid: warm-up, the levels going up, the same levels coming down without repeating the
-/// top, cool-down. Default (from the mocks): 5:00 at 8 km/h 1 %, 4:00 each at 10/3 %, 11/5 %,
-/// 11/8 %, 11/5 %, 10/3 %, 7:00 at 6 km/h 0 %: 7 steps, 32:00.
+/// top, cool-down. Default: 5:00 at 6 km/h 1 %, 4:00 each at 7/2 %, 7.5/4 %, 7.5/6 %, 7.5/4 %,
+/// 7/2 %, 7:00 at 5 km/h 0 %: 7 steps, 32:00. Before 2026-12-11 (from the mocks): warm-up
+/// 8 km/h 1 %, levels 10/3 %, 11/5 %, 11/8 %, cool-down 6 km/h 0 %.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HillPyramid {
     /// Warm-up length.
@@ -104,15 +109,15 @@ impl Default for HillPyramid {
     fn default() -> Self {
         Self {
             warmup: mins(5),
-            warmup_level: HillLevel::new(800, 10),
+            warmup_level: HillLevel::new(600, 10),
             step: mins(4),
             levels: vec![
-                HillLevel::new(1000, 30),
-                HillLevel::new(1100, 50),
-                HillLevel::new(1100, 80),
+                HillLevel::new(700, 20),
+                HillLevel::new(750, 40),
+                HillLevel::new(750, 60),
             ],
             cooldown: mins(7),
-            cooldown_level: HillLevel::new(600, 0),
+            cooldown_level: HillLevel::new(500, 0),
         }
     }
 }
@@ -149,6 +154,7 @@ impl HillPyramid {
 }
 
 /// Time repeats: warm-up, `reps` × (work + recover), cool-down. Default:
+/// `10:00@7:30 + 8x(1:00@5:30 + 1:00@8:30) + 10:00@7:30`. Before 2026-12-11:
 /// `10:00@6:00 + 8x(1:00@4:00 + 1:00@6:30) + 10:00@6:00`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimeRepeats {
@@ -173,13 +179,13 @@ pub struct TimeRepeats {
 impl Default for TimeRepeats {
     fn default() -> Self {
         Self {
-            easy: pace(360),
+            easy: pace(450),
             warmup: mins(10),
             reps: NonZeroU16::new(8).unwrap_or(NonZeroU16::MIN),
             work: mins(1),
-            work_pace: pace(240),
+            work_pace: pace(330),
             recover: mins(1),
-            recover_pace: pace(390),
+            recover_pace: pace(510),
             cooldown: mins(10),
         }
     }
@@ -217,7 +223,9 @@ impl TimeRepeats {
 }
 
 /// Distance repeats (on-off): warm-up, `reps` × (work distance + recovery distance), cool-down.
-/// Default: `10:00@6:00 + 5x(1km@4:10 + 800m@5:30) + 10:00@6:00`.
+/// Default: `10:00@7:30 + 5x(1km@5:45 + 400m@8:30) + 10:00@7:30`. Before 2026-12-11:
+/// `10:00@6:00 + 5x(1km@4:10 + 800m@5:30) + 10:00@6:00`; the recovery is now 400 m, because
+/// 800 m at a brisk walk would take almost 7 minutes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DistanceRepeats {
     /// Warm-up and cool-down pace.
@@ -241,13 +249,13 @@ pub struct DistanceRepeats {
 impl Default for DistanceRepeats {
     fn default() -> Self {
         Self {
-            easy: pace(360),
+            easy: pace(450),
             warmup: mins(10),
             reps: NonZeroU16::new(5).unwrap_or(NonZeroU16::MIN),
             work: Distance::from_metres(1000),
-            work_pace: pace(250),
-            recover: Distance::from_metres(800),
-            recover_pace: pace(330),
+            work_pace: pace(345),
+            recover: Distance::from_metres(400),
+            recover_pace: pace(510),
             cooldown: mins(10),
         }
     }
@@ -285,8 +293,9 @@ impl DistanceRepeats {
 }
 
 /// Progression: warm-up, `stages` steps that each run `faster_by` s/km quicker than the one
-/// before, cool-down. Default: 10:00 @ 6:00, 4 × 8:00 from 5:45 by 0:15 (5:45, 5:30, 5:15, 5:00),
-/// 5:00 @ 6:15. A stage pace never drops below 1 s/km.
+/// before, cool-down. Default: 10:00 @ 7:30, 4 × 8:00 from 7:00 by 0:15 (7:00, 6:45, 6:30, 6:15),
+/// 5:00 @ 8:00. Before 2026-12-11: warm-up 6:00, stages from 5:45 to 5:00, cool-down 6:15. A
+/// stage pace never drops below 1 s/km.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progression {
     /// Warm-up pace.
@@ -310,13 +319,13 @@ pub struct Progression {
 impl Default for Progression {
     fn default() -> Self {
         Self {
-            warmup_pace: pace(360),
+            warmup_pace: pace(450),
             warmup: mins(10),
             stages: NonZeroU16::new(4).unwrap_or(NonZeroU16::MIN),
             stage: mins(8),
-            start_pace: pace(345),
+            start_pace: pace(420),
             faster_by: 15,
-            cooldown_pace: pace(375),
+            cooldown_pace: pace(480),
             cooldown: mins(5),
         }
     }
@@ -396,17 +405,17 @@ mod tests {
     fn reference_prints_as_in_the_plan() {
         assert_eq!(
             shorthand(&reference(ID)),
-            "15:00@5:30 + 10x(0:40@3:35 + 3:00@6:35) + 10:00@5:30"
+            "15:00@7:30 + 10x(0:40@5:30 + 3:00@9:00) + 10:00@7:30"
         );
     }
 
     #[test]
-    fn hill_pyramid_matches_the_mocks() {
+    fn hill_pyramid_default_prints() {
         let w = HillPyramid::default().workout(ID);
         assert_eq!(
             shorthand(&w),
-            "5:00@8kmh,1% + 4:00@10kmh,3% + 4:00@11kmh,5% + 4:00@11kmh,8% + 4:00@11kmh,5% \
-             + 4:00@10kmh,3% + 7:00@6kmh,0%"
+            "5:00@6kmh,1% + 4:00@7kmh,2% + 4:00@7.5kmh,4% + 4:00@7.5kmh,6% + 4:00@7.5kmh,4% \
+             + 4:00@7kmh,2% + 7:00@5kmh,0%"
         );
         assert_eq!(Plan::new(&w).planned_time(), mins(32));
     }
@@ -430,10 +439,10 @@ mod tests {
     }
 
     #[test]
-    fn distance_repeats_default_matches_the_plan_example() {
+    fn distance_repeats_default_prints() {
         assert_eq!(
             shorthand(&DistanceRepeats::default().workout(ID)),
-            "10:00@6:00 + 5x(1km@4:10 + 800m@5:30) + 10:00@6:00"
+            "10:00@7:30 + 5x(1km@5:45 + 400m@8:30) + 10:00@7:30"
         );
     }
 
@@ -441,7 +450,7 @@ mod tests {
     fn time_repeats_default_prints() {
         assert_eq!(
             shorthand(&TimeRepeats::default().workout(ID)),
-            "10:00@6:00 + 8x(1:00@4:00 + 1:00@6:30) + 10:00@6:00"
+            "10:00@7:30 + 8x(1:00@5:30 + 1:00@8:30) + 10:00@7:30"
         );
     }
 
@@ -449,7 +458,7 @@ mod tests {
     fn progression_gets_faster_each_stage() {
         assert_eq!(
             shorthand(&Progression::default().workout(ID)),
-            "10:00@6:00 + 8:00@5:45 + 8:00@5:30 + 8:00@5:15 + 8:00@5:00 + 5:00@6:15"
+            "10:00@7:30 + 8:00@7:00 + 8:00@6:45 + 8:00@6:30 + 8:00@6:15 + 5:00@8:00"
         );
     }
 

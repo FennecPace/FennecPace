@@ -1,0 +1,18 @@
+// Preview only: the Workouts editor page on the phone with unsaved changes after a tap on Back:
+// the prompt "Unsaved workout. Save your changes?" (Save, Discard, Keep editing). No bottom bar.
+
+import { LeavePrompt } from "../types.slint";
+import { WorkoutsHost } from "workouts-page.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    WorkoutsHost {
+        window: 412px;
+        phone: true;
+        editor: true;
+        dirty: true;
+        prompt: LeavePrompt.leave;
+    }
+}

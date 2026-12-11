@@ -2,8 +2,8 @@
 //! its rules are in [`crate::backup`]). This module holds where an export or import stands;
 //! the files are read and written by the driver.
 //!
-//! An import goes in two steps: the driver finds and checks the file and reports what it
-//! holds ([`Preview`]); the user confirms with the counts and the file name in front of them;
+//! An import goes in two steps: the platform picks the file (see [`crate::backup::pick`]), the
+//! driver checks it and reports what it holds ([`Preview`]), or that none was picked; the user confirms with the counts and the file name in front of them;
 //! only then is anything written. It is refused (with a message, nothing asked of the driver)
 //! while a treadmill is connected or a run is open; the model checks that at both steps.
 
@@ -30,7 +30,8 @@ enum Stage {
     Idle,
     /// The driver writes the data file.
     Exporting,
-    /// The driver looks for a file to import and checks it.
+    /// The platform picks a file to import (on Android the system's picker is open), then the
+    /// driver checks it.
     Finding,
     /// A checked file waits for the user's answer.
     Confirm(Preview),
@@ -50,14 +51,18 @@ pub struct DataTransfer {
     result: Option<Result<String, String>>,
     /// This platform can pick a file to import.
     import_available: bool,
+    /// Where the platform's picker takes the file from (see `ImportPicker::hint`).
+    import_hint: String,
 }
 
 impl DataTransfer {
-    /// A transfer; `import_available`: the platform has a place to import from.
+    /// A transfer; `import`: where the platform's picker takes the file from, `None` if the
+    /// platform has no place to import from.
     #[must_use]
-    pub fn new(import_available: bool) -> Self {
+    pub fn new(import: Option<String>) -> Self {
         Self {
-            import_available,
+            import_available: import.is_some(),
+            import_hint: import.unwrap_or_default(),
             ..Self::default()
         }
     }
@@ -111,6 +116,14 @@ impl DataTransfer {
         }
     }
 
+    /// The user closed the picker without choosing a file: back to where the import started,
+    /// with nothing to say.
+    pub fn nothing_picked(&mut self) {
+        if self.stage == Stage::Finding {
+            self.stage = Stage::Idle;
+        }
+    }
+
     /// The user confirmed: whether a checked file was waiting (it is applied now).
     pub fn confirm(&mut self) -> bool {
         if matches!(self.stage, Stage::Confirm(_)) {
@@ -159,6 +172,7 @@ impl DataTransfer {
         };
         DataView {
             import_available: self.import_available,
+            import_hint: self.import_hint.clone(),
             busy: !matches!(self.stage, Stage::Idle | Stage::Confirm(_)),
             busy_text: match self.stage {
                 Stage::Exporting => "Writing the file…".to_owned(),

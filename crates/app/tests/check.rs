@@ -58,6 +58,16 @@ impl ReportExporter for Kept {
     }
 }
 
+/// Leaves the desktop's display alone.
+#[derive(Debug)]
+struct NoScreen;
+
+impl fennecpace::screen::ScreenKeeper for NoScreen {
+    fn keep_on(&self, _on: bool) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 fn temp_settings() -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -80,6 +90,9 @@ fn check_export_and_control_test_with_the_simulator_in_the_real_window() {
             features: Some("simulated-treadmill,machine-check".to_owned()),
             exporter: Some(Arc::clone(&kept) as Arc<dyn ReportExporter>),
             import_from: None,
+            screen: Some(Arc::new(NoScreen)),
+            speaker: None,
+            foot_pod: None,
         },
     )
     .expect("controller");

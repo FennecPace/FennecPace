@@ -3,7 +3,7 @@
 
 import { Theme } from "../../theme/tokens.slint";
 import { LinkState, Page } from "../../types.slint";
-import { Button, ButtonKind, ButtonSize, Body, Icon, IconName, Panel, Small, StatusLine, Title, Tone, ToneStyle } from "../../components/kit.slint";
+import { Button, ButtonKind, ButtonSize, Body, BrandMark, Icon, IconName, Panel, Small, StatusLine, Title, Tone, ToneStyle } from "../../components/kit.slint";
 
 export component Sidebar inherits Rectangle {
     in property <Page> page;
@@ -57,10 +57,12 @@ export component Sidebar inherits Rectangle {
 
             VerticalLayout {
                 alignment: center;
-                Icon {
+                // The rail is too narrow for the whole fox: the head there.
+                if root.rail: Icon {
                     name: IconName.mark;
                     color: Theme.primary;
                 }
+                if !root.rail: BrandMark { }
             }
 
             if !root.rail: Title {

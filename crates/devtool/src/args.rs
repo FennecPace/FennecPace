@@ -32,6 +32,7 @@ fennecpace-dev: drive a treadmill by hand, run measured experiments, log everyth
 MOVES THE BELT. Asks for a typed confirmation on the terminal before connecting.
 
 Usage: fennecpace-dev [OPTIONS]
+       fennecpace-dev foot-pod [--speed <KM/H>]   (no treadmill; see foot-pod --help)
 
 Options:
   --device <TEXT>         Device: advertised name, address or id (default: the only FTMS device)

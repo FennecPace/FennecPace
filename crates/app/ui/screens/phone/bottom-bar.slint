@@ -1,5 +1,6 @@
 // Phone bottom navigation outside a run: four ghost tile buttons, icon over label, plus a
-// "Sim" tile while the simulated treadmill is connected (it opens and closes its console).
+// "Sim" tile before the last one while the simulated treadmill is connected (it opens and
+// closes its console).
 
 import { Theme } from "../../theme/tokens.slint";
 import { Page } from "../../types.slint";
@@ -35,7 +36,6 @@ export component BottomBar inherits Rectangle {
             { page: Page.devices, text: "Devices", icon: IconName.devices },
             { page: Page.workouts, text: "Workouts", icon: IconName.workouts },
             { page: Page.history, text: "History", icon: IconName.history },
-            { page: Page.settings, text: "Settings", icon: IconName.settings },
         ]: Button {
             kind: ButtonKind.ghost;
             size: ButtonSize.tile;
@@ -49,16 +49,30 @@ export component BottomBar inherits Rectangle {
             }
         }
 
+        // Before Settings, so the last tile is Settings whether or not the simulator is there.
         if root.sim-available: Button {
             kind: ButtonKind.ghost;
             size: ButtonSize.tile;
             fill: true;
-            icon: IconName.mark;
+            icon: IconName.console;
             caption: "Sim";
             label: root.sim-open ? "Hide the simulated console" : "Show the simulated console";
             selected: root.sim-open;
             clicked => {
                 root.toggle-sim();
+            }
+        }
+
+        Button {
+            kind: ButtonKind.ghost;
+            size: ButtonSize.tile;
+            fill: true;
+            icon: IconName.settings;
+            caption: "Settings";
+            label: "Settings";
+            selected: root.page == Page.settings;
+            clicked => {
+                root.navigate(Page.settings);
             }
         }
     }

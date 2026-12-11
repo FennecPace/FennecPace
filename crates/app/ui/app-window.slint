@@ -10,7 +10,7 @@ import { Format } from "format.slint";
 import {
     AutoLap, Capabilities, CloseAsk, CloseConfirm, CommandFailure, ConsoleOverride, ControlResult,
     Device, DeviceKind, DeviceStatus, FeatureFlag, Lap, LapFlash, LinkLost, LinkState, Page,
-    PendingWrite, ProfileBar, QuickButton, ReconnectConfirm, RunDetail, RunMode, RunPhase,
+    PendingWrite, ProfileBar, QuickButton, ReconnectConfirm, RunDetail, RunFinished, RunMode, RunPhase,
     RunStep, RunSummary, ScanState, SettingOption, StartConfirm, StepEnd, StepKind, StepState,
     Support, Targets, TargetKind, Telemetry, UnitSystem, WorkoutProgress, WorkoutSummary,
     EditorRow, EditorRowKind, EditorField, TargetMode, Density, ChartPoint, ChartMarker, ChartMarkerKind,
@@ -18,28 +18,34 @@ import {
 } from "types.slint";
 import { AppRoot } from "app-root.slint";
 import { YourData } from "globals.slint";
+import { QuickAxis, QuickEdit, QuickState } from "types.slint";
 
 export { Theme, Check, Connection, History, Nav, Notices, Run, Settings, SimConsole, Troubleshooting, Workouts, Format }
 export {
     AutoLap, Capabilities, CloseAsk, CloseConfirm, CommandFailure, ConsoleOverride, ControlResult,
     Device, DeviceKind, DeviceStatus, FeatureFlag, Lap, LapFlash, LinkLost, LinkState, Page,
-    PendingWrite, ProfileBar, QuickButton, ReconnectConfirm, RunDetail, RunMode, RunPhase,
+    PendingWrite, ProfileBar, QuickButton, ReconnectConfirm, RunDetail, RunFinished, RunMode, RunPhase,
     RunStep, RunSummary, ScanState, SettingOption, StartConfirm, StepEnd, StepKind, StepState,
     Support, Targets, TargetKind, Telemetry, UnitSystem, WorkoutProgress, WorkoutSummary,
     EditorRow, EditorRowKind, EditorField, TargetMode, Density, ChartPoint, ChartMarker, ChartMarkerKind,
     Toast, ToastTone, CheckStage, CheckVerdict, Fact, StepMark, TestRow, LogStatus,
 }
 export { YourData }
+export { QuickAxis, QuickEdit, QuickState }
+import { Watch, WatchTone, VoiceMessage } from "types.slint";
+export { Watch, WatchTone, VoiceMessage }
 
 export component AppWindow inherits Window {
     title: "FennecPace";
+    // Title bar and task bar. The 48 px drawing is the simple fox, which survives scaling down.
+    icon: @image-url("../../../packaging/icons/hicolor/48x48/fennecpace.png");
     preferred-width: 1536px;
     preferred-height: 864px;
     min-width: 360px;
     min-height: 600px;
     background: Theme.background;
     // Full screen during a desktop run (no sidebar), unless the user left it.
-    full-screen: Run.mode != RunMode.none && !Theme.phone-layout && !Theme.compact && Nav.run-full-screen;
+    full-screen: (Run.mode != RunMode.none || Run.finished.visible) && !Theme.phone-layout && !Theme.compact && Nav.run-full-screen;
 
     changed width => {
         Theme.phone-layout = self.width < Theme.phone-breakpoint;

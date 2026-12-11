@@ -6,6 +6,7 @@ use fennecpace_core::control::belt::StopState;
 use fennecpace_core::cues::SpeedNote as CueNote;
 use fennecpace_core::features::{Feature, Stage};
 use fennecpace_core::safety::link::GateState;
+use fennecpace_core::units::{Incline, Speed};
 use fennecpace_core::workout::engine::{Phase as EnginePhase, Remaining};
 use fennecpace_core::workout::model::StepEnd;
 use fennecpace_ftms::codec::feature::TargetSettingFeatures;
@@ -14,35 +15,27 @@ use fennecpace_ftms::session::{
     CommandOutcome, ControlState, GattFailure, NoControl, SessionState,
 };
 
+/// Experiments for developers only: listed in the collapsed "Developer" section of Settings,
+/// not under "Experimental".
+const DEVELOPER_FEATURES: [Feature; 1] = [Feature::SimulatedTreadmill];
+
 use super::editor::{self, RowContext};
+use super::quick::{self, QuickAxis};
 use super::saved::{self, LOOKING};
 use super::sensor::{SIM_SENSOR_KEY, SensorId, location_word};
-use super::settings::RampPreset;
+use super::settings::{RAMP_RATE_RANGE, RampPreset};
 use super::toasts::Axis;
 use super::types::FoundKind;
 use super::view::{
     self, Capabilities, CloseAsk, CloseConfirm, ConnectionView, ConsoleOverride, ControlResult,
-    Device, DeviceKind, DeviceStatus, FeatureFlag, LinkLost, LinkState, NoticesView, PendingWrite,
-    QuickButton, ReconnectConfirm, RunMode, RunPhase, RunStep, RunView, SettingsView,
-    SimConsoleView, SpeedNote, StartConfirm, StepState, Support, TargetKind, Targets, Telemetry,
-    View, WorkoutProgress, WorkoutsView, int, secs,
+    Device, DeviceKind, DeviceStatus, FeatureFlag, FinishedView, LinkLost, LinkState, NoticesView,
+    PendingWrite, QuickButton, QuickEditView, QuickState, ReconnectConfirm, RunMode, RunPhase,
+    RunStep, RunView, SettingsView, SimConsoleView, SpeedNote, StartConfirm, StepState, Support,
+    TargetKind, Targets, Telemetry, View, VoiceMessage, WorkoutProgress, WorkoutsView, int, secs,
 };
+use super::voice::VoiceCategory;
 use super::workouts::{self, MAX_STEPS, figures, target_speed};
 use super::{App, Closing, DATA_STALE_AFTER, DeviceId, Link, RunState, WorkoutRun};
-
-/// Quick speed buttons, 0.01 km/h, with their labels.
-const QUICK_SPEEDS: [(u16, &str); 7] = [
-    (400, "walk"),
-    (600, "brisk"),
-    (800, "easy"),
-    (1000, "steady"),
-    (1200, "tempo"),
-    (1400, "fast"),
-    (1600, "hard"),
-];
-
-/// Quick incline buttons, 0.1 %.
-const QUICK_INCLINES: [i16; 8] = [0, 10, 20, 30, 50, 80, 100, 120];
 
 impl App {
     /// The view-state for the Slint globals.
@@ -53,10 +46,9 @@ impl App {
             run: self.run_view(),
             notices: self.notices_view(),
             workouts: self.workouts_view(),
-            history: self.history.view(
-                self.feature(Feature::HeartRateZones)
-                    .then_some(&self.settings.hr_zones),
-            ),
+            history: self
+                .history
+                .view(self.settings.zones_on().then_some(&self.settings.hr_zones)),
             settings: self.settings_view(),
             sim: self.sim_view(),
             check: self
@@ -66,6 +58,7 @@ impl App {
             quit: self.close_outcome().is_some(),
             troubleshooting: self.troubleshooting_view(),
             data: self.data.view(),
+            screen_on: self.screen_on_wanted(),
         }
     }
 
@@ -115,7 +108,7 @@ impl App {
                 .into_iter()
                 .chain(self.sensor_devices())
                 .collect(),
-            hr_sensors_enabled: self.feature(Feature::HeartRateSensor),
+            hr_sensors_enabled: self.settings.heart_rate_sensors,
             simulator_enabled: self.feature(Feature::SimulatedTreadmill),
             simulator_status: self.device_status(&DeviceId::Simulator),
             link: self.link_state(),
@@ -151,14 +144,15 @@ impl App {
                 .unwrap_or_default(),
             control_result,
             control_detail,
+            watch: self.watch_view(),
         }
     }
 
     /// The heart-rate sensor cards: the scan's sensors, the simulated one while the simulator
     /// is on, and the connected one even when the last scan no longer lists it. None while the
-    /// feature `heart-rate-sensor` is off.
+    /// setting "Heart-rate sensors" is off.
     fn sensor_devices(&self) -> Vec<Device> {
-        if !self.feature(Feature::HeartRateSensor) {
+        if !self.settings.heart_rate_sensors {
             return Vec::new();
         }
         let mut list = self.bluetooth_cards(FoundKind::HeartRateSensor);
@@ -380,13 +374,13 @@ impl App {
     }
 
     /// Highest writable speed for the quick buttons: the cap, or the machine maximum if lower.
-    fn speed_ceiling(&self) -> u16 {
+    pub(super) fn speed_ceiling(&self) -> u16 {
         let cap = self.settings.cap_speed;
         self.speed_range().map_or(cap, |r| cap.min(r.maximum()))
     }
 
     /// Highest writable incline for the quick buttons: the cap, or the machine maximum if lower.
-    fn incline_ceiling(&self) -> i16 {
+    pub(super) fn incline_ceiling(&self) -> i16 {
         let cap = self.settings.cap_incline;
         self.incline_range().map_or(cap, |r| cap.min(r.maximum()))
     }
@@ -445,20 +439,28 @@ impl App {
         let mut view = RunView {
             speed_writable: self.belt.speed_bounds().is_ok(),
             incline_writable: self.belt.incline_bounds().is_ok(),
-            quick_speeds: QUICK_SPEEDS
+            // The stored lists, whatever the editor's flag. The figure is formatted in the
+            // user's units by the UI; the word under a speed follows from its value.
+            quick_speeds: self
+                .settings
+                .quick_speeds
                 .iter()
-                .map(|&(value, label)| QuickButton {
+                .map(|&value| QuickButton {
                     value: int(value),
-                    label: label.to_owned(),
+                    label: quick::speed_word(i32::from(value)).to_owned(),
                     locked: value > speed_ceiling,
+                    state: QuickState::None,
                 })
                 .collect(),
-            quick_inclines: QUICK_INCLINES
+            quick_inclines: self
+                .settings
+                .quick_inclines
                 .iter()
                 .map(|&value| QuickButton {
                     value: int(value),
                     label: String::new(),
                     locked: value > incline_ceiling,
+                    state: QuickState::None,
                 })
                 .collect(),
             targets: self.targets_view(),
@@ -466,6 +468,32 @@ impl App {
             ..RunView::default()
         };
         let Some(run) = &self.run else {
+            if let Some(finished) = &self.finished
+                && let Some(detail) = self.history.detail_of(
+                    finished.id,
+                    self.settings.zones_on().then_some(&self.settings.hr_zones),
+                )
+            {
+                view.finished = FinishedView {
+                    visible: true,
+                    workout: finished.plan.is_some(),
+                    detail,
+                    plan: finished
+                        .plan
+                        .as_ref()
+                        .map(|p| p.bars.clone())
+                        .unwrap_or_default(),
+                    plan_peak: finished.plan.as_ref().map_or(0, |p| p.peak),
+                    plan_note: finished.plan.as_ref().map_or_else(String::new, |p| {
+                        if p.completed {
+                            format!("all {} steps done", p.steps)
+                        } else {
+                            // The step a Stop cut short counts as ended in the engine.
+                            format!("stopped in step {} of {}", p.steps_done.max(1), p.steps)
+                        }
+                    }),
+                };
+            }
             return view;
         };
         view.mode = if run.workout.is_some() {
@@ -481,7 +509,9 @@ impl App {
             RunPhase::WaitingForBelt
         };
         view.telemetry = self.telemetry(run);
+        self.mark_quick_targets(run, &mut view);
         view.stop_latched = self.belt.stop_state() == StopState::Latched;
+        view.stopping = run.stopping;
         let samples = run.recorder.samples();
         view.laps = run
             .recorder
@@ -505,6 +535,43 @@ impl App {
             view.steps = self.steps(w);
         }
         view
+    }
+
+    /// The quick button states, from the belt controller's targets only: the button of the
+    /// clamped goal is requested; once no ramp is left, the machine took that target and the
+    /// measured value is there, it is reached. Nothing while the run is not moving under the
+    /// app's control (paused, stopping, no live data, reconnect gate not open): the screen must
+    /// never claim a target the belt is not heading for. A value passed on the way is never
+    /// marked, and a goal that matches no button marks none.
+    fn mark_quick_targets(&self, run: &RunState, view: &mut RunView) {
+        if view.phase != RunPhase::Running
+            || run.stopping
+            || !view.telemetry.live
+            || self.belt.gate() != GateState::Open
+        {
+            return;
+        }
+        let t = &self.targets;
+        let speed = match t.speed_goal {
+            Some(goal) => Some((int(goal.centi_kmh()), false)),
+            None => t.speed.map(|s| (int(s.centi_kmh()), true)),
+        };
+        let incline = match t.incline_goal {
+            Some(goal) => Some((int(goal.deci_percent()), false)),
+            None => t.incline.map(|i| (int(i.deci_percent()), true)),
+        };
+        mark_quick(
+            &mut view.quick_speeds,
+            speed,
+            view.telemetry.speed,
+            QUICK_SPEED_REACHED_WITHIN,
+        );
+        mark_quick(
+            &mut view.quick_inclines,
+            incline,
+            view.telemetry.incline,
+            QUICK_INCLINE_REACHED_WITHIN,
+        );
     }
 
     fn progress(&self, w: &WorkoutRun) -> WorkoutProgress {
@@ -630,7 +697,8 @@ impl App {
                     Axis::Incline => TargetKind::Incline,
                 },
                 console_value: console.console_value,
-                plan_value: console.plan_value,
+                plan_value: console.plan_value.unwrap_or(0),
+                has_plan: console.plan_value.is_some(),
                 in_workout: run.workout.is_some(),
             };
         }
@@ -693,17 +761,36 @@ impl App {
         let figures = figures(w.engine.plan(), snapshot.today_offset, increment);
         let caps = self.settings.caps();
         let first = snapshot.current;
+        let over_cap = figures.over(&caps);
+        // A cap may lie above what this machine can do (it is the user's choice for every
+        // machine). The sheet then shows what the belt controller will write, not the plan's
+        // number: a step above the machine maximum is held at that maximum.
+        let speed_max = self.speed_range().map(|r| r.maximum());
+        let incline_max = self.incline_range().map(|r| r.maximum());
+        let mut machine_note = Vec::new();
+        if let Some(max) = speed_max.filter(|&max| !over_cap && figures.peak_speed > max) {
+            machine_note.push(format!(
+                "This treadmill goes up to {}; faster steps are held there.",
+                super::fields::speed_label(Speed::from_centi_kmh(max), self.settings.units)
+            ));
+        }
+        if let Some(max) = incline_max.filter(|&max| !over_cap && figures.peak_incline > max) {
+            machine_note.push(format!(
+                "This treadmill goes up to {}; steeper steps are held there.",
+                super::fields::incline_label(Incline::from_deci_percent(max))
+            ));
+        }
         StartConfirm {
             visible: true,
             workout_name: w.workout.name.clone(),
             belt_speed,
             belt_incline,
-            first_speed: first
-                .and_then(|info| info.speed.speed())
-                .map_or(0, |s| int(s.centi_kmh())),
-            first_incline: first
-                .and_then(|info| info.incline)
-                .map_or(0, |i| int(i.deci_percent())),
+            first_speed: first.and_then(|info| info.speed.speed()).map_or(0, |s| {
+                int(speed_max.map_or(s.centi_kmh(), |max| s.centi_kmh().min(max)))
+            }),
+            first_incline: first.and_then(|info| info.incline).map_or(0, |i| {
+                int(incline_max.map_or(i.deci_percent(), |max| i.deci_percent().min(max)))
+            }),
             first_duration_s: first.map_or(0, |info| match info.end {
                 StepEnd::Time(t) => secs(t),
                 StepEnd::Distance(_) | StepEnd::Open => 0,
@@ -713,7 +800,8 @@ impl App {
             cap_speed: int(caps.max_speed().centi_kmh()),
             cap_incline: int(caps.max_incline().deci_percent()),
             today_offset_s: int(snapshot.today_offset.secs_per_km()),
-            over_cap: figures.over(&caps),
+            over_cap,
+            machine_note: machine_note.join(" "),
         }
     }
 
@@ -780,6 +868,13 @@ impl App {
             name_error: catalogue.name_error().to_owned(),
             paste_error: catalogue.paste_error().to_owned(),
             undo_text: catalogue.undo_text(),
+            profile_collapsed: self.settings.workout_profile_collapsed,
+            dirty: catalogue.dirty(),
+            can_save: catalogue.can_save(),
+            selected_new: catalogue.selected_is_new(),
+            save_error: catalogue.save_error().to_owned(),
+            leave_prompt: catalogue.prompt(),
+            editor_closed: self.editor_closed,
             ..WorkoutsView::default()
         };
         if let Some(entry) = catalogue.selected() {
@@ -828,24 +923,78 @@ impl App {
             voice_cues: s.voice_cues,
             keep_screen_on: s.keep_screen_on,
             gentle_stop: s.gentle_stop,
+            export_fit_on_finish: s.export_fit_on_finish,
             density: s.density,
             cap_speed: int(s.cap_speed),
             cap_incline: int(s.cap_incline),
             ramp_rate: int(s.ramp_rate),
             ramp_preset: RampPreset::index_of_rate(s.ramp_rate).map_or(-1, int),
-            features: Feature::ALL
-                .iter()
-                .filter(|f| f.stage() != Stage::Stable)
-                .map(|&f| FeatureFlag {
-                    key: f.key().to_owned(),
-                    name: f.name().to_owned(),
-                    description: f.description().to_owned(),
-                    enabled: self.feature(f),
-                })
-                .collect(),
-            hr_zones_enabled: self.feature(Feature::HeartRateZones),
+            features: self.flag_rows(|f| !DEVELOPER_FEATURES.contains(&f)),
+            developer_features: self.flag_rows(|f| DEVELOPER_FEATURES.contains(&f)),
+            machine_check: self.feature(Feature::MachineCheck),
+            heart_rate_sensors: s.heart_rate_sensors,
+            heart_rate_zones: s.heart_rate_zones,
+            hr_zones_enabled: s.zones_on(),
             hr_max: int(s.hr_zones.max),
             hr_zones: s.hr_zones.view(),
+            keep_screen_on_supported: self.screen_keeper,
+            quick_speed_edit: self.quick_edit_view(QuickAxis::Speed),
+            quick_incline_edit: self.quick_edit_view(QuickAxis::Incline),
+            ramp_rate_text: super::fields::ramp_rate_label(s.ramp_rate, s.units),
+            ramp_can_lower: s.ramp_rate > RAMP_RATE_RANGE.0,
+            ramp_can_raise: s.ramp_rate < RAMP_RATE_RANGE.1,
+            voice_available: self.voice_available,
+            voice_unavailable: if self.voice_available {
+                String::new()
+            } else {
+                self.voice_hint
+                    .clone()
+                    .unwrap_or_else(|| super::voice::TEXT_UNAVAILABLE.to_owned())
+            },
+            voice_messages: VoiceCategory::ALL
+                .iter()
+                .map(|&c| VoiceMessage {
+                    title: c.title().to_owned(),
+                    description: c.description().to_owned(),
+                    on: s.voice_messages.is_on(c),
+                })
+                .collect(),
+        }
+    }
+
+    /// The switch rows of the experimental features that pass `keep`, in [`Feature::ALL`]
+    /// order. Preview and stable features have their switch where they live, not here.
+    fn flag_rows(&self, keep: impl Fn(Feature) -> bool) -> Vec<FeatureFlag> {
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|&f| f.stage() == Stage::Experimental && keep(f))
+            .map(|f| FeatureFlag {
+                key: f.key().to_owned(),
+                name: f.name().to_owned(),
+                description: f.description().to_owned(),
+                // "Session log" shows whether a log is recorded: flag and choice together.
+                enabled: if f == Feature::RunLog {
+                    self.recording()
+                } else {
+                    self.feature(f)
+                },
+            })
+            .collect()
+    }
+
+    /// What the quick button editor offers for one list now.
+    fn quick_edit_view(&self, axis: QuickAxis) -> QuickEditView {
+        let list = self.quick_list(axis);
+        let selected = self.quick_selected(axis);
+        let can = |edit| quick::edit(axis, &list, selected, edit).is_some();
+        QuickEditView {
+            selected: int(selected),
+            can_lower: can(quick::Edit::Step(-1)),
+            can_raise: can(quick::Edit::Step(1)),
+            can_add: can(quick::Edit::Add),
+            can_remove: can(quick::Edit::Remove),
+            is_default: !can(quick::Edit::Reset),
         }
     }
 
@@ -885,5 +1034,34 @@ fn gatt_failure(failure: GattFailure) -> String {
         GattFailure::Disconnected => "disconnected".to_owned(),
         GattFailure::Timeout => "no answer".to_owned(),
         GattFailure::Other => "error".to_owned(),
+    }
+}
+
+/// A speed goal counts as reached when the measured speed is less than this far off, in
+/// 0.01 km/h: under 0.1 km/h, the same line as the run screen's "ramping to".
+pub(super) const QUICK_SPEED_REACHED_WITHIN: i32 = 10;
+/// An incline goal counts as reached when the measured incline is less than this far off, in
+/// 0.1 %: at most 0.1 %.
+pub(super) const QUICK_INCLINE_REACHED_WITHIN: i32 = 2;
+
+/// Marks the button of `heading` (value, and whether the machine has it with no ramp left);
+/// every other button, and a locked one, says nothing.
+pub(super) fn mark_quick(
+    buttons: &mut [QuickButton],
+    heading: Option<(i32, bool)>,
+    measured: i32,
+    within: i32,
+) {
+    for b in buttons {
+        b.state = match heading {
+            Some((value, settled)) if value == b.value && !b.locked => {
+                if settled && measured.abs_diff(value) < within.unsigned_abs() {
+                    QuickState::Reached
+                } else {
+                    QuickState::Requested
+                }
+            }
+            _ => QuickState::None,
+        };
     }
 }

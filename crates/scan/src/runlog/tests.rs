@@ -646,6 +646,18 @@ fn char_text_round_trips() {
 }
 
 #[test]
+fn hex_bytes_reads_back_what_the_writer_wrote() {
+    assert_eq!(hex_bytes(""), Some(Vec::new()));
+    assert_eq!(hex_bytes("00"), Some(vec![0x00]));
+    assert_eq!(hex_bytes("ff"), Some(vec![0xff]));
+    assert_eq!(hex_bytes("FF"), Some(vec![0xff]), "upper case is read too");
+    assert_eq!(hex_bytes("0208070a"), Some(vec![0x02, 0x08, 0x07, 0x0a]));
+    for bad in ["0", "abc", "0g", "+1", "-1", " 1", "0x01", "é1"] {
+        assert_eq!(hex_bytes(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
 fn scrub_is_the_privacy_scrubber() {
     assert_eq!(scrub("lost AA:BB:CC:DD:EE:FF"), "lost redacted");
 }

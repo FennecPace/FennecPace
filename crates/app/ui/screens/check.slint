@@ -29,9 +29,9 @@ global CheckText {
     public pure function verdict-icon(v: CheckVerdict) -> IconName {
         v == CheckVerdict.works || v == CheckVerdict.should-work ? IconName.check
             : v == CheckVerdict.control-failed ? IconName.cross
-            : v == CheckVerdict.data-only ? IconName.mark
+            : v == CheckVerdict.data-only ? IconName.info
             : v == CheckVerdict.not-ftms ? IconName.cross
-            : IconName.mark
+            : IconName.info
     }
 
     public pure function mark-text(m: StepMark) -> string {
@@ -58,7 +58,7 @@ component StageRow inherits ListRow {
     in property <bool> current;
 
     divider: true;
-    icon: root.done ? IconName.check : IconName.mark;
+    icon: root.done ? IconName.check : IconName.pending;
     icon-tone: root.done ? Tone.ok : root.current ? Tone.accent : Tone.neutral;
 
     Chip {

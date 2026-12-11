@@ -1,0 +1,19 @@
+// Preview only: phone, the summary of a free run once the belt stands.
+
+import { Theme } from "../theme/tokens.slint";
+import { History, Run } from "../globals.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Run.finished = { visible: true, detail: History.detail };
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

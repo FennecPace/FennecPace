@@ -264,22 +264,34 @@ fn the_setting_alone_records_nothing_without_the_feature() {
     assert!(!rig.app.recording());
     assert!(records(&incoming).is_empty());
     let view = rig.view();
-    assert!(!view.troubleshooting.enabled, "no section in Settings");
+    assert!(!view.troubleshooting.enabled);
     assert_eq!(view.troubleshooting.status, LogStatus::Off);
-    // The entry points are the gate: neither intent does anything.
+    let row = view.settings.features.iter().find(|f| f.key == "run-log");
+    assert!(!row.expect("listed under Experimental").enabled);
+    // The debug export is always offered: settings and the last check, no log.
     rig.ui(UiIntent::ExportDebug);
-    assert!(rig.debug_exports.is_empty());
+    let (_, info, _) = rig.debug_exports.last().cloned().expect("exported");
+    assert!(info.contains("\"recording\": false"), "{info}");
 }
 
 #[test]
-fn switching_on_needs_the_feature_and_is_stored() {
+fn the_one_session_log_switch_sets_flag_and_choice_together() {
     let mut rig = Rig::with(
         Settings::default(),
         Some(WITHOUT_LOG),
         SimConfig::full_control(),
     );
-    rig.ui(UiIntent::SetRecordLogs(true));
+    rig.ui(UiIntent::SetFeature("run-log".to_owned(), true));
+    assert!(rig.app.recording(), "one switch, no second one");
+    assert!(rig.app.settings().record_logs);
+    assert_eq!(rig.app.settings().features, ["run-log"]);
+    let row = rig.view().settings.features;
+    assert!(row.iter().any(|f| f.key == "run-log" && f.enabled));
+    rig.ui(UiIntent::SetFeature("run-log".to_owned(), false));
+    assert!(!rig.app.recording());
     assert!(!rig.app.settings().record_logs);
+    assert!(rig.app.settings().features.is_empty());
+    // With the environment override the flag stays on; the switch still governs.
     let mut rig = Rig::with(
         Settings::default(),
         Some(WITH_LOG),
@@ -419,10 +431,33 @@ fn a_simulator_session_gives_a_complete_log() {
 }
 
 #[test]
-fn the_check_and_the_app_are_named_as_sources() {
+fn a_deck_not_set_level_after_the_stop_is_noted() {
+    let mut rig = Rig::with(recording(), Some(WITH_LOG), SimConfig::full_control());
+    let (tap, incoming) = capture();
+    rig.tap = tap;
+    rig.connect();
+    rig.app
+        .effect(fennecpace_core::control::belt::Effect::LevelFailed {
+            incline: fennecpace_core::units::Incline::ZERO,
+            outcome: fennecpace_ftms::session::CommandOutcome::OperationFailed,
+        });
+    rig.advance(secs(1));
+    let noted = records(&incoming).into_iter().any(|(_, record)| {
+        matches!(
+            record,
+            Record::Note(note) if note.text
+                == "deck not set level after the stop: incline 0 not confirmed (OperationFailed)"
+        )
+    });
+    assert!(noted);
+}
+
+#[test]
+fn the_check_is_named_as_a_source_and_a_connect_changes_no_caps() {
     let mut rig = Rig::with(
         Settings {
-            // Above the simulated machine's 20 km/h: fitted at connect, by the app.
+            // Above the simulated machine's 20 km/h: the cap stays the user's, so connecting
+            // hands the belt controller no new caps.
             cap_speed: 2500,
             ..recording()
         },
@@ -433,8 +468,10 @@ fn the_check_and_the_app_are_named_as_sources() {
     rig.tap = tap;
     rig.connect();
     let log = records(&incoming);
-    assert!(log.iter().any(|(_, r)| matches!(r, Record::Intent(i)
-        if i.intent == "set_caps" && i.source == IntentSource::App)));
+    assert!(
+        !log.iter()
+            .any(|(_, r)| matches!(r, Record::Intent(i) if i.intent == "set_caps"))
+    );
     // The control test of the check: its script asks, and its run is a run of its own kind.
     let mut rig = Rig::with(
         recording(),
@@ -584,6 +621,10 @@ fn debug_info_holds_no_device_id() {
     assert!(value["settings"].get("hr-sensor").is_none());
     assert_eq!(value["settings"]["hr-sensor-stored"], true);
     assert_eq!(value["settings"]["cap-speed"], 1800);
+    assert_eq!(
+        value["settings"]["voice-messages"]["treadmill-changes"],
+        false
+    );
     assert_eq!(value["recording"], true);
     assert!(
         value["features-on"]

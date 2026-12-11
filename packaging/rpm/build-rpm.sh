@@ -31,7 +31,6 @@ mkdir -p "$src"
 
 cp "$bindir/fennecpace" "$bindir/fennecpace-scan" "$bindir/fennecpace-dev" "$src/"
 cp "$root/packaging/linux/fennecpace.desktop" "$root/LICENSE" "$src/"
-cp "$root/assets/logo/fennecpace-icon.svg" "$src/fennecpace.svg"
 tar -C "$root/packaging/icons" -cf "$src/icons.tar" hicolor
 
 epoch="${SOURCE_DATE_EPOCH:-$(git -C "$root" log -1 --format=%ct 2>/dev/null || date +%s)}"

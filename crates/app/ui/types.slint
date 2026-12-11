@@ -85,7 +85,7 @@ export struct Telemetry {
     elapsed-s: int,
     heart-rate: int,          // bpm, 0 = none
     // Heart-rate zone of `heart-rate`, 1 to 5 (index + 1 into `Settings.hr-zones`); 0 = none:
-    // no reading, below zone 1, or the feature `heart-rate-zones` is off.
+    // no reading, below zone 1, or heart-rate zones are not in use.
     hr-zone: int,
     kcal: int,
     climb-m: int,
@@ -108,11 +108,33 @@ export struct Targets {
     incline-requested: int,
 }
 
+// What a quick button says about the target the belt is heading for.
+export enum QuickState {
+    none,
+    requested,     // the belt is heading for this value (the clamped goal), not there yet
+    reached,       // the machine accepted it and the measured value is there
+}
+
 // One quick speed or incline button. `locked`: above the user cap, decided by the host.
 export struct QuickButton {
     value: int,               // 0.01 km/h or 0.1 %
     label: string,            // "easy", may be empty
     locked: bool,
+    state: QuickState,        // decided by the host from the belt controller's targets
+}
+
+// Which quick list the editor works on.
+export enum QuickAxis { speed, incline }
+
+// The quick button editor for one list (host decides every limit). `selected`: place of the
+// chosen button; each `can-` says whether that edit would change the list.
+export struct QuickEdit {
+    selected: int,
+    can-lower: bool,
+    can-raise: bool,
+    can-add: bool,
+    can-remove: bool,
+    is-default: bool,
 }
 
 export struct Lap {
@@ -205,6 +227,9 @@ export struct StartConfirm {
     today-offset-s: int,
     // The workout goes above a cap: Start stays off until the cap is raised on purpose.
     over-cap: bool,
+    // The workout is within the caps but above what this machine can do: says where the belt
+    // is held. Empty otherwise.
+    machine-note: string,
 }
 
 // The console changed a target (machine status event). The machine wins (safety rule).
@@ -212,7 +237,8 @@ export struct ConsoleOverride {
     visible: bool,
     target: TargetKind,
     console-value: int,
-    plan-value: int,          // 0 in a free run: no "back to plan"
+    plan-value: int,          // what the step plans; only with `has-plan`
+    has-plan: bool,           // false in a free run and where the step plans nothing for this value
     in-workout: bool,
 }
 
@@ -338,6 +364,26 @@ export struct EditorRow {
 // What an editor field edit refers to.
 export enum EditorField { end, target, incline, note, repeat-count }
 
+// The question the workout editor asks before leaving unsaved changes. Leave: Save, Discard,
+// Keep editing. Start: Save and start, Keep editing.
+export enum LeavePrompt { none, leave, start }
+
+// Text typed into a workout editor field and not committed yet (a field commits on Enter or
+// when it loses focus). Handed over before anything else happens on the page, before the page
+// is left and before the window closes, so typing is never lost.
+//   pending   there is such text.
+//   name      it is the workout name (index: the workout), else a step field (block, step,
+//             field as in `EditorRow`).
+export struct EditorDraft {
+    pending: bool,
+    name: bool,
+    index: int,
+    block: int,
+    step: int,
+    field: EditorField,
+    text: string,
+}
+
 // Display density outside a run. Auto: compact on a wide window, touch otherwise.
 export enum Density { auto, touch, compact }
 
@@ -386,7 +432,8 @@ export struct ZoneTime {
 export struct RunDetail {
     title: string,
     distance-m: int,
-    duration-s: int,
+    duration-s: int,          // moving time
+    elapsed-s: int,           // from opening the run to its end, pauses included
     avg-hr: int,
     max-hr: int,              // bpm, 0 = no heart-rate reading in this run
     kcal: int,
@@ -399,11 +446,21 @@ export struct RunDetail {
     // Highest measured values, for the chart scales; 0 = none.
     max-speed: int,           // 0.01 km/h
     max-incline: int,         // 0.1 %
-    // Five rows, lowest zone first, when the feature `heart-rate-zones` is on and the run has
+    // Five rows, lowest zone first, when heart-rate zones are in use and the run has
     // heart-rate readings; empty otherwise.
     zone-times: [ZoneTime],
     // The series is being read from the store: the chart is not there yet.
     loading: bool,
+}
+
+// The summary of the run that just ended.
+export struct RunFinished {
+    visible: bool,            // on screen: a run ended, was saved, and is not finished or discarded yet
+    workout: bool,            // the run was a workout
+    detail: RunDetail,        // what the History shows for this run
+    plan: [ProfileBar],       // the workout's planned profile; empty after a free run
+    plan-peak: int,           // fastest planned belt speed, 0.01 km/h
+    plan-note: string,        // "stopped in step 7 of 12"; "" after a free run
 }
 
 // ---------------------------------------------------------------- settings
@@ -418,7 +475,18 @@ export enum SettingOption {
     sounds,
     voice-cues,
     keep-screen-on,
+    heart-rate-sensors,
+    heart-rate-zones,
     gentle-stop,
+    export-fit-on-finish,
+}
+
+// One voice cue category in Settings ("Next step", "Changes on the treadmill", ...): what is
+// said, in one line, and whether it is said.
+export struct VoiceMessage {
+    title: string,
+    description: string,
+    on: bool,
 }
 
 export struct FeatureFlag {
@@ -474,3 +542,23 @@ export struct TestRow {
 // `recording` records go to the file, `full` the file reached its size bound, `stopped`
 // writing failed. Display only.
 export enum LogStatus { off, recording, full, stopped }
+
+// Tone of the Watch status line (feature `foot-pod`): `off` (or not available here), `waiting`
+// (for a treadmill or the watch), `connected` (a watch is connected), `sending` (speed goes out),
+// `attention` (a permission or a failure needs the user).
+export enum WatchTone { off, waiting, connected, sending, attention }
+
+// "Send speed to a watch" (feature `foot-pod`): the phone (Android) or the computer (Linux,
+// Windows) acts as a Bluetooth foot pod.
+export struct Watch {
+    enabled: bool,            // the feature is on: the Devices page shows the Watch section
+    available: bool,          // this device can act as a foot pod: the switch can be used
+    on: bool,                 // the setting
+    status: string,           // status line, plain words
+    tone: WatchTone,
+    action: string,           // button beside the status ("Allow", "Try again"); "": none
+    about: string,            // what the switch does, worded for a phone or a computer
+    limit: string,            // what does not work on this kind of device; "": nothing
+    hint-title: string,       // a hint beside the status (a paired device is linked, unused); "": none
+    hint: string,             // its text
+}

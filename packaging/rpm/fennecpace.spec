@@ -21,7 +21,6 @@ Source0:        fennecpace
 Source1:        fennecpace-scan
 Source2:        fennecpace-dev
 Source3:        fennecpace.desktop
-Source4:        fennecpace.svg
 Source5:        LICENSE
 Source6:        icons.tar
 
@@ -45,6 +44,8 @@ Requires:       libglvnd-egl%{?_isa}
 Requires:       libglvnd-glx%{?_isa}
 Requires:       hicolor-icon-theme
 Recommends:     bluez
+# Voice cues run spd-say (speech-dispatcher-utils), else espeak-ng.
+Recommends:     (speech-dispatcher-utils or espeak-ng)
 
 %description
 FennecPace controls treadmills that implement the Bluetooth Fitness Machine
@@ -67,7 +68,6 @@ install -Dpm 0755 %{SOURCE2} %{buildroot}%{_bindir}/fennecpace-dev
 strip --strip-unneeded %{buildroot}%{_bindir}/fennecpace %{buildroot}%{_bindir}/fennecpace-scan \
   %{buildroot}%{_bindir}/fennecpace-dev
 install -Dpm 0644 %{SOURCE3} %{buildroot}%{_datadir}/applications/fennecpace.desktop
-install -Dpm 0644 %{SOURCE4} %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/fennecpace.svg
 for dir in hicolor/*x*; do
   install -Dpm 0644 "$dir/fennecpace.png" \
     "%{buildroot}%{_datadir}/icons/hicolor/${dir#hicolor/}/apps/fennecpace.png"
@@ -84,7 +84,6 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/fennecpace.desktop
 %{_bindir}/fennecpace-dev
 %{_datadir}/applications/fennecpace.desktop
 %{_datadir}/icons/hicolor/*/apps/fennecpace.png
-%{_datadir}/icons/hicolor/scalable/apps/fennecpace.svg
 
 %changelog
 * %{pkg_date} Dardrai <26252703+Dardrai@users.noreply.github.com> - %{pkg_version}-1

@@ -48,8 +48,14 @@ export global ToneStyle {
 //   inner-padding   default `Theme.inset`; inner-spacing default `Theme.gap`.
 //   outline         highlight: a strong border in the tone's colour (the current workout step
 //                   in `Tone.accent`, a stalled one in `Tone.danger`); neutral: hairline.
+//   collapsible     the title line is a button (full row, at least `height-sm` tall, a chevron
+//                   on the right) that calls `toggled`. The panel does not hide its children
+//                   itself: the screen leaves them out while `collapsed` (the note stays, so it
+//                   can carry the one-line summary).
 //
 //     Panel { title: "Limits"; ListRow { title: "Max speed"; Stepper { ... } } }
+//     Panel { title: "Profile"; note: totals; collapsible: true; collapsed: c; toggled => { ... }
+//             if !c: WorkoutProfile { ... } }
 export component Panel inherits Rectangle {
     in property <string> title;
     in property <string> note;
@@ -57,6 +63,9 @@ export component Panel inherits Rectangle {
     in property <length> inner-padding: Theme.inset;
     in property <length> inner-spacing: Theme.gap;
     in property <Tone> outline: Tone.neutral;
+    in property <bool> collapsible;
+    in property <bool> collapsed;
+    callback toggled();
 
     background: root.sunken ? Theme.surface-sunken : Theme.surface;
     border-width: root.outline == Tone.neutral ? Theme.border-width : Theme.border-width-strong;
@@ -65,11 +74,62 @@ export component Panel inherits Rectangle {
 
     VerticalLayout {
         padding: root.inner-padding;
+        // Collapsible: the header row brings its own height, the padding around it shrinks.
+        padding-top: root.collapsible ? root.inner-padding / 2 : root.inner-padding;
+        padding-bottom: root.collapsible && root.collapsed ? root.inner-padding / 2 : root.inner-padding;
         spacing: root.inner-spacing;
 
-        if root.title != "": SectionLabel {
+        if root.title != "" && !root.collapsible: SectionLabel {
             text: root.title;
             note: root.note;
+        }
+
+        if root.collapsible: Rectangle {
+            min-height: Theme.height-sm;
+            border-radius: Theme.radius-sm;
+            background: InteractionStyle.fill(transparent, press.hovered, press.pressed);
+            accessible-role: AccessibleRole.button;
+            accessible-label: root.title;
+            accessible-description: root.note;
+            accessible-expandable: true;
+            accessible-expanded: !root.collapsed;
+            accessible-action-default => {
+                root.toggled();
+            }
+            accessible-action-expand => {
+                root.toggled();
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+
+                SectionLabel {
+                    horizontal-stretch: 1;
+                    text: root.title;
+                    note: root.note;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+
+                    Icon {
+                        name: root.collapsed ? IconName.down : IconName.up;
+                        size: Theme.icon-size-small;
+                        color: Theme.text-muted;
+                    }
+                }
+            }
+
+            press := Pressable {
+                activated => {
+                    root.toggled();
+                }
+            }
+
+            FocusRing {
+                radius: Theme.radius-sm;
+                shown: press.focus-visible;
+            }
         }
 
         @children
@@ -146,7 +206,7 @@ export enum ListRowStyle {
 //
 //     ListRow { title: "Voice cues"; subtitle: "Says the next step"; divider: true;
 //           Switch { label: "Voice cues"; checked: on; toggled(v) => { ... } } }
-//     ListRow { style: ListRowStyle.card; clickable: true; icon: IconName.mark; icon-tone: Tone.info;
+//     ListRow { style: ListRowStyle.card; clickable: true; icon: IconName.treadmill; icon-tone: Tone.info;
 //           title: d.name; subtitle: d.detail; Button { text: "Connect"; } }
 export component ListRow {
     in property <IconName> icon: IconName.none;
@@ -266,12 +326,26 @@ export component ListRow {
                 }
             }
 
-            if root.subtitle != "": Small {
-                text: root.subtitle;
-                color: root.subtitle-color;
-                wrap: word-wrap;
-                max-lines: root.subtitle-lines;
-                overflow: elide;
+            // The box takes its height from the text at the width the text really has. As a
+            // plain layout child, the text in this grid would be measured at the whole row
+            // width (icon and trailing columns included) whenever the row sits in an `if` or
+            // `for`, so a wrapped subtitle would get fewer lines than it shows and hang out of
+            // the row (Slint 1.19 `GridLayout` height-for-width).
+            if root.subtitle != "": Rectangle {
+                min-width: subtitle.min-width;
+                preferred-width: subtitle.preferred-width;
+                min-height: subtitle.preferred-height;
+                preferred-height: subtitle.preferred-height;
+
+                subtitle := Small {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.subtitle;
+                    color: root.subtitle-color;
+                    wrap: word-wrap;
+                    max-lines: root.subtitle-lines;
+                    overflow: elide;
+                }
             }
         }
 

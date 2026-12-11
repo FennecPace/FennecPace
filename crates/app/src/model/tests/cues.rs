@@ -18,6 +18,7 @@ fn workout_rig(settings: Settings, env: &str) -> Rig {
     rig.connect();
     rig.start_belt();
     rig.ui(UiIntent::PasteApply(WORKOUT.to_owned()));
+    rig.ui(UiIntent::SaveWorkout);
     rig.ui(UiIntent::StartSelected);
     rig.ui(UiIntent::ConfirmStart);
     rig

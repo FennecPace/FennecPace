@@ -5,11 +5,11 @@
 use fennecpace_sim::{SimConfig, SimulatedTreadmill};
 
 use super::{Rig, secs};
+use crate::model::Input;
 use crate::model::sensor::SIM_SENSOR_KEY;
 use crate::model::settings::Settings;
-use crate::model::types::{Command, SimOp, UiIntent};
+use crate::model::types::{Command, SettingKey, SimOp, UiIntent};
 use crate::model::view::{DeviceKind, DeviceStatus};
-use crate::model::{Found, FoundKind, Input};
 use crate::simulator::SimDevice;
 
 /// A rig whose simulated treadmill has no heart-rate field of its own.
@@ -168,7 +168,7 @@ fn a_stale_sensor_value_is_not_shown() {
 }
 
 #[test]
-fn the_sensor_is_remembered_and_reconnected_at_start() {
+fn the_stored_sensor_is_not_connected_at_start() {
     let mut rig = Rig::new(SimConfig::full_control());
     connect_sensor(&mut rig);
     let saved = rig
@@ -187,9 +187,17 @@ fn the_sensor_is_remembered_and_reconnected_at_start() {
         Some("simulated-treadmill"),
         SimConfig::full_control(),
     );
-    next.advance(secs(2));
-    assert_eq!(sensor_status(&next), Some(DeviceStatus::Connected));
-    assert!(next.view().connection.heart_rate > 0);
+    next.advance(secs(30));
+    assert!(
+        !next
+            .commands
+            .iter()
+            .any(|c| matches!(c, Command::ConnectSensor(_))),
+        "{:?}",
+        next.commands
+    );
+    assert_eq!(sensor_status(&next), Some(DeviceStatus::Available));
+    assert_eq!(next.view().connection.heart_rate, 0);
 }
 
 #[test]
@@ -209,52 +217,9 @@ fn disconnect_forgets_the_sensor() {
 }
 
 #[test]
-fn a_stored_bluetooth_sensor_reconnects_when_a_scan_sees_it() {
+fn the_setting_gates_the_list_and_connect_only() {
     let settings = Settings {
-        hr_sensor: Some("AA:BB".to_owned()),
-        ..Settings::default()
-    };
-    let mut rig = Rig::with(settings, None, SimConfig::full_control());
-    rig.advance(secs(1));
-    assert!(
-        !rig.commands
-            .iter()
-            .any(|c| matches!(c, Command::ConnectSensor(_)))
-    );
-    let found = |id: &str, kind| Found {
-        id: id.to_owned(),
-        kind,
-        name: Some("Strap".to_owned()),
-        rssi: Some(-60),
-    };
-    rig.input(Input::ScanResult(vec![
-        found("tm", FoundKind::Treadmill),
-        found("AA:BB", FoundKind::HeartRateSensor),
-    ]));
-    assert!(rig.commands.iter().any(|c| matches!(
-        c,
-        Command::ConnectSensor(crate::model::sensor::SensorId::Ble(id)) if id == "AA:BB"
-    )));
-    // The rig has no Bluetooth: the automatic connect fails like a user's.
-    let view = rig.view().connection;
-    let strap = view
-        .devices
-        .iter()
-        .find(|d| d.id == "AA:BB")
-        .expect("listed");
-    assert_eq!(strap.status, DeviceStatus::Failed);
-    assert_eq!(strap.kind, DeviceKind::HeartRate);
-    assert!(
-        view.devices
-            .iter()
-            .any(|d| d.id == "tm" && d.kind == DeviceKind::Treadmill)
-    );
-}
-
-#[test]
-fn the_flag_gates_the_list_and_connect_only() {
-    let settings = Settings {
-        features_off: vec!["heart-rate-sensor".to_owned()],
+        heart_rate_sensors: false,
         ..Settings::default()
     };
     let mut rig = Rig::with(
@@ -272,9 +237,14 @@ fn the_flag_gates_the_list_and_connect_only() {
             .any(|c| matches!(c, Command::ConnectSensor(_)))
     );
     // Switched back on in Settings: the list is back.
-    rig.ui(UiIntent::SetFeature("heart-rate-sensor".to_owned(), true));
+    rig.ui(UiIntent::SetOption(SettingKey::HeartRateSensors, true));
     assert!(rig.view().connection.hr_sensors_enabled);
-    assert!(rig.app.settings().features_off.is_empty());
+    assert!(rig.view().settings.heart_rate_sensors);
+    assert!(
+        rig.commands
+            .iter()
+            .any(|c| matches!(c, Command::SaveSettings(s) if s.heart_rate_sensors))
+    );
 }
 
 #[test]

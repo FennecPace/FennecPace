@@ -11,7 +11,7 @@ use crate::model::App;
 use crate::model::data::{Preview, REFUSED};
 use crate::model::saved::{Learned, SavedDevice, SavedDevices};
 use crate::model::settings::Settings;
-use crate::model::types::{Command, FoundKind, UiIntent};
+use crate::model::types::{Command, FoundKind, Input, UiIntent};
 
 fn device(id: &str, name: &str, at: u64) -> SavedDevice {
     SavedDevice {
@@ -148,7 +148,7 @@ fn a_confirmed_import_replaces_settings_and_workouts_and_merges_devices() {
 }
 
 #[test]
-fn imported_caps_are_repaired_and_lowered_to_the_machine_on_connect() {
+fn imported_caps_beyond_the_app_range_are_repaired_to_it() {
     // A file edited by hand: caps beyond the app range reach the model only repaired.
     let settings = Settings {
         cap_speed: u16::MAX,
@@ -160,10 +160,32 @@ fn imported_caps_are_repaired_and_lowered_to_the_machine_on_connect() {
     rig.ui(UiIntent::ConfirmImport);
     let view = rig.view().settings;
     assert_eq!((view.cap_speed, view.cap_incline), (2500, 400));
-    // And then, as stored caps always are, to the machine's range.
+}
+
+#[test]
+fn imported_caps_above_the_machine_stay_as_imported_on_connect() {
+    // 22.0 km/h and 20.0 %, for a faster machine than the simulator (20.0 km/h, 15.0 %). An
+    // import is only possible with no treadmill connected, so the machine comes after it.
+    let settings = Settings {
+        cap_speed: 2200,
+        cap_incline: 200,
+        ..Settings::default()
+    };
+    let mut rig = idle_rig(settings);
+    rig.ui(UiIntent::ImportData);
+    rig.ui(UiIntent::ConfirmImport);
     rig.connect();
     let view = rig.view().settings;
-    assert_eq!((view.cap_speed, view.cap_incline), (2000, 150));
+    assert_eq!((view.cap_speed, view.cap_incline), (2200, 200));
+    assert!(!rig.commands.iter().any(
+        |c| matches!(c, Command::SaveSettings(s) if s.cap_speed != 2200 || s.cap_incline != 200)
+    ));
+    // What is written is still bounded by the machine.
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(2200));
+    rig.advance(secs(40));
+    assert_eq!(rig.sim_target(), 2000);
 }
 
 #[test]
@@ -248,11 +270,29 @@ fn a_failed_apply_changes_nothing_in_the_model() {
 #[test]
 fn without_a_place_to_import_from_the_import_is_not_offered() {
     let mut rig = idle_rig(Settings::default());
-    rig.app = App::new(Settings::default(), None).with_data_import(false);
+    rig.app = App::new(Settings::default(), None).with_data_import(None);
     assert!(!rig.view().data.import_available);
     rig.ui(UiIntent::ImportData);
     assert!(rig.commands.is_empty());
     assert!(!rig.view().data.confirm_open);
+}
+
+#[test]
+fn the_import_row_says_what_the_platform_picker_does() {
+    // Default: the desktop's newest data file.
+    let mut rig = idle_rig(Settings::default());
+    assert_eq!(
+        rig.view().data.import_hint,
+        crate::backup::pick::NEWEST_FILE_HINT
+    );
+    // A platform with its own picker says so.
+    rig.app =
+        App::new(Settings::default(), None).with_data_import(Some("Pick a data file.".to_owned()));
+    assert!(rig.view().data.import_available);
+    assert_eq!(rig.view().data.import_hint, "Pick a data file.");
+    // No picker: nothing to say.
+    rig.app = App::new(Settings::default(), None).with_data_import(None);
+    assert_eq!(rig.view().data.import_hint, "");
 }
 
 #[test]
@@ -261,4 +301,74 @@ fn a_confirmation_without_a_waiting_file_does_nothing() {
     rig.ui(UiIntent::ConfirmImport);
     rig.ui(UiIntent::CancelImport);
     assert!(rig.commands.is_empty());
+}
+
+// --- a picker that answers later (Android) --------------------------------------------------
+
+/// A rig whose picker is open after "Import": nothing answered yet.
+fn picker_open() -> Rig {
+    let mut rig = idle_rig(Settings::default());
+    rig.import_later = true;
+    rig.ui(UiIntent::ImportData);
+    assert_eq!(count(&rig, |c| matches!(c, Command::FindImport)), 1);
+    let view = rig.view().data;
+    assert!(view.busy && !view.confirm_open);
+    rig
+}
+
+#[test]
+fn a_picked_file_answered_later_opens_the_same_confirmation() {
+    let mut rig = picker_open();
+    rig.input(Input::ImportReady(Ok(Preview {
+        file: "My backup.json".to_owned(),
+        ..preview()
+    })));
+    let view = rig.view().data;
+    assert!(view.confirm_open && !view.busy);
+    assert_eq!(view.confirm_file, "My backup.json");
+    assert_eq!(view.confirm_counts, "1 workout, 2 devices, 3 runs");
+    rig.ui(UiIntent::ConfirmImport);
+    assert_eq!(count(&rig, |c| matches!(c, Command::ApplyImport)), 1);
+}
+
+#[test]
+fn a_cancelled_picker_changes_nothing_and_says_nothing() {
+    let mut rig = picker_open();
+    rig.input(Input::ImportCancelled);
+    let view = rig.view().data;
+    assert!(!view.busy && !view.confirm_open && view.message.is_empty());
+    assert_eq!(count(&rig, |c| matches!(c, Command::ApplyImport)), 0);
+    // The import can be started again.
+    rig.ui(UiIntent::ImportData);
+    assert_eq!(count(&rig, |c| matches!(c, Command::FindImport)), 2);
+}
+
+#[test]
+fn a_cancel_without_an_open_picker_is_ignored() {
+    let mut rig = idle_rig(Settings::default());
+    rig.ui(UiIntent::ImportData);
+    assert!(rig.view().data.confirm_open);
+    rig.input(Input::ImportCancelled);
+    assert!(rig.view().data.confirm_open, "the question stays open");
+}
+
+#[test]
+fn an_unreadable_or_too_big_pick_is_shown_as_an_import_error() {
+    let mut rig = picker_open();
+    let why = "My backup.json cannot be imported: the file is too big (129 MB; at most 128 MB)";
+    rig.input(Input::ImportReady(Err(why.to_owned())));
+    let view = rig.view().data;
+    assert!(!view.ok && !view.busy && !view.confirm_open);
+    assert_eq!(view.message, why);
+}
+
+#[test]
+fn a_treadmill_connected_while_the_picker_is_open_refuses_the_picked_file() {
+    let mut rig = picker_open();
+    rig.connect();
+    rig.input(Input::ImportReady(Ok(preview())));
+    assert_eq!(count(&rig, |c| matches!(c, Command::ForgetImport)), 1);
+    let view = rig.view().data;
+    assert!(!view.confirm_open && !view.busy);
+    assert_eq!(view.message, REFUSED);
 }

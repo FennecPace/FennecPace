@@ -9,6 +9,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use fennecpace_ftms::codec::control_point::{Request, ResultCode, StopKind};
+use fennecpace_ftms::codec::range::InclinationRange;
 use fennecpace_ftms::codec::status::Status;
 use fennecpace_ftms::session::{Characteristic, GattFailure};
 use fennecpace_ftms::transport::{Transport, TransportError};
@@ -495,6 +496,54 @@ fn speed_only_machine_is_speed_control_mode() {
 }
 
 // --- safety rules -------------------------------------------------------------------------
+
+#[test]
+fn rule_2_cap_above_the_machine_maximum_writes_the_machine_maximum_and_never_more() {
+    // The caps are the user's choice and may be meant for a faster machine: 25.00 km/h and
+    // 40.0 % against the simulator's 20.00 km/h and 15.0 %.
+    let mut rig = Rig::running(SimConfig::full_control());
+    rig.intent(Intent::SetCaps(caps(2500, 400)));
+    rig.intent(Intent::SetSpeed(kmh(2500)));
+    rig.intent(Intent::SetIncline(percent(400)));
+    assert!(rig.effects.iter().any(|effect| matches!(
+        effect,
+        Effect::SpeedResolved(resolved)
+            if resolved.target.centi_kmh() == 2000
+                && resolved.adjustment == Some(Adjustment::MachineMaximum)
+    )));
+    assert!(rig.effects.iter().any(|effect| matches!(
+        effect,
+        Effect::InclineResolved(resolved)
+            if resolved.target.deci_percent() == 150
+                && resolved.adjustment == Some(Adjustment::MachineMaximum)
+    )));
+    rig.run(60_000);
+    assert_eq!(rig.speed_writes().iter().max(), Some(&2000));
+    assert_eq!(rig.incline_writes(), vec![150]);
+}
+
+#[test]
+fn rule_2_cap_one_unit_above_the_machine_maximum_still_writes_the_machine_maximum() {
+    let mut rig = Rig::running(SimConfig::full_control());
+    rig.intent(Intent::SetCaps(caps(2001, 151)));
+    rig.intent(Intent::SetSpeed(kmh(u16::MAX)));
+    rig.intent(Intent::SetIncline(percent(i16::MAX)));
+    rig.run(60_000);
+    assert_eq!(rig.speed_writes().iter().max(), Some(&2000));
+    assert_eq!(rig.incline_writes(), vec![150]);
+}
+
+#[test]
+fn rule_2_cap_one_step_below_the_machine_maximum_is_the_limit() {
+    // One increment of the simulator (0.10 km/h, 0.5 %) under its maximum.
+    let mut rig = Rig::running(SimConfig::full_control());
+    rig.intent(Intent::SetCaps(caps(1990, 145)));
+    rig.intent(Intent::SetSpeed(kmh(2000)));
+    rig.intent(Intent::SetIncline(percent(150)));
+    rig.run(60_000);
+    assert_eq!(rig.speed_writes().iter().max(), Some(&1990));
+    assert_eq!(rig.incline_writes(), vec![145]);
+}
 
 #[test]
 fn rule_2_request_above_the_cap_is_clamped_in_the_core_and_reported() {
@@ -1058,7 +1107,7 @@ fn ramp_rate_changed_mid_ramp_continues_from_the_commanded_value_at_the_new_rate
     // Slower again: the same, downwards in step size.
     rig.intent(Intent::SetRampRate(RampRate::MIN));
     rig.run(3000);
-    assert_eq!(rig.speed_writes(), vec![450, 650, 850, 870, 890, 910]);
+    assert_eq!(rig.speed_writes(), vec![450, 650, 850, 860, 870, 880]);
 }
 
 #[test]
@@ -1084,13 +1133,31 @@ fn ramp_rate_out_of_range_is_clamped_before_it_reaches_the_controller() {
     )));
     assert_eq!(rig.belt.ramp().step.get(), 300);
     rig.intent(Intent::SetRampRate(RampRate::from_centi_kmh_per_s(0)));
-    assert_eq!(rig.belt.ramp().step.get(), 20);
+    assert_eq!(rig.belt.ramp().step.get(), 10);
     assert_eq!(rig.belt.ramp().interval, Duration::from_secs(1));
-    // The slowest rate on a 0.10 km/h grid still moves: 0.20 km/h per second.
+    // The slowest rate on a 0.10 km/h grid still moves: 0.10 km/h per second.
     rig.clear();
     rig.intent(Intent::SetSpeed(kmh(200)));
     rig.run(3000);
-    assert_eq!(rig.speed_writes(), vec![120, 140, 160]);
+    assert_eq!(rig.speed_writes(), vec![110, 120, 130]);
+}
+
+#[test]
+fn slowest_ramp_rate_reaches_the_goal_exactly_and_then_writes_nothing() {
+    let mut rig = Rig::running(SimConfig::full_control());
+    rig.intent(Intent::SetRampRate(RampRate::MIN));
+    rig.clear();
+    rig.intent(Intent::SetSpeed(kmh(150)));
+    rig.run(10_000);
+    // From 1.0 km/h: one 0.1 km/h step per second, ending on 1.5 km/h.
+    assert_eq!(rig.speed_writes(), vec![110, 120, 130, 140, 150]);
+    rig.clear();
+    rig.run(10_000);
+    assert_eq!(rig.writes, Vec::<Request>::new());
+    // Down again the same way.
+    rig.intent(Intent::SetSpeed(kmh(120)));
+    rig.run(10_000);
+    assert_eq!(rig.speed_writes(), vec![140, 130, 120]);
 }
 
 #[test]
@@ -1409,6 +1476,8 @@ struct Script {
     speed_range: Option<&'static [u8]>,
     incline_range: Option<&'static [u8]>,
     answer: Answer,
+    /// The answer to Set Target Inclination, if it differs from `answer`.
+    incline_answer: Option<Answer>,
     writes: Vec<Vec<u8>>,
     effects: Vec<Effect>,
 }
@@ -1424,6 +1493,7 @@ impl Script {
             speed_range,
             incline_range,
             answer: Answer::Result(0x01),
+            incline_answer: None,
             writes: Vec::new(),
             effects: Vec::new(),
         };
@@ -1475,7 +1545,11 @@ impl Script {
                 let result = if op == 0x00 {
                     Some(0x01)
                 } else {
-                    match self.answer {
+                    let answer = match (op, self.incline_answer) {
+                        (0x03, Some(answer)) => answer,
+                        _ => self.answer,
+                    };
+                    match answer {
                         Answer::Result(code) => Some(code),
                         Answer::Silence => None,
                     }
@@ -2354,6 +2428,430 @@ fn can_stop_or_slow_follows_what_the_machine_takes() {
     let mut rig = Rig::with(SimConfig::incline_only(), without_machine_commands());
     rig.connect();
     assert!(!rig.belt.can_stop_or_slow());
+}
+
+// --- the deck is set level after a Stop ---------------------------------------------------
+
+const STOP: Request = Request::StopOrPause(StopKind::Stop);
+const LEVEL: Request = Request::SetTargetInclination(0);
+
+/// A rig whose belt runs at 8.00 km/h on a deck at 5.0 %, both set by the app.
+fn running_on_an_incline(config: SimConfig, control: ControlConfig) -> Rig {
+    let mut rig = Rig::with(config, control);
+    rig.connect();
+    rig.sim.console_start();
+    rig.pump();
+    rig.run(2000);
+    rig.intent(Intent::SetSpeed(kmh(800)));
+    rig.intent(Intent::SetIncline(percent(50)));
+    rig.run(40_000);
+    assert_eq!(rig.sim.state().speed, 800);
+    assert_eq!(rig.sim.state().incline, 50);
+    rig.clear();
+    rig
+}
+
+fn with_incline_range(minimum: i16, maximum: i16) -> SimConfig {
+    let Ok(inclination_range) = InclinationRange::new(minimum, maximum, 5) else {
+        unreachable!("test range is valid")
+    };
+    SimConfig {
+        inclination_range,
+        ..SimConfig::full_control()
+    }
+}
+
+fn level_failures(effects: &[Effect]) -> Vec<CommandOutcome> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::LevelFailed { outcome, .. } => Some(*outcome),
+            _ => None,
+        })
+        .collect()
+}
+
+fn command_failures(effects: &[Effect]) -> usize {
+    effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::CommandFailed { .. }))
+        .count()
+}
+
+#[test]
+fn stop_from_an_incline_writes_the_stop_and_then_sets_the_deck_level() {
+    let mut rig = running_on_an_incline(SimConfig::full_control(), ControlConfig::default());
+    rig.intent(Intent::Stop);
+    rig.run(30_000);
+    // The gentle ramp, the machine's Stop, and only after its answer the incline target.
+    let mut expected: Vec<Request> = (400..=750)
+        .rev()
+        .step_by(50)
+        .map(Request::SetTargetSpeed)
+        .collect();
+    expected.push(STOP);
+    expected.push(LEVEL);
+    assert_eq!(rig.writes, expected);
+    assert!(rig.saw(&Effect::Stopped));
+    assert_eq!(command_failures(&rig.effects), 0);
+    assert_eq!(level_failures(&rig.effects), vec![]);
+    assert_eq!(rig.belt.stop_state(), StopState::Idle);
+    // The machine took the target and the deck went down.
+    assert_eq!(rig.belt.view().incline, Some(percent(0)));
+    assert_eq!(rig.sim.state().belt, BeltState::Stopped);
+    assert_eq!(rig.sim.state().target_incline, 0);
+    assert_eq!(rig.sim.state().incline, 0);
+}
+
+#[test]
+fn stop_sequence_is_the_same_with_and_without_the_levelling_apart_from_the_incline_write() {
+    // Every write with the 100 ms tick it was made in, and what the stop reported.
+    fn sequence(
+        config: SimConfig,
+        intent: Intent,
+        level_after_stop: bool,
+    ) -> (Vec<(usize, Request)>, Vec<Effect>) {
+        let control = ControlConfig {
+            level_after_stop,
+            ..ControlConfig::default()
+        };
+        let mut rig = running_on_an_incline(config, control);
+        let mut writes = Vec::new();
+        rig.intent(intent);
+        for tick in 0..400 {
+            if tick == 300 {
+                // For the machine without its own Stop: the user stops on the console.
+                rig.sim.console_stop();
+                rig.pump();
+            }
+            writes.extend(rig.writes.drain(..).map(|request| (tick, request)));
+            rig.advance(Duration::from_millis(100));
+        }
+        writes.extend(rig.writes.drain(..).map(|request| (400, request)));
+        let reported = rig
+            .effects
+            .iter()
+            .filter(|effect| {
+                matches!(
+                    effect,
+                    Effect::Stopped
+                        | Effect::StopOnConsole
+                        | Effect::CommandFailed { .. }
+                        | Effect::NotWritten { .. }
+                        | Effect::LevelFailed { .. }
+                )
+            })
+            .cloned()
+            .collect();
+        (writes, reported)
+    }
+
+    for (config, intent) in [
+        (SimConfig::full_control(), Intent::Stop),
+        (SimConfig::full_control(), Intent::StopNow),
+        (no_machine_stop(), Intent::Stop),
+    ] {
+        let (without, reported_without) = sequence(config, intent, false);
+        let (with, reported_with) = sequence(config, intent, true);
+        assert!(
+            without
+                .iter()
+                .all(|(_, request)| !matches!(request, Request::SetTargetInclination(_))),
+            "{intent:?}: no incline write without the levelling"
+        );
+        assert!(without.iter().any(|(_, request)| *request == STOP));
+        // The one added write is the last one: nothing of the stop comes after it.
+        assert_eq!(with.last().map(|(_, request)| *request), Some(LEVEL));
+        let mut rest = with.clone();
+        rest.pop();
+        // Same writes, same order, each in the same tick: the stop is not held back.
+        assert_eq!(rest, without, "{intent:?}");
+        assert_eq!(reported_with, reported_without, "{intent:?}");
+    }
+}
+
+#[test]
+fn pause_keeps_the_incline() {
+    let mut rig = running_on_an_incline(SimConfig::full_control(), ControlConfig::default());
+    rig.intent(Intent::Pause);
+    rig.run(30_000);
+    assert_eq!(rig.writes, vec![Request::StopOrPause(StopKind::Pause)]);
+    assert_eq!(rig.sim.state().belt, BeltState::Paused);
+    assert_eq!(rig.sim.state().target_incline, 50);
+    assert_eq!(rig.sim.state().incline, 50);
+    assert_eq!(rig.belt.view().incline, Some(percent(50)));
+}
+
+#[test]
+fn latched_stop_reduces_the_speed_and_levels_nothing_before_or_after_the_confirmation() {
+    // The deck is at 2.0 %. The Stop was asked for with the link down.
+    let mut rig = stop_latched_at(SimConfig::full_control(), without_machine_commands(), 800);
+    rig.connect();
+    rig.clear();
+    rig.run(30_000);
+    // The exception to rule 3 as it was: the speed comes down unconfirmed, and nothing else.
+    assert_eq!(rig.belt.gate(), GateState::AwaitingConfirmation);
+    assert_eq!(rig.unconfirmed_reductions, 14);
+    assert_eq!(rig.speed_writes().last(), Some(&100));
+    assert_eq!(rig.incline_writes(), vec![]);
+    // The belt is stopped on the console and the user confirms the reconnect: the gate is
+    // open, and still no incline is written for that Stop.
+    rig.sim.console_stop();
+    rig.pump();
+    rig.intent(Intent::ConfirmReconnect { resume: false });
+    assert_eq!(rig.belt.gate(), GateState::Open);
+    rig.run(30_000);
+    assert_eq!(rig.incline_writes(), vec![]);
+    assert_eq!(rig.sim.state().target_incline, 20);
+    assert_eq!(level_failures(&rig.effects), vec![]);
+}
+
+#[test]
+fn stop_interrupted_by_a_link_loss_is_finished_after_the_reconnect_and_levels_nothing() {
+    let mut rig = running_on_an_incline(SimConfig::full_control(), ControlConfig::default());
+    // Asked for with the gate open; the link drops during the gentle ramp.
+    rig.intent(Intent::Stop);
+    rig.run(1000);
+    rig.drop_link();
+    rig.clear();
+    rig.connect();
+    rig.run(5000);
+    assert_eq!(rig.writes, vec![Request::RequestControl, STOP]);
+    assert_eq!(rig.sim.state().belt, BeltState::Stopped);
+    rig.intent(Intent::ConfirmReconnect { resume: false });
+    rig.run(30_000);
+    assert_eq!(rig.writes, vec![Request::RequestControl, STOP]);
+    assert_eq!(rig.sim.state().target_incline, 50);
+}
+
+#[test]
+fn machine_without_incline_control_gets_no_incline_write_after_a_stop() {
+    let config = SimConfig {
+        inclination_target: Support::Refused(ResultCode::OpCodeNotSupported),
+        ..SimConfig::full_control()
+    };
+    let mut rig = Rig::running(config);
+    assert_eq!(rig.belt.mode(), Some(ProductMode::SpeedControl));
+    // The deck was raised on the console.
+    rig.sim.console_set_incline(50);
+    rig.pump();
+    rig.run(12_000);
+    assert_eq!(rig.sim.state().incline, 50);
+    rig.clear();
+    rig.intent(Intent::StopNow);
+    rig.run(30_000);
+    assert_eq!(rig.writes, vec![STOP]);
+    assert!(rig.saw(&Effect::Stopped));
+    assert_eq!(level_failures(&rig.effects), vec![]);
+    assert_eq!(rig.sim.state().incline, 50);
+}
+
+#[test]
+fn machine_minimum_above_zero_is_the_level_that_is_written() {
+    // 1.0 to 15.0 %: there is no 0.0 % on this machine.
+    let mut rig = running_on_an_incline(with_incline_range(10, 150), ControlConfig::default());
+    rig.intent(Intent::StopNow);
+    rig.run(30_000);
+    assert_eq!(rig.writes, vec![STOP, Request::SetTargetInclination(10)]);
+    assert_eq!(rig.sim.state().incline, 10);
+    assert_eq!(level_failures(&rig.effects), vec![]);
+}
+
+#[test]
+fn range_with_declines_is_levelled_to_zero_not_to_its_minimum() {
+    // -3.0 to 15.0 %.
+    let mut rig = running_on_an_incline(with_incline_range(-30, 150), ControlConfig::default());
+    rig.intent(Intent::StopNow);
+    rig.run(30_000);
+    assert_eq!(rig.writes, vec![STOP, LEVEL]);
+    assert_eq!(rig.sim.state().incline, 0);
+}
+
+#[test]
+fn deck_that_is_level_already_gets_no_write() {
+    // The app never set an incline and the machine reports 0.0 %.
+    let mut rig = Rig::running(SimConfig::full_control());
+    rig.intent(Intent::StopNow);
+    rig.run(10_000);
+    assert_eq!(rig.writes, vec![STOP]);
+
+    // The machine holds the target 0.0 % already; the deck is still on its way down.
+    let mut rig = running_on_an_incline(SimConfig::full_control(), ControlConfig::default());
+    rig.intent(Intent::SetIncline(percent(0)));
+    rig.run(2000);
+    assert!(rig.sim.state().incline > 0);
+    rig.clear();
+    rig.intent(Intent::StopNow);
+    rig.run(10_000);
+    assert_eq!(rig.writes, vec![STOP]);
+    assert_eq!(rig.sim.state().target_incline, 0);
+}
+
+#[test]
+fn deck_of_unknown_incline_is_set_level() {
+    // The machine reports no incline and the app set none: the target is written.
+    let mut script = Script::running();
+    script.intent(Intent::StopNow);
+    script.elapse(10_000);
+    assert_eq!(script.writes[1..], [vec![0x08, 0x01], vec![0x03, 0, 0]]);
+    assert_eq!(script.belt.view().incline, Some(percent(0)));
+}
+
+/// A scripted machine at 5.00 km/h whose deck the app has set to 5.0 %.
+fn script_on_an_incline() -> Script {
+    let mut script = Script::running();
+    script.intent(Intent::SetIncline(percent(50)));
+    script.elapse(200);
+    assert_eq!(script.writes.last(), Some(&vec![0x03, 50, 0]));
+    assert_eq!(script.belt.view().incline, Some(percent(50)));
+    script.writes.clear();
+    script.effects.clear();
+    script
+}
+
+#[test]
+fn incline_write_refused_after_the_stop_is_reported_once_and_the_stop_stands() {
+    for (code, outcome) in [
+        (0x02, CommandOutcome::OpCodeNotSupported),
+        (0x03, CommandOutcome::InvalidParameter),
+        (0x04, CommandOutcome::OperationFailed),
+    ] {
+        let mut script = script_on_an_incline();
+        script.incline_answer = Some(Answer::Result(code));
+        script.intent(Intent::StopNow);
+        script.elapse(30_000);
+        // The Stop, then one attempt to level the deck. It is not repeated.
+        assert_eq!(script.writes, [vec![0x08, 0x01], vec![0x03, 0, 0]]);
+        // The run ended cleanly: the stop is confirmed and no command is reported as failed.
+        assert!(script.effects.contains(&Effect::Stopped));
+        assert_eq!(command_failures(&script.effects), 0);
+        assert!(!script.effects.contains(&Effect::StopOnConsole));
+        assert_eq!(script.belt.stop_state(), StopState::Idle);
+        assert_eq!(
+            script
+                .effects
+                .iter()
+                .find(|effect| matches!(effect, Effect::LevelFailed { .. })),
+            Some(&Effect::LevelFailed {
+                incline: percent(0),
+                outcome,
+            })
+        );
+        assert_eq!(level_failures(&script.effects), vec![outcome]);
+        // The shown target is what the machine last accepted (rule 7), and the answer of a
+        // stopped machine does not take incline control away for the next run.
+        assert_eq!(script.belt.view().incline, Some(percent(50)));
+        assert!(script.belt.incline_bounds().is_ok());
+        assert_eq!(script.belt.mode(), Some(ProductMode::FullControl));
+    }
+}
+
+#[test]
+fn incline_write_unanswered_after_the_stop_times_out_quietly() {
+    let mut script = script_on_an_incline();
+    script.incline_answer = Some(Answer::Silence);
+    script.intent(Intent::StopNow);
+    assert!(script.effects.contains(&Effect::Stopped));
+    script.elapse(4999);
+    assert_eq!(level_failures(&script.effects), vec![]);
+    script.elapse(1);
+    assert_eq!(
+        level_failures(&script.effects),
+        vec![CommandOutcome::Timeout]
+    );
+    script.elapse(30_000);
+    assert_eq!(script.writes, [vec![0x08, 0x01], vec![0x03, 0, 0]]);
+    assert_eq!(command_failures(&script.effects), 0);
+}
+
+#[test]
+fn stop_asked_for_while_the_level_write_is_unanswered_is_the_next_write() {
+    let mut script = script_on_an_incline();
+    script.incline_answer = Some(Answer::Silence);
+    script.intent(Intent::StopNow);
+    assert_eq!(script.writes, [vec![0x08, 0x01], vec![0x03, 0, 0]]);
+    // The belt is started on the console while the machine still owes the answer.
+    script.notify(Characteristic::Status, &[0x04]);
+    script.data(500);
+    script.intent(Intent::StopNow);
+    assert_eq!(script.belt.stop_state(), StopState::InProgress);
+    // One command is in flight at a time, so the Stop waits for the answer or the timeout,
+    // like behind any other target write. Then it is the very next write.
+    script.elapse(4999);
+    assert_eq!(script.stop_writes(), 1);
+    script.elapse(1);
+    assert_eq!(script.writes[2], vec![0x08, 0x01]);
+    assert_eq!(script.stop_writes(), 2);
+}
+
+#[test]
+fn machine_without_its_own_stop_is_levelled_when_the_belt_is_stopped_on_the_console() {
+    let mut rig = running_on_an_incline(no_machine_stop(), ControlConfig::default());
+    rig.intent(Intent::Stop);
+    rig.run(30_000);
+    // Ramped down to the minimum; the belt still runs, and the deck stays where it is.
+    assert!(rig.saw(&Effect::StopOnConsole));
+    assert_eq!(rig.sim.state().belt, BeltState::Running);
+    assert_eq!(rig.sim.state().target_speed, 100);
+    assert_eq!(rig.incline_writes(), vec![]);
+    rig.clear();
+    rig.sim.console_stop();
+    rig.pump();
+    assert_eq!(rig.writes, vec![LEVEL]);
+    rig.run(15_000);
+    assert_eq!(rig.sim.state().incline, 0);
+    assert_eq!(rig.writes, vec![LEVEL]);
+}
+
+#[test]
+fn incline_asked_for_after_the_stop_replaces_the_levelling() {
+    let mut rig = running_on_an_incline(no_machine_stop(), ControlConfig::default());
+    rig.intent(Intent::Stop);
+    rig.run(30_000);
+    rig.clear();
+    rig.intent(Intent::SetIncline(percent(30)));
+    rig.run(1000);
+    rig.sim.console_stop();
+    rig.pump();
+    rig.run(15_000);
+    assert_eq!(rig.incline_writes(), vec![30]);
+    assert_eq!(rig.sim.state().target_incline, 30);
+}
+
+#[test]
+fn rule_4_console_incline_change_after_the_stop_is_not_overwritten_by_the_levelling() {
+    let mut rig = running_on_an_incline(no_machine_stop(), ControlConfig::default());
+    rig.intent(Intent::Stop);
+    rig.run(30_000);
+    rig.clear();
+    rig.sim.console_set_incline(80);
+    rig.pump();
+    rig.sim.console_stop();
+    rig.pump();
+    rig.run(15_000);
+    assert_eq!(rig.writes, vec![]);
+    assert_eq!(rig.sim.state().target_incline, 80);
+}
+
+#[test]
+fn levelling_goes_through_the_gate_and_never_through_the_reduce_only_path() {
+    let controller = include_str!("mod.rs");
+    let level = controller
+        .split("fn level_deck(&mut self) -> bool {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n    }\n").next())
+        .unwrap_or("");
+    assert_eq!(
+        level
+            .matches("self.authorized(BeltWrite::Incline(level))")
+            .count(),
+        1
+    );
+    assert!(!level.contains("authorize_reduction"));
+    assert!(!level.contains("submit"));
+    // The reduce-only path is still entered at one site, with a speed.
+    assert_eq!(controller.matches(".authorize_reduction(").count(), 1);
+    assert_eq!(controller.matches("BeltWrite::Incline(").count(), 2);
 }
 
 // --- the write gate cannot be bypassed ----------------------------------------------------

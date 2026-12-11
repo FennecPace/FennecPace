@@ -778,6 +778,10 @@ impl<T: Transport> Engine<T> {
                     .to_owned()
             }
             Effect::StartOnConsole => "start the belt on the console".to_owned(),
+            Effect::LevelFailed { incline, outcome } => format!(
+                "deck not set level after the stop: incline {} not confirmed ({outcome:?})",
+                incline.deci_percent()
+            ),
             Effect::PauseHoldsTimerOnly => {
                 "pause not available on the machine: the belt keeps moving".to_owned()
             }

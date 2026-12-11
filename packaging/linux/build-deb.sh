@@ -48,9 +48,6 @@ for dir in "$root"/packaging/icons/hicolor/*x*; do
   install -d -m 0755 "$pkg/usr/share/icons/hicolor/$size/apps"
   install -m 0644 "$dir/fennecpace.png" "$pkg/usr/share/icons/hicolor/$size/apps/fennecpace.png"
 done
-install -d -m 0755 "$pkg/usr/share/icons/hicolor/scalable/apps"
-install -m 0644 "$root/assets/logo/fennecpace-icon.svg" \
-  "$pkg/usr/share/icons/hicolor/scalable/apps/fennecpace.svg"
 install -m 0644 "$here/debian/copyright" "$pkg/usr/share/doc/fennecpace/copyright"
 
 # Dates come from the commit (or SOURCE_DATE_EPOCH), so the same commit gives the same package.
@@ -80,7 +77,7 @@ Architecture: amd64
 Maintainer: $maintainer
 Installed-Size: $installed_size
 Depends: $shlibs, $runtime_libs
-Recommends: bluez
+Recommends: bluez, speech-dispatcher | espeak-ng
 Section: utils
 Priority: optional
 Homepage: https://github.com/Dardrai/FennecPace

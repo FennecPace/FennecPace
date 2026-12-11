@@ -277,3 +277,33 @@ fn stop_with_gentle_stop_ramps_down_before_stopping() {
     );
     assert_eq!(rig.view().run.mode, RunMode::None);
 }
+
+#[test]
+fn stop_is_shown_as_stopping_from_the_hold_until_the_run_ends() {
+    let mut rig = Rig::connected();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(1000));
+    rig.advance(secs(30));
+    assert!(!rig.view().run.stopping, "no Stop asked for yet");
+    rig.ui(UiIntent::Stop);
+    // At once, before the belt has slowed at all: the hold was taken.
+    let run = rig.view().run;
+    assert!(run.stopping);
+    assert_eq!(run.mode, RunMode::Free, "the run is still open");
+    // The belt first ramps down to a walk; all that time the screen says so.
+    rig.advance(secs(3));
+    let run = rig.view().run;
+    assert_eq!(run.mode, RunMode::Free);
+    assert!(run.stopping);
+    assert_eq!(rig.device.sim.state().belt, BeltState::Running);
+    // A second Stop during the ramp means now.
+    let before = rig.write_count();
+    rig.ui(UiIntent::Stop);
+    rig.advance(secs(1));
+    assert!(rig.stopped_by_app(before));
+    rig.advance(secs(15));
+    let run = rig.view().run;
+    assert_eq!(run.mode, RunMode::None);
+    assert!(!run.stopping, "nothing is being stopped without a run");
+}

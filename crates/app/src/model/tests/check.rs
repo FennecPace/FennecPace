@@ -127,14 +127,25 @@ fn summary_of(speed: &str, incline: &str, stop: &str) -> Vec<(String, String)> {
 // --- the entry point and the read-only check -------------------------------------------------
 
 #[test]
-fn without_the_flag_there_is_no_entry_and_no_check() {
+fn switched_off_there_is_no_entry_and_no_check() {
     let mut rig = Rig::new(SimConfig::full_control());
+    assert!(rig.view().check.enabled, "preview: on by default");
+    rig.ui(UiIntent::SetFeature("machine-check".to_owned(), false));
+    assert!(
+        !rig.view().settings.machine_check,
+        "the one switch, in Settings"
+    );
     assert!(!rig.view().check.enabled);
+    let from = rig.commands.len();
     rig.ui(check_device());
     rig.ui(UiIntent::StartControlTest);
     rig.ui(UiIntent::SetCheckProfile(2));
     assert!(!rig.view().check.open);
-    assert!(rig.commands.is_empty(), "{:?}", rig.commands);
+    let after = rig.commands.get(from..).unwrap_or(&[]);
+    assert!(
+        !after.iter().any(|c| !matches!(c, Command::SaveSettings(_))),
+        "{after:?}"
+    );
 }
 
 #[test]

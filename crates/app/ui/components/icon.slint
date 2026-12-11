@@ -1,12 +1,17 @@
 // Line and solid icons drawn as paths on a 24 x 24 grid. Paths instead of font glyphs: the
 // symbol fonts differ between Android, Linux and Windows, and some lack the media symbols.
 // Icons are decorative; the control that holds one carries the accessible label.
+//
+// `mark` is the brand: the head of the FennecPace fox, the points of
+// assets/logo/fennecpace-fox-head.svg scaled onto the grid (the whole fox with its motion lines
+// merges at icon sizes). Use it only where it stands for the app, never as a generic symbol.
 
 import { Theme } from "../theme/tokens.slint";
 
 export enum IconName {
     none, check, cross, plus, minus, pause, play, skip, stop, lap, lock,
     devices, workouts, history, settings, heart, full-screen, mark, repeat, up, down, back,
+    console, treadmill, info, pending,
 }
 
 export component Icon inherits Path {
@@ -17,7 +22,7 @@ export component Icon inherits Path {
     // Solid icons are filled, the rest are stroked.
     property <bool> solid: name == IconName.pause || name == IconName.play || name == IconName.skip
         || name == IconName.stop || name == IconName.lap || name == IconName.lock
-        || name == IconName.heart || name == IconName.workouts;
+        || name == IconName.heart || name == IconName.workouts || name == IconName.mark;
 
     width: root.size;
     height: root.size;
@@ -25,6 +30,8 @@ export component Icon inherits Path {
     viewbox-height: 24;
     accessible-role: none;
     fill: solid ? root.color : transparent;
+    // The fox's inner ear and eye are holes in its head.
+    fill-rule: root.name == IconName.mark ? FillRule.evenodd : FillRule.nonzero;
     stroke: solid ? transparent : root.color;
     stroke-width: 2.2px * root.size / 24px;
     stroke-line-cap: round;
@@ -44,10 +51,29 @@ export component Icon inherits Path {
         : name == IconName.settings ? "M4 7 H20 M4 17 H20 M9 4 V10 M15 14 V20"
         : name == IconName.heart ? "M12 21 L4 13 A4.5 4.5 0 0 1 12 6.5 A4.5 4.5 0 0 1 20 13 Z"
         : name == IconName.full-screen ? "M4 9 V4 H9 M15 4 H20 V9 M20 15 V20 H15 M9 20 H4 V15"
-        : name == IconName.mark ? "M4 6 L10 12 L4 18 M11 6 L17 12 L11 18"
+        : name == IconName.mark ? "M 3.30 12.56 L 9.35 19.17 L 10.96 20.77 L 11.72 21.75 L 12.49 23 L 13.18 22.16 L 14.23 21.19 L 15.34 20.42 L 16.46 19.87 L 17.85 19.38 L 19.10 19.10 L 20.84 18.89 L 22.09 18.89 L 22.65 18.47 L 22.65 17.78 L 21.47 17.22 L 20.15 16.39 L 19.66 14.92 L 19.17 14.16 L 17.85 13.18 L 15.69 12.07 L 15.34 11.23 L 14.44 9.84 L 13.60 8.80 L 12.07 7.34 L 12 7.41 L 12.70 8.52 L 13.88 11.03 L 13.81 11.16 L 12.56 9.49 L 11.51 8.31 L 8.94 5.87 L 5.80 3.51 L 3.78 2.18 L 1.70 1 L 1.49 1.97 L 1.35 3.65 L 1.49 6.78 L 2.04 9.63 L 2.46 10.89 Z M 14.16 14.37 L 14.51 14.30 L 15.69 14.51 L 17.43 15.06 L 17.43 15.27 L 17.08 15.34 L 17.22 15.76 L 17.57 15.97 L 18.13 15.90 L 18.20 15.76 L 18.34 15.76 L 19.24 17.01 L 19.17 17.08 L 18.41 16.80 L 17.43 16.66 L 16.46 16.32 L 15.20 15.13 Z M 2.74 2.74 L 5.53 4.90 L 7.41 6.71 L 9.15 8.73 L 9.08 8.80 L 7.61 7.89 L 6.85 7.68 L 7.61 8.38 L 8.31 9.28 L 9.15 10.82 L 12.07 13.53 L 11.93 13.60 L 10.82 13.11 L 8.17 12.21 L 8.73 13.88 L 9.08 14.65 L 9.77 15.69 L 9.70 15.83 L 7.82 14.65 L 6.64 13.74 L 5.32 12.42 L 4.06 10.68 L 3.30 9.08 L 2.74 7.20 L 2.53 5.87 L 2.53 3.58 L 2.60 2.95 Z"
         : name == IconName.repeat ? "M17 2 L21 6 L17 10 M3 11 V9 A3 3 0 0 1 6 6 H21 M7 22 L3 18 L7 14 M21 13 V15 A3 3 0 0 1 18 18 H3"
         : name == IconName.up ? "M6 15 L12 9 L18 15"
         : name == IconName.down ? "M6 9 L12 15 L18 9"
         : name == IconName.back ? "M15 5 L8 12 L15 19"
+        : name == IconName.console ? "M3 5 H21 V19 H3 Z M7 9.5 L10 12 L7 14.5 M12.5 15 H17"
+        : name == IconName.treadmill ? "M3 18 H19 A2 2 0 0 0 19 14 H5 A2 2 0 0 0 5 18 M18 14 L15 4 H20"
+        : name == IconName.info ? "M3 12 A9 9 0 1 0 21 12 A9 9 0 1 0 3 12 M12 11 V16.5 M12 7.6 V7.7"
+        : name == IconName.pending ? "M4.5 12 A7.5 7.5 0 1 0 19.5 12 A7.5 7.5 0 1 0 4.5 12"
         : "";
+}
+
+// The whole FennecPace fox with its motion lines, for places with room for it (the sidebar
+// header). Drawn from the vector mark, so it stays sharp at any size. Below about 28 px high the
+// lines merge: use `Icon { name: IconName.mark; }` there.
+export component BrandMark inherits Image {
+    in property <color> color: Theme.primary;
+    in property <length> size: 32px * Theme.zoom;
+
+    source: @image-url("../../../../assets/logo/fennecpace-fox-mark.svg");
+    colorize: root.color;
+    height: root.size;
+    width: root.size * 555 / 410;
+    image-fit: contain;
+    accessible-role: none;
 }

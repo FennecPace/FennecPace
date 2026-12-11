@@ -1,0 +1,178 @@
+// The end of a run: its summary, in place of the run screen once the belt stands. The run is
+// saved in the History by then; Finish only closes this screen, Discard deletes the run after
+// a confirmation. The figures, the chart and the laps are the History's detail of the run
+// (`DetailColumn`), so both always show the same thing. After a workout the planned profile
+// stands above them, with how much of it was done.
+//
+// Nothing here talks to the treadmill: no Stop, no targets. The belt stands.
+//
+//   compact                         phone layout
+//   workout                         the run was a workout (titles, the plan)
+//   finished                        the run's detail and plan (`Run.finished`)
+//   export-busy/-ok/-message        the FIT export of this run (`History.export-*`)
+//   finish(), discard(), export-fit()
+
+import { HrZone, RunFinished } from "../../types.slint";
+import {
+    Theme, Button, ButtonKind, ButtonSize, Panel, Scrim, Sheet, Small, Title, WorkoutProfile,
+} from "../../components/kit.slint";
+import { DetailColumn } from "../history/parts.slint";
+
+export component RunSummaryScreen inherits Rectangle {
+    in property <bool> compact;
+    in property <bool> workout;
+    in property <RunFinished> finished;
+    in property <[HrZone]> hr-zones;
+    in property <bool> hr-zones-enabled;
+    in property <bool> export-busy;
+    in property <bool> export-ok;
+    in property <string> export-message;
+    callback finish();
+    callback discard();
+    callback export-fit();
+
+    // The "Discard this run?" confirmation is open.
+    property <bool> confirm-discard;
+    property <string> noun: root.workout ? "workout" : "run";
+    // One line in a fixed place: where the run is, or what became of the export.
+    property <string> status: root.export-busy ? "Writing the FIT file…"
+        : root.export-message == "" ? "This \{root.noun} is saved in the History."
+        : root.export-ok ? "FIT file exported. " + root.export-message
+        : "FIT file not exported. " + root.export-message;
+    property <length> sheet-width: min(root.width - 2 * Theme.space-page, 480px);
+
+    background: Theme.background;
+    accessible-role: main;
+    accessible-label: root.workout ? "Workout summary" : "Run summary";
+
+    VerticalLayout {
+        padding-left: Theme.space-page;
+        padding-right: Theme.space-page;
+        padding-top: Theme.space-md;
+        padding-bottom: Theme.space-md;
+        spacing: Theme.gap;
+
+        VerticalLayout {
+            Title {
+                text: root.workout ? "Workout finished" : "Run finished";
+            }
+
+            Small {
+                text: root.finished.detail.title;
+                color: Theme.text-muted;
+                overflow: elide;
+            }
+        }
+
+        if root.finished.plan.length > 0: Panel {
+            title: "Plan";
+            note: root.finished.plan-note;
+
+            WorkoutProfile {
+                height: 4 * Theme.space-lg;
+                bars: root.finished.plan;
+                peak: root.finished.plan-peak;
+            }
+        }
+
+        DetailColumn {
+            vertical-stretch: 1;
+            detail: root.finished.detail;
+            hr-zones: root.hr-zones;
+            hr-zones-enabled: root.hr-zones-enabled;
+            chart-height: root.compact ? 16 * Theme.space-lg : max(14 * Theme.space-lg, min(28 * Theme.space-lg, root.height * 0.36));
+            side-by-side: !root.compact && root.width >= 900px;
+            columns: !root.compact && root.width >= 1200px ? 8 : 4;
+            show-title: false;
+        }
+
+        Small {
+            text: root.status;
+            color: root.export-message != "" && !root.export-ok && !root.export-busy ? Theme.stop : Theme.text-muted;
+            overflow: elide;
+            accessible-role: text;
+        }
+
+        // Phone: Finish alone in the first row, the rest below it.
+        if root.compact: Button {
+            text: "Finish \{root.noun}";
+            kind: ButtonKind.primary;
+            size: ButtonSize.large;
+            fill: true;
+            clicked => { root.finish(); }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.gap;
+
+            Button {
+                text: "Discard \{root.noun}";
+                kind: ButtonKind.danger;
+                fill: root.compact;
+                clicked => { root.confirm-discard = true; }
+            }
+
+            if !root.compact: Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            Button {
+                text: "Export FIT";
+                fill: root.compact;
+                enabled: !root.export-busy;
+                clicked => { root.export-fit(); }
+            }
+
+            if !root.compact: Button {
+                text: "Finish \{root.noun}";
+                kind: ButtonKind.primary;
+                clicked => { root.finish(); }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- discard
+
+    if root.confirm-discard: Scrim {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if root.confirm-discard: VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: root.compact ? end : center;
+        padding-left: (root.width - root.sheet-width) / 2;
+        padding-right: self.padding-left;
+        padding-bottom: root.compact ? Theme.space-page : 0;
+
+        Sheet {
+            title: "Discard this \{root.noun}?";
+            text: "It is deleted from the History and cannot be brought back.";
+
+            HorizontalLayout {
+                spacing: Theme.gap;
+
+                Button {
+                    text: "Keep";
+                    fill: true;
+                    clicked => { root.confirm-discard = false; }
+                }
+
+                Button {
+                    text: "Discard \{root.noun}";
+                    kind: ButtonKind.danger;
+                    fill: true;
+                    clicked => {
+                        root.confirm-discard = false;
+                        root.discard();
+                    }
+                }
+            }
+        }
+    }
+}

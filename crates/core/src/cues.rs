@@ -105,6 +105,17 @@ impl Cue {
     }
 }
 
+/// A cue to sound, and whether it is mandatory: a mandatory cue sounds whatever the switches
+/// say, and nothing (a spoken cue included) may take its place. See
+/// [`CueTracker::update_sounded`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Sounded {
+    /// The cue.
+    pub cue: Cue,
+    /// It sounds regardless of [`CueSettings`].
+    pub mandatory: bool,
+}
+
 /// The user's switches for the optional cues. Mandatory cues ignore them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CueSettings {
@@ -232,6 +243,11 @@ impl CueTracker {
 
     /// Acts on everything since the last update. Returns the cue to sound, if any.
     pub fn update(&mut self, input: &CueInput) -> Option<Cue> {
+        self.update_sounded(input).map(|s| s.cue)
+    }
+
+    /// [`Self::update`], telling also whether the cue is mandatory.
+    pub fn update_sounded(&mut self, input: &CueInput) -> Option<Sounded> {
         let mut offered: Vec<(Cue, bool)> = Vec::new();
 
         if input.warning && !self.warning {
@@ -261,7 +277,7 @@ impl CueTracker {
             .filter(|&(cue, mandatory)| mandatory || audible(cue, input.settings))
             // `max_by_key` keeps the last of equal ones: the most recent cue wins a tie.
             .max_by_key(|&(cue, _)| cue.priority())
-            .map(|(cue, _)| cue)
+            .map(|(cue, mandatory)| Sounded { cue, mandatory })
     }
 
     fn events_to_cues(&mut self, input: &CueInput, offered: &mut Vec<(Cue, bool)>) {

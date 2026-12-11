@@ -118,6 +118,8 @@ export component RunScreen inherits Rectangle {
     in property <CommandFailure> command-failure;
     in property <CloseConfirm> close;
     in property <bool> stop-latched;
+    // A Stop is being carried out (see `Run.stopping`): Stop says so until the run ends.
+    in property <bool> stopping;
     // False when the treadmill cannot take that target (no control point, or no support for it).
     in property <bool> speed-writable: true;
     in property <bool> incline-writable: true;
@@ -130,6 +132,9 @@ export component RunScreen inherits Rectangle {
     callback request-speed-delta(int);
     callback request-incline(int);
     callback request-incline-delta(int);
+    // A quick tile was tapped (the host drops a locked one).
+    callback quick-speed(int);
+    callback quick-incline(int);
     callback lap();
     callback pause();
     callback resume();
@@ -157,7 +162,9 @@ export component RunScreen inherits Rectangle {
 
     // Target controls (quick, fine, Pause, Skip, Lap, workout changes) are on only with live
     // data and no safety sheet open.
-    out property <bool> controls-enabled: telemetry.live && !reconnect.visible && !start-confirm.visible && !close.visible;
+    // Not while the belt is being stopped either: the treadmill takes no target then, and the
+    // screen says "stopping" instead of offering them. Stop itself stays live.
+    out property <bool> controls-enabled: telemetry.live && !reconnect.visible && !start-confirm.visible && !close.visible && !stopping;
     // Stop can be held in every state (safety rule: Stop is always on screen). Without a link nothing can be sent;
     // the host latches the Stop and the button says so.
     out property <bool> stop-enabled: true;
@@ -175,7 +182,9 @@ export component RunScreen inherits Rectangle {
     property <bool> flash-visible: lap-flash.serial != 0 && lap-flash.serial != dismissed-flash;
 
     property <string> title: workout-mode ? workout.name : "Free run";
-    property <string> subtitle: workout-mode
+    // From the Stop hold until the belt stands, the screen stays and says what happens.
+    property <string> subtitle: stopping ? "Stopping · the belt slows down"
+        : workout-mode
         ? "Step \{workout.step-index + 1} / \{workout.step-count}" + (paused || workout.timer-paused ? " · paused" : "")
             + (workout.today-offset-s != 0 ? " · today " + Format.offset(workout.today-offset-s) : "")
         : (waiting ? "waiting for the belt" : paused ? "paused" : "no plan");
@@ -439,6 +448,7 @@ export component RunScreen inherits Rectangle {
 
                     HeroTile {
                         width: root.speed-w;
+                        tile-width: root.speed-w;
                         inner-padding: root.tile-pad;
                         telemetry: root.telemetry;
                         targets: root.targets;
@@ -455,6 +465,7 @@ export component RunScreen inherits Rectangle {
 
                     HeroTile {
                         incline: true;
+                        tile-width: root.incline-w;
                         inner-padding: root.tile-pad;
                         telemetry: root.telemetry;
                         targets: root.targets;
@@ -475,12 +486,10 @@ export component RunScreen inherits Rectangle {
                     inclines: root.quick-inclines;
                     cap-speed: root.cap-speed;
                     cap-incline: root.cap-incline;
-                    selected-speed: root.targets.speed-accepted ? root.targets.speed : -1;
-                    selected-incline: root.targets.incline-accepted ? root.targets.incline : -1;
                     speed-enabled: root.controls-enabled && root.speed-writable;
                     incline-enabled: root.controls-enabled && root.incline-writable;
-                    speed(v) => { root.request-speed(v); }
-                    incline(v) => { root.request-incline(v); }
+                    speed(v) => { root.quick-speed(v); }
+                    incline(v) => { root.quick-incline(v); }
                 }
 
                 // Band of stats and chart. Nothing in it is a control, so in a workout the lap
@@ -667,10 +676,12 @@ export component RunScreen inherits Rectangle {
                     target-height: self.height;
                     font-size: Theme.font-title * root.kc;
                     scale: root.kc;
-                    text: root.stop-latched ? "Stop is held ready" : "Stop";
+                    text: root.stop-latched ? "Stop is held ready" : root.stopping ? "Stopping" : "Stop";
                     hint: root.stop-latched ? "for 1 min · use the console now"
+                        : root.stopping ? "slowing down · hold again to stop at once"
                         : root.link-lost.visible ? "hold 1 s · held ready for 1 min"
                         : "hold 1 s · ramps down to a walk first";
+                    busy: root.stopping;
                     enabled: root.stop-enabled;
                     key-held: root.stop-key-held;
                     stop-requested => { root.stop(); }
@@ -684,6 +695,11 @@ export component RunScreen inherits Rectangle {
     if root.compact: VerticalLayout {
         // Header and content; notices, toasts and sheets lie over this part only.
         VerticalLayout {
+            // Content that does not fit a short phone must not push the control row out of the
+            // window or under the system's gesture bar: the row keeps its place and lies over
+            // what overflows.
+            min-height: 0;
+            vertical-stretch: 1;
             padding-left: Theme.space-md;
             padding-right: Theme.space-md;
             padding-top: Theme.space-sm;
@@ -757,6 +773,7 @@ export component RunScreen inherits Rectangle {
             if !root.waiting: HeroTile {
                 vertical-stretch: root.workout-mode ? 0 : 1;
                 flank: true;
+                tile-width: root.width - 2 * Theme.space-md;
                 inner-padding: Theme.space-md;
                 telemetry: root.telemetry;
                 targets: root.targets;
@@ -770,6 +787,7 @@ export component RunScreen inherits Rectangle {
             if !root.waiting: HeroTile {
                 incline: true;
                 flank: true;
+                tile-width: root.width - 2 * Theme.space-md;
                 inner-padding: Theme.space-sm;
                 telemetry: root.telemetry;
                 targets: root.targets;
@@ -794,12 +812,10 @@ export component RunScreen inherits Rectangle {
                 inclines: root.quick-inclines;
                 cap-speed: root.cap-speed;
                 cap-incline: root.cap-incline;
-                selected-speed: root.targets.speed-accepted ? root.targets.speed : -1;
-                selected-incline: root.targets.incline-accepted ? root.targets.incline : -1;
                 speed-enabled: root.controls-enabled && root.speed-writable;
                 incline-enabled: root.controls-enabled && root.incline-writable;
-                speed(v) => { root.request-speed(v); }
-                incline(v) => { root.request-incline(v); }
+                speed(v) => { root.quick-speed(v); }
+                incline(v) => { root.quick-incline(v); }
             }
 
             // Stats or a compact chart (heart rate with its zones when there are readings, else
@@ -883,8 +899,9 @@ export component RunScreen inherits Rectangle {
 
             HoldStopButton {
                 width: (root.width - 2 * Theme.space-md) * 0.36;
-                text: root.stop-latched ? "Stop held" : "Stop";
-                hint: root.stop-latched ? "ready for 1 min" : "hold 1 s";
+                text: root.stop-latched ? "Stop held" : root.stopping ? "Stopping" : "Stop";
+                hint: root.stop-latched ? "ready for 1 min" : root.stopping ? "hold: stop now" : "hold 1 s";
+                busy: root.stopping;
                 disabled-hint: "use the console";
                 enabled: root.stop-enabled;
                 key-held: root.stop-key-held;

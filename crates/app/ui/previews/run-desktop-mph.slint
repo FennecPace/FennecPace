@@ -1,0 +1,37 @@
+// Preview only: desktop free run in mph, 1024x640: 15.5 mph measured, "10 steady"
+// (6.2 mph) requested.
+
+import { Run, Settings } from "../globals.slint";
+import { QuickState, RunMode, UnitSystem } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1024px;
+    height: 640px;
+
+    init => {
+        Settings.units = UnitSystem.imperial;
+        Run.mode = RunMode.free;
+        Run.lap-flash.serial = 0;
+        Run.telemetry.speed = 2500;
+        Run.telemetry.incline = 40;
+        Run.targets = { speed: 2300, speed-accepted: true, speed-pending: true, speed-requested: 1000, incline: 40, incline-accepted: true };
+        Run.ramp-rate = 300;
+        Run.quick-speeds = [
+            { value: 400, label: "walk" },
+            { value: 600, label: "jog" },
+            { value: 800, label: "easy" },
+            { value: 1000, label: "steady", state: QuickState.requested },
+            { value: 1200, label: "tempo" },
+            { value: 1400, label: "fast" },
+            { value: 1600, label: "sprint", locked: true },
+        ];
+        Run.quick-inclines = [
+            { value: 0 }, { value: 20 }, { value: 40, state: QuickState.reached }, { value: 50 },
+            { value: 60 }, { value: 80 }, { value: 100 }, { value: 120, locked: true },
+        ];
+    }
+
+    AppRoot {
+    }
+}

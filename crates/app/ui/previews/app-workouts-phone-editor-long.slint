@@ -1,0 +1,18 @@
+// Preview only: the Workouts editor page on the phone with a long workout (12 lines with a
+// repeat), scrolled down: the profile has scrolled away and the step cards use the full height
+// above the pinned Start. No bottom bar: the page alone.
+
+import { WorkoutsHost } from "workouts-page.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    WorkoutsHost {
+        window: 412px;
+        phone: true;
+        editor: true;
+        long: true;
+        scroll: 1400px;
+    }
+}

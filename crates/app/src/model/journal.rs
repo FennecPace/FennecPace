@@ -357,6 +357,10 @@ impl Journal {
             Effect::StartOnConsole => self.note("the user is asked to start on the console"),
             Effect::PauseHoldsTimerOnly => self.note("the pause holds the plan timer only"),
             Effect::PlanTimer(timer) => self.note(&format!("plan timer: {timer:?}")),
+            Effect::LevelFailed { incline, outcome } => self.note(&format!(
+                "deck not set level after the stop: incline {} not confirmed ({outcome:?})",
+                incline.deci_percent(),
+            )),
         }
     }
 
@@ -392,6 +396,14 @@ impl Journal {
         self.sensor = Some(scrub(name));
         if self.on {
             self.sensor_link(LinkEvent::Connecting, None);
+        }
+    }
+
+    /// The foot pod ("Send speed to a watch") changed: started, stopped, or what the platform
+    /// reported. Never a device's name or address: the platform reports none.
+    pub fn foot_pod(&mut self, what: &str) {
+        if self.on {
+            self.note(&format!("foot pod: {}", scrub(what)));
         }
     }
 

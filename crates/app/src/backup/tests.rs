@@ -151,6 +151,19 @@ fn full_export() -> (
         cap_speed: 1500,
         ramp_rate: 50,
         hr_sensor: Some("AA:BB".to_owned()),
+        voice_messages: crate::model::voice::VoiceMessages {
+            treadmill_changes: true,
+            ..crate::model::voice::VoiceMessages::default()
+        },
+        // The one switch of each feature, away from its default.
+        voice_cues: true,
+        keep_screen_on: false,
+        foot_pod: true,
+        heart_rate_sensors: true,
+        heart_rate_zones: false,
+        record_logs: true,
+        features: vec!["ramp-lead".to_owned(), "run-log".to_owned()],
+        features_off: vec!["machine-check".to_owned()],
         ..Settings::default()
     };
     let workouts = vec![workout(1, "Hills"), workout(2, "Easy «30»")];
@@ -197,6 +210,10 @@ fn the_file_is_versioned_and_holds_every_part() {
     let value: serde_json::Value = serde_json::from_str(&text).expect("JSON");
     assert_eq!(value["app-version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(value["settings"]["cap-speed"], 1500);
+    assert_eq!(
+        value["settings"]["voice-messages"]["treadmill-changes"],
+        true
+    );
     assert_eq!(value["workouts"]["version"], 1);
     assert_eq!(value["devices"]["devices"][0]["id"], "tm-1");
     let runs = value["runs"].as_array().expect("runs");
@@ -348,7 +365,7 @@ fn out_of_range_caps_are_clamped_exactly_as_at_load() {
     assert_eq!(data.settings, at_start);
     assert_eq!(data.settings.cap_speed, 2500);
     assert_eq!(data.settings.cap_incline, 0);
-    assert_eq!(data.settings.ramp_rate, 20);
+    assert_eq!(data.settings.ramp_rate, 10);
     let fast = text.replace("\"ramp-rate\":0", "\"ramp-rate\":65535");
     assert_eq!(parse(&fast).expect("valid").settings.ramp_rate, 300);
 }
@@ -527,4 +544,208 @@ fn five_hundred_hour_runs_stay_under_sixty_megabytes() {
         total > 30_000_000,
         "the estimate is not an empty run: {total}"
     );
+}
+
+// --- picking the file ----------------------------------------------------------------------
+
+mod picking {
+    use super::*;
+    use crate::backup::pick::{ImportPicker, NewestDataFile, Picked, PickedFile, open};
+
+    /// The picker's answer, as the driver receives it.
+    fn answer(picker: &dyn ImportPicker) -> Picked {
+        let (tx, rx) = std::sync::mpsc::channel();
+        picker.pick(Box::new(move |picked| tx.send(picked).expect("listening")));
+        rx.recv_timeout(Duration::from_secs(1)).expect("answered")
+    }
+
+    fn copy_of(dir: &Path, text: &str) -> PickedFile {
+        let path = dir.join("import.json");
+        fs::write(&path, text).expect("written");
+        PickedFile {
+            path,
+            name: "My backup.json".to_owned(),
+            copy: true,
+        }
+    }
+
+    #[test]
+    fn a_picked_copy_is_checked_exactly_like_the_desktop_file() {
+        let (_, _, _, _, text) = full_export();
+        let desktop = temp_dir();
+        fs::write(desktop.join("fennecpace-data-20261209-073015.json"), &text).expect("written");
+        let picker = NewestDataFile::new(vec![desktop.clone()]).expect("a folder");
+        let from_desktop = open(answer(&picker), picker.max_bytes()).expect("not cancelled");
+        let phone = temp_dir();
+        let from_phone =
+            open(Picked::File(copy_of(&phone, &text)), MAX_IMPORT_BYTES).expect("not cancelled");
+        let (desktop_name, desktop_data) = from_desktop.expect("valid");
+        let (phone_name, phone_data) = from_phone.expect("valid");
+        assert_eq!(phone_data, desktop_data);
+        assert_eq!(phone_data, parse(&text).expect("valid"));
+        assert_eq!(phone_name, "My backup.json");
+        assert!(desktop_name.ends_with("fennecpace-data-20261209-073015.json"));
+        // The copy is gone once read; the desktop file stays where it is.
+        assert!(!phone.join("import.json").exists());
+        assert!(
+            desktop
+                .join("fennecpace-data-20261209-073015.json")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn a_picked_copy_that_fails_the_check_is_refused_with_its_name_and_removed() {
+        let (_, _, _, _, text) = full_export();
+        let dir = temp_dir();
+        let truncated = &text[..text.len() / 2];
+        let result =
+            open(Picked::File(copy_of(&dir, truncated)), MAX_IMPORT_BYTES).expect("not cancelled");
+        let why = result.expect_err("refused");
+        assert!(
+            why.starts_with("My backup.json cannot be imported: this is not a FennecPace data"),
+            "{why}"
+        );
+        assert!(!dir.join("import.json").exists());
+    }
+
+    #[test]
+    fn a_cancelled_pick_gives_nothing() {
+        assert_eq!(open(Picked::Cancelled, MAX_IMPORT_BYTES), None);
+    }
+
+    #[test]
+    fn a_failed_pick_gives_the_pickers_reason() {
+        assert_eq!(
+            open(
+                Picked::Failed("My backup.json cannot be imported: gone".to_owned()),
+                MAX_IMPORT_BYTES
+            ),
+            Some(Err("My backup.json cannot be imported: gone".to_owned()))
+        );
+    }
+
+    #[test]
+    fn an_unreadable_picked_file_is_an_error() {
+        let dir = temp_dir();
+        let result = open(
+            Picked::File(PickedFile {
+                path: dir.join("missing.json"),
+                name: "Gone.json".to_owned(),
+                copy: true,
+            }),
+            MAX_IMPORT_BYTES,
+        )
+        .expect("not cancelled");
+        assert!(
+            result
+                .expect_err("refused")
+                .starts_with("Gone.json cannot be imported: ")
+        );
+    }
+
+    #[test]
+    fn a_file_of_exactly_the_limit_is_read_and_one_byte_more_is_refused() {
+        let (_, _, _, _, text) = full_export();
+        let size = u64::try_from(text.len()).expect("fits");
+        let dir = temp_dir();
+        let at_limit = open(Picked::File(copy_of(&dir, &text)), size).expect("not cancelled");
+        assert!(at_limit.is_ok());
+        let over = open(Picked::File(copy_of(&dir, &text)), size - 1).expect("not cancelled");
+        let why = over.expect_err("refused");
+        assert!(
+            why.starts_with("My backup.json cannot be imported: the file is too big"),
+            "{why}"
+        );
+        // Refused before reading, and still removed.
+        assert!(!dir.join("import.json").exists());
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_copy_is_never_removed() {
+        let dir = temp_dir();
+        let path = dir.join("notes.json");
+        fs::write(&path, "{}").expect("written");
+        let result = open(
+            Picked::File(PickedFile {
+                path: path.clone(),
+                name: "notes.json".to_owned(),
+                copy: false,
+            }),
+            MAX_IMPORT_BYTES,
+        )
+        .expect("not cancelled");
+        assert!(result.is_err());
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn the_desktop_picker_says_where_to_put_a_file_when_there_is_none() {
+        let dir = temp_dir();
+        let picker = NewestDataFile::new(vec![dir.clone()]).expect("a folder");
+        assert_eq!(
+            answer(&picker),
+            Picked::Failed(format!(
+                "No data file found. Put a fennecpace-data-….json file into {}.",
+                dir.display()
+            ))
+        );
+    }
+
+    #[test]
+    fn the_desktop_picker_says_it_takes_the_newest_data_file() {
+        let picker = NewestDataFile::new(vec![temp_dir()]).expect("a folder");
+        assert_eq!(
+            picker.hint(),
+            "From the newest data file in your documents or downloads folder."
+        );
+    }
+
+    #[test]
+    fn without_folders_there_is_no_desktop_picker() {
+        assert!(NewestDataFile::new(Vec::new()).is_none());
+    }
+}
+
+#[test]
+fn the_exported_settings_carry_the_switches_and_their_version() {
+    let (_, _, _, _, text) = full_export();
+    let value: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    let settings = &value["settings"];
+    assert_eq!(settings["version"], 1);
+    assert_eq!(settings["heart-rate-sensors"], true);
+    assert_eq!(settings["heart-rate-zones"], false);
+    assert_eq!(settings["voice-cues"], true);
+    assert_eq!(settings["keep-screen-on"], false);
+    assert_eq!(settings["foot-pod"], true);
+    assert_eq!(
+        settings["features"],
+        serde_json::json!(["ramp-lead", "run-log"])
+    );
+    assert_eq!(
+        settings["features-off"],
+        serde_json::json!(["machine-check"])
+    );
+}
+
+#[test]
+fn an_older_data_file_is_migrated_on_import() {
+    let (_, _, _, _, text) = full_export();
+    let mut value: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    // Settings as an older build wrote them: no version, the flags next to the settings.
+    value["settings"] = serde_json::json!({
+        "voice-cues": true,
+        "keep-screen-on": true,
+        "features": ["voice-cues", "simulated-treadmill"],
+        "features-off": ["keep-screen-on", "heart-rate-zones"],
+    });
+    let file = parse(&value.to_string()).expect("parsed");
+    let settings = file.settings;
+    assert_eq!(settings.version, 1);
+    assert!(settings.voice_cues);
+    assert!(!settings.keep_screen_on);
+    assert!(settings.heart_rate_sensors);
+    assert!(!settings.heart_rate_zones);
+    assert_eq!(settings.features, ["simulated-treadmill"]);
+    assert!(settings.features_off.is_empty());
 }

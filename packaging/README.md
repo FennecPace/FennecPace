@@ -20,7 +20,7 @@ packages from one build on `windows-2025`. Nothing is compiled twice.
 
 Every package contains the three programs: `fennecpace` (desktop app), `fennecpace-scan` and
 `fennecpace-dev` (command line tools). The Linux packages add a desktop entry
-(`linux/fennecpace.desktop`), the icon in the hicolor theme (PNG 16 to 512 px and SVG) and the
+(`linux/fennecpace.desktop`), the icon in the hicolor theme (PNG 16 to 512 px) and the
 license; the installer adds a Start menu entry with the icon. It installs per user
 (`%LOCALAPPDATA%\Programs\FennecPace`) and never asks for administrator rights.
 
@@ -67,7 +67,8 @@ environment, versions the package as a development build of the current commit.
 - **Windows installer**: on Windows with Inno Setup 6, see the header of
   `packaging/windows/fennecpace.iss` for the `ISCC.exe` command.
 - **Icons**: `packaging/icons/generate.sh` regenerates the PNG sizes and `fennecpace.ico` from
-  `assets/logo/fennecpace-icon.svg` (needs `resvg` and python3). Commit the results.
+  `assets/logo/fennecpace-fox-icon-neon.png`, the 32 and 48 px sizes from `fennecpace-fox-mark.svg`
+  and 16 and 24 px from `fennecpace-fox-head.svg` (needs `resvg` and python3). Commit the results.
 
 ## Runtime dependencies (Linux)
 
@@ -85,7 +86,23 @@ on their own. The UI toolkit loads the rest with `dlopen`, so they are declared 
 
 Names checked against Debian 13 (`apt-cache`, `dpkg -S`), packages.ubuntu.com (noble),
 Fedora 45 (mdapi file lists) and archlinux.org. BlueZ (`bluez`) is Recommends / optdepends only:
-the simulator needs no Bluetooth.
+the simulator needs no Bluetooth. The foot pod ("Send speed to a watch", `fennecpace-dev
+foot-pod`) registers a GATT application and an LE advertisement with a running `bluetoothd`
+over the system bus (the libdbus-1 already linked); it needs no further library.
+
+Voice cues link no speech library: the app runs a speech program it finds on `PATH` at start,
+`spd-say` first, then `espeak-ng`, then `espeak` (the text as one argument after `--`, never
+through a shell). Without one, Settings says to install speech-dispatcher or espeak-ng. They are
+weak dependencies:
+
+| Program | Debian / Ubuntu | Fedora / EL | Arch | Declared as |
+|---|---|---|---|---|
+| `spd-say` | speech-dispatcher | speech-dispatcher-utils | speech-dispatcher | deb `Recommends: speech-dispatcher \| espeak-ng`, rpm `Recommends: (speech-dispatcher-utils or espeak-ng)`, Arch optdepends |
+| `espeak-ng` | espeak-ng | espeak-ng | espeak-ng | the alternative in the same lines, Arch optdepends |
+
+Checked: Debian 13 package contents (`dpkg -c`), Fedora rawhide (mdapi file lists),
+archlinux.org file lists. Windows speaks through SAPI, part of every desktop Windows; nothing to
+install.
 
 ### glibc floor
 

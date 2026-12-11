@@ -105,12 +105,18 @@ pub enum SettingKey {
     CountdownBeeps,
     /// Master switch of the optional cue sounds.
     Sounds,
-    /// Spoken cues (not built yet; stored only).
+    /// Spoken cues (where the platform can speak).
     VoiceCues,
-    /// Keep the screen on during a run (not built yet; stored only).
+    /// Keep the screen on while a run is open.
     KeepScreenOn,
+    /// List heart-rate sensors on the Devices page and reconnect the stored one.
+    HeartRateSensors,
+    /// Heart-rate zones; in use only while heart-rate sensors are on.
+    HeartRateZones,
     /// Ramp to walking pace before stopping.
     GentleStop,
+    /// Export a FIT file when a run is finished on its summary.
+    ExportFitOnFinish,
 }
 
 /// Something done on the simulated treadmill's console, from the simulator panel.
@@ -212,6 +218,8 @@ pub enum UiIntent {
     NewWorkout,
     /// List the built-in templates after the saved workouts (`true`) or hide them again.
     ShowTemplates(bool),
+    /// Phone editor: fold the profile chart to its header (`true`) or show it; stored.
+    SetProfileCollapsed(bool),
     /// Copy the workout at this index (templates too) as a new saved workout.
     DuplicateWorkout(i32),
     /// Rename the saved workout at this index.
@@ -288,6 +296,16 @@ pub enum UiIntent {
     PasteEdited(String),
     /// Apply the pasted shorthand.
     PasteApply(String),
+    /// Store the workout being edited (the editor's Save, or Save in the unsaved prompt).
+    SaveWorkout,
+    /// Unsaved prompt: drop the changes, then do what was asked.
+    DiscardWorkout,
+    /// Unsaved prompt: stay in the editor.
+    KeepEditing,
+    /// Phone editor: back to the list (asks first with unsaved changes).
+    LeaveEditor,
+    /// Navigation from the Workouts page to another page (asks first with unsaved changes).
+    LeaveToPage(super::view::Page),
     /// Start the selected workout (opens the start-confirm sheet).
     StartSelected,
     /// Select a run in the history.
@@ -306,6 +324,9 @@ pub enum UiIntent {
     SetAutoLap(AutoLapChoice),
     /// One of the on/off settings.
     SetOption(SettingKey, bool),
+    /// One voice cue category on or off, by its place in `VoiceCategory::ALL`; a place outside
+    /// it is ignored.
+    SetVoiceMessage(i32, bool),
     /// Change the speed cap by this many 0.01 km/h.
     ChangeCapSpeed(i32),
     /// Change the incline cap by this many 0.1 %.
@@ -359,6 +380,10 @@ pub enum UiIntent {
     ExportRun(RunFormat),
     /// History: the export sheet was closed; its result is let go.
     DismissRunExport,
+    /// Run summary: close it. The run was saved when the belt stopped and stays in the History.
+    FinishRun,
+    /// Run summary: delete the run it shows, for good, and close it.
+    DiscardRun,
     /// Your data: write the data file (the user has read what it holds).
     ExportData,
     /// Your data: find the file to import and check it; the confirmation follows.
@@ -367,6 +392,23 @@ pub enum UiIntent {
     ConfirmImport,
     /// Your data: do not import it.
     CancelImport,
+    /// A quick speed button was tapped, 0.01 km/h: requested like any speed, unless the
+    /// button is locked or not in the list.
+    QuickSpeed(i32),
+    /// A quick incline button was tapped, 0.1 %: as [`Self::QuickSpeed`].
+    QuickIncline(i32),
+    /// Quick button editor: select the button at this place of the list.
+    QuickSelect(super::quick::QuickAxis, i32),
+    /// Quick button editor: change the list (feature `quick-button-editor`).
+    QuickEdit(super::quick::QuickAxis, super::quick::Edit),
+    /// Custom ramp rate: change it by this many 0.01 km/h per second (the stepper sends
+    /// one step, 0.1 km/h per second, either way).
+    ChangeRampRate(i32),
+    /// Devices, Watch: switch "Send speed to a watch" (feature `foot-pod`).
+    SwitchFootPod(bool),
+    /// Devices, Watch: ask the platform's foot pod again after a refused permission or a
+    /// failure.
+    RetryFootPod,
 }
 
 /// The result of one GATT operation, owned so it can cross threads.
@@ -512,11 +554,24 @@ pub enum Input {
     RunExported(Result<String, String>),
     /// The result of [`Command::ExportData`].
     DataExported(Result<String, String>),
+    /// The store's answer to each [`Command::SaveWorkouts`], in order: done, or why not.
+    WorkoutsSaved(Result<(), String>),
     /// The answer to [`Command::FindImport`]: what the checked file holds, or why there is
     /// nothing to import.
     ImportReady(Result<super::data::Preview, String>),
+    /// The answer to [`Command::FindImport`] when the user closed the picker without choosing
+    /// a file: nothing happens.
+    ImportCancelled,
     /// The answer to [`Command::ApplyImport`]: the runs are stored; the rest is for the model.
     Imported(Result<Box<crate::backup::Imported>, String>),
+    /// The platform's foot pod reached this state (after [`Command::FootPodStart`]).
+    FootPod(super::foot_pod::PodState),
+    /// A diagnostics note of the platform's foot pod: for the session log only, rate-limited;
+    /// changes no state.
+    FootPodNote(String),
+    /// A hint of the platform's foot pod for the user (`None`: cleared); changes no state and
+    /// nothing that is sent.
+    FootPodHint(Option<super::foot_pod::PodHint>),
 }
 
 /// One thing for the driver to do.
@@ -554,6 +609,12 @@ pub enum Command {
     /// Sound this cue at this volume. Fire and forget: the player never blocks and never fails
     /// the run.
     PlayCue(Cue, Volume),
+    /// Say this sentence, cutting off whatever is still being said. Fire and forget like
+    /// [`Command::PlayCue`]: nothing comes back, and a speech engine that fails or is missing
+    /// changes nothing else.
+    Speak(String),
+    /// Stop speaking at once (the run was stopped, voice cues were switched off).
+    StopSpeech,
     /// Check this device on a link of its own, read-only, and report [`Input::CheckStage`]s,
     /// then [`Input::CheckDone`] or [`Input::CheckFailed`].
     StartCheck(DeviceId),
@@ -614,12 +675,21 @@ pub enum Command {
         /// The saved devices.
         devices: Vec<SavedDevice>,
     },
-    /// Find the data file to import, check all of it, keep it, and report
-    /// [`Input::ImportReady`]. Nothing is written.
+    /// Have the platform pick the data file to import (the desktop: the newest in the export
+    /// folders; Android: the system's picker), check all of it, keep it, and report
+    /// [`Input::ImportReady`], or [`Input::ImportCancelled`] if none was chosen. Nothing is
+    /// written.
     FindImport,
     /// Apply the kept file: back up the settings file, add its runs, report [`Input::Imported`]
     /// and then the new run list ([`Input::RunsLoaded`]).
     ApplyImport,
     /// Let the kept file go.
     ForgetImport,
+    /// Start the platform's foot pod (or start it over) and report its states with
+    /// [`Input::FootPod`]. Data out only: nothing a watch writes comes back.
+    FootPodStart,
+    /// Stop the platform's foot pod: no advertising, no watch connected.
+    FootPodStop,
+    /// Notify this RSC Measurement to the subscribed watches. Fire and forget.
+    FootPodSend(Vec<u8>),
 }

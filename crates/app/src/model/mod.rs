@@ -31,6 +31,13 @@
 //! passed on in every state (Stop is always available), and the run screen stays until the belt
 //! has stopped.
 //!
+//! Every way a run ends is that one Stop: the Stop button, a workout that reaches its end, the
+//! close sheet and the end of a control test (a discarded run was ended by it before). After
+//! it the belt controller sets the deck level again
+//! ([`fennecpace_core::control::belt::ControlConfig::level_after_stop`]); a pause does not.
+//! A run ended with the link down, or by a Stop that waited for the link, leaves the deck as
+//! it is: no incline is written before the reconnect is confirmed, nor afterwards for it.
+//!
 //! A Stop held while the link is down is latched by the belt controller and carried out when
 //! the link is back, before the reconnect confirmation (the one exception to "no target writes after a
 //! reconnect until the user confirms", see
@@ -86,9 +93,11 @@ pub mod check;
 pub mod data;
 pub mod editor;
 pub mod fields;
+pub mod foot_pod;
 pub mod history;
 pub mod journal;
 mod present;
+pub mod quick;
 pub mod saved;
 pub mod sensor;
 pub mod settings;
@@ -97,6 +106,7 @@ pub mod toasts;
 pub mod troubleshoot;
 pub mod types;
 pub mod view;
+pub mod voice;
 pub mod workouts;
 pub mod zones;
 
@@ -137,7 +147,8 @@ use self::journal::Journal;
 use self::saved::{SavedDevice, SavedDevices};
 use self::sensor::{HrSensor, SensorId};
 use self::settings::{
-    CAP_INCLINE_RANGE, CAP_SPEED_RANGE, RAMP_RATE_RANGE, RampPreset, Settings, step_i16, step_u16,
+    CAP_INCLINE_RANGE, CAP_SPEED_RANGE, RAMP_RATE_RANGE, RAMP_RATE_STEP, RampPreset, Settings,
+    step_i16, step_u16,
 };
 use self::text::Notice;
 use self::toasts::{Axis, ToastKey, Toasts};
@@ -147,7 +158,8 @@ pub use self::types::{
     SettingKey, SimOp, SimSnapshot, UiIntent, Units, Volume,
 };
 use self::view::{LapFlash, NavRequest, Page, ToastTone};
-use self::workouts::{Catalogue, PREVIEW_INCREMENT};
+use self::workouts::{Catalogue, Leave, PREVIEW_INCREMENT};
+use crate::run_export::RunFormat;
 
 /// Treadmill Data older than this counts as not live.
 pub const DATA_STALE_AFTER: Duration = Duration::from_secs(5);
@@ -247,7 +259,9 @@ impl WorkoutRun {
 struct ConsoleNotice {
     axis: Axis,
     console_value: i32,
-    plan_value: i32,
+    /// What the step plans for this axis; `None`: it plans nothing ("back to plan" is not
+    /// offered).
+    plan_value: Option<i32>,
 }
 
 /// A run in progress.
@@ -277,8 +291,31 @@ struct RunState {
     cues: CueTracker,
     /// Fed time not yet handed to the cue tracker.
     cue_elapsed: Duration,
+    /// The spoken cues of the run.
+    voice: voice::Voice,
     /// When the recorder stood still, for the exported file.
     pauses: Vec<history::Pause>,
+}
+
+/// A run that ended and was saved: its summary is on screen until the user finishes or
+/// discards it. No run is open meanwhile and nothing is sent to the belt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FinishedRun {
+    /// The saved run, in the history.
+    id: RunId,
+    /// The plan that was run, after a workout.
+    plan: Option<FinishedPlan>,
+}
+
+/// What a finished workout's summary shows of its plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FinishedPlan {
+    bars: Vec<view::ProfileBar>,
+    /// Fastest planned belt speed, 0.01 km/h.
+    peak: i32,
+    steps_done: u64,
+    steps: u64,
+    completed: bool,
 }
 
 /// The app model. See the [module documentation](self).
@@ -312,8 +349,6 @@ pub struct App {
     sim: Option<SimSnapshot>,
     /// The separate heart-rate sensor. Display and recording only: it never reaches `belt`.
     sensor: HrSensor,
-    /// The stored sensor was looked for at start-up.
-    sensor_restored: bool,
     /// The Bluetooth devices the user has connected (never the simulated ones).
     saved: SavedDevices,
     /// Why the last connect of a treadmill failed, by its key, for its card.
@@ -323,8 +358,15 @@ pub struct App {
     /// Fault state of the simulated sensor as set from the console panel: (contact, in range).
     sim_sensor_faults: (bool, bool),
     nav: NavRequest,
+    /// Phone: counts the times the workout editor was left for the list (Back), so the UI
+    /// closes it once the draft is resolved.
+    editor_closed: i32,
     now: UnixMillis,
     runs_saved: u64,
+    /// The run whose summary is on screen.
+    finished: Option<FinishedRun>,
+    /// The FIT export asked for by finishing a run is under way: its result is a toast.
+    finish_export: bool,
     closing: Closing,
     /// "Check my treadmill": the read-only check and the script of its control test. It
     /// never holds the belt controller; see [`check`].
@@ -338,6 +380,16 @@ pub struct App {
     debug_export: DebugExport,
     /// The report of the last finished check of this session, for the debug export.
     last_check_report: Option<String>,
+    /// The platform can keep the screen on (see [`Self::screen_on_wanted`]).
+    screen_keeper: bool,
+    /// The quick button editor's selected place in the speed and in the incline list.
+    quick_selected: (usize, usize),
+    /// The platform can speak (it has a speech engine for voice cues).
+    voice_available: bool,
+    /// Without speech: what the user can install to get it (shown in Settings).
+    voice_hint: Option<String>,
+    /// "Send speed to a watch": the platform's foot pod. Data out only: see [`foot_pod`].
+    foot_pod: foot_pod::FootPod,
 }
 
 impl App {
@@ -376,29 +428,75 @@ impl App {
             history: History::default(),
             sim: None,
             sensor: HrSensor::default(),
-            sensor_restored: false,
             saved: SavedDevices::default(),
             treadmill_note: None,
             sensor_note: None,
             sim_sensor_faults: (true, true),
             nav: NavRequest::default(),
+            editor_closed: 0,
             now: UnixMillis(0),
             runs_saved: 0,
+            finished: None,
+            finish_export: false,
             closing: Closing::No,
             check: Check::default(),
-            data: data::DataTransfer::new(true),
+            data: data::DataTransfer::new(Some(crate::backup::pick::NEWEST_FILE_HINT.to_owned())),
             out: Vec::new(),
             journal: Journal::default(),
             debug_export: DebugExport::default(),
             last_check_report: None,
+            screen_keeper: true,
+            quick_selected: (0, 0),
+            voice_available: false,
+            voice_hint: None,
+            foot_pod: foot_pod::FootPod::default(),
         }
     }
 
-    /// The same model on a platform that can (`true`, the default) or cannot import a data
-    /// file.
+    /// The same model on a platform that can (`true`, the default) or cannot keep the screen
+    /// on. Without it the setting says so; the wanted state is reported all the same.
     #[must_use]
-    pub fn with_data_import(mut self, available: bool) -> Self {
-        self.data = data::DataTransfer::new(available);
+    pub const fn with_screen_keeper(mut self, available: bool) -> Self {
+        self.screen_keeper = available;
+        self
+    }
+
+    /// Whether the display should stay on now: a run is open (waiting for the belt, running,
+    /// paused, stopping, or with the link lost) or its summary is on screen, and the setting
+    /// "Keep the screen on" is on. Off before a run and from Finish or Discard on
+    /// the summary on. The platform does the keeping; a failure there never touches the run.
+    #[must_use]
+    pub fn screen_on_wanted(&self) -> bool {
+        (self.run.is_some() || self.finished.is_some()) && self.settings.keep_screen_on
+    }
+
+    /// The same model on a platform that can (`true`) or cannot (`false`, the default) speak.
+    /// Without speech the voice cues switch shows as unavailable and nothing is said.
+    #[must_use]
+    pub const fn with_voice(mut self, available: bool) -> Self {
+        self.voice_available = available;
+        self
+    }
+
+    /// The same model with what to install for speech when the platform cannot speak (see
+    /// [`crate::speech::Speaker::install_hint`]); Settings shows it in place of "Not available
+    /// on this device yet".
+    #[must_use]
+    pub fn with_voice_hint(mut self, hint: Option<String>) -> Self {
+        self.voice_hint = hint;
+        self
+    }
+
+    /// Voice cues are said: the feature is on, the user switched them on, the platform speaks.
+    fn voice_on(&self) -> bool {
+        self.voice_available && self.settings.voice_cues
+    }
+
+    /// The same model on a platform that imports a data file from where `import` says (the
+    /// default: the desktop's newest data file) or, with `None`, cannot import one.
+    #[must_use]
+    pub fn with_data_import(mut self, import: Option<String>) -> Self {
+        self.data = data::DataTransfer::new(import);
         self
     }
 
@@ -493,7 +591,6 @@ impl App {
                 self.scanning = false;
                 self.scan_message.clear();
                 self.found = found;
-                self.reconnect_stored_sensor();
             }
             Input::DeviceSeen(found) => {
                 // Live data for the card, as if a scan had found it; nothing connects for it.
@@ -563,7 +660,27 @@ impl App {
             }
             Input::RunSeries(id, samples) => self.history.series_loaded(id, samples),
             Input::DebugExported(result) => self.debug_export.finished(result),
-            Input::RunExported(result) => self.history.exported(result),
+            Input::WorkoutsSaved(result) => {
+                if let Some(leave) = self.catalogue.write_done(result) {
+                    self.do_leave(leave);
+                }
+            }
+            Input::RunExported(result) => {
+                if self.finish_export {
+                    // Asked for by Finish: there is no export sheet to show the result in.
+                    self.finish_export = false;
+                    let (title, tone) = match &result {
+                        Ok(_) => ("FIT file exported", ToastTone::Info),
+                        Err(_) => ("FIT file not exported", ToastTone::Warning),
+                    };
+                    let (Ok(text) | Err(text)) = &result;
+                    self.toasts.push(ToastKey::RunExport, title, text, tone);
+                    self.history.exported(result);
+                    self.history.dismiss_export();
+                } else {
+                    self.history.exported(result);
+                }
+            }
             Input::DataExported(result) => self.data.exported(result),
             Input::ImportReady(preview) => {
                 self.data.ready(preview);
@@ -575,7 +692,11 @@ impl App {
                     self.data.refuse(data::REFUSED);
                 }
             }
+            Input::ImportCancelled => self.data.nothing_picked(),
             Input::Imported(result) => self.imported(result),
+            Input::FootPod(state) => self.foot_pod_report(state),
+            Input::FootPodNote(text) => self.foot_pod_note(&text),
+            Input::FootPodHint(hint) => self.foot_pod_hint(hint),
         }
         self.settle();
         std::mem::take(&mut self.out)
@@ -604,7 +725,6 @@ impl App {
                 self.capabilities = Some(capabilities);
                 self.backoff.reset();
                 self.failed = None;
-                self.fit_caps_to_machine(&capabilities);
                 self.remember_treadmill();
             }
             Effect::Unusable(_) => {
@@ -712,6 +832,11 @@ impl App {
                     run.held_by_user = timer == fennecpace_core::control::belt::PlanTimer::Hold;
                 }
             }
+            // The deck was not set level after a stop. The belt is stopped all the same, so
+            // this is no failed command to put on screen: no notice, no toast, nothing that
+            // would cover the stopped state or the summary. The session log has it (above),
+            // and the incline on screen is the one the machine reports.
+            Effect::LevelFailed { .. } => {}
         }
     }
 
@@ -835,15 +960,19 @@ impl App {
             );
             return;
         };
-        let desired = w.engine.desired();
+        // The step's plan, not what is desired now: after an earlier console change in this
+        // step nothing is desired for the axis, but the plan to go back to is still there.
+        let planned = w.engine.planned();
         let plan = match axis {
             Axis::Speed => {
                 w.sent_speed = None;
-                view::int(desired.speed.map_or(0, Speed::centi_kmh))
+                planned.speed.map(|speed| view::int(speed.centi_kmh()))
             }
             Axis::Incline => {
                 w.sent_incline = None;
-                view::int(desired.incline.map_or(0, Incline::deci_percent))
+                planned
+                    .incline
+                    .map(|incline| view::int(incline.deci_percent()))
             }
         };
         w.console_override(axis);
@@ -855,27 +984,10 @@ impl App {
         self.toasts.remove(ToastKey::ConsoleChange(axis));
     }
 
-    /// Caps never lie above the machine range: lowered (and stored) when a machine reports a
-    /// smaller maximum.
-    fn fit_caps_to_machine(&mut self, capabilities: &Capabilities) {
-        let mut changed = false;
-        if let RangeReport::Valid(range) = capabilities.speed_range
-            && self.settings.cap_speed > range.maximum()
-        {
-            self.settings.cap_speed = range.maximum();
-            changed = true;
-        }
-        if let RangeReport::Valid(range) = capabilities.inclination_range
-            && self.settings.cap_incline > range.maximum()
-        {
-            self.settings.cap_incline = range.maximum().max(CAP_INCLINE_RANGE.0);
-            changed = true;
-        }
-        if changed {
-            self.apply_caps();
-        }
-    }
-
+    /// Hands the stored caps to the belt controller and stores them. The caps are the user's
+    /// own choice: a machine with a smaller range never lowers or rewrites them (nothing does
+    /// so on connect). What is written is bounded by the belt controller, which combines the
+    /// caps with the range of the machine on the link (`fennecpace_core::safety::caps`).
     fn apply_caps(&mut self) {
         let caps = self.settings.caps();
         self.intent_to_belt(Intent::SetCaps(caps));
@@ -1017,6 +1129,7 @@ impl App {
     }
 
     fn save_workouts(&mut self) {
+        self.catalogue.note_write();
         self.out
             .push(Command::SaveWorkouts(self.catalogue.saved().to_vec()));
     }
@@ -1025,6 +1138,16 @@ impl App {
     #[must_use]
     pub const fn live_ramp_rate(&self) -> u16 {
         self.belt.ramp().step.get()
+    }
+
+    /// The caps of the live belt controller: speed in 0.01 km/h, incline in 0.1 %.
+    #[must_use]
+    pub const fn live_caps(&self) -> (u16, i16) {
+        let caps = self.belt.caps();
+        (
+            caps.max_speed().centi_kmh(),
+            caps.max_incline().deci_percent(),
+        )
     }
 
     /// A new belt controller for a new device: nothing of an earlier link carries over.
@@ -1131,10 +1254,10 @@ impl App {
 
     // --- heart-rate sensor -------------------------------------------------------------------
 
-    /// The sensors the user can connect: those the scan found, the saved ones when
-    /// `with_saved` (only a tap connects those, never the automatic reconnect), and the
-    /// simulated one while the feature `simulated-treadmill` is on.
-    fn sensor_offered(&self, id: &SensorId, with_saved: bool) -> Option<String> {
+    /// The sensors the user can connect: those the scan found, the saved ones, and the
+    /// simulated one while the feature `simulated-treadmill` is on. Only a tap connects one:
+    /// neither a scan nor the start of the app connects a sensor by itself.
+    fn sensor_offered(&self, id: &SensorId) -> Option<String> {
         match id {
             SensorId::Simulator => self
                 .feature(Feature::SimulatedTreadmill)
@@ -1147,7 +1270,7 @@ impl App {
                 let saved = self
                     .saved
                     .get(key)
-                    .filter(|d| with_saved && d.kind == FoundKind::HeartRateSensor);
+                    .filter(|d| d.kind == FoundKind::HeartRateSensor);
                 if found.is_none() && saved.is_none() {
                     return None;
                 }
@@ -1163,10 +1286,10 @@ impl App {
 
     /// Connects a sensor the user picked, and remembers it.
     fn connect_sensor(&mut self, id: SensorId) {
-        if !self.feature(Feature::HeartRateSensor) {
+        if !self.settings.heart_rate_sensors {
             return;
         }
-        let Some(name) = self.sensor_offered(&id, true) else {
+        let Some(name) = self.sensor_offered(&id) else {
             return;
         };
         self.sensor_note = None;
@@ -1175,20 +1298,6 @@ impl App {
         if self.settings.hr_sensor.as_deref() != Some(id.key()) {
             self.settings.hr_sensor = Some(id.key().to_owned());
             self.save();
-        }
-    }
-
-    /// Connects the stored sensor when it is offered and no sensor is connected.
-    fn reconnect_stored_sensor(&mut self) {
-        if !self.feature(Feature::HeartRateSensor) || !self.sensor.is_idle() {
-            return;
-        }
-        let Some(id) = self.settings.hr_sensor.as_deref().map(SensorId::from_key) else {
-            return;
-        };
-        if let Some(name) = self.sensor_offered(&id, false) {
-            self.journal.sensor_connecting(&name);
-            self.sensor.connect(id, &name, &mut self.out);
         }
     }
 
@@ -1257,10 +1366,6 @@ impl App {
         self.reconnect_due(elapsed);
         self.sensor.tick(elapsed, &mut self.out);
         self.check.tick(elapsed);
-        if !self.sensor_restored {
-            self.sensor_restored = true;
-            self.reconnect_stored_sensor();
-        }
         if let Closing::Stopping { waited, limit } = self.closing {
             self.closing = Closing::Stopping {
                 waited: waited.saturating_add(elapsed),
@@ -1310,6 +1415,7 @@ impl App {
             self.flash(lap);
         }
         self.engine_events(events);
+        self.foot_pod_tick(elapsed);
     }
 
     /// The machine's latest values for the recorder and the engine.
@@ -1355,9 +1461,9 @@ impl App {
             .map(u16::from)
     }
 
-    /// The zone of the current heart rate, 1 to 5, while the feature `heart-rate-zones` is on.
+    /// The zone of the current heart rate, 1 to 5, while heart-rate zones are in use.
     fn hr_zone(&self) -> Option<usize> {
-        if !self.feature(Feature::HeartRateZones) {
+        if !self.settings.zones_on() {
             return None;
         }
         self.heart_rate()
@@ -1417,6 +1523,7 @@ impl App {
     fn engine_events(&mut self, events: Vec<EngineEvent>) {
         if let Some(run) = &mut self.run {
             run.cues.engine_events(&events);
+            run.voice.engine_events(&events, self.settings.units);
         }
         for event in events {
             match event {
@@ -1500,6 +1607,7 @@ impl App {
         self.poll_check();
         self.update_cues();
         self.learn_machine();
+        self.foot_pod_settle();
         if self.journal.is_on() {
             // The facts borrow the model, so the journal steps out for the call.
             let mut journal = std::mem::take(&mut self.journal);
@@ -1712,7 +1820,7 @@ impl App {
     }
 
     /// Forgets a saved device. Not while it is connected or connecting: Disconnect first.
-    /// A forgotten sensor is not reconnected by a later scan either.
+    /// A forgotten sensor is no longer the stored one either.
     fn forget(&mut self, id: &str) {
         let busy = (self.device.as_ref().is_some_and(|d| d.key() == id) && self.link != Link::Idle)
             || self
@@ -1791,6 +1899,13 @@ impl App {
         self.grant(wishes);
     }
 
+    /// Stops the speech when voice cues were on and no longer are.
+    fn silence_if_voice_off(&mut self, was_on: bool) {
+        if was_on && !self.voice_on() {
+            self.out.push(Command::StopSpeech);
+        }
+    }
+
     /// Hands the run's state to the cue tracker after every input, and sounds what it returns.
     fn update_cues(&mut self) {
         let active = self.timers_should_run();
@@ -1800,6 +1915,8 @@ impl App {
         let speed_increment = self.speed_increment();
         let settings = self.settings.cue_settings();
         let volume = self.settings.volume;
+        let voice_on = self.voice_on();
+        let chosen = self.settings.voice_messages;
         let Some(run) = &mut self.run else {
             return;
         };
@@ -1814,8 +1931,21 @@ impl App {
             warning: !ready || run.console.is_some(),
             settings,
         };
-        if let Some(cue) = run.cues.update(&input) {
+        let sounded = run.cues.update_sounded(&input);
+        if sounded.is_some_and(|s| s.cue == Cue::Warning) {
+            run.voice.warning(match run.console {
+                Some(notice) if ready => voice::Warning::Console(notice.axis),
+                _ => voice::Warning::LinkLost,
+            });
+        }
+        // Said only when voice cues are on and the sentence's category is chosen; otherwise
+        // dropped, never kept for later.
+        let speech = run.voice.take(&chosen).filter(|_| voice_on);
+        if let Some(cue) = voice::tone_beside_voice(sounded, speech.is_some()) {
             self.out.push(Command::PlayCue(cue, volume));
+        }
+        if let Some(text) = speech {
+            self.out.push(Command::Speak(text));
         }
     }
 
@@ -1992,6 +2122,7 @@ impl App {
             timers_running: false,
             chart: Chart::default(),
             cues: CueTracker::new(),
+            voice: voice::Voice::new(),
             cue_elapsed: Duration::ZERO,
             pauses: Vec::new(),
         }
@@ -2093,8 +2224,14 @@ impl App {
     /// every state, run or not.
     fn stop(&mut self) {
         let mut last_lap = None;
+        let voice_on = self.voice_on();
         if let Some(run) = &mut self.run {
             run.stopping = true;
+            // Whatever is still being said is out of date once the run stops. The end of a
+            // completed workout is said after this (the cue update follows).
+            if voice_on {
+                self.out.push(Command::StopSpeech);
+            }
             if let Some(w) = &mut run.workout
                 && let Ok(events) = w.engine.stop()
                 && events
@@ -2121,6 +2258,12 @@ impl App {
     }
 
     /// Ends the run; saves it if `save` and anything was recorded.
+    ///
+    /// A saved run then has its summary on screen ([`view::FinishedView`]) until
+    /// [`UiIntent::FinishRun`] or [`UiIntent::DiscardRun`]: no run is open meanwhile, nothing is
+    /// sent to the belt, and no new run starts. The run is in the store from here on, so the
+    /// app going away on the summary loses nothing. A run with nothing recorded, the run of a
+    /// control test, and a run ended by closing the window have no summary.
     fn finish_run(&mut self, save: bool) {
         let Some(run) = self.run.take() else {
             return;
@@ -2139,6 +2282,17 @@ impl App {
             .as_ref()
             .map_or_else(|| "Free run".to_owned(), |w| w.workout.name.clone());
         let workout_id = run.workout.as_ref().map(|w| w.workout.id);
+        let plan = run.workout.as_ref().map(|w| {
+            let bars = workouts::profile(&w.workout, self.speed_increment());
+            let snapshot = w.engine.snapshot();
+            FinishedPlan {
+                peak: bars.iter().map(|b| b.speed).max().unwrap_or(0),
+                bars,
+                steps_done: snapshot.steps_done,
+                steps: snapshot.total_steps,
+                completed: w.engine.phase() == EnginePhase::Finished(FinishReason::Completed),
+            }
+        });
         let data = self.last_data.as_ref();
         let kcal = data.and_then(|d| d.energy).map(|e| u32::from(e.total));
         let ascent_m = data
@@ -2160,7 +2314,70 @@ impl App {
         self.out.push(Command::SaveRun(Box::new(stored.clone())));
         // The store drops the oldest file beyond the bound itself, after saving.
         let _dropped = self.history.add(stored);
-        self.navigate(Page::History);
+        if self.closing == Closing::No {
+            // The run is saved; its summary stays on screen until Finish or Discard. Being
+            // closed or killed there loses nothing.
+            self.finished = Some(FinishedRun { id, plan });
+        } else {
+            // The window is closing: nobody is there to read a summary.
+            self.navigate(Page::History);
+        }
+    }
+
+    /// Selects the finished run in the history, where the export reads the selected run.
+    fn select_finished(&mut self) -> bool {
+        let Some(index) = self
+            .finished
+            .as_ref()
+            .and_then(|f| self.history.index_of(f.id))
+        else {
+            return false;
+        };
+        self.history.select(view::int(index));
+        true
+    }
+
+    /// Finish on the summary: the run is saved already, so this only closes the summary, back
+    /// to the page the run was started from. With the setting on, the FIT file is exported
+    /// the way the History exports it.
+    fn finish_summary(&mut self) {
+        if self.finished.is_none() {
+            return;
+        }
+        let selected = self.select_finished();
+        self.finished = None;
+        self.history.dismiss_export();
+        if selected
+            && self.settings.export_fit_on_finish
+            && let Some((info, samples)) = self.history.start_export()
+        {
+            self.finish_export = true;
+            self.out.push(Command::ExportRun {
+                info: Box::new(info),
+                samples,
+                format: RunFormat::Fit,
+            });
+        }
+    }
+
+    /// Discard on the summary: the saved run is deleted for good, with no undo, and the
+    /// summary closes.
+    fn discard_summary(&mut self) {
+        let Some(finished) = self.finished.take() else {
+            return;
+        };
+        self.history.dismiss_export();
+        if let Some(index) = self.history.index_of(finished.id) {
+            // An undo left from the History goes first: the store keeps one deleted run.
+            if self.history.dismiss_undo() {
+                self.out.push(Command::ForgetDeletedRun);
+            }
+            if let Some(id) = self.history.delete(view::int(index)) {
+                self.out.push(Command::DeleteRun(id));
+                self.history.dismiss_undo();
+                self.out.push(Command::ForgetDeletedRun);
+            }
+        }
     }
 
     // --- intents --------------------------------------------------------------------------
@@ -2207,7 +2424,8 @@ impl App {
             }
             UiIntent::Disconnect(key) => {
                 if self.sensor.disconnect(&key, &mut self.out) {
-                    // The user let it go: do not reconnect it next time.
+                    // The user let it go: it is no longer the stored sensor. Its saved
+                    // entry stays, with its one-tap connect.
                     if self.settings.hr_sensor.take().is_some() {
                         self.save();
                     }
@@ -2221,7 +2439,8 @@ impl App {
                 }
             }
             UiIntent::StartFreeRun => {
-                if !self.check.is_open() {
+                // A new run starts only after the summary of the last one was left.
+                if !self.check.is_open() && self.finished.is_none() {
                     self.start_free_run();
                 }
             }
@@ -2349,8 +2568,8 @@ impl App {
             UiIntent::DismissToast(id) => self.toasts.dismiss(id),
             UiIntent::HoldToast(id, held) => self.toasts.hold(id, held),
             UiIntent::StartSelected => {
-                if !self.check.is_open() {
-                    self.start_selected();
+                if !self.check.is_open() && self.finished.is_none() {
+                    self.leave_workout(Leave::Start);
                 }
             }
             UiIntent::SelectRun(index) => {
@@ -2387,10 +2606,31 @@ impl App {
                 self.settings.auto_lap = choice;
                 self.save();
             }
+            UiIntent::SetProfileCollapsed(on) => {
+                if self.settings.workout_profile_collapsed != on {
+                    self.settings.workout_profile_collapsed = on;
+                    self.save();
+                }
+            }
+            // Zones need heart-rate sensors: switching them on is refused while sensors are
+            // off (Settings shows the switch disabled). Switching sensors off keeps the
+            // zones' choice; they are out of use until sensors are back on.
+            UiIntent::SetOption(SettingKey::HeartRateZones, true)
+                if !self.settings.heart_rate_sensors => {}
             UiIntent::SetOption(key, on) => {
+                let voice_was_on = self.voice_on();
                 self.settings.set_option(key, on);
                 self.rebuild_belt_if_idle();
                 self.save();
+                self.silence_if_voice_off(voice_was_on);
+            }
+            UiIntent::SetVoiceMessage(index, on) => {
+                if let Some(category) = voice::VoiceCategory::from_index(index)
+                    && self.settings.voice_messages.is_on(category) != on
+                {
+                    self.settings.voice_messages.set(category, on);
+                    self.save();
+                }
             }
             UiIntent::ChangeCapSpeed(delta) => self.change_cap_speed(delta),
             UiIntent::ChangeCapIncline(delta) => self.change_cap_incline(delta),
@@ -2422,6 +2662,9 @@ impl App {
                 self.out
                     .push(Command::PlayCue(Cue::StepStart, self.settings.volume));
             }
+            UiIntent::SetFeature(key, on) if key == Feature::RunLog.key() => {
+                self.set_record_logs(on);
+            }
             UiIntent::SetFeature(key, on) => {
                 if self.settings.set_feature(&key, on) {
                     self.update_ramp_lead();
@@ -2448,7 +2691,12 @@ impl App {
             | UiIntent::SetField { .. }
             | UiIntent::SetSkipLastRecovery(..)
             | UiIntent::PasteEdited(_)
-            | UiIntent::PasteApply(_) => self.workout_intent(intent),
+            | UiIntent::PasteApply(_)
+            | UiIntent::SaveWorkout
+            | UiIntent::DiscardWorkout
+            | UiIntent::KeepEditing
+            | UiIntent::LeaveEditor
+            | UiIntent::LeaveToPage(_) => self.workout_intent(intent),
             UiIntent::CheckDevice(_)
             | UiIntent::CancelCheck
             | UiIntent::CloseCheck
@@ -2462,7 +2710,13 @@ impl App {
             UiIntent::CancelClose => self.cancel_close(),
             UiIntent::SetRecordLogs(on) => self.set_record_logs(on),
             UiIntent::ExportDebug => self.export_debug(),
+            UiIntent::FinishRun => self.finish_summary(),
+            UiIntent::DiscardRun => self.discard_summary(),
             UiIntent::ExportRun(format) => {
+                // On the summary the export is of the run it shows.
+                if self.finished.is_some() && !self.select_finished() {
+                    return;
+                }
                 if let Some((info, samples)) = self.history.start_export() {
                     self.out.push(Command::ExportRun {
                         info: Box::new(info),
@@ -2508,6 +2762,106 @@ impl App {
                     self.out.push(Command::ForgetImport);
                 }
             }
+            UiIntent::ChangeRampRate(delta) => self.change_ramp_rate(delta),
+            UiIntent::SwitchFootPod(on) => self.switch_foot_pod(on),
+            UiIntent::RetryFootPod => self.retry_foot_pod(),
+            UiIntent::QuickSpeed(_)
+            | UiIntent::QuickIncline(_)
+            | UiIntent::QuickSelect(..)
+            | UiIntent::QuickEdit(..) => self.quick_intent(intent),
+        }
+    }
+
+    /// The quick buttons: a tap, and the editor in Settings.
+    fn quick_intent(&mut self, intent: UiIntent) {
+        match intent {
+            // A tap is the same request as any other: the belt controller clamps it. A locked
+            // button (above the cap or the machine maximum) or a value not in the list sends
+            // nothing.
+            UiIntent::QuickSpeed(value) => {
+                let listed = self
+                    .settings
+                    .quick_speeds
+                    .iter()
+                    .any(|&v| i32::from(v) == value);
+                if listed && value <= i32::from(self.speed_ceiling()) {
+                    self.intent(UiIntent::RequestSpeed(value));
+                }
+            }
+            UiIntent::QuickIncline(value) => {
+                let listed = self
+                    .settings
+                    .quick_inclines
+                    .iter()
+                    .any(|&v| i32::from(v) == value);
+                if listed && value <= i32::from(self.incline_ceiling()) {
+                    self.intent(UiIntent::RequestIncline(value));
+                }
+            }
+            UiIntent::QuickSelect(axis, index) => {
+                let len = self.quick_list(axis).len();
+                if let Ok(index) = usize::try_from(index)
+                    && index < len
+                {
+                    *self.quick_selected_mut(axis) = index;
+                }
+            }
+            UiIntent::QuickEdit(axis, edit) => {
+                let list = self.quick_list(axis);
+                let selected = self.quick_selected(axis);
+                let Some((next, chosen)) = quick::edit(axis, &list, selected, edit) else {
+                    return;
+                };
+                match axis {
+                    quick::QuickAxis::Speed => {
+                        self.settings.quick_speeds =
+                            next.iter().filter_map(|&v| u16::try_from(v).ok()).collect();
+                    }
+                    quick::QuickAxis::Incline => {
+                        self.settings.quick_inclines =
+                            next.iter().filter_map(|&v| i16::try_from(v).ok()).collect();
+                    }
+                }
+                *self.quick_selected_mut(axis) = chosen;
+                self.save();
+            }
+            _ => {}
+        }
+    }
+
+    /// One quick list as stored, in `i32`.
+    fn quick_list(&self, axis: quick::QuickAxis) -> Vec<i32> {
+        match axis {
+            quick::QuickAxis::Speed => self
+                .settings
+                .quick_speeds
+                .iter()
+                .copied()
+                .map(i32::from)
+                .collect(),
+            quick::QuickAxis::Incline => self
+                .settings
+                .quick_inclines
+                .iter()
+                .copied()
+                .map(i32::from)
+                .collect(),
+        }
+    }
+
+    /// The editor's selected place in one list, held inside it.
+    fn quick_selected(&self, axis: quick::QuickAxis) -> usize {
+        let selected = match axis {
+            quick::QuickAxis::Speed => self.quick_selected.0,
+            quick::QuickAxis::Incline => self.quick_selected.1,
+        };
+        selected.min(self.quick_list(axis).len().saturating_sub(1))
+    }
+
+    const fn quick_selected_mut(&mut self, axis: quick::QuickAxis) -> &mut usize {
+        match axis {
+            quick::QuickAxis::Speed => &mut self.quick_selected.0,
+            quick::QuickAxis::Incline => &mut self.quick_selected.1,
         }
     }
 
@@ -2562,25 +2916,96 @@ impl App {
         self.data.imported(Ok(text));
     }
 
-    /// The Workouts page: list, names, editor, paste. Every change of the saved workouts is
-    /// stored. Edits of a template are ignored (the catalogue refuses them).
+    /// Something that leaves the workout being edited: done now without unsaved changes, else
+    /// held until the user answers the prompt (see [`workouts`]).
+    fn leave_workout(&mut self, leave: Leave) {
+        if let Some(leave) = self.catalogue.leave(leave) {
+            self.do_leave(leave);
+        }
+    }
+
+    /// Does a leave once the draft is resolved.
+    fn do_leave(&mut self, leave: Leave) {
+        let c = &mut self.catalogue;
+        match leave {
+            Leave::Select(index) => c.select(index),
+            Leave::NewWorkout => c.new_workout(),
+            Leave::Duplicate(index) => c.duplicate(index),
+            Leave::ShowTemplates => c.show_templates(true),
+            Leave::UndoDelete => {
+                if c.undo_delete() {
+                    self.save_workouts();
+                }
+            }
+            Leave::Back => self.editor_closed = self.editor_closed.wrapping_add(1),
+            Leave::Page(page) => self.navigate(page),
+            Leave::Start => self.start_selected(),
+        }
+    }
+
+    /// The Workouts page: list, names, editor, paste. Edits change the draft only; Save
+    /// stores it, delete and undo store at once. Edits of a template are ignored (the
+    /// catalogue refuses them).
     fn workout_intent(&mut self, intent: UiIntent) {
         let units = self.settings.units;
+        // Of these intents only a delete changes what is stored; the others return whether
+        // the draft changed.
+        let deletes = matches!(intent, UiIntent::DeleteWorkout(_));
         let c = &mut self.catalogue;
-        let saved = match intent {
+        let changed = match intent {
             UiIntent::SelectWorkout(index) => {
-                c.select(index);
+                self.leave_workout(Leave::Select(index));
                 false
             }
-            UiIntent::NewWorkout => c.new_workout(),
-            UiIntent::ShowTemplates(on) => {
-                c.show_templates(on);
+            UiIntent::NewWorkout => {
+                self.leave_workout(Leave::NewWorkout);
                 false
             }
-            UiIntent::DuplicateWorkout(index) => c.duplicate(index),
-            UiIntent::RenameWorkout(index, name) => c.rename(index, &name),
+            UiIntent::ShowTemplates(true) => {
+                self.leave_workout(Leave::ShowTemplates);
+                false
+            }
+            UiIntent::ShowTemplates(false) => {
+                c.show_templates(false);
+                false
+            }
+            UiIntent::DuplicateWorkout(index) => {
+                self.leave_workout(Leave::Duplicate(index));
+                false
+            }
+            UiIntent::UndoDelete => {
+                self.leave_workout(Leave::UndoDelete);
+                false
+            }
+            UiIntent::LeaveEditor => {
+                self.leave_workout(Leave::Back);
+                false
+            }
+            UiIntent::LeaveToPage(page) => {
+                self.leave_workout(Leave::Page(page));
+                false
+            }
+            UiIntent::SaveWorkout => {
+                if let Some(list) = c.save() {
+                    self.out.push(Command::SaveWorkouts(list));
+                }
+                false
+            }
+            UiIntent::DiscardWorkout => {
+                if let Some(leave) = c.discard() {
+                    self.do_leave(leave);
+                }
+                false
+            }
+            UiIntent::KeepEditing => {
+                c.keep_editing();
+                false
+            }
+            UiIntent::RenameWorkout(index, name) => {
+                c.rename(index, &name);
+                false
+            }
             UiIntent::DeleteWorkout(index) => c.delete(index),
-            UiIntent::UndoDelete => c.undo_delete(),
             UiIntent::DismissUndo => {
                 c.dismiss_undo();
                 false
@@ -2631,7 +3056,7 @@ impl App {
             UiIntent::PasteApply(text) => c.paste_apply(&text),
             _ => false,
         };
-        if saved {
+        if changed && deletes {
             self.save_workouts();
         }
     }
@@ -2647,6 +3072,19 @@ impl App {
 
     /// Ramp rate: clamped to [`RAMP_RATE_RANGE`], stored, and applied to the live belt
     /// controller at once (its next ramp step uses it; it never jumps).
+    /// Custom ramp rate: from the current rate snapped to its 0.1 km/h per second grid, by
+    /// `delta`, held in [`RAMP_RATE_RANGE`].
+    fn change_ramp_rate(&mut self, delta: i32) {
+        let step = RAMP_RATE_STEP;
+        let snapped = self.settings.ramp_rate.saturating_add(step / 2) / step * step;
+        self.set_ramp_rate(step_u16(
+            snapped,
+            delta,
+            RAMP_RATE_RANGE.0,
+            RAMP_RATE_RANGE.1,
+        ));
+    }
+
     fn set_ramp_rate(&mut self, rate: u16) {
         let next = rate.clamp(RAMP_RATE_RANGE.0, RAMP_RATE_RANGE.1);
         if next == self.settings.ramp_rate {
@@ -2745,34 +3183,17 @@ impl App {
         }
     }
 
-    /// The speed cap's settable range: [`CAP_SPEED_RANGE`] narrowed to the machine range.
-    fn machine_speed_bounds(&self) -> (u16, u16) {
-        self.speed_range().map_or(CAP_SPEED_RANGE, |range| {
-            (
-                range.minimum().max(CAP_SPEED_RANGE.0),
-                range.maximum().min(CAP_SPEED_RANGE.1),
-            )
-        })
-    }
-
-    /// The incline cap's settable range: [`CAP_INCLINE_RANGE`] narrowed to the machine range.
-    fn machine_incline_bounds(&self) -> (i16, i16) {
-        self.incline_range().map_or(CAP_INCLINE_RANGE, |range| {
-            (
-                range.minimum().max(CAP_INCLINE_RANGE.0),
-                range.maximum().min(CAP_INCLINE_RANGE.1),
-            )
-        })
-    }
-
+    /// The whole of [`CAP_SPEED_RANGE`] can be set, with or without a machine and whatever
+    /// range it reports: the same person may run on a slower and on a faster treadmill.
     fn change_cap_speed(&mut self, delta: i32) {
-        let (low, high) = self.machine_speed_bounds();
+        let (low, high) = CAP_SPEED_RANGE;
         self.settings.cap_speed = step_u16(self.settings.cap_speed, delta, low, high);
         self.apply_caps();
     }
 
+    /// As [`Self::change_cap_speed`], over [`CAP_INCLINE_RANGE`].
     fn change_cap_incline(&mut self, delta: i32) {
-        let (low, high) = self.machine_incline_bounds();
+        let (low, high) = CAP_INCLINE_RANGE;
         self.settings.cap_incline = step_i16(self.settings.cap_incline, delta, low, high);
         self.apply_caps();
     }

@@ -12,6 +12,7 @@ import { WorkoutsPage } from "screens/workouts.slint";
 import { HistoryPage } from "screens/history.slint";
 import { SettingsPage } from "screens/settings.slint";
 import { RunScreen, RunMetrics } from "screens/run-screen.slint";
+import { RunSummaryScreen } from "screens/run/summary.slint";
 import { ToastStack } from "components/toasts.slint";
 import { SimConsolePanel, SimConsoleMetrics } from "screens/sim-console.slint";
 import { Sidebar } from "screens/desktop/sidebar.slint";
@@ -70,6 +71,30 @@ export component AppRoot inherits Rectangle {
 
     // ---------------------------------------------------------------- run (no navigation)
 
+    // The run is over and saved: its summary, in place of the run screen, until Finish or
+    // Discard.
+    property <bool> finished: Run.finished.visible;
+
+    if root.finished: RunSummaryScreen {
+        compact: root.phone;
+        workout: Run.finished.workout;
+        finished: Run.finished;
+        hr-zones: Settings.hr-zones;
+        hr-zones-enabled: Settings.hr-zones-enabled;
+        export-busy: History.export-busy;
+        export-ok: History.export-ok;
+        export-message: History.export-message;
+        finish => {
+            Run.finish-run();
+        }
+        discard => {
+            Run.discard-run();
+        }
+        export-fit => {
+            History.export-run(0);
+        }
+    }
+
     if root.in-run && !root.test-run: RunScreen {
         compact: root.phone;
         mode: Run.mode;
@@ -115,6 +140,7 @@ export component AppRoot inherits Rectangle {
         command-failure: Notices.command-failure;
         close: Notices.close;
         stop-latched: Run.stop-latched;
+        stopping: Run.stopping;
         speed-writable: Run.speed-writable;
         incline-writable: Run.incline-writable;
         full-screen <=> Nav.run-full-screen;
@@ -131,6 +157,12 @@ export component AppRoot inherits Rectangle {
         }
         request-incline-delta(d) => {
             Run.request-incline-delta(d);
+        }
+        quick-speed(v) => {
+            Run.quick-speed(v);
+        }
+        quick-incline(v) => {
+            Run.quick-incline(v);
         }
         lap => {
             Run.lap();
@@ -196,7 +228,7 @@ export component AppRoot inherits Rectangle {
 
     // ---------------------------------------------------------------- outside a run
 
-    if !root.in-run: VerticalLayout {
+    if !root.in-run && !root.finished: VerticalLayout {
         HorizontalLayout {
             vertical-stretch: 1;
 
@@ -213,7 +245,14 @@ export component AppRoot inherits Rectangle {
                 heart-rate: Connection.heart-rate;
                 heart-rate-source: Connection.heart-rate-source;
                 navigate(p) => {
-                    Nav.page = p;
+                    // Leaving the Workouts page asks first when the workout has unsaved changes; the
+                    // host then sets the page.
+                    if (Nav.page == Page.workouts && p != Page.workouts) {
+                        Workouts.flush-draft();
+                        Workouts.leave-to-page(p);
+                    } else {
+                        Nav.page = p;
+                    }
                 }
             }
 
@@ -281,6 +320,13 @@ export component AppRoot inherits Rectangle {
                     set-check-profile(i) => {
                         Check.set-sim-profile(i);
                     }
+                    watch: Connection.watch;
+                    set-watch(on) => {
+                        Connection.set-watch(on);
+                    }
+                    watch-retry => {
+                        Connection.watch-retry();
+                    }
                 }
 
                 if Nav.page == Page.workouts: WorkoutsPage {
@@ -302,8 +348,31 @@ export component AppRoot inherits Rectangle {
                     paste-error: Workouts.paste-error;
                     undo-text: Workouts.undo-text;
                     cap-speed: Settings.cap-speed;
+                    profile-collapsed: Workouts.profile-collapsed;
+                    draft <=> Workouts.draft;
+                    set-profile-collapsed(on) => {
+                        Workouts.set-profile-collapsed(on);
+                    }
                     open-caps => {
-                        Nav.page = Page.settings;
+                        Workouts.leave-to-page(Page.settings);
+                    }
+                    dirty: Workouts.dirty;
+                    can-save: Workouts.can-save;
+                    selected-new: Workouts.selected-new;
+                    save-error: Workouts.save-error;
+                    leave-prompt: Workouts.leave-prompt;
+                    editor-closed: Workouts.editor-closed;
+                    save => {
+                        Workouts.save();
+                    }
+                    discard => {
+                        Workouts.discard();
+                    }
+                    keep-editing => {
+                        Workouts.keep-editing();
+                    }
+                    leave-editor => {
+                        Workouts.leave-editor();
                     }
                     select(i) => {
                         Workouts.select(i);
@@ -418,8 +487,13 @@ export component AppRoot inherits Rectangle {
                     volume: Settings.volume;
                     sound-available: Settings.sound-available;
                     voice-cues: Settings.voice-cues;
+                    voice-available: Settings.voice-available;
+                    voice-unavailable: Settings.voice-unavailable;
+                    voice-messages: Settings.voice-messages;
                     keep-screen-on: Settings.keep-screen-on;
+                    keep-screen-on-supported: Settings.keep-screen-on-supported;
                     gentle-stop: Settings.gentle-stop;
+                    export-fit-on-finish: Settings.export-fit-on-finish;
                     cap-speed: Settings.cap-speed;
                     cap-incline: Settings.cap-incline;
                     ramp-rate: Settings.ramp-rate;
@@ -442,7 +516,30 @@ export component AppRoot inherits Rectangle {
                     machine-max-last: !Connection.capabilities.known && Connection.last-machine.known;
                     quick-speeds: Run.quick-speeds;
                     quick-inclines: Run.quick-inclines;
+                    quick-speed-edit: Settings.quick-speed-edit;
+                    quick-incline-edit: Settings.quick-incline-edit;
+                    quick-select(a, i) => {
+                        Settings.quick-select(a, i);
+                    }
+                    quick-step(a, d) => {
+                        Settings.quick-step(a, d);
+                    }
+                    quick-add(a) => {
+                        Settings.quick-add(a);
+                    }
+                    quick-remove(a) => {
+                        Settings.quick-remove(a);
+                    }
+                    quick-reset(a) => {
+                        Settings.quick-reset(a);
+                    }
                     features: Settings.features;
+                    developer-features: Settings.developer-features;
+                    machine-check: Settings.machine-check;
+                    experimental-open <=> Settings.experimental-open;
+                    developer-open <=> Settings.developer-open;
+                    heart-rate-sensors: Settings.heart-rate-sensors;
+                    heart-rate-zones: Settings.heart-rate-zones;
                     hr-zones-enabled: Settings.hr-zones-enabled;
                     hr-max: Settings.hr-max;
                     hr-zones: Settings.hr-zones;
@@ -456,6 +553,7 @@ export component AppRoot inherits Rectangle {
                         Settings.reset-hr-zones();
                     }
                     data-import-available: YourData.import-available;
+                    data-import-hint: YourData.import-hint;
                     data-busy: YourData.busy;
                     data-busy-text: YourData.busy-text;
                     data-ok: YourData.ok;
@@ -491,20 +589,25 @@ export component AppRoot inherits Rectangle {
                     change-cap-incline(d) => {
                         Settings.change-cap-incline(d);
                     }
+                    set-voice-message(i, on) => {
+                        Settings.set-voice-message(i, on);
+                    }
                     set-ramp-preset(i) => {
                         Settings.set-ramp-preset(i);
+                    }
+                    ramp-rate-text: Settings.ramp-rate-text;
+                    ramp-can-lower: Settings.ramp-can-lower;
+                    ramp-can-raise: Settings.ramp-can-raise;
+                    change-ramp-rate(d) => {
+                        Settings.change-ramp-rate(d);
                     }
                     set-feature(k, on) => {
                         Settings.set-feature(k, on);
                     }
-                    log-enabled: Troubleshooting.enabled;
                     log-recording: Troubleshooting.recording;
                     log-exporting: Troubleshooting.exporting;
                     log-export-ok: Troubleshooting.export-ok;
                     log-export-message: Troubleshooting.export-message;
-                    set-log-recording(on) => {
-                        Troubleshooting.set-recording(on);
-                    }
                     export-debug => {
                         Troubleshooting.export-debug();
                     }
@@ -520,7 +623,14 @@ export component AppRoot inherits Rectangle {
                 root.sim-open = !root.sim-open;
             }
             navigate(p) => {
-                Nav.page = p;
+                // Leaving the Workouts page asks first when the workout has unsaved changes; the
+                // host then sets the page.
+                if (Nav.page == Page.workouts && p != Page.workouts) {
+                    Workouts.flush-draft();
+                    Workouts.leave-to-page(p);
+                } else {
+                    Nav.page = p;
+                }
             }
         }
     }

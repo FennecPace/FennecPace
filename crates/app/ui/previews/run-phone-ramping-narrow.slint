@@ -1,0 +1,39 @@
+// Preview only: phone free run, 360 dp: a 4-character speed (24.8) ramping down to
+// "4 walk" (requested), the incline on its way to 5 % (requested).
+
+import { Theme } from "../theme/tokens.slint";
+import { Run } from "../globals.slint";
+import { QuickState, RunMode } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 780px;
+
+    init => {
+        Theme.phone-layout = true;
+        Run.mode = RunMode.free;
+        Run.lap-flash.serial = 0;
+        Run.telemetry.speed = 2480;
+        Run.telemetry.incline = 40;
+        Run.targets = { speed: 2300, speed-accepted: true, speed-pending: true, speed-requested: 400, incline: 40, incline-accepted: true, incline-pending: true, incline-requested: 50 };
+        Run.ramp-rate = 300;
+        Run.quick-speeds = [
+            { value: 400, label: "walk", state: QuickState.requested },
+            { value: 600, label: "jog" },
+            { value: 800, label: "easy" },
+            { value: 1000, label: "steady" },
+            { value: 1200, label: "tempo" },
+            { value: 1400, label: "fast" },
+            { value: 1600, label: "sprint", locked: true },
+        ];
+        Run.quick-inclines = [
+            { value: 0 }, { value: 20 }, { value: 40 }, { value: 50, state: QuickState.requested },
+            { value: 60 }, { value: 80 }, { value: 100 }, { value: 120, locked: true },
+        ];
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

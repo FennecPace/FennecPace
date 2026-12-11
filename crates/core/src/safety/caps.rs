@@ -548,6 +548,23 @@ impl InclineBounds {
         self.bounded(self.grid.high)
     }
 
+    /// The writable incline closest to a level deck (0.0 %).
+    ///
+    /// That is 0.0 % wherever the machine can be set to it. If the machine's minimum is above
+    /// zero it is that minimum; if the cap or the machine's maximum is below zero it is the
+    /// highest writable decline. On a grid without a zero, the value next to zero; of two
+    /// equally close ones, the one above.
+    #[must_use]
+    pub fn level(&self) -> BoundedIncline {
+        let below = self.grid.at_or_below(0);
+        let above = self.grid.at_or_above(0);
+        self.bounded(if above.abs() <= below.abs() {
+            above
+        } else {
+            below
+        })
+    }
+
     /// Whether `incline` (0.1 %) lies between [`Self::lowest`] and [`Self::highest`].
     #[must_use]
     pub fn contains(&self, incline: i16) -> bool {
@@ -829,5 +846,31 @@ mod tests {
             InclineLimits::from_report(&RangeReport::Absent),
             Err(LimitsError::Absent)
         );
+    }
+
+    #[test]
+    fn level_is_zero_where_the_machine_can_be_set_to_it_and_else_the_value_next_to_it() {
+        let level = |min, max, inc, cap| incline_bounds(min, max, inc, cap).level().deci_percent();
+        // Zero is the machine minimum.
+        assert_eq!(level(0, 150, 5, 100), 0);
+        // Zero inside a range with declines.
+        assert_eq!(level(-30, 150, 5, 100), 0);
+        // The minimum is above zero: the minimum, also one unit above zero.
+        assert_eq!(level(10, 150, 5, 100), 10);
+        assert_eq!(level(1, 150, 5, 100), 1);
+        // The maximum is zero or below: zero, else the highest writable decline.
+        assert_eq!(level(-50, 0, 5, 100), 0);
+        assert_eq!(level(-50, -10, 5, 100), -10);
+        // A cap of zero and a cap below zero bound it from above.
+        assert_eq!(level(-30, 150, 5, 0), 0);
+        assert_eq!(level(-30, 150, 5, -10), -10);
+        // No zero on the grid: the value next to it, the one above when both are as close.
+        assert_eq!(level(-30, 150, 20, 150), 10);
+        assert_eq!(level(-5, 150, 20, 150), -5);
+        assert_eq!(level(-15, 150, 20, 150), 5);
+        // A range of one value, and the widest range there is.
+        assert_eq!(level(40, 40, 5, 100), 40);
+        assert_eq!(level(i16::MIN, i16::MAX, 1, i16::MAX), 0);
+        assert_eq!(level(i16::MIN, i16::MAX, u16::MAX, i16::MAX), i16::MAX);
     }
 }

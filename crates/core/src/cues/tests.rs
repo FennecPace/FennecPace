@@ -690,3 +690,61 @@ fn tripwire_cues_cannot_reach_the_belt() {
         assert!(!code.contains(word), "cues.rs names {word}");
     }
 }
+
+// --- mandatory flag ------------------------------------------------------------------------
+
+/// Ticks of 100 ms for `total`; every sounded cue with its mandatory flag.
+fn sounded(rig: &mut Rig, total: Duration) -> Vec<Sounded> {
+    let mut out = Vec::new();
+    let end = rig.now + total;
+    while rig.now < end {
+        let events = rig.engine.tick(TickInput {
+            elapsed: TICK,
+            total_distance: None,
+            speed: rig.measured,
+        });
+        rig.now += TICK;
+        rig.cues.engine_events(&events);
+        if let Some(s) = rig.cues.update_sounded(&rig.input(TICK)) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+#[test]
+fn update_sounded_tells_which_cues_are_mandatory() {
+    // 8 -> 12 km/h: faster, mandatory; 12 -> 10 km/h: slower, optional; the end: optional.
+    let mut rig = Rig::started(UP);
+    let all = sounded(&mut rig, Duration::from_secs(20));
+    let flags: Vec<(Cue, bool)> = all.iter().map(|s| (s.cue, s.mandatory)).collect();
+    assert_eq!(
+        flags,
+        [
+            (Cue::Countdown(3), true),
+            (Cue::Countdown(2), true),
+            (Cue::Countdown(1), true),
+            (Cue::StepStart, true),
+            (Cue::Countdown(3), false),
+            (Cue::Countdown(2), false),
+            (Cue::Countdown(1), false),
+            (Cue::StepStart, false),
+        ]
+    );
+    let end = sounded(&mut rig, Duration::from_secs(10));
+    assert_eq!(
+        end.last(),
+        Some(&Sounded {
+            cue: Cue::WorkoutDone,
+            mandatory: false
+        })
+    );
+    rig.warning = true;
+    assert_eq!(
+        rig.cues.update_sounded(&rig.input(Duration::ZERO)),
+        Some(Sounded {
+            cue: Cue::Warning,
+            mandatory: true
+        })
+    );
+}

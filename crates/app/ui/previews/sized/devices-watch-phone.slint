@@ -1,0 +1,32 @@
+// Preview only: Devices on a phone with the Watch section (feature `foot-pod`): sending speed.
+
+import { Theme } from "../../theme/tokens.slint";
+import { Connection, Nav } from "../../globals.slint";
+import { DeviceKind, DeviceStatus, Page, ScanState, WatchTone } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 1300px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.devices;
+        Connection.scan-state = ScanState.idle;
+        Connection.devices = [
+            { id: "tm-1", name: "Treadmill", detail: "FTMS · −54 dBm", kind: DeviceKind.treadmill, status: DeviceStatus.in-control },
+        ];
+        Connection.watch = {
+            enabled: true,
+            available: true,
+            on: true,
+            status: "Sending speed",
+            tone: WatchTone.sending,
+            action: "",
+        };
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

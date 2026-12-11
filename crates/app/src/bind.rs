@@ -7,6 +7,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::driver::Message;
+use crate::model::quick::{Edit as QuickEdit, QuickAxis};
 use crate::model::view::{self, View};
 use crate::model::{AutoLapChoice, Density, SettingKey, SimOp, UiIntent, Units, Volume};
 use crate::run_export::RunFormat;
@@ -97,6 +98,7 @@ macro_rules! bridge {
 }
 
 bridge!(one view::ScanState, ui::ScanState { Idle, Scanning });
+bridge!(one crate::model::foot_pod::WatchTone, ui::WatchTone { Off, Waiting, Connected, Sending, Attention });
 bridge!(one view::DeviceKind, ui::DeviceKind { Treadmill, HeartRate });
 bridge!(one view::DeviceStatus, ui::DeviceStatus { Available, Connecting, Connected, InControl, Failed });
 bridge!(one view::LinkState, ui::LinkState { Disconnected, Connecting, Connected, InControl, Lost });
@@ -105,12 +107,14 @@ bridge!(one view::ControlResult, ui::ControlResult { NotRequested, Pending, Gran
 bridge!(one view::RunMode, ui::RunMode { None, Free, Workout });
 bridge!(one view::RunPhase, ui::RunPhase { WaitingForBelt, Running, Paused });
 bridge!(one view::SpeedNote, ui::SpeedNote { None, SpeedingUp, AtSpeed });
+bridge!(one view::QuickState, ui::QuickState { None, Requested, Reached });
 bridge!(one view::StepState, ui::StepState { Done, Current, Upcoming });
 bridge!(one view::TargetKind, ui::TargetKind { Speed, Incline });
 bridge!(one view::ChartMarkerKind, ui::ChartMarkerKind { Lap, Step });
 bridge!(one view::CloseAsk, ui::CloseAsk { StopAndQuit, NothingSent, QuitAnyway });
 bridge!(one view::ToastTone, ui::ToastTone { Info, Warning });
-bridge!(one view::Page, ui::Page { Devices, Workouts, History, Settings });
+bridge!(both view::Page, ui::Page { Devices, Workouts, History, Settings });
+bridge!(one view::LeavePrompt, ui::LeavePrompt { None, Leave, Start });
 bridge!(one view::EditorRowKind, ui::EditorRowKind { Step, Repeat });
 bridge!(both view::StepKind, ui::StepKind { Warmup, Work, Recover, Cooldown, Other });
 bridge!(both view::StepEnd, ui::StepEnd { Time, Distance, Open });
@@ -126,8 +130,10 @@ bridge!(one view::CheckStage, ui::CheckStage {
 bridge!(one view::CheckVerdict, ui::CheckVerdict { Unknown, Works, ShouldWork, WorksPartly, ControlFailed, DataOnly, NotFtms });
 bridge!(one view::StepMark, ui::StepMark { Pending, Current, Ok, Warning, Skipped, Failed });
 bridge!(one view::LogStatus, ui::LogStatus { Off, Recording, Full, Stopped });
+bridge!(one ui::QuickAxis, QuickAxis { Speed, Incline });
 bridge!(one ui::SettingOption, SettingKey {
-    LapSound, AutoLapInWorkouts, CountdownBeeps, Sounds, VoiceCues, KeepScreenOn, GentleStop,
+    LapSound, AutoLapInWorkouts, CountdownBeeps, Sounds, VoiceCues, KeepScreenOn,
+    HeartRateSensors, HeartRateZones, GentleStop, ExportFitOnFinish,
 });
 
 /// Copies `next` into the globals, skipping what did not change since `previous`.
@@ -203,7 +209,24 @@ fn connection(w: &ui::AppWindow, n: &view::ConnectionView, p: Option<&view::Conn
         last_machine_note => set_last_machine_note via s,
         control_result => set_control_result,
         control_detail => set_control_detail,
+        watch => set_watch via watch,
     });
+}
+
+/// The Watch section (feature `foot-pod`).
+fn watch(w: &crate::model::foot_pod::WatchView) -> ui::Watch {
+    ui::Watch {
+        enabled: w.enabled,
+        available: w.available,
+        on: w.on,
+        status: s(&w.status),
+        tone: w.tone.into(),
+        action: s(&w.action),
+        about: s(&w.about),
+        limit: s(&w.limit),
+        hint_title: s(&w.hint_title),
+        hint: s(&w.hint),
+    }
 }
 
 fn run(w: &ui::AppWindow, n: &view::RunView, p: Option<&view::RunView>) {
@@ -239,6 +262,15 @@ fn run(w: &ui::AppWindow, n: &view::RunView, p: Option<&view::RunView>) {
         speed_writable => set_speed_writable,
         incline_writable => set_incline_writable,
         stop_latched => set_stop_latched,
+        stopping => set_stopping,
+        finished => set_finished via |f: &view::FinishedView| ui::RunFinished {
+            visible: f.visible,
+            workout: f.workout,
+            detail: run_detail(&f.detail),
+            plan: model(&f.plan, profile_bar),
+            plan_peak: f.plan_peak,
+            plan_note: s(&f.plan_note),
+        },
         ramp_rate => set_ramp_rate,
         chart => set_chart via |v: &Vec<view::ChartPoint>| model(v, chart_point),
         chart_has_hr => set_chart_has_hr,
@@ -300,6 +332,7 @@ fn notices(w: &ui::AppWindow, n: &view::NoticesView, p: Option<&view::NoticesVie
             cap_incline: c.cap_incline,
             today_offset_s: c.today_offset_s,
             over_cap: c.over_cap,
+            machine_note: s(&c.machine_note),
         },
         console_override => set_console_override via |c: &view::ConsoleOverride| {
             ui::ConsoleOverride {
@@ -307,6 +340,7 @@ fn notices(w: &ui::AppWindow, n: &view::NoticesView, p: Option<&view::NoticesVie
                 target: c.target.into(),
                 console_value: c.console_value,
                 plan_value: c.plan_value,
+                has_plan: c.has_plan,
                 in_workout: c.in_workout,
             }
         },
@@ -371,19 +405,7 @@ fn workouts(w: &ui::AppWindow, n: &view::WorkoutsView, p: Option<&view::Workouts
                 peak_speed: w.peak_speed,
                 peak_incline: w.peak_incline,
                 over_cap: w.over_cap,
-                profile: model(&w.profile, |b| ui::ProfileBar {
-                    weight: b.weight,
-                    start: b.start,
-                    speed: b.speed,
-                    incline: b.incline,
-                    keeps_incline: b.keeps_incline,
-                    kind: b.kind.into(),
-                    open: b.open,
-                    row: b.row,
-                    block: b.block,
-                    rounds: b.rounds,
-                    group_weight: b.group_weight,
-                }),
+                profile: model(&w.profile, profile_bar),
             }
         }),
         templates_shown => set_templates_shown,
@@ -401,6 +423,13 @@ fn workouts(w: &ui::AppWindow, n: &view::WorkoutsView, p: Option<&view::Workouts
         shorthand => set_shorthand,
         paste_error => set_paste_error,
         undo_text => set_undo_text,
+        profile_collapsed => set_profile_collapsed,
+        dirty => set_dirty,
+        can_save => set_can_save,
+        selected_new => set_selected_new,
+        save_error => set_save_error,
+        leave_prompt => set_leave_prompt,
+        editor_closed => set_editor_closed,
     });
 }
 
@@ -446,30 +475,51 @@ fn history(w: &ui::AppWindow, n: &view::HistoryView, p: Option<&view::HistoryVie
         export_busy => set_export_busy,
         export_ok => set_export_ok,
         export_message => set_export_message,
-        detail => set_detail via |d: &view::RunDetail| ui::RunDetail {
-            title: s(&d.title),
-            distance_m: d.distance_m,
-            duration_s: d.duration_s,
-            avg_hr: d.avg_hr,
-            max_hr: d.max_hr,
-            kcal: d.kcal,
-            climb_m: d.climb_m,
-            laps: model(&d.laps, lap),
-            chart: model(&d.chart, chart_point),
-            markers: model(&d.markers, chart_marker),
-            max_speed: d.max_speed,
-            max_incline: d.max_incline,
-            zone_times: model(&d.zone_times, |z| ui::ZoneTime {
-                number: z.number,
-                name: s(&z.name),
-                low: z.low,
-                high: z.high,
-                time_s: z.time_s,
-                share: z.share,
-            }),
-            loading: d.loading,
-        },
+        detail => set_detail via run_detail,
     });
+}
+
+fn run_detail(d: &view::RunDetail) -> ui::RunDetail {
+    ui::RunDetail {
+        title: s(&d.title),
+        distance_m: d.distance_m,
+        duration_s: d.duration_s,
+        elapsed_s: d.elapsed_s,
+        avg_hr: d.avg_hr,
+        max_hr: d.max_hr,
+        kcal: d.kcal,
+        climb_m: d.climb_m,
+        laps: model(&d.laps, lap),
+        chart: model(&d.chart, chart_point),
+        markers: model(&d.markers, chart_marker),
+        max_speed: d.max_speed,
+        max_incline: d.max_incline,
+        zone_times: model(&d.zone_times, |z| ui::ZoneTime {
+            number: z.number,
+            name: s(&z.name),
+            low: z.low,
+            high: z.high,
+            time_s: z.time_s,
+            share: z.share,
+        }),
+        loading: d.loading,
+    }
+}
+
+fn profile_bar(b: &view::ProfileBar) -> ui::ProfileBar {
+    ui::ProfileBar {
+        weight: b.weight,
+        start: b.start,
+        speed: b.speed,
+        incline: b.incline,
+        keeps_incline: b.keeps_incline,
+        kind: b.kind.into(),
+        open: b.open,
+        row: b.row,
+        block: b.block,
+        rounds: b.rounds,
+        group_weight: b.group_weight,
+    }
 }
 
 fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::SettingsView>) {
@@ -486,17 +536,17 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
         voice_cues => set_voice_cues,
         keep_screen_on => set_keep_screen_on,
         gentle_stop => set_gentle_stop,
+        export_fit_on_finish => set_export_fit_on_finish,
         density => set_density,
         cap_speed => set_cap_speed,
         cap_incline => set_cap_incline,
         ramp_rate => set_ramp_rate,
         ramp_preset => set_ramp_preset,
-        features => set_features via |v: &Vec<view::FeatureFlag>| model(v, |f| ui::FeatureFlag {
-            key: s(&f.key),
-            name: s(&f.name),
-            description: s(&f.description),
-            enabled: f.enabled,
-        }),
+        features => set_features via flags,
+        developer_features => set_developer_features via flags,
+        machine_check => set_machine_check,
+        heart_rate_sensors => set_heart_rate_sensors,
+        heart_rate_zones => set_heart_rate_zones,
         hr_zones_enabled => set_hr_zones_enabled,
         hr_max => set_hr_max,
         hr_zones => set_hr_zones via |v: &Vec<view::HrZone>| model(v, |z| ui::HrZone {
@@ -505,7 +555,40 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
             low: z.low,
             high: z.high,
         }),
+        keep_screen_on_supported => set_keep_screen_on_supported,
+        quick_speed_edit => set_quick_speed_edit via quick_edit,
+        quick_incline_edit => set_quick_incline_edit via quick_edit,
+        ramp_rate_text => set_ramp_rate_text,
+        ramp_can_lower => set_ramp_can_lower,
+        ramp_can_raise => set_ramp_can_raise,
+        voice_available => set_voice_available,
+        voice_unavailable => set_voice_unavailable via s,
+        voice_messages => set_voice_messages via |v: &Vec<view::VoiceMessage>| model(v, |m| ui::VoiceMessage {
+            title: s(&m.title),
+            description: s(&m.description),
+            on: m.on,
+        }),
     });
+}
+
+fn flags(v: &[view::FeatureFlag]) -> ModelRc<ui::FeatureFlag> {
+    model(v, |f| ui::FeatureFlag {
+        key: s(&f.key),
+        name: s(&f.name),
+        description: s(&f.description),
+        enabled: f.enabled,
+    })
+}
+
+fn quick_edit(e: &view::QuickEditView) -> ui::QuickEdit {
+    ui::QuickEdit {
+        selected: e.selected,
+        can_lower: e.can_lower,
+        can_raise: e.can_raise,
+        can_add: e.can_add,
+        can_remove: e.can_remove,
+        is_default: e.is_default,
+    }
 }
 
 fn troubleshooting(
@@ -551,6 +634,7 @@ fn data(w: &ui::AppWindow, n: &view::DataView, p: Option<&view::DataView>) {
     let g = w.global::<ui::YourData>();
     sync!(p, n, g {
         import_available => set_import_available,
+        import_hint => set_import_hint,
         busy => set_busy,
         busy_text => set_busy_text,
         ok => set_ok,
@@ -621,6 +705,7 @@ fn quick(b: &view::QuickButton) -> ui::QuickButton {
         value: b.value,
         label: s(&b.label),
         locked: b.locked,
+        state: b.state.into(),
     }
 }
 
@@ -673,6 +758,8 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
         id.to_string()
     ));
     on!(Connection, on_request_control, || UiIntent::RequestControl);
+    on!(Connection, on_set_watch, |on| UiIntent::SwitchFootPod(on));
+    on!(Connection, on_watch_retry, || UiIntent::RetryFootPod);
 
     on!(Run, on_start_free_run, || UiIntent::StartFreeRun);
     on!(Run, on_request_speed, |v| UiIntent::RequestSpeed(v));
@@ -689,6 +776,8 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(Run, on_pause, || UiIntent::Pause);
     on!(Run, on_resume, || UiIntent::Resume);
     on!(Run, on_stop, || UiIntent::Stop);
+    on!(Run, on_finish_run, || UiIntent::FinishRun);
+    on!(Run, on_discard_run, || UiIntent::DiscardRun);
     on!(Run, on_skip_step, || UiIntent::SkipStep);
     on!(Run, on_extend_step, |v| UiIntent::ExtendStep(v));
     on!(Run, on_add_rep, || UiIntent::AddRep);
@@ -783,6 +872,16 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
         t.to_string()
     ));
     on!(Workouts, on_start_selected, || UiIntent::StartSelected);
+    on!(Workouts, on_set_profile_collapsed, |on| {
+        UiIntent::SetProfileCollapsed(on)
+    });
+    on!(Workouts, on_save, || UiIntent::SaveWorkout);
+    on!(Workouts, on_discard, || UiIntent::DiscardWorkout);
+    on!(Workouts, on_keep_editing, || UiIntent::KeepEditing);
+    on!(Workouts, on_leave_editor, || UiIntent::LeaveEditor);
+    on!(Workouts, on_leave_to_page, |page| UiIntent::LeaveToPage(
+        page.into()
+    ));
 
     on!(History, on_select, |i| UiIntent::SelectRun(i));
     on!(History, on_delete_run, |i| UiIntent::DeleteRun(i));
@@ -818,6 +917,12 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
         UiIntent::ChangeCapIncline(d)
     });
     on!(Settings, on_set_ramp_preset, |i| UiIntent::SetRampPreset(i));
+    on!(Settings, on_set_voice_message, |i, on| {
+        UiIntent::SetVoiceMessage(i, on)
+    });
+    on!(Settings, on_change_ramp_rate, |d| UiIntent::ChangeRampRate(
+        d
+    ));
     on!(Settings, on_set_density, |d| UiIntent::SetDensity(d.into()));
     on!(Settings, on_set_volume, |v| UiIntent::SetVolume(v.into()));
     on!(Settings, on_test_sound, || UiIntent::TestSound);
@@ -829,6 +934,29 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(Settings, on_set_feature, |k, on| UiIntent::SetFeature(
         k.to_string(),
         on
+    ));
+
+    on!(Run, on_quick_speed, |v| UiIntent::QuickSpeed(v));
+    on!(Run, on_quick_incline, |v| UiIntent::QuickIncline(v));
+    on!(Settings, on_quick_select, |a, i| UiIntent::QuickSelect(
+        a.into(),
+        i
+    ));
+    on!(Settings, on_quick_step, |a, d| UiIntent::QuickEdit(
+        a.into(),
+        QuickEdit::Step(d)
+    ));
+    on!(Settings, on_quick_add, |a| UiIntent::QuickEdit(
+        a.into(),
+        QuickEdit::Add
+    ));
+    on!(Settings, on_quick_remove, |a| UiIntent::QuickEdit(
+        a.into(),
+        QuickEdit::Remove
+    ));
+    on!(Settings, on_quick_reset, |a| UiIntent::QuickEdit(
+        a.into(),
+        QuickEdit::Reset
     ));
 
     on!(Check, on_check_device, |id| UiIntent::CheckDevice(

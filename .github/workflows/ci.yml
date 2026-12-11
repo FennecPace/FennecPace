@@ -305,17 +305,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic
-      # Branch builds are signed with a debug key that is kept in the cache, so one branch build
-      # installs over the previous one. A lost cache means a new key: uninstall, then install.
-      - uses: actions/cache@v6
-        with:
-          path: ~/.android/debug.keystore
-          key: android-debug-keystore
-
-      # Tags are release builds (app id io.fennecpace.app), signed with the release key
-      # from the repository secrets. A tag without the secrets still builds, signed with the debug
-      # key and named so nobody mistakes it for the release. Branches are development builds
-      # (app id io.fennecpace.app.dev), installed next to the release.
+      # Every build is signed with the release key from the repository secrets, so any build
+      # installs over the one before. Without the secrets it still builds, signed with a debug
+      # key and named so nobody mistakes it for a release-signed one. Tags are release builds
+      # (app id io.fennecpace.app); branches are development builds (app id
+      # io.fennecpace.app.dev), installed next to the release.
       - name: Build APK
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -327,13 +321,13 @@ jobs:
           name="fennecpace-$LABEL-android-arm64"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             dev=false
-            if [[ -n "$KEYSTORE_BASE64" ]]; then
-              export FENNECPACE_KEYSTORE="$RUNNER_TEMP/release.jks"
-              base64 --decode <<< "$KEYSTORE_BASE64" > "$FENNECPACE_KEYSTORE"
-            else
-              name="$name-debug-signed"
-              echo "No release key in the secrets: the APK is signed with a debug key." >> "$GITHUB_STEP_SUMMARY"
-            fi
+          fi
+          if [[ -n "$KEYSTORE_BASE64" ]]; then
+            export FENNECPACE_KEYSTORE="$RUNNER_TEMP/release.jks"
+            base64 --decode <<< "$KEYSTORE_BASE64" > "$FENNECPACE_KEYSTORE"
+          else
+            name="$name-debug-signed"
+            echo "No release key in the secrets: the APK is signed with a debug key." >> "$GITHUB_STEP_SUMMARY"
           fi
           (cd android && ./gradlew --no-daemon assembleRelease \
             -Pfennecpace.versionName="$ANDROID_NAME" -Pfennecpace.versionCode="$ANDROID_CODE" \
