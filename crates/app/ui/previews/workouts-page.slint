@@ -1,6 +1,6 @@
 // Preview helper: the Workouts page alone, fed from the `Workouts` global sample data (no
 // sidebar), so the phone editor page, a template and the empty list can be shown too. This
-// preview: a template at 1536 x 864 (page width without the sidebar).
+// preview: the templates shown and one open at 1536 x 864 (page width without the sidebar).
 
 import { Theme } from "../theme/tokens.slint";
 import { Settings, Workouts } from "../globals.slint";
@@ -9,8 +9,9 @@ import { WorkoutsPage } from "../screens/workouts.slint";
 export component WorkoutsHost inherits Rectangle {
     in property <bool> phone;
     in property <bool> editor;
+    // The templates shown, the first one open.
     in property <bool> template;
-    // No saved workouts: the empty state of the list (implies `template`).
+    // A fresh install: nothing saved, templates hidden, nothing selected.
     in property <bool> empty;
     // Width of the whole window (the page itself is narrower by the sidebar).
     in property <length> window: self.width;
@@ -20,10 +21,6 @@ export component WorkoutsHost inherits Rectangle {
     init => {
         Theme.window-width = self.window;
         Theme.phone-layout = self.phone;
-        if (self.empty) {
-            Workouts.workouts[0].builtin = true;
-            Workouts.workouts[1].builtin = true;
-        }
     }
 
     WorkoutsPage {
@@ -31,10 +28,11 @@ export component WorkoutsHost inherits Rectangle {
         height: parent.height;
         compact: root.phone;
         phone-editor: root.editor;
-        workouts: Workouts.workouts;
-        selected-index: root.template || root.empty ? 2 : 0;
-        selected-builtin: root.template || root.empty;
-        selected-name: root.template || root.empty ? Workouts.workouts[2].name : Workouts.selected-name;
+        workouts: root.empty ? [] : Workouts.workouts;
+        templates-shown: root.template;
+        selected-index: root.empty ? -1 : root.template ? 2 : 0;
+        selected-builtin: root.template;
+        selected-name: root.template ? Workouts.workouts[2].name : Workouts.selected-name;
         rows: Workouts.editor-rows;
         selected-duration-s: Workouts.selected-duration-s;
         selected-distance-m: Workouts.selected-distance-m;

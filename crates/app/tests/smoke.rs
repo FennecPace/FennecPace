@@ -55,6 +55,7 @@ fn free_run_with_the_simulator_in_the_real_window() {
             settings_path: Some(settings.clone()),
             features: Some("simulated-treadmill".to_owned()),
             exporter: None,
+            import_from: None,
         },
     )
     .expect("controller");

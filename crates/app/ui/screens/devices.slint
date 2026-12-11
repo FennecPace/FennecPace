@@ -38,13 +38,18 @@ global DeviceText {
     }
 }
 
-// One device as a card: icon, name, detail, status chip, then its action in a fixed slot.
+// One device as a card: icon, name, detail, status chip, then its action in a fixed slot. A
+// saved device has a second slot, Forget, that stays in place (disabled) while it is connected
+// or connecting, so the card does not change shape.
 component DeviceCard inherits ListRow {
     in property <DeviceStatus> status;
+    in property <bool> saved;
     callback connect();
     callback disconnect();
+    callback forget();
 
     property <length> action-width: (Theme.dense ? Theme.height-sm * 3.25 : Theme.height-sm * 2.5);
+    property <bool> idle: root.status == DeviceStatus.available || root.status == DeviceStatus.failed;
 
     style: ListRowStyle.card;
     tag: DeviceText.status(root.status);
@@ -55,9 +60,9 @@ component DeviceCard inherits ListRow {
 
     // Phone (or a narrow column): the action goes under the text, so the name is never cut.
     stacked: Theme.small || root.narrow;
-    trailing-width: root.action-width;
+    trailing-width: root.saved ? 2 * root.action-width + Theme.gap : root.action-width;
 
-    if root.status == DeviceStatus.available || root.status == DeviceStatus.failed: Button {
+    if root.idle: Button {
         min-width: root.stacked ? 0 : root.action-width;
         max-width: root.stacked ? 100000px : root.action-width;
         fill: root.stacked;
@@ -82,6 +87,20 @@ component DeviceCard inherits ListRow {
             root.disconnect();
         }
     }
+
+    if root.saved: Button {
+        min-width: root.stacked ? 0 : root.action-width;
+        max-width: root.stacked ? 100000px : root.action-width;
+        fill: root.stacked;
+        size: ButtonSize.small;
+        kind: ButtonKind.ghost;
+        enabled: root.idle;
+        text: "Forget";
+        label: "Forget " + root.title;
+        clicked => {
+            root.forget();
+        }
+    }
 }
 
 // What the machine reports: ranges as key-value lines, features as rows with a yes/no chip.
@@ -89,6 +108,10 @@ component DeviceCard inherits ListRow {
 component MachinePanel inherits Panel {
     in property <Capabilities> caps;
     in property <int> cols: 2;
+    // `caps` is what the machine reported at its last connection, not live.
+    in property <bool> from-last;
+    // Then: one sentence naming the machine and what it answered on control, preformatted.
+    in property <string> last-note;
 
     property <string> speed-range: root.caps.known
         ? Format.speed(root.caps.speed-min) + "–" + Format.speed(root.caps.speed-max) + " " + Format.speed-unit()
@@ -99,8 +122,14 @@ component MachinePanel inherits Panel {
     property <string> speed-step: root.caps.known ? Format.speed(root.caps.speed-step) + " " + Format.speed-unit() : "—";
     property <string> incline-step: root.caps.known ? Format.incline(root.caps.incline-step) + " %" : "—";
 
-    title: "What the machine reports";
-    note: root.caps.known ? "" : "Not read yet";
+    title: root.from-last ? "What the machine reported" : "What the machine reports";
+    note: root.from-last || root.caps.known ? "" : "Not read yet";
+
+    if root.from-last: Small {
+        text: root.last-note;
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
 
     GridLayout {
         spacing-horizontal: Theme.space-2xl;
@@ -146,6 +175,8 @@ component LimitsPanel inherits Panel {
     in property <int> cap-speed;
     in property <int> cap-incline;
     in property <Capabilities> caps;
+    // `caps` is what the machine reported at its last connection, not live.
+    in property <bool> from-last;
     callback change-cap-speed(int);
     callback change-cap-incline(int);
 
@@ -154,7 +185,7 @@ component LimitsPanel inherits Panel {
 
     ListRow {
         title: "Max speed";
-        subtitle: root.caps.known ? "Machine max " + Format.speed(root.caps.speed-max) + " " + Format.speed-unit() : "Machine max not read yet";
+        subtitle: root.caps.known ? (root.from-last ? "Last known machine max " : "Machine max ") + Format.speed(root.caps.speed-max) + " " + Format.speed-unit() : "Machine max not read yet";
         stacked: Theme.small;
 
         Stepper {
@@ -173,7 +204,7 @@ component LimitsPanel inherits Panel {
 
     ListRow {
         title: "Max incline";
-        subtitle: root.caps.known ? "Machine max " + Format.incline-short(root.caps.incline-max) + " %" : "Machine max not read yet";
+        subtitle: root.caps.known ? (root.from-last ? "Last known machine max " : "Machine max ") + Format.incline-short(root.caps.incline-max) + " %" : "Machine max not read yet";
         stacked: Theme.small;
 
         Stepper {
@@ -322,8 +353,9 @@ component CheckPanel inherits Panel {
     }
 }
 
-// The device lists: what the scan found, by kind, then the simulated devices in a group of their
-// own, so they never sit between real ones.
+// The device lists: the saved devices and what the scan found, by kind (the host lists each
+// device once, saved ones first), then the simulated devices in a group of their own, so they
+// never sit between real ones.
 component DeviceSections inherits VerticalLayout {
     in property <[Device]> devices;
     in property <bool> narrow;
@@ -337,6 +369,7 @@ component DeviceSections inherits VerticalLayout {
     in property <DeviceStatus> simulator-status;
     callback connect(id: string);
     callback disconnect(id: string);
+    callback forget(id: string);
     callback connect-simulator();
 
     spacing: Theme.gap;
@@ -352,6 +385,7 @@ component DeviceSections inherits VerticalLayout {
 
             if d.kind == DeviceKind.treadmill && !d.simulated: DeviceCard {
                 narrow: root.narrow;
+                saved: d.saved;
                 icon: IconName.mark;
                 icon-tone: Tone.info;
                 title: d.name;
@@ -362,6 +396,9 @@ component DeviceSections inherits VerticalLayout {
                 }
                 disconnect => {
                     root.disconnect(d.id);
+                }
+                forget => {
+                    root.forget(d.id);
                 }
             }
         }
@@ -383,6 +420,7 @@ component DeviceSections inherits VerticalLayout {
 
             if d.kind == DeviceKind.heart-rate && !d.simulated: DeviceCard {
                 narrow: root.narrow;
+                saved: d.saved;
                 icon: IconName.heart;
                 icon-tone: Tone.danger;
                 title: d.name;
@@ -393,6 +431,9 @@ component DeviceSections inherits VerticalLayout {
                 }
                 disconnect => {
                     root.disconnect(d.id);
+                }
+                forget => {
+                    root.forget(d.id);
                 }
             }
         }
@@ -467,6 +508,9 @@ export component DevicesPage inherits Rectangle {
     in property <LinkState> link;
     in property <string> treadmill-name;
     in property <Capabilities> capabilities;
+    // What the saved treadmill used last reported at its last connection, and one sentence on it.
+    in property <Capabilities> last-machine;
+    in property <string> last-machine-note;
     in property <ControlResult> control-result;
     in property <string> control-detail;
     in property <int> cap-speed;
@@ -484,6 +528,7 @@ export component DevicesPage inherits Rectangle {
     callback connect(string);
     callback connect-simulator();
     callback disconnect(string);
+    callback forget(string);
     callback request-control();
     callback start-free-run();
     callback open-workouts();
@@ -493,6 +538,10 @@ export component DevicesPage inherits Rectangle {
     // ------------------------------------------------------------------ state in words
 
     property <bool> scanning: root.scan-state == ScanState.scanning;
+    // Without live facts, what the saved treadmill used last reported, marked as such. For
+    // display only: commands use what the machine reports on the link.
+    property <bool> caps-from-last: !root.capabilities.known && root.last-machine.known;
+    property <Capabilities> shown-caps: root.caps-from-last ? root.last-machine : root.capabilities;
     property <bool> linked: root.link == LinkState.in-control || root.link == LinkState.connected;
     // Connected but not in control still runs: data only, targets set on the console.
     property <bool> can-run: root.linked;
@@ -631,6 +680,9 @@ export component DevicesPage inherits Rectangle {
                         disconnect(id) => {
                             root.disconnect(id);
                         }
+                        forget(id) => {
+                            root.forget(id);
+                        }
                         connect-simulator => {
                             root.connect-simulator();
                         }
@@ -745,7 +797,9 @@ export component DevicesPage inherits Rectangle {
                         col: 0;
                         rowspan: root.details-split ? 2 : 1;
                         horizontal-stretch: 3;
-                        caps: root.capabilities;
+                        caps: root.shown-caps;
+                        from-last: root.caps-from-last;
+                        last-note: root.last-machine-note;
                         cols: root.grid-cols;
                     }
 
@@ -754,7 +808,8 @@ export component DevicesPage inherits Rectangle {
                         row: root.details-split ? 0 : 1;
                         col: root.details-split ? 1 : 0;
                         horizontal-stretch: 2;
-                        caps: root.capabilities;
+                        caps: root.shown-caps;
+                        from-last: root.caps-from-last;
                         cap-speed: root.cap-speed;
                         cap-incline: root.cap-incline;
                         change-cap-speed(d) => {
@@ -827,6 +882,9 @@ export component DevicesPage inherits Rectangle {
                 disconnect(id) => {
                     root.disconnect(id);
                 }
+                forget(id) => {
+                    root.forget(id);
+                }
                 connect-simulator => {
                     root.connect-simulator();
                 }
@@ -878,7 +936,9 @@ export component DevicesPage inherits Rectangle {
             }
 
             MachinePanel {
-                caps: root.capabilities;
+                caps: root.shown-caps;
+                from-last: root.caps-from-last;
+                last-note: root.last-machine-note;
                 cols: 1;
             }
 
@@ -889,7 +949,8 @@ export component DevicesPage inherits Rectangle {
             }
 
             LimitsPanel {
-                caps: root.capabilities;
+                caps: root.shown-caps;
+                from-last: root.caps-from-last;
                 cap-speed: root.cap-speed;
                 cap-incline: root.cap-incline;
                 change-cap-speed(d) => {

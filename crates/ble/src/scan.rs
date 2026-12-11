@@ -145,6 +145,55 @@ impl Adapter {
         Ok(seen)
     }
 
+    /// Looks for one device: scans without a filter until the adapter lists `device` (an
+    /// [`Advertisement::id`] or an address, as for [`Self::connect`]) or `within` has passed.
+    /// `None`: not seen. Afterwards [`Self::connect`] can connect it.
+    ///
+    /// For a device saved in an earlier session, which a connect needs the adapter to know. On
+    /// Linux the system may already list a device it knows from before; that counts as seen,
+    /// and if it is switched off the connect fails instead.
+    ///
+    /// # Errors
+    ///
+    /// [`BleError::Backend`] if the scan cannot be started or the devices cannot be listed.
+    pub async fn find(
+        &self,
+        device: &str,
+        within: Duration,
+    ) -> Result<Option<Advertisement>, BleError> {
+        /// How often the adapter's list is looked at during the scan.
+        const POLL: Duration = Duration::from_millis(250);
+        self.inner
+            .start_scan(ScanFilter::default())
+            .await
+            .map_err(BleError::backend("start scan"))?;
+        let deadline = tokio::time::Instant::now() + within;
+        let seen = loop {
+            match self.listed(device).await {
+                Ok(Some(peripheral)) => break Ok(Some(peripheral)),
+                Ok(None) if tokio::time::Instant::now() >= deadline => break Ok(None),
+                Ok(None) => tokio::time::sleep(POLL).await,
+                Err(error) => break Err(error),
+            }
+        };
+        // As in `scan`: a failed stop costs power, not correctness.
+        let _ = self.inner.stop_scan().await;
+        match seen? {
+            Some(peripheral) => Ok(Some(self.advertisement(&peripheral).await)),
+            None => Ok(None),
+        }
+    }
+
+    /// The peripheral the adapter lists for `device`, if any.
+    async fn listed(&self, device: &str) -> Result<Option<Peripheral>, BleError> {
+        let peripherals = self
+            .inner
+            .peripherals()
+            .await
+            .map_err(BleError::backend("list peripherals"))?;
+        Ok(peripherals.into_iter().find(|p| matches(p, device)))
+    }
+
     async fn advertisement(&self, peripheral: &Peripheral) -> Advertisement {
         // A device whose properties cannot be read is still listed, with what is known.
         let props = peripheral.properties().await.ok().flatten();
@@ -187,16 +236,9 @@ impl Adapter {
     /// [`BleError::TimedOut`] if connecting or discovery takes longer than [`CONNECT_TIMEOUT`] or
     /// [`DISCOVERY_TIMEOUT`], [`BleError::Backend`] for other failures.
     pub async fn connect(&self, device: &str) -> Result<Connection, BleError> {
-        let peripherals = self
-            .inner
-            .peripherals()
-            .await
-            .map_err(BleError::backend("list peripherals"))?;
-        let peripheral = peripherals
-            .into_iter()
-            .find(|p| {
-                p.id().to_string() == device || p.address().to_string().eq_ignore_ascii_case(device)
-            })
+        let peripheral = self
+            .listed(device)
+            .await?
             .ok_or_else(|| BleError::DeviceNotFound(device.to_owned()))?;
         // Subscribe to adapter events before connecting so no disconnect event is missed.
         let events = self
@@ -226,6 +268,15 @@ impl Adapter {
             mtu_refused,
         })
     }
+}
+
+/// Whether `peripheral` is `device`: its id, or its address in any letter case.
+fn matches(peripheral: &Peripheral, device: &str) -> bool {
+    peripheral.id().to_string() == device
+        || peripheral
+            .address()
+            .to_string()
+            .eq_ignore_ascii_case(device)
 }
 
 /// Connects the link. On Android btleplug asks for a larger MTU right after connecting and

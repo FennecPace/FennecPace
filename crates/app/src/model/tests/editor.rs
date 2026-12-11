@@ -66,22 +66,88 @@ fn field(block: i32, step: i32, field: EditorField, text: &str) -> UiIntent {
 }
 
 #[test]
-fn saved_workouts_come_first_and_the_first_is_selected() {
+fn saved_workouts_are_listed_alone_and_the_first_is_selected() {
     let rig = rig_with(vec![saved(0x100, "Mine"), saved(0x101, "Other")]);
     let view = rig.view().workouts;
-    assert_eq!(view.workouts.len(), 7);
+    assert_eq!(view.workouts.len(), 2, "no templates until asked for");
+    assert!(!view.templates_shown);
     assert_eq!(view.selected_index, 0);
     assert_eq!(view.selected_name, "Mine");
     assert!(!view.selected_builtin);
     assert_eq!(view.workouts[0].id, "00000000000000000000000000000100");
     assert!(!view.workouts[1].builtin);
-    assert!(view.workouts[2].builtin);
-    assert_eq!(view.workouts[2].id, "reference");
 }
 
 #[test]
-fn without_saved_workouts_the_first_template_is_selected() {
-    let view = Rig::new(SimConfig::full_control()).view().workouts;
+fn fresh_install_lists_nothing_and_selects_nothing() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    let view = rig.view().workouts;
+    assert!(view.workouts.is_empty());
+    assert_eq!(view.selected_index, -1);
+    assert_eq!(view.selected_name, "");
+    assert!(view.editor_rows.is_empty());
+    assert!(!view.can_start);
+    // Start with nothing selected opens nothing.
+    rig.ui(UiIntent::StartSelected);
+    assert!(!rig.view().notices.start_confirm.visible);
+    assert_eq!(saves(&rig), 0);
+}
+
+#[test]
+fn shown_templates_follow_the_saved_ones_and_the_first_is_selected() {
+    let mut rig = rig_with(vec![saved(0x100, "Mine"), saved(0x101, "Other")]);
+    rig.ui(UiIntent::SelectWorkout(1));
+    rig.ui(UiIntent::ShowTemplates(true));
+    let view = rig.view().workouts;
+    assert!(view.templates_shown);
+    assert_eq!(view.workouts.len(), 7);
+    assert!(view.workouts[2].builtin);
+    assert_eq!(view.workouts[2].id, "reference");
+    assert_eq!(view.selected_index, 2);
+    // Showing again changes nothing.
+    rig.ui(UiIntent::SelectWorkout(4));
+    rig.ui(UiIntent::ShowTemplates(true));
+    assert_eq!(rig.view().workouts.selected_index, 4);
+    assert_eq!(saves(&rig), 0, "showing is not stored");
+}
+
+#[test]
+fn hiding_templates_moves_a_template_selection_to_the_first_saved() {
+    let mut rig = rig_with(vec![saved(0x100, "Mine"), saved(0x101, "Other")]);
+    rig.ui(UiIntent::ShowTemplates(true));
+    rig.ui(UiIntent::ShowTemplates(false));
+    let view = rig.view().workouts;
+    assert_eq!(view.workouts.len(), 2);
+    assert_eq!(
+        (view.selected_index, view.selected_name.as_str()),
+        (0, "Mine")
+    );
+}
+
+#[test]
+fn hiding_templates_keeps_a_saved_selection() {
+    let mut rig = rig_with(vec![saved(0x100, "Mine"), saved(0x101, "Other")]);
+    rig.ui(UiIntent::ShowTemplates(true));
+    rig.ui(UiIntent::SelectWorkout(1));
+    rig.ui(UiIntent::ShowTemplates(false));
+    assert_eq!(rig.view().workouts.selected_name, "Other");
+}
+
+#[test]
+fn hiding_templates_without_saved_workouts_selects_nothing() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::ShowTemplates(true));
+    rig.ui(UiIntent::ShowTemplates(false));
+    let view = rig.view().workouts;
+    assert!(view.workouts.is_empty());
+    assert_eq!(view.selected_index, -1);
+}
+
+#[test]
+fn without_saved_workouts_showing_templates_selects_the_first() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::ShowTemplates(true));
+    let view = rig.view().workouts;
     assert_eq!(view.selected_index, 0);
     assert!(view.selected_builtin);
     assert_eq!(view.selected_name, "Anaerobic intervals");
@@ -99,6 +165,7 @@ fn without_saved_workouts_the_first_template_is_selected() {
 #[test]
 fn every_edit_of_a_template_is_ignored() {
     let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::ShowTemplates(true));
     let before = rig.view();
     for intent in [
         UiIntent::RenameWorkout(0, "Mine".to_owned()),
@@ -157,14 +224,18 @@ fn new_workouts_get_unique_names_and_one_default_step() {
 }
 
 #[test]
-fn duplicate_copies_a_template_as_a_saved_workout() {
+fn duplicate_copies_a_template_under_its_name_and_hides_the_templates() {
     let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::ShowTemplates(true));
     rig.ui(UiIntent::DuplicateWorkout(1));
+    assert!(!rig.view().workouts.templates_shown);
+    rig.ui(UiIntent::ShowTemplates(true));
+    // Index 2 is the template again (one saved workout in front of it now).
     rig.ui(UiIntent::DuplicateWorkout(2));
     let view = rig.view().workouts;
-    assert_eq!(view.workouts[0].name, "Hill pyramid copy");
-    // Index 2 is the template again (one saved workout in front of it now).
-    assert_eq!(view.workouts[1].name, "Hill pyramid copy 2");
+    assert_eq!(view.workouts.len(), 2);
+    assert_eq!(view.workouts[0].name, "Hill pyramid");
+    assert_eq!(view.workouts[1].name, "Hill pyramid 2");
     assert_eq!(view.selected_index, 1);
     assert!(!view.selected_builtin);
     let list = last_save(&rig).unwrap();
@@ -231,17 +302,18 @@ fn a_new_delete_replaces_the_undo_and_dismiss_clears_it() {
     rig.ui(UiIntent::DeleteWorkout(0));
     assert_eq!(rig.view().workouts.undo_text, "Deleted “B”");
     rig.ui(UiIntent::UndoDelete);
-    assert_eq!(&names(&rig)[..2], ["B", "Anaerobic intervals"]);
+    assert_eq!(names(&rig), ["B"]);
     rig.ui(UiIntent::DeleteWorkout(0));
     rig.ui(UiIntent::DismissUndo);
     assert_eq!(rig.view().workouts.undo_text, "");
     rig.ui(UiIntent::UndoDelete);
-    assert_eq!(names(&rig)[0], "Anaerobic intervals");
+    assert!(names(&rig).is_empty());
 }
 
 #[test]
 fn templates_cannot_be_deleted() {
     let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::ShowTemplates(true));
     rig.ui(UiIntent::DeleteWorkout(0));
     rig.ui(UiIntent::DeleteWorkout(4));
     rig.ui(UiIntent::DeleteWorkout(5));
@@ -273,8 +345,20 @@ fn deleting_the_last_saved_selection_moves_to_the_previous_saved() {
 }
 
 #[test]
-fn deleting_the_only_saved_workout_selects_the_first_template() {
+fn deleting_the_only_saved_workout_selects_nothing() {
     let mut rig = rig_with(vec![saved(0x100, "A")]);
+    rig.ui(UiIntent::DeleteWorkout(0));
+    let view = rig.view().workouts;
+    assert!(view.workouts.is_empty());
+    assert_eq!(view.selected_index, -1);
+    assert_eq!(view.selected_name, "");
+}
+
+#[test]
+fn deleting_the_only_saved_workout_with_templates_shown_selects_the_first_template() {
+    let mut rig = rig_with(vec![saved(0x100, "A")]);
+    rig.ui(UiIntent::ShowTemplates(true));
+    rig.ui(UiIntent::SelectWorkout(0));
     rig.ui(UiIntent::DeleteWorkout(0));
     let view = rig.view().workouts;
     assert_eq!(view.selected_index, 0);
@@ -422,7 +506,7 @@ fn paste_on_a_saved_workout_replaces_its_steps_and_keeps_the_name() {
     let view = rig.view().workouts;
     assert_eq!(view.selected_name, "Mine");
     assert_eq!(view.shorthand, "10:00@6:00 + 5:00@keep");
-    assert_eq!(view.workouts.len(), 6, "no new workout");
+    assert_eq!(view.workouts.len(), 1, "no new workout");
     assert_eq!(last_save(&rig).map(|l| l[0].blocks.len()), Some(2));
 }
 
@@ -437,6 +521,16 @@ fn empty_paste_is_no_error_and_does_nothing() {
     rig.ui(UiIntent::PasteApply(String::new()));
     assert_eq!(rig.view(), before);
     assert_eq!(saves(&rig), 0);
+}
+
+#[test]
+fn paste_with_nothing_selected_makes_a_new_workout() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::PasteApply("10:00@6:00".to_owned()));
+    let view = rig.view().workouts;
+    assert_eq!(names(&rig), ["Pasted workout"]);
+    assert_eq!(view.selected_index, 0);
+    assert_eq!(last_save(&rig).map(|l| l.len()), Some(1));
 }
 
 #[test]

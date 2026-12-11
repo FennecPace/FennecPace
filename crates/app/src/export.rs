@@ -20,6 +20,73 @@ pub trait ReportExporter: Debug + Send + Sync {
     ///
     /// Why it could not be written, in plain words.
     fn export(&self, file_name: &str, contents: &str) -> Result<String, String>;
+
+    /// Stores a file that is not text (a zip, a FIT file) or not a check report as
+    /// `file_name`; `mime` is its type for platforms that share the file rather than save it.
+    /// Answers as [`Self::export`]. Every export that is not a check report goes through here.
+    ///
+    /// An exporter that only knows text takes bytes that are text and refuses the rest.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be written, in plain words.
+    fn export_bytes(&self, file_name: &str, contents: &[u8], mime: &str) -> Result<String, String> {
+        let _ = mime;
+        match std::str::from_utf8(contents) {
+            Ok(text) => self.export(file_name, text),
+            Err(_) => Err("this build cannot export this kind of file".to_owned()),
+        }
+    }
+}
+
+/// What an exported file is, told by the start of its name, which each kind's file name
+/// builder writes. A platform that keeps exports in its own storage (Android) gives each kind
+/// its own folder and count, so that one kind never removes another's files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    /// A report of "Check my treadmill": `fennecpace-check-….json`.
+    CheckReport,
+    /// The debug info zip: `fennecpace-debug-….zip`.
+    DebugInfo,
+    /// One run as FIT or TCX: `fennecpace-run-….fit` / `.tcx`.
+    Run,
+    /// The user's data file: `fennecpace-data-….json`.
+    Data,
+}
+
+impl FileKind {
+    /// Every kind.
+    pub const ALL: [Self; 4] = [Self::CheckReport, Self::DebugInfo, Self::Run, Self::Data];
+
+    /// The start of every file name of this kind.
+    #[must_use]
+    pub const fn prefix(self) -> &'static str {
+        match self {
+            Self::CheckReport => "fennecpace-check-",
+            Self::DebugInfo => "fennecpace-debug-",
+            Self::Run => "fennecpace-run-",
+            Self::Data => "fennecpace-data-",
+        }
+    }
+
+    /// A short stable name of the kind, for platform code (`check`, `debug`, `run`, `data`).
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::CheckReport => "check",
+            Self::DebugInfo => "debug",
+            Self::Run => "run",
+            Self::Data => "data",
+        }
+    }
+
+    /// The kind of the file `file_name`; `None` for a name no exporter of the app writes.
+    #[must_use]
+    pub fn of(file_name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| file_name.starts_with(kind.prefix()))
+    }
 }
 
 /// Most files of one name kept side by side: `name.json`, `name-2.json` up to `name-99.json`.
@@ -127,6 +194,19 @@ pub fn plain_name(file_name: &str) -> String {
 ///
 /// The folder does not exist or cannot be written, or every name is taken.
 pub fn write_new(folder: &Path, file_name: &str, contents: &str) -> std::io::Result<PathBuf> {
+    write_new_bytes(folder, file_name, contents.as_bytes())
+}
+
+/// As [`write_new`], for a file that is not text.
+///
+/// # Errors
+///
+/// As [`write_new`].
+pub fn write_new_bytes(
+    folder: &Path,
+    file_name: &str,
+    contents: &[u8],
+) -> std::io::Result<PathBuf> {
     let name = plain_name(file_name);
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem, Some(extension)),
@@ -149,7 +229,7 @@ pub fn write_new(folder: &Path, file_name: &str, contents: &str) -> std::io::Res
             .open(&path)
         {
             Ok(mut file) => {
-                file.write_all(contents.as_bytes())?;
+                file.write_all(contents)?;
                 file.flush()?;
                 return Ok(path);
             }
@@ -165,9 +245,18 @@ pub fn write_new(folder: &Path, file_name: &str, contents: &str) -> std::io::Res
 
 impl ReportExporter for FileExporter {
     fn export(&self, file_name: &str, contents: &str) -> Result<String, String> {
+        self.export_bytes(file_name, contents.as_bytes(), "text/plain")
+    }
+
+    fn export_bytes(
+        &self,
+        file_name: &str,
+        contents: &[u8],
+        _mime: &str,
+    ) -> Result<String, String> {
         let mut last = "no folder to write to".to_owned();
         for folder in &self.folders {
-            match write_new(folder, file_name, contents) {
+            match write_new_bytes(folder, file_name, contents) {
                 Ok(path) => return Ok(format!("Saved as {}", path.display())),
                 Err(error) => last = format!("{}: {error}", folder.display()),
             }
@@ -200,6 +289,29 @@ mod tests {
         let path = dir.join("report.json");
         assert_eq!(said, format!("Saved as {}", path.display()));
         assert_eq!(std::fs::read_to_string(path).expect("readable"), "{}\n");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bytes_are_written_as_they_are() {
+        let dir = scratch("bytes");
+        let exporter = FileExporter::new(vec![dir.clone()]);
+        let bytes = [0x0E, 0x20, 0x00, 0xFF, b'.', b'F', b'I', b'T'];
+        let said = exporter
+            .export_bytes("run.fit", &bytes, "application/octet-stream")
+            .expect("written");
+        assert_eq!(said, format!("Saved as {}", dir.join("run.fit").display()));
+        assert_eq!(std::fs::read(dir.join("run.fit")).expect("readable"), bytes);
+        // Empty content is a file too, and a second one does not overwrite the first.
+        exporter
+            .export_bytes("run.fit", &[], "application/octet-stream")
+            .expect("written");
+        assert_eq!(std::fs::read(dir.join("run.fit")).expect("kept"), bytes);
+        assert!(
+            std::fs::read(dir.join("run-2.fit"))
+                .expect("second")
+                .is_empty()
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -254,6 +366,32 @@ mod tests {
             .expect_err("missing folder");
         assert!(error.starts_with(&missing.display().to_string()), "{error}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn every_exported_file_name_has_its_kind() {
+        use crate::run_export::{RunFormat, file_name};
+        use fennecpace_core::session::UnixMillis;
+
+        let at = UnixMillis(1_796_801_415_000);
+        for (name, kind) in [
+            (
+                "fennecpace-check-20261209-073015.json",
+                FileKind::CheckReport,
+            ),
+            ("fennecpace-debug-20261209-073015.zip", FileKind::DebugInfo),
+            (&file_name(at, RunFormat::Fit), FileKind::Run),
+            (&file_name(at, RunFormat::Tcx), FileKind::Run),
+            (&crate::backup::file_name(at), FileKind::Data),
+        ] {
+            assert_eq!(FileKind::of(name), Some(kind), "{name}");
+        }
+        // A file the app never writes has no kind; a prefix alone is not a name of another.
+        assert_eq!(FileKind::of("notes.json"), None);
+        assert_eq!(FileKind::of(""), None);
+        assert_eq!(FileKind::of("fennecpace-runs.json"), None);
+        let keys: std::collections::HashSet<_> = FileKind::ALL.map(FileKind::key).into();
+        assert_eq!(keys.len(), FileKind::ALL.len(), "keys are unique");
     }
 
     #[test]

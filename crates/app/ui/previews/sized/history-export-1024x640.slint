@@ -1,0 +1,20 @@
+// Preview only: history at 1024 x 640 (density Auto), the export sheet after a failed export.
+
+import { History, Nav, Settings } from "../../globals.slint";
+import { Page } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1024px;
+    height: 640px;
+
+    init => {
+        Nav.page = Page.history;
+        Settings.hr-zones-enabled = true;
+        History.export-message = "/home/someone/Documents: Permission denied (os error 13)";
+        History.export-open = true;
+    }
+
+    AppRoot {
+    }
+}

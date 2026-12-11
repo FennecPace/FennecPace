@@ -36,6 +36,48 @@ pub const RAMP_RATE_RANGE: (u16, u16) = (
 /// Ramp rate the app starts with, 0.01 km/h per second: [`RampRate::DEFAULT`] (1.0 km/h per
 /// second).
 pub const DEFAULT_RAMP_RATE: u16 = RampRate::DEFAULT.centi_kmh_per_s();
+/// The ramp rates offered in Settings. Chosen, not measured: replace with what a real
+/// treadmill shows to be comfortable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RampPreset {
+    /// 0.5 km/h per second.
+    Slow,
+    /// 1.0 km/h per second, the default ([`DEFAULT_RAMP_RATE`]).
+    Normal,
+    /// 2.0 km/h per second.
+    Fast,
+}
+
+impl RampPreset {
+    /// Every preset, slowest first: the order of the choice in Settings.
+    pub const ALL: [Self; 3] = [Self::Slow, Self::Normal, Self::Fast];
+
+    /// The rate, 0.01 km/h per second; always within [`RAMP_RATE_RANGE`].
+    #[must_use]
+    pub const fn rate(self) -> u16 {
+        match self {
+            Self::Slow => 50,
+            Self::Normal => DEFAULT_RAMP_RATE,
+            Self::Fast => 200,
+        }
+    }
+
+    /// The preset at this place in [`Self::ALL`]; `None` outside.
+    #[must_use]
+    pub fn from_index(index: i32) -> Option<Self> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| Self::ALL.get(i).copied())
+    }
+
+    /// The place in [`Self::ALL`] of the preset with exactly this rate; `None` for any other
+    /// rate (a custom one, kept from an older settings file).
+    #[must_use]
+    pub fn index_of_rate(rate: u16) -> Option<usize> {
+        Self::ALL.iter().position(|p| p.rate() == rate)
+    }
+}
+
 /// Custom auto lap range, metres.
 pub const CUSTOM_LAP_RANGE: (u32, u32) = (100, 100_000);
 
@@ -85,6 +127,8 @@ pub struct Settings {
     pub hr_sensor: Option<String>,
     /// Maximum heart rate and the heart-rate zones (feature `heart-rate-zones`).
     pub hr_zones: HrZones,
+    /// Record session logs (feature `run-log`). Off unless the user switches it on.
+    pub record_logs: bool,
 }
 
 impl Default for Settings {
@@ -109,6 +153,7 @@ impl Default for Settings {
             features_off: Vec::new(),
             hr_sensor: None,
             hr_zones: HrZones::default(),
+            record_logs: false,
         }
     }
 }

@@ -108,6 +108,7 @@
 //! - [`blank_report`], [`record_device`], [`apply_inspection`]: the same [`report::Report`].
 //! - [`verdict`]: the key facts of an inspection and the verdict in plain words.
 //! - [`privacy::redact`]: removes the Bluetooth address before a report leaves the device.
+//! - [`runlog`]: the session log format (JSON Lines), its writer, reader and file helpers.
 //! - [`report::AppReport`]: the report plus one top-level key `app`:
 //!
 //! ```text
@@ -134,6 +135,7 @@ pub mod inspect;
 pub mod names;
 pub mod privacy;
 pub mod report;
+pub mod runlog;
 pub mod select;
 pub mod sim;
 pub mod summary;

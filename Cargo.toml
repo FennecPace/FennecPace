@@ -19,6 +19,7 @@ fennecpace-ble = { path = "crates/ble" }
 # The library only; the command-line tool is its default feature `cli`.
 fennecpace-scan = { path = "crates/scan", default-features = false }
 fennecpace = { path = "crates/app" }
+fennecpace-fit = { path = "crates/fit" }
 slint = "1.19"
 slint-build = "1.19"
 # Headless Slint platform for the app smoke test; must match the slint version exactly.
@@ -33,6 +34,8 @@ serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", default-features = false }
 uuid = "1"
+# The debug export of the app: one zip of session logs and app facts. Deflate only.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

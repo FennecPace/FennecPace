@@ -269,7 +269,7 @@ pub fn to_text(workouts: &[Workout]) -> Result<String, serde_json::Error> {
 }
 
 /// Parses the file's text. `Ok(Err(version))`: a newer format.
-fn from_text(text: &str) -> Result<Result<Vec<Workout>, u64>, String> {
+pub(crate) fn from_text(text: &str) -> Result<Result<Vec<Workout>, u64>, String> {
     let envelope: Envelope = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if envelope.version > u64::from(FORMAT_VERSION) {
         return Ok(Err(envelope.version));

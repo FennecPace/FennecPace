@@ -1,4 +1,4 @@
-//! Real Bluetooth through `fennecpace-ble`: scan and connect. Thin on purpose: it cannot be
+//! Real Bluetooth through `fennecpace-ble`: scan, find and connect. Thin on purpose: it cannot be
 //! tested on a host without an adapter. "No adapter" and "Bluetooth off" become a visible scan
 //! message in the model, never a crash.
 
@@ -6,10 +6,27 @@ use std::time::Duration;
 
 use fennecpace_ble::{Adapter, Advertisement, BleError, BleTransport, DeviceKind};
 
+use crate::model::saved::NOT_FOUND;
 use crate::model::{Found, FoundKind, ScanFailure};
 
 /// How long one scan listens.
 pub const SCAN_TIME: Duration = Duration::from_secs(5);
+
+/// How long a connect looks for a saved device that no scan of this session found, per
+/// adapter. Longer than a scan: a sensor may need a moment on the skin to wake up.
+pub const FIND_TIME: Duration = Duration::from_secs(10);
+
+/// A device a connect looked for and saw.
+pub struct Located {
+    /// Every adapter, as for a scan.
+    pub adapters: Vec<Adapter>,
+    /// The adapter that saw it.
+    pub adapter: Adapter,
+    /// What the model gets: live data for its card.
+    pub found: Found,
+    /// What the check report records.
+    pub advertisement: Advertisement,
+}
 
 /// A finished scan: the adapters (kept for connecting) and the treadmills and heart-rate
 /// sensors found, each with its advertisement (kept for the report of a check).
@@ -58,6 +75,44 @@ pub async fn scan() -> ScanDone {
         return Err(failure(&e));
     }
     Ok((adapters, found))
+}
+
+/// Looks for the device `id` on every adapter in turn, scanning each for at most
+/// [`FIND_TIME`]. `kind` is what it was saved as; what it advertises now wins. Fails with
+/// [`NOT_FOUND`] when no adapter sees it, or with the reason Bluetooth cannot be used.
+pub async fn find(id: &str, kind: FoundKind) -> Result<Located, String> {
+    let adapters = fennecpace_ble::adapters().await.map_err(|e| e.plain())?;
+    let mut last_error = None;
+    for adapter in &adapters {
+        match adapter.find(id, FIND_TIME).await {
+            Ok(Some(ad)) => {
+                let kind = match ad.kind() {
+                    Some(DeviceKind::FitnessMachine) => FoundKind::Treadmill,
+                    Some(DeviceKind::HeartRateSensor) => FoundKind::HeartRateSensor,
+                    None => kind,
+                };
+                return Ok(Located {
+                    found: Found {
+                        // The id it was asked for, which the model and the saved entry know.
+                        id: id.to_owned(),
+                        kind,
+                        name: ad.name.clone(),
+                        rssi: ad.rssi,
+                    },
+                    adapter: adapter.clone(),
+                    advertisement: Advertisement {
+                        adapter_index: adapter.index(),
+                        ..ad
+                    },
+                    adapters: adapters.clone(),
+                });
+            }
+            Ok(None) => {}
+            Err(e) => last_error = Some(e),
+        }
+    }
+    // Typical when Bluetooth is switched off: the adapter exists but cannot scan.
+    Err(last_error.map_or_else(|| NOT_FOUND.to_owned(), |e| e.plain()))
 }
 
 /// Connects a device seen by `adapter`: a treadmill or a heart-rate sensor. Each call is its

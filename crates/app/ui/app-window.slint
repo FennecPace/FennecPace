@@ -5,7 +5,7 @@
 // `AppRoot` (`app-root.slint`) is the only place that reads the host globals.
 
 import { Theme } from "theme/tokens.slint";
-import { Check, Connection, History, Nav, Notices, Run, Settings, SimConsole, Workouts } from "globals.slint";
+import { Check, Connection, History, Nav, Notices, Run, Settings, SimConsole, Troubleshooting, Workouts } from "globals.slint";
 import { Format } from "format.slint";
 import {
     AutoLap, Capabilities, CloseAsk, CloseConfirm, CommandFailure, ConsoleOverride, ControlResult,
@@ -14,11 +14,12 @@ import {
     RunStep, RunSummary, ScanState, SettingOption, StartConfirm, StepEnd, StepKind, StepState,
     Support, Targets, TargetKind, Telemetry, UnitSystem, WorkoutProgress, WorkoutSummary,
     EditorRow, EditorRowKind, EditorField, TargetMode, Density, ChartPoint, ChartMarker, ChartMarkerKind,
-    Toast, ToastTone, SpeedNote, Volume, CheckStage, CheckVerdict, Fact, StepMark, TestRow,
+    Toast, ToastTone, SpeedNote, Volume, CheckStage, CheckVerdict, Fact, StepMark, TestRow, LogStatus,
 } from "types.slint";
 import { AppRoot } from "app-root.slint";
+import { YourData } from "globals.slint";
 
-export { Theme, Check, Connection, History, Nav, Notices, Run, Settings, SimConsole, Workouts, Format }
+export { Theme, Check, Connection, History, Nav, Notices, Run, Settings, SimConsole, Troubleshooting, Workouts, Format }
 export {
     AutoLap, Capabilities, CloseAsk, CloseConfirm, CommandFailure, ConsoleOverride, ControlResult,
     Device, DeviceKind, DeviceStatus, FeatureFlag, Lap, LapFlash, LinkLost, LinkState, Page,
@@ -26,8 +27,9 @@ export {
     RunStep, RunSummary, ScanState, SettingOption, StartConfirm, StepEnd, StepKind, StepState,
     Support, Targets, TargetKind, Telemetry, UnitSystem, WorkoutProgress, WorkoutSummary,
     EditorRow, EditorRowKind, EditorField, TargetMode, Density, ChartPoint, ChartMarker, ChartMarkerKind,
-    Toast, ToastTone, CheckStage, CheckVerdict, Fact, StepMark, TestRow,
+    Toast, ToastTone, CheckStage, CheckVerdict, Fact, StepMark, TestRow, LogStatus,
 }
+export { YourData }
 
 export component AppWindow inherits Window {
     title: "FennecPace";

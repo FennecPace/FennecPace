@@ -102,6 +102,133 @@ pub fn redact(report: &mut Report) -> Vec<&'static str> {
     removed
 }
 
+/// Text before a bare 12-digit hex address that marks it as a device id. Compared without case.
+const ID_PREFIXES: [&str; 12] = [
+    "dev_",
+    "dev-",
+    "dev/",
+    "address ",
+    "address=",
+    "address: ",
+    "addr ",
+    "addr=",
+    "addr: ",
+    "id=",
+    "id: ",
+    "#",
+];
+
+/// Tail of a UUID built on the Bluetooth base UUID: such a UUID names a service or
+/// characteristic, not a device, and is kept.
+const BASE_UUID_TAIL: &[u8] = b"-0000-1000-8000-00805f9b34fb";
+
+/// Replaces everything in `text` that is shaped like a Bluetooth address or a platform device
+/// id with [`REDACTED`], for error texts that go into a log or report.
+///
+/// Scrubbed:
+/// - six hex pairs joined by one separator throughout, `:`, `-` or `_`
+///   (`AA:BB:CC:DD:EE:FF`, `aa-bb-cc-dd-ee-ff`, `AA_BB_CC_DD_EE_FF`), anywhere in a word,
+/// - twelve bare hex digits right after a typical id prefix ([`ID_PREFIXES`], e.g. `dev_`,
+///   `address `, `#`) and not followed by a letter or digit,
+/// - a hyphenated UUID that is not built on the Bluetooth base UUID (a per-host device id on
+///   some platforms); service and characteristic UUIDs stay.
+///
+/// Everything else, the device name included, stays as it is.
+#[must_use]
+pub fn scrub_addresses(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = bytes.get(i..).unwrap_or_default();
+        let boundary_before = i == 0 || bytes.get(i - 1).is_none_or(|b| !b.is_ascii_alphanumeric());
+        let matched = if boundary_before {
+            device_uuid_len(rest)
+        } else {
+            None
+        }
+        .or_else(|| address_len(rest))
+        .or_else(|| bare_len(bytes, i));
+        if let Some(len) = matched {
+            out.extend_from_slice(REDACTED.as_bytes());
+            i += len;
+        } else {
+            if let Some(&b) = bytes.get(i) {
+                out.push(b);
+            }
+            i += 1;
+        }
+    }
+    // Only whole ASCII runs were replaced, so the rest is still valid UTF-8.
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+fn is_hex(b: Option<&u8>) -> bool {
+    b.is_some_and(u8::is_ascii_hexdigit)
+}
+
+/// Not a letter or digit (or the end): where an id ends.
+fn ends_here(b: Option<&u8>) -> bool {
+    b.is_none_or(|b| !b.is_ascii_alphanumeric())
+}
+
+/// Length of `AA:BB:CC:DD:EE:FF` (one separator throughout) at the start of `s`.
+fn address_len(s: &[u8]) -> Option<usize> {
+    let sep = *s.get(2)?;
+    if !matches!(sep, b':' | b'-' | b'_') {
+        return None;
+    }
+    for group in 0..6 {
+        let at = group * 3;
+        if !is_hex(s.get(at)) || !is_hex(s.get(at + 1)) {
+            return None;
+        }
+        if group < 5 && s.get(at + 2) != Some(&sep) {
+            return None;
+        }
+    }
+    // A seventh hex digit would make the last group longer than a pair.
+    (!is_hex(s.get(17))).then_some(17)
+}
+
+/// Length of a hyphenated UUID at the start of `s`, unless it is on the Bluetooth base UUID.
+fn device_uuid_len(s: &[u8]) -> Option<usize> {
+    const DASHES: [usize; 4] = [8, 13, 18, 23];
+    for at in 0..36 {
+        let ok = if DASHES.contains(&at) {
+            s.get(at) == Some(&b'-')
+        } else {
+            is_hex(s.get(at))
+        };
+        if !ok {
+            return None;
+        }
+    }
+    if !ends_here(s.get(36)) {
+        return None;
+    }
+    let tail = s.get(8..36)?;
+    (!tail.eq_ignore_ascii_case(BASE_UUID_TAIL)).then_some(36)
+}
+
+/// Length of twelve bare hex digits at `i` that follow an id prefix.
+fn bare_len(bytes: &[u8], i: usize) -> Option<usize> {
+    let s = bytes.get(i..)?;
+    if !(0..12).all(|k| is_hex(s.get(k))) || !ends_here(s.get(12)) {
+        return None;
+    }
+    let before = bytes.get(..i)?;
+    ID_PREFIXES
+        .iter()
+        .any(|p| {
+            before.len() >= p.len()
+                && before
+                    .get(before.len() - p.len()..)
+                    .is_some_and(|tail| tail.eq_ignore_ascii_case(p.as_bytes()))
+        })
+        .then_some(12)
+}
+
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -220,6 +347,89 @@ mod tests {
         redact(&mut report);
         assert_eq!(report.selected_device.unwrap().id, REDACTED);
         assert_eq!(report.errors[0].message, "the simulator's link dropped");
+    }
+
+    #[test]
+    fn scrub_removes_addresses_in_every_spelling() {
+        let cases = [
+            (
+                "connect AA:BB:CC:DD:EE:FF failed",
+                "connect redacted failed",
+            ),
+            (
+                "connect aa:bb:cc:dd:ee:ff failed",
+                "connect redacted failed",
+            ),
+            (
+                "hci0/dev_AA_BB_CC_DD_EE_FF: gone",
+                "hci0/dev_redacted: gone",
+            ),
+            ("peer aa-bb-cc-dd-ee-0f", "peer redacted"),
+            (
+                "BluetoothLE#BluetoothLE00:1a:7d:da:71:13-aa:bb:cc:dd:ee:ff",
+                "BluetoothLE#BluetoothLEredacted-redacted",
+            ),
+            ("(AA:BB:CC:DD:EE:FF)", "(redacted)"),
+            ("AA:BB:CC:DD:EE:FF", "redacted"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(scrub_addresses(input), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn scrub_bare_hex_only_after_an_id_prefix() {
+        assert_eq!(
+            scrub_addresses("dev_AABBCCDDEEFF lost"),
+            "dev_redacted lost"
+        );
+        assert_eq!(
+            scrub_addresses("Address: aabbccddeeff"),
+            "Address: redacted"
+        );
+        assert_eq!(scrub_addresses("id=AABBCCDDEEFF"), "id=redacted");
+        // No prefix: twelve hex digits may be anything (a hex dump), they stay.
+        assert_eq!(scrub_addresses("bytes aabbccddeeff"), "bytes aabbccddeeff");
+        // Thirteen digits after a prefix are not an address.
+        assert_eq!(scrub_addresses("dev_AABBCCDDEEFF0"), "dev_AABBCCDDEEFF0");
+        // Eleven are not either.
+        assert_eq!(scrub_addresses("dev_AABBCCDDEEF"), "dev_AABBCCDDEEF");
+    }
+
+    #[test]
+    fn scrub_keeps_near_misses_and_service_uuids() {
+        let kept = [
+            "",
+            "the link dropped",
+            "AA:BB:CC:DD:EE",
+            "AA:BB-CC:DD:EE:FF",
+            "AA:BB:CC:DD:EE:FG",
+            "AA:BB:CC:DD:EE:FFF",
+            "write to 00002ad9-0000-1000-8000-00805f9b34fb failed",
+            "write to 00002AD9-0000-1000-8000-00805F9B34FB failed",
+            "café, naïve résumé",
+        ];
+        for text in kept {
+            assert_eq!(scrub_addresses(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn scrub_removes_a_device_uuid() {
+        assert_eq!(
+            scrub_addresses("peripheral 3F2504E0-4F89-11D3-9A0C-0305E82C3301 gone"),
+            "peripheral redacted gone"
+        );
+    }
+
+    #[test]
+    fn scrub_handles_several_and_non_ascii_neighbours() {
+        assert_eq!(
+            scrub_addresses("é AA:BB:CC:DD:EE:FF → 11-22-33-44-55-66 ✓"),
+            "é redacted → redacted ✓"
+        );
+        let once = scrub_addresses("dev_AA_BB_CC_DD_EE_FF");
+        assert_eq!(scrub_addresses(&once), once);
     }
 
     #[test]

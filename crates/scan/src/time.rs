@@ -14,7 +14,13 @@ pub struct UtcTime {
 /// Formats a system time as UTC. Times before 1970 are shown as 1970-01-01T00:00:00Z.
 #[must_use]
 pub fn utc(time: SystemTime) -> UtcTime {
-    let secs = time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    utc_secs(time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()))
+}
+
+/// Formats whole seconds since the Unix epoch as UTC. Never panics; years past 9999 get more
+/// digits.
+#[must_use]
+pub fn utc_secs(secs: u64) -> UtcTime {
     let days = secs / 86_400;
     let rem = secs % 86_400;
     let (h, m, s) = (rem / 3600, rem % 3600 / 60, rem % 60);

@@ -60,6 +60,10 @@ pub enum Feature {
     /// entry point. The control test moves the belt through the belt controller like any run:
     /// every safety rule applies to it unchanged.
     MachineCheck,
+    /// Session log: records what the treadmill reports and what the app sends, with the app's
+    /// decisions in between, to a local file for troubleshooting. Observes only; it gates no
+    /// control of the belt.
+    RunLog,
 }
 
 /// Whether a feature is still opt-in or always on.
@@ -82,6 +86,7 @@ impl Feature {
         Self::HeartRateZones,
         Self::HeartRateSensor,
         Self::MachineCheck,
+        Self::RunLog,
     ];
 
     /// Stable kebab-case key, used in the store and in [`ENV_VAR`]. Never changes.
@@ -93,6 +98,7 @@ impl Feature {
             Self::HeartRateZones => "heart-rate-zones",
             Self::HeartRateSensor => "heart-rate-sensor",
             Self::MachineCheck => "machine-check",
+            Self::RunLog => "run-log",
         }
     }
 
@@ -105,6 +111,7 @@ impl Feature {
             Self::HeartRateZones => "Heart-rate zones",
             Self::HeartRateSensor => "Heart-rate sensors",
             Self::MachineCheck => "Check my treadmill",
+            Self::RunLog => "Session log",
         }
     }
 
@@ -134,6 +141,10 @@ impl Feature {
                  listens to its data for 20 seconds and writes a report file you can send to \
                  us. Read-only unless you start the control test, which moves the belt."
             }
+            Self::RunLog => {
+                "Records what the treadmill reports and what the app sends, for troubleshooting. \
+                 The file stays on this device until you export it."
+            }
         }
     }
 
@@ -141,7 +152,9 @@ impl Feature {
     #[must_use]
     pub const fn stage(self) -> Stage {
         match self {
-            Self::SimulatedTreadmill | Self::RampLead | Self::MachineCheck => Stage::Experimental,
+            Self::SimulatedTreadmill | Self::RampLead | Self::MachineCheck | Self::RunLog => {
+                Stage::Experimental
+            }
             Self::HeartRateZones | Self::HeartRateSensor => Stage::Preview,
         }
     }
@@ -400,6 +413,19 @@ mod tests {
         assert!(!FeatureFlags::default().is_enabled(feature));
         let mut flags = FeatureFlags::default();
         assert!(flags.apply_env_override("machine-check").is_empty());
+        assert!(flags.is_enabled(feature));
+    }
+
+    #[test]
+    fn run_log_is_experimental_and_off_by_default() {
+        let feature = Feature::RunLog;
+        assert_eq!(feature.key(), "run-log");
+        assert_eq!("run-log".parse::<Feature>(), Ok(feature));
+        assert_eq!(feature.name(), "Session log");
+        assert_eq!(feature.stage(), Stage::Experimental);
+        assert!(!FeatureFlags::default().is_enabled(feature));
+        let mut flags = FeatureFlags::default();
+        assert!(flags.apply_env_override("run-log").is_empty());
         assert!(flags.is_enabled(feature));
     }
 

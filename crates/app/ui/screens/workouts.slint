@@ -1,5 +1,5 @@
-// Workouts: list | editor. The list holds the saved workouts and the read-only templates. The
-// editor of the selected workout: name and Start, a status line (caps, errors), the profile
+// Workouts: list | editor. The list holds the saved workouts and, after "From template", the
+// read-only templates (hidden by default: a fresh install lists nothing). The editor of the selected workout: name and Start, a status line (caps, errors), the profile
 // chart, totals, then the step table with its repeat groups. Every edit is a request; the host
 // parses, validates and sends back the rows. Editing never touches a running workout: the run
 // holds its own copy of the plan, and this page is not reachable during a run.
@@ -22,6 +22,7 @@ export component WorkoutsPage inherits Rectangle {
     in property <bool> compact;
 
     in property <[WorkoutSummary]> workouts;
+    in property <bool> templates-shown;
     in-out property <int> selected-index;
     in property <bool> selected-builtin;
     in property <string> selected-name;
@@ -43,6 +44,7 @@ export component WorkoutsPage inherits Rectangle {
 
     callback select(int);
     callback new-workout();
+    callback show-templates(bool);
     callback duplicate(int);
     callback rename(int, string);
     callback delete(int);
@@ -72,6 +74,7 @@ export component WorkoutsPage inherits Rectangle {
     property <int> lit-row: root.hover-row >= 0 ? root.hover-row : root.active-row;
     // The host keeps saved workouts first and templates after them.
     property <bool> has-saved: root.workouts.length > 0 && !root.workouts[0].builtin;
+    property <bool> has-selection: root.selected-index >= 0 && root.selected-index < root.workouts.length;
     property <WorkoutSummary> current: root.workouts[root.selected-index];
 
     // Size class from the window (this element's laid-out width would loop).
@@ -139,7 +142,7 @@ export component WorkoutsPage inherits Rectangle {
         spacing: Theme.space-lg;
 
         // ---------------------------------------------------------------- list
-        if !root.compact || !root.phone-editor: VerticalLayout {
+        if !root.compact || !root.phone-editor || !root.has-selection: VerticalLayout {
             min-width: root.compact ? 0 : root.list-width;
             max-width: root.compact ? 100000px : root.list-width;
             spacing: Theme.gap;
@@ -158,7 +161,7 @@ export component WorkoutsPage inherits Rectangle {
                 }
             }
 
-            // Saved first, then the templates. Entries of the other group take no height and no
+            // Saved first, then the templates (only listed while shown). Entries of the other group take no height and no
             // spacing (each card brings its own gap).
             ScrollColumn {
                 vertical-stretch: 1;
@@ -178,12 +181,12 @@ export component WorkoutsPage inherits Rectangle {
                     inner-spacing: Theme.space-sm;
 
                     Body {
-                        text: "No saved workouts yet";
+                        text: "No workouts yet";
                         strong: true;
                     }
 
                     Small {
-                        text: "Build one from scratch, or open a template below and duplicate it to make it yours.";
+                        text: "Build one from scratch, or start from a template.";
                         wrap: word-wrap;
                     }
 
@@ -199,7 +202,7 @@ export component WorkoutsPage inherits Rectangle {
                 }
 
                 for pass in 2: VerticalLayout {
-                    if pass == 1: VerticalLayout {
+                    if pass == 1 && root.templates-shown: VerticalLayout {
                         padding-bottom: Theme.space-sm;
 
                         SectionLabel {
@@ -209,9 +212,9 @@ export component WorkoutsPage inherits Rectangle {
                     }
 
                     for w[i] in root.workouts: VerticalLayout {
-                        padding-bottom: w.builtin == (pass == 1) ? Theme.space-sm : 0;
+                        padding-bottom: w.builtin == (pass == 1) && (pass == 0 || root.templates-shown) ? Theme.space-sm : 0;
 
-                        if w.builtin == (pass == 1): ListRow {
+                        if w.builtin == (pass == 1) && (pass == 0 || root.templates-shown): ListRow {
                             style: ListRowStyle.card;
                             clickable: true;
                             stacked: true;
@@ -231,8 +234,20 @@ export component WorkoutsPage inherits Rectangle {
                         }
                     }
 
-                    if pass == 0: Rectangle {
-                        height: Theme.space-lg;
+                    // Templates on request, under the saved workouts.
+                    if pass == 0: VerticalLayout {
+                        padding-top: root.has-saved ? 0 : Theme.space-sm;
+                        padding-bottom: Theme.space-lg;
+
+                        Button {
+                            text: root.templates-shown ? "Hide templates" : "From template";
+                            icon: root.templates-shown ? IconName.up : IconName.down;
+                            kind: ButtonKind.ghost;
+                            fill: true;
+                            clicked => {
+                                root.show-templates(!root.templates-shown);
+                            }
+                        }
                     }
                 }
 
@@ -269,7 +284,32 @@ export component WorkoutsPage inherits Rectangle {
         }
 
         // ---------------------------------------------------------------- editor
-        if !root.compact || root.phone-editor: VerticalLayout {
+        // Nothing selected (empty list): a hint in place of the editor.
+        if !root.compact && !root.has-selection: VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0;
+
+            Panel {
+                sunken: true;
+                inner-spacing: Theme.space-sm;
+
+                Body {
+                    text: "No workout selected";
+                    strong: true;
+                }
+
+                Small {
+                    text: "Make a new workout, or start from a template.";
+                    wrap: word-wrap;
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+            }
+        }
+
+        if (!root.compact || root.phone-editor) && root.has-selection: VerticalLayout {
             horizontal-stretch: 1;
             min-width: 0;
             spacing: Theme.gap;
@@ -467,7 +507,7 @@ export component WorkoutsPage inherits Rectangle {
                         }
 
                         if root.selected-builtin: Button {
-                            text: "Duplicate to edit";
+                            text: "Use template";
                             kind: ButtonKind.primary;
                             size: ButtonSize.small;
                             clicked => {

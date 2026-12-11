@@ -14,6 +14,10 @@
 //!
 //! Nothing here builds a GATT operation: [`Command::Gatt`] carries the belt controller's.
 //!
+//! A Bluetooth device that no scan of this session found (a saved one) is looked for first
+//! ([`ble::find`]); what that finds is kept as if a scan had found it, then the connect (or the
+//! check) goes on as usual.
+//!
 //! A heart-rate sensor is a second link with its own task ([`sensor`]), its own generation and
 //! its own close signal. It never shares a task, a queue or a lock with the treadmill link, so
 //! sensor I/O cannot delay a treadmill operation.
@@ -39,8 +43,11 @@ use tokio::task::JoinHandle;
 use crate::export::ReportExporter;
 use crate::model::sensor::SensorId;
 use crate::model::view::View;
-use crate::model::{App, CloseOutcome, Command, DeviceId, GattResult, Input, SimOp, UiIntent};
+use crate::model::{
+    App, CloseOutcome, Command, DeviceId, FoundKind, GattResult, Input, SimOp, UiIntent,
+};
 use crate::persist::Store;
+use crate::runlog::{self, Tap};
 use crate::simulator::{SimDevice, apply_sensor};
 use crate::sound::CuePlayer;
 
@@ -68,6 +75,11 @@ enum Event {
     Sensor(u64, Input),
     /// An input from the check of this check generation.
     Check(u64, Input),
+    /// A connect or check looked for a device and saw it. Kept whatever the generation: it is
+    /// a fact about the device, not about a link.
+    Located(Box<ble::Located>),
+    /// The debug export's thread is done: where the zip went, or why it could not be written.
+    DebugExported(Result<String, String>),
 }
 
 struct LinkHandle {
@@ -98,10 +110,20 @@ struct Driver<P> {
     check_generation: u64,
     /// Where exported reports go.
     exporter: std::sync::Arc<dyn ReportExporter>,
+    /// Where a data file to import is looked for.
+    import_from: Vec<std::path::PathBuf>,
+    /// The checked data file waiting for the user's confirmation.
+    pending_import: Option<Box<crate::backup::DataFile>>,
     scan: Option<JoinHandle<()>>,
     queue: VecDeque<Input>,
     /// Cue sounds; never blocks.
     player: Box<dyn CuePlayer>,
+    /// The session log's tap. It only observes: see [`runlog`].
+    tap: Tap,
+    /// Where the session logs are, for the debug export.
+    logs: Option<std::path::PathBuf>,
+    /// The monotonic clock the session log's timestamps come from.
+    clock: Instant,
 }
 
 /// Wall clock in ms since the Unix epoch; 0 if the clock is before it.
@@ -133,6 +155,16 @@ fn report_close(outcome: CloseOutcome) {
     eprintln!("fennecpace: closed during a run: {what}");
 }
 
+/// Folders the driver reads from or writes to besides the store.
+#[derive(Debug, Clone, Default)]
+pub struct Folders {
+    /// Where session logs go; `None`: none are written.
+    pub logs: Option<std::path::PathBuf>,
+    /// Where a data file to import is looked for; empty: no import (the model does not
+    /// offer it either).
+    pub import_from: Vec<std::path::PathBuf>,
+}
+
 /// Runs the model until [`Message::Quit`] or until the sender is dropped. Calls `push` with
 /// every new view and hands cue sounds to `player`. Blocks the calling thread; start it on a
 /// thread of its own.
@@ -147,7 +179,9 @@ pub fn run<P: FnMut(View)>(
     push: P,
     player: Box<dyn CuePlayer>,
     exporter: std::sync::Arc<dyn ReportExporter>,
+    folders: Folders,
 ) -> std::io::Result<()> {
+    let Folders { logs, import_from } = folders;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()?;
@@ -169,9 +203,14 @@ pub fn run<P: FnMut(View)>(
         check_abort: None,
         check_generation: 0,
         exporter,
+        import_from,
+        pending_import: None,
         scan: None,
         queue: VecDeque::new(),
         player,
+        tap: Tap::in_dir(logs.clone()),
+        logs,
+        clock: Instant::now(),
     };
     runtime.block_on(driver.main(messages, event_rx));
     Ok(())
@@ -187,7 +226,13 @@ impl<P: FnMut(View)> Driver<P> {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last = Instant::now();
         let mut close_reported = false;
-        (self.push)(self.app.view());
+        let view = self.view();
+        (self.push)(view);
+        // The window is up; the run list is read here, on this thread, and shows when it is
+        // read (see `persist::runs`).
+        let (runs, report) = self.store.runs().load_index();
+        report_runs(&report);
+        self.queue.push_back(Input::RunsLoaded(runs));
         loop {
             tokio::select! {
                 message = messages.recv() => match message {
@@ -211,7 +256,11 @@ impl<P: FnMut(View)> Driver<P> {
                 }
             }
             while let Some(input) = self.queue.pop_front() {
+                let log_ms = self.log_ms();
+                self.tap.input(log_ms, &input);
                 let commands = self.app.handle(input);
+                self.tap
+                    .notes(log_ms, self.app.recording(), self.app.take_notes());
                 for command in commands {
                     self.perform(command);
                 }
@@ -220,7 +269,8 @@ impl<P: FnMut(View)> Driver<P> {
                 close_reported = true;
                 report_close(outcome);
             }
-            (self.push)(self.app.view());
+            let view = self.view();
+            (self.push)(view);
         }
         // Dropping the links' senders makes their tasks disconnect.
         self.link = None;
@@ -231,6 +281,21 @@ impl<P: FnMut(View)> Driver<P> {
         if let Some(scan) = self.scan.take() {
             scan.abort();
         }
+        // Last of all: the log file is finished, with a bounded wait for its writer.
+        self.tap.close(self.log_ms());
+    }
+
+    /// Milliseconds on the session log's clock.
+    fn log_ms(&self) -> i64 {
+        i64::try_from(self.clock.elapsed().as_millis()).unwrap_or(i64::MAX)
+    }
+
+    /// The model's view, with what only the driver knows: whether the session log is being
+    /// written. Nothing of the log goes back into the model.
+    fn view(&self) -> View {
+        let mut view = self.app.view();
+        view.troubleshooting.status = self.tap.status();
+        view
     }
 
     /// The adapter that saw this device in the last scan.
@@ -264,18 +329,39 @@ impl<P: FnMut(View)> Driver<P> {
             }
             DeviceId::Ble(id) => {
                 let found = self.adapter_of(&id).zip(self.seen.get(&id).cloned());
-                let Some((adapter, advertisement)) = found else {
-                    self.queue
-                        .push_back(Input::CheckFailed("scan again to find it".to_owned()));
-                    return;
-                };
-                tokio::spawn(check::run_bluetooth(
-                    adapter,
-                    advertisement,
-                    generation,
-                    abort,
-                    events,
-                ));
+                if let Some((adapter, advertisement)) = found {
+                    tokio::spawn(check::run_bluetooth(
+                        adapter,
+                        advertisement,
+                        generation,
+                        abort,
+                        events,
+                    ));
+                } else {
+                    // A saved treadmill no scan found: look for it first.
+                    tokio::spawn(async move {
+                        match ble::find(&id, FoundKind::Treadmill).await {
+                            Ok(located) => {
+                                let adapter = located.adapter.clone();
+                                let advertisement = located.advertisement.clone();
+                                let _ = events.send(Event::Located(Box::new(located)));
+                                check::run_bluetooth(
+                                    adapter,
+                                    advertisement,
+                                    generation,
+                                    abort,
+                                    events,
+                                )
+                                .await;
+                            }
+                            Err(reason) => {
+                                // As below: only a driver that is shutting down stops listening.
+                                let _ = events
+                                    .send(Event::Check(generation, Input::CheckFailed(reason)));
+                            }
+                        }
+                    });
+                }
             }
         }
         self.check_abort = Some(handle);
@@ -308,6 +394,21 @@ impl<P: FnMut(View)> Driver<P> {
                     self.queue.push_back(input);
                 }
             }
+            Event::Located(located) => {
+                let ble::Located {
+                    adapters,
+                    found,
+                    advertisement,
+                    ..
+                } = *located;
+                for adapter in adapters {
+                    if !self.adapters.iter().any(|a| a.index() == adapter.index()) {
+                        self.adapters.push(adapter);
+                    }
+                }
+                self.seen.insert(found.id.clone(), advertisement);
+                self.queue.push_back(Input::DeviceSeen(found));
+            }
             Event::ScanDone(result) => {
                 self.scan = None;
                 match result {
@@ -323,6 +424,7 @@ impl<P: FnMut(View)> Driver<P> {
                     Err(failure) => self.queue.push_back(Input::ScanFailed(failure)),
                 }
             }
+            Event::DebugExported(result) => self.queue.push_back(Input::DebugExported(result)),
         }
     }
 
@@ -364,16 +466,15 @@ impl<P: FnMut(View)> Driver<P> {
             Command::Connect(DeviceId::Ble(id)) => {
                 self.generation = self.generation.wrapping_add(1);
                 self.link = None;
-                let adapter = self.adapter_of(&id);
-                let Some(adapter) = adapter else {
-                    self.queue
-                        .push_back(Input::ConnectFailed("scan again to find it".to_owned()));
-                    return;
-                };
+                let known = self.adapter_of(&id);
                 let events = self.events.clone();
                 let generation = self.generation;
                 tokio::spawn(async move {
-                    let event = match ble::connect(adapter, id).await {
+                    let event = match locate(known, &id, FoundKind::Treadmill, &events).await {
+                        Ok(adapter) => ble::connect(adapter, id).await,
+                        Err(reason) => Err(reason),
+                    };
+                    let event = match event {
                         Ok(transport) => Event::BleConnected(generation, transport),
                         Err(reason) => Event::Input(generation, Input::ConnectFailed(reason)),
                     };
@@ -427,6 +528,36 @@ impl<P: FnMut(View)> Driver<P> {
                     eprintln!("fennecpace: workouts not saved: {error}");
                 }
             }
+            Command::SaveDevices(list) => {
+                if let Err(error) = self.store.save_devices(&list) {
+                    eprintln!("fennecpace: saved devices not stored: {error}");
+                }
+            }
+            Command::SaveRun(run) => {
+                if let Err(error) = self.store.runs().save(&run) {
+                    eprintln!("fennecpace: run not saved: {error}");
+                }
+            }
+            Command::LoadRunSeries(id) => {
+                let samples = self.store.runs().load_series(id);
+                self.queue.push_back(Input::RunSeries(id, samples));
+            }
+            Command::DeleteRun(id) => {
+                if let Err(error) = self.store.runs().delete(id) {
+                    eprintln!("fennecpace: run not deleted: {error}");
+                }
+            }
+            Command::RestoreRun(id) => {
+                if let Err(error) = self.store.runs().restore(id) {
+                    eprintln!("fennecpace: run not restored: {error}");
+                }
+            }
+            Command::ForgetDeletedRun => self.store.runs().forget_deleted(),
+            Command::DeleteAllRuns => {
+                if let Err(error) = self.store.runs().delete_all() {
+                    eprintln!("fennecpace: not every run was deleted: {error}");
+                }
+            }
             Command::StartCheck(device) => self.start_check(device),
             Command::CancelCheck => self.cancel_check(),
             Command::SimProfile(profile) => {
@@ -442,6 +573,89 @@ impl<P: FnMut(View)> Driver<P> {
                 let result = self.exporter.export(&file_name, &contents);
                 self.queue.push_back(Input::Exported(result));
             }
+            Command::ExportDebug {
+                file_name,
+                info,
+                check_report,
+            } => {
+                // Reading the logs and compressing them takes time: on a thread of its own.
+                let job = runlog::bundle::Job {
+                    logs: self.logs.clone(),
+                    file_name,
+                    info,
+                    check_report,
+                    flushed: self.tap.flush(),
+                };
+                let exporter = std::sync::Arc::clone(&self.exporter);
+                let events = self.events.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("fennecpace-debug-export".to_owned())
+                    .spawn(move || {
+                        let result = runlog::bundle::export(job, exporter.as_ref());
+                        // As elsewhere: only a driver that is shutting down stops listening.
+                        let _ = events.send(Event::DebugExported(result));
+                    });
+                if let Err(error) = spawned {
+                    self.queue
+                        .push_back(Input::DebugExported(Err(error.to_string())));
+                }
+            }
+            Command::ExportRun {
+                info,
+                samples,
+                format,
+            } => {
+                let samples = samples.or_else(|| self.store.runs().load_series(info.id));
+                let result = crate::run_export::export(
+                    &info,
+                    samples.as_deref(),
+                    format,
+                    self.exporter.as_ref(),
+                );
+                self.queue.push_back(Input::RunExported(result));
+            }
+            Command::ExportData {
+                settings,
+                workouts,
+                devices,
+            } => {
+                let result = export_data(
+                    &settings,
+                    &workouts,
+                    &devices,
+                    &mut self.store,
+                    self.exporter.as_ref(),
+                );
+                self.queue.push_back(Input::DataExported(result));
+            }
+            Command::FindImport => {
+                self.pending_import = None;
+                let result = find_import(&self.import_from).map(|(file, data)| {
+                    let preview = crate::model::data::Preview {
+                        file,
+                        workouts: data.workouts.len(),
+                        devices: data.devices.list().len(),
+                        runs: data.runs.len(),
+                    };
+                    self.pending_import = Some(Box::new(data));
+                    preview
+                });
+                self.queue.push_back(Input::ImportReady(result));
+            }
+            Command::ApplyImport => {
+                let result = match self.pending_import.take() {
+                    Some(data) => crate::backup::apply(&mut self.store, *data).map(Box::new),
+                    None => Err("the file is no longer there; import it again".to_owned()),
+                };
+                let applied = result.is_ok();
+                self.queue.push_back(Input::Imported(result));
+                if applied {
+                    let (runs, report) = self.store.runs().load_index();
+                    report_runs(&report);
+                    self.queue.push_back(Input::RunsLoaded(runs));
+                }
+            }
+            Command::ForgetImport => self.pending_import = None,
         }
     }
 
@@ -462,15 +676,14 @@ impl<P: FnMut(View)> Driver<P> {
                 )),
             },
             SensorId::Ble(id) => {
-                let adapter = self.adapter_of(&id);
-                let Some(adapter) = adapter else {
-                    self.queue.push_back(Input::SensorConnectFailed(
-                        "scan again to find it".to_owned(),
-                    ));
-                    return;
-                };
+                let known = self.adapter_of(&id);
                 tokio::spawn(async move {
-                    match ble::connect(adapter, id).await {
+                    let connected =
+                        match locate(known, &id, FoundKind::HeartRateSensor, &events).await {
+                            Ok(adapter) => ble::connect(adapter, id).await,
+                            Err(reason) => Err(reason),
+                        };
+                    match connected {
                         Ok(transport) => sensor::run(transport, generation, close_rx, events).await,
                         Err(reason) => {
                             // As above: only a driver that is shutting down stops listening.
@@ -486,6 +699,8 @@ impl<P: FnMut(View)> Driver<P> {
     }
 
     fn gatt(&mut self, action: Action) {
+        self.tap
+            .op(self.log_ms(), &log_op(&action), self.link.is_some());
         if let Some(link) = &self.link
             && link.operations.send(action.clone()).is_ok()
         {
@@ -504,5 +719,117 @@ impl<P: FnMut(View)> Driver<P> {
             },
             Action::Write { id, .. } => GattResult::Written { id, result: failed },
         }));
+    }
+}
+
+/// A GATT action as the session log's tap takes it: borrowed, to be copied into a record.
+pub(crate) fn log_op(action: &Action) -> runlog::Op<'_> {
+    match action {
+        Action::Subscribe(characteristic) => runlog::Op::Subscribe(*characteristic),
+        Action::Read(characteristic) => runlog::Op::Read(*characteristic),
+        Action::Write { id, value } => runlog::Op::Write { key: *id, value },
+    }
+}
+
+/// The adapter to connect `id` with: `known` (a scan of this session saw it), or else the one
+/// that sees it when looked for; that is reported to the driver as [`Event::Located`]. Fails
+/// with the plain reason (`NOT_FOUND` when it was not seen).
+async fn locate(
+    known: Option<Adapter>,
+    id: &str,
+    kind: FoundKind,
+    events: &UnboundedSender<Event>,
+) -> Result<Adapter, String> {
+    if let Some(adapter) = known {
+        return Ok(adapter);
+    }
+    let located = ble::find(id, kind).await?;
+    let adapter = located.adapter.clone();
+    // A closed receiver means the driver is shutting down; nothing is left to tell.
+    let _ = events.send(Event::Located(Box::new(located)));
+    Ok(adapter)
+}
+
+/// Writes the user's data file and hands it to the exporter. Returns what to tell the user.
+fn export_data(
+    settings: &crate::model::settings::Settings,
+    workouts: &[fennecpace_core::workout::model::Workout],
+    devices: &[crate::model::saved::SavedDevice],
+    store: &mut Store,
+    exporter: &dyn ReportExporter,
+) -> Result<String, String> {
+    let now = wall_clock();
+    let file = crate::backup::export(settings, workouts, devices, store.runs(), now)?;
+    let said = exporter.export_bytes(
+        &crate::backup::file_name(now),
+        &file.bytes,
+        crate::backup::MIME,
+    )?;
+    Ok(match file.unreadable {
+        0 => said,
+        1 => format!("{said} One stored run could not be read and is not in it."),
+        n => format!("{said} {n} stored runs could not be read and are not in it."),
+    })
+}
+
+/// The newest data file in `folders`, checked: its name for the user and its content.
+fn find_import(
+    folders: &[std::path::PathBuf],
+) -> Result<(String, crate::backup::DataFile), String> {
+    let Some(path) = crate::backup::find_newest(folders) else {
+        let places: Vec<String> = folders.iter().map(|f| f.display().to_string()).collect();
+        return Err(format!(
+            "No data file found. Put a {}-….json file into {}.",
+            crate::backup::FORMAT,
+            if places.is_empty() {
+                "a folder the app can read".to_owned()
+            } else {
+                places.join(" or ")
+            }
+        ));
+    };
+    let shown = path.display().to_string();
+    crate::backup::read(&path)
+        .map(|data| (shown.clone(), data))
+        .map_err(|why| format!("{shown} cannot be imported: {why}"))
+}
+
+/// Says on stderr which run files were not listed.
+fn report_runs(report: &crate::persist::runs::Report) {
+    use crate::persist::runs::Problem;
+    for (path, problem) in &report.problems {
+        let path = path.display();
+        match problem {
+            Problem::Corrupt {
+                error,
+                backup: Some(backup),
+            } => eprintln!(
+                "fennecpace: run file {path} unreadable ({error}); moved to {}",
+                backup.display()
+            ),
+            Problem::Corrupt {
+                error,
+                backup: None,
+            } => {
+                eprintln!("fennecpace: run file {path} unreadable ({error}) and could not be moved")
+            }
+            Problem::Newer { version } => eprintln!(
+                "fennecpace: run file {path} has version {version}, newer than this FennecPace \
+                 understands; left alone"
+            ),
+            Problem::Unreadable(error) => {
+                eprintln!("fennecpace: run file {path} could not be read ({error})");
+            }
+            Problem::Duplicate => {
+                eprintln!("fennecpace: run file {path} holds a run listed already; left alone");
+            }
+        }
+    }
+    if report.over_limit > 0 {
+        eprintln!(
+            "fennecpace: {} oldest runs beyond the limit are not listed; their files go with \
+             the next saved run",
+            report.over_limit
+        );
     }
 }

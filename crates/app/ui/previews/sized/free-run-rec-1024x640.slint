@@ -1,0 +1,28 @@
+// Preview only: free run at 1024 x 640 (density Auto) while the session log is recorded.
+
+import { Run, Troubleshooting } from "../../globals.slint";
+import { LogStatus, RunMode } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1024px;
+    height: 640px;
+
+    init => {
+        Run.mode = RunMode.free;
+        Run.telemetry.speed = 1100;
+        Run.telemetry.incline = 50;
+        Run.targets.speed = 1100;
+        Run.targets.incline = 50;
+        Run.telemetry.distance-m = 1870;
+        Run.telemetry.elapsed-s = 619;
+        Run.telemetry.heart-rate = 151;
+        Run.lap-flash.serial = 0;
+        Troubleshooting.enabled = true;
+        Troubleshooting.recording = true;
+        Troubleshooting.status = LogStatus.recording;
+    }
+
+    AppRoot {
+    }
+}

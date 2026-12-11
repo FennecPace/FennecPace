@@ -4,7 +4,7 @@
 //! Decoders never abort the run: a failure becomes a `decode_error` string next to the hex.
 
 use fennecpace_ftms::codec::DecodeError;
-use fennecpace_ftms::codec::control_point::{Response, ResultCode};
+use fennecpace_ftms::codec::control_point::{Request, Response, ResultCode, StopKind};
 use fennecpace_ftms::codec::feature::{
     FitnessMachineFeature, MachineFeatures, TargetSettingFeatures,
 };
@@ -247,6 +247,57 @@ pub fn notification(characteristic: u128, bytes: &[u8]) -> Decoded {
             value: None,
             error: None,
         }
+    }
+}
+
+/// Decodes a value the app writes, by its characteristic: for the control point the request
+/// and its parameter, so a log names what was sent without the caller naming request types.
+/// Other characteristics have no decoder and give `decoder: None`.
+///
+/// Only the six requests a treadmill client uses are decoded; any other op code, an empty write
+/// or a malformed parameter becomes a `decode_error` next to the hex.
+#[must_use]
+pub fn write(characteristic: u128, bytes: &[u8]) -> Decoded {
+    if characteristic == expand(uuid::FITNESS_MACHINE_CONTROL_POINT) {
+        Decoded::from("control_point_request", Request::decode(bytes), |r| {
+            request(&r)
+        })
+    } else {
+        Decoded {
+            decoder: None,
+            value: None,
+            error: None,
+        }
+    }
+}
+
+fn request(r: &Request) -> Value {
+    let op_code = format!("0x{:02x}", u8::from(r.op_code()));
+    match r {
+        Request::RequestControl => json!({ "request": "request_control", "op_code": op_code }),
+        Request::Reset => json!({ "request": "reset", "op_code": op_code }),
+        Request::SetTargetSpeed(v) => json!({
+            "request": "set_target_speed",
+            "op_code": op_code,
+            "target_speed_raw": v,
+            "target_speed_kmh": f64::from(*v) / 100.0,
+        }),
+        Request::SetTargetInclination(v) => json!({
+            "request": "set_target_inclination",
+            "op_code": op_code,
+            "target_inclination_raw": v,
+            "target_inclination_percent": f64::from(*v) / 10.0,
+        }),
+        Request::StartOrResume => json!({ "request": "start_or_resume", "op_code": op_code }),
+        Request::StopOrPause(kind) => json!({
+            "request": "stop_or_pause",
+            "op_code": op_code,
+            "control_information": format!("0x{:02x}", u8::from(*kind)),
+            "kind": match kind {
+                StopKind::Stop => "stop",
+                StopKind::Pause => "pause",
+            },
+        }),
     }
 }
 
@@ -567,6 +618,74 @@ mod tests {
         let none = notification(expand(uuid::RSC_MEASUREMENT), &[1, 2, 3]);
         assert_eq!(none.decoder, None);
         assert!(none.value.is_none() && none.error.is_none());
+    }
+
+    fn written(bytes: &[u8]) -> Decoded {
+        write(expand(uuid::FITNESS_MACHINE_CONTROL_POINT), bytes)
+    }
+
+    #[test]
+    fn write_decodes_every_request() {
+        let cases: [(&[u8], &str); 6] = [
+            (&[0x00], "request_control"),
+            (&[0x01], "reset"),
+            (&[0x02, 0xE8, 0x03], "set_target_speed"),
+            (&[0x03, 0xF6, 0xFF], "set_target_inclination"),
+            (&[0x07], "start_or_resume"),
+            (&[0x08, 0x02], "stop_or_pause"),
+        ];
+        for (bytes, name) in cases {
+            let d = written(bytes);
+            assert_eq!(d.decoder, Some("control_point_request"));
+            assert_eq!(d.error, None, "{name}");
+            let v = d.value.unwrap_or_default();
+            assert_eq!(v["request"], name);
+            assert_eq!(v["op_code"], format!("0x{:02x}", bytes[0]));
+        }
+        let speed = written(&[0x02, 0xE8, 0x03]).value.unwrap_or_default();
+        assert_eq!(speed["target_speed_raw"], 1000);
+        assert_eq!(speed["target_speed_kmh"], 10.0);
+        let incline = written(&[0x03, 0xF6, 0xFF]).value.unwrap_or_default();
+        assert_eq!(incline["target_inclination_raw"], -10);
+        assert_eq!(incline["target_inclination_percent"], -1.0);
+        let stop = written(&[0x08, 0x01]).value.unwrap_or_default();
+        assert_eq!(stop["kind"], "stop");
+        assert_eq!(stop["control_information"], "0x01");
+        let pause = written(&[0x08, 0x02]).value.unwrap_or_default();
+        assert_eq!(pause["kind"], "pause");
+    }
+
+    #[test]
+    fn write_speed_limits() {
+        let max = written(&[0x02, 0xFF, 0xFF]).value.unwrap_or_default();
+        assert_eq!(max["target_speed_raw"], 65_535);
+        let zero = written(&[0x02, 0x00, 0x00]).value.unwrap_or_default();
+        assert_eq!(zero["target_speed_raw"], 0);
+        let min = written(&[0x03, 0x00, 0x80]).value.unwrap_or_default();
+        assert_eq!(min["target_inclination_raw"], -32_768);
+    }
+
+    #[test]
+    fn write_keeps_errors_for_empty_truncated_and_unknown() {
+        let bad: [&[u8]; 8] = [
+            &[],
+            &[0x02],
+            &[0x02, 0xE8],
+            &[0x03, 0x01],
+            &[0x08],
+            &[0x08, 0x00],
+            &[0x07, 0x00],
+            &[0x05, 0x10, 0x00],
+        ];
+        for bytes in bad {
+            let d = written(bytes);
+            assert_eq!(d.decoder, Some("control_point_request"), "{bytes:02x?}");
+            assert!(d.value.is_none(), "{bytes:02x?}");
+            assert!(d.error.is_some(), "{bytes:02x?}");
+        }
+        let other = write(expand(uuid::TREADMILL_DATA), &[0x00]);
+        assert_eq!(other.decoder, None);
+        assert!(other.value.is_none() && other.error.is_none());
     }
 
     #[test]

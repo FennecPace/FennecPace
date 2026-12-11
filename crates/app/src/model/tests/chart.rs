@@ -52,6 +52,7 @@ fn a_new_run_starts_a_new_chart() {
 fn a_workout_marks_its_step_starts() {
     let mut rig = Rig::connected();
     rig.start_belt();
+    rig.ui(UiIntent::ShowTemplates(true));
     rig.ui(UiIntent::SelectWorkout(1));
     rig.ui(UiIntent::StartSelected);
     rig.ui(UiIntent::ConfirmStart);

@@ -220,6 +220,7 @@ fn stop_works_during_the_start_sheet() {
     );
     rig.connect();
     rig.start_belt();
+    rig.ui(UiIntent::ShowTemplates(true));
     rig.ui(UiIntent::StartSelected);
     assert!(rig.view().notices.start_confirm.visible);
     assert_stop_reaches_machine(&mut rig);

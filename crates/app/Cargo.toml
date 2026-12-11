@@ -24,10 +24,12 @@ fennecpace-ftms.workspace = true
 fennecpace-sim.workspace = true
 fennecpace-ble.workspace = true
 fennecpace-scan.workspace = true
+fennecpace-fit.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 tokio = { workspace = true, features = ["rt", "time", "sync", "macros"] }
 cpal = { workspace = true, optional = true }
+zip.workspace = true
 
 [features]
 # Cue sounds through the system's default audio output. Off by default: it needs the ALSA
@@ -36,6 +38,7 @@ cpal = { workspace = true, optional = true }
 sound = ["dep:cpal"]
 
 [dev-dependencies]
+fennecpace-fit = { workspace = true, features = ["test-support"] }
 i-slint-backend-testing.workspace = true
 # A paused clock: the 20 s listen of a check runs at once in tests.
 tokio = { workspace = true, features = ["test-util"] }

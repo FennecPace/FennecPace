@@ -1,0 +1,1297 @@
+//! Finished runs on disk: one file per run in `runs/` next to the settings file, named
+//! `run-YYYYMMDD-HHMMSS.json` after the run's start in UTC (`-2`, `-3`, ... when that name is
+//! taken). One damaged file costs one run; deleting a run is deleting one file.
+//!
+//! Format, version 1 (compact JSON, one line; shown wrapped):
+//!
+//! ```json
+//! {"version":1,"id":"0000018c2b3a40000000000000000001","start-ms":1796774400000,
+//!  "end-ms":1796776300000,"kind":"workout","name":"Hill pyramid",
+//!  "workout-id":"00000000000000000000000000000100","simulated":false,
+//!  "totals":{"elapsed-ms":1900000,"moving-ms":1800000,"paused-ms":60000,"distance-m":5620,
+//!            "ascent-m":96,"avg-speed-centi-kmh":1124,"max-speed-centi-kmh":1250,
+//!            "max-incline-deci-percent":80,"avg-hr-bpm":152,"max-hr-bpm":177,
+//!            "energy-kcal":402,"link-lost-ms":0},
+//!  "correction":{"numerator":1,"denominator":1},
+//!  "laps":[{"trigger":"step","start-ms":0,"time-ms":300000,"distance-m":700}],
+//!  "pauses":[[0,4000],[900000,56000]],
+//!  "series-columns":["time-ms","speed-centi-kmh","incline-deci-percent","distance-m","heart-rate-bpm"],
+//!  "series":[[1000,600,null,1,92],[2000,600,null,3,null]]}
+//! ```
+//!
+//! `kind` is `free-run` or `workout`; `workout-id`, `ascent-m`, `max-incline-deci-percent`,
+//! `avg-hr-bpm`, `max-hr-bpm` and `energy-kcal` are left out when unknown. `pauses` lists when
+//! the run's timers stood still, in order, as `[moving time when it began, length]` in ms; it
+//! was added after the first files were written, which have no `pauses` key (only the total
+//! `paused-ms` is known for them; they still load). `series` holds the
+//! recorder's 1 Hz samples in the order of `series-columns` (`null`: not reported). The
+//! totals are what the app showed; `avg-speed-centi-kmh` is written for readers of the file
+//! and recomputed from distance and moving time on load.
+//!
+//! The list at start reads every file but skips its `series` ([`serde::de::IgnoredAny`]): the
+//! sample array is scanned, not built. The series of one run is read when it is shown
+//! ([`Runs::load_series`]).
+//!
+//! As for the other files: keys this version does not know are ignored; a file that is not
+//! this format is moved aside to `<name>.corrupt` and the other runs still load; a file with a
+//! `version` above [`FORMAT_VERSION`] is listed nowhere and never touched (a new run never
+//! takes an existing name). A run is written to `<name>.tmp` and renamed, so a run cut off by a
+//! kill leaves at most a `.tmp` file, which the next start removes. A deleted run is renamed to
+//! `<name>.deleted` until the next delete or until its undo is dismissed (one step of undo);
+//! the next start removes it too. Nothing here ever stops the app.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use fennecpace_core::session::{Correction, Lap, LapTrigger, RunId, Sample, UnixMillis};
+use fennecpace_core::units::{Distance, Incline, Speed};
+use fennecpace_core::workout::model::WorkoutId;
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Serialize};
+
+use super::{Unread, read_text};
+use crate::model::history::{MAX_RUNS, Pause, RunInfo, StoredRun};
+
+/// Directory name inside the settings directory.
+pub const DIR_NAME: &str = "runs";
+
+/// The format this version writes and reads.
+pub const FORMAT_VERSION: u32 = 1;
+
+/// Suffix of a run deleted but still undoable.
+const DELETED: &str = ".deleted";
+/// Suffix of a run being written.
+const TEMP: &str = ".tmp";
+
+/// The columns of `series`, in order.
+const COLUMNS: [&str; 5] = [
+    "time-ms",
+    "speed-centi-kmh",
+    "incline-deci-percent",
+    "distance-m",
+    "heart-rate-bpm",
+];
+
+#[derive(Deserialize)]
+struct Envelope {
+    version: u64,
+}
+
+/// One sample: time, speed, incline, distance, heart rate.
+type Row = (u64, u16, Option<i16>, u32, Option<u16>);
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct FileDto<S> {
+    version: u32,
+    id: String,
+    start_ms: u64,
+    end_ms: u64,
+    kind: KindDto,
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workout_id: Option<String>,
+    #[serde(default)]
+    simulated: bool,
+    totals: TotalsDto,
+    correction: CorrectionDto,
+    laps: Vec<LapDto>,
+    /// `[moving time at the start, length]` in ms; `None` in files written before pauses were
+    /// kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pauses: Option<Vec<(u64, u64)>>,
+    #[serde(default)]
+    series_columns: Vec<String>,
+    series: S,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum KindDto {
+    FreeRun,
+    Workout,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct TotalsDto {
+    elapsed_ms: u64,
+    moving_ms: u64,
+    paused_ms: u64,
+    distance_m: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ascent_m: Option<u32>,
+    avg_speed_centi_kmh: u16,
+    max_speed_centi_kmh: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_incline_deci_percent: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    avg_hr_bpm: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_hr_bpm: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    energy_kcal: Option<u32>,
+    #[serde(default)]
+    link_lost_ms: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CorrectionDto {
+    numerator: u32,
+    denominator: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(rename_all = "kebab-case")]
+enum TriggerDto {
+    Manual,
+    Auto,
+    Step,
+    End,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct LapDto {
+    trigger: TriggerDto,
+    start_ms: u64,
+    time_ms: u64,
+    distance_m: u32,
+}
+
+fn ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn hex(value: u128) -> String {
+    format!("{value:032x}")
+}
+
+fn parse_hex(text: &str) -> Result<u128, String> {
+    if text.is_empty() || text.len() > 32 {
+        return Err(format!("bad id {text:?}"));
+    }
+    u128::from_str_radix(text, 16).map_err(|e| format!("bad id {text:?}: {e}"))
+}
+
+/// The run as the file's text.
+///
+/// # Errors
+///
+/// Serialisation failed (it does not for these types).
+pub fn to_text(run: &StoredRun) -> Result<String, serde_json::Error> {
+    let info = &run.info;
+    let file = FileDto {
+        version: FORMAT_VERSION,
+        id: hex(info.id.as_u128()),
+        start_ms: info.start.0,
+        end_ms: info.end.0,
+        kind: if info.workout.is_some() {
+            KindDto::Workout
+        } else {
+            KindDto::FreeRun
+        },
+        name: info.name.clone(),
+        workout_id: info.workout.map(|w| hex(w.as_u128())),
+        simulated: info.simulated,
+        totals: TotalsDto {
+            elapsed_ms: ms(info.elapsed()),
+            moving_ms: ms(info.moving_time),
+            paused_ms: ms(info.paused_time),
+            distance_m: info.distance.metres(),
+            ascent_m: info.ascent_m,
+            avg_speed_centi_kmh: info.avg_speed().centi_kmh(),
+            max_speed_centi_kmh: info.max_speed.centi_kmh(),
+            max_incline_deci_percent: info.max_incline.map(Incline::deci_percent),
+            avg_hr_bpm: info.avg_hr,
+            max_hr_bpm: info.max_hr,
+            energy_kcal: info.kcal,
+            link_lost_ms: ms(info.link_lost),
+        },
+        correction: CorrectionDto {
+            numerator: info.correction.numerator(),
+            denominator: info.correction.denominator(),
+        },
+        laps: info
+            .laps
+            .iter()
+            .map(|l| LapDto {
+                trigger: match l.trigger {
+                    LapTrigger::Manual => TriggerDto::Manual,
+                    LapTrigger::Auto => TriggerDto::Auto,
+                    LapTrigger::Step => TriggerDto::Step,
+                    LapTrigger::End => TriggerDto::End,
+                },
+                start_ms: ms(l.start),
+                time_ms: ms(l.time),
+                distance_m: l.distance.metres(),
+            })
+            .collect(),
+        pauses: info
+            .pauses
+            .as_ref()
+            .map(|list| list.iter().map(|p| (ms(p.at), ms(p.length))).collect()),
+        series_columns: COLUMNS.iter().map(|&c| c.to_owned()).collect(),
+        series: run
+            .samples
+            .iter()
+            .map(|s| -> Row {
+                (
+                    ms(s.time),
+                    s.speed.centi_kmh(),
+                    s.incline.map(Incline::deci_percent),
+                    s.distance.metres(),
+                    s.heart_rate,
+                )
+            })
+            .collect::<Vec<Row>>(),
+    };
+    serde_json::to_string(&file)
+}
+
+/// The info of a parsed file.
+fn info<S>(file: &FileDto<S>) -> Result<RunInfo, String> {
+    let id = RunId::from_u128(parse_hex(&file.id)?);
+    let workout = match (&file.kind, &file.workout_id) {
+        (_, Some(w)) => Some(WorkoutId::from_u128(parse_hex(w)?)),
+        // A workout of unknown id still counts as one by its kind; the id is not needed to
+        // show it.
+        (KindDto::Workout | KindDto::FreeRun, None) => None,
+    };
+    let correction = Correction::new(file.correction.numerator, file.correction.denominator)
+        .ok_or_else(|| "a correction of zero".to_owned())?;
+    let t = &file.totals;
+    let laps = file
+        .laps
+        .iter()
+        .enumerate()
+        .map(|(i, l)| Lap {
+            index: u32::try_from(i).unwrap_or(u32::MAX),
+            trigger: match l.trigger {
+                TriggerDto::Manual => LapTrigger::Manual,
+                TriggerDto::Auto => LapTrigger::Auto,
+                TriggerDto::Step => LapTrigger::Step,
+                TriggerDto::End => LapTrigger::End,
+            },
+            start: Duration::from_millis(l.start_ms),
+            time: Duration::from_millis(l.time_ms),
+            distance: Distance::from_metres(l.distance_m),
+        })
+        .collect();
+    Ok(RunInfo {
+        id,
+        start: UnixMillis(file.start_ms),
+        end: UnixMillis(file.end_ms.max(file.start_ms)),
+        name: file.name.clone(),
+        workout,
+        simulated: file.simulated,
+        moving_time: Duration::from_millis(t.moving_ms),
+        paused_time: Duration::from_millis(t.paused_ms),
+        distance: Distance::from_metres(t.distance_m),
+        correction,
+        ascent_m: t.ascent_m,
+        kcal: t.energy_kcal,
+        link_lost: Duration::from_millis(t.link_lost_ms),
+        max_speed: Speed::from_centi_kmh(t.max_speed_centi_kmh),
+        max_incline: t.max_incline_deci_percent.map(Incline::from_deci_percent),
+        avg_hr: t.avg_hr_bpm.filter(|&b| b > 0),
+        max_hr: t.max_hr_bpm.filter(|&b| b > 0),
+        laps,
+        pauses: file.pauses.as_ref().map(|list| {
+            list.iter()
+                .map(|&(at, length)| Pause {
+                    at: Duration::from_millis(at),
+                    length: Duration::from_millis(length),
+                })
+                .collect()
+        }),
+    })
+}
+
+/// Checks the version. `Ok(Err(version))`: a newer format.
+fn version(text: &str) -> Result<Result<(), u64>, String> {
+    let envelope: Envelope = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if envelope.version > u64::from(FORMAT_VERSION) {
+        return Ok(Err(envelope.version));
+    }
+    if envelope.version < u64::from(FORMAT_VERSION) {
+        return Err(format!("unknown version {}", envelope.version));
+    }
+    Ok(Ok(()))
+}
+
+/// Parses a file's text without building its series. `Ok(Err(version))`: a newer format.
+fn head_from_text(text: &str) -> Result<Result<RunInfo, u64>, String> {
+    if let Err(newer) = version(text)? {
+        return Ok(Err(newer));
+    }
+    let file: FileDto<IgnoredAny> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    info(&file).map(Ok)
+}
+
+/// Parses a whole file. `Ok(Err(version))`: a newer format.
+pub(crate) fn from_text(text: &str) -> Result<Result<StoredRun, u64>, String> {
+    if let Err(newer) = version(text)? {
+        return Ok(Err(newer));
+    }
+    let file: FileDto<Vec<Row>> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let info = info(&file)?;
+    let mut samples: Vec<Sample> = file
+        .series
+        .iter()
+        .map(|&(time, speed, incline, distance, heart_rate)| Sample {
+            time: Duration::from_millis(time),
+            speed: Speed::from_centi_kmh(speed),
+            incline: incline.map(Incline::from_deci_percent),
+            distance: Distance::from_metres(distance),
+            heart_rate,
+        })
+        .collect();
+    // The lap figures look samples up by time: keep them in time order whatever the file says.
+    samples.sort_by_key(|s| s.time);
+    Ok(Ok(StoredRun { info, samples }))
+}
+
+/// `run-YYYYMMDD-HHMMSS` for a start time, in UTC.
+#[must_use]
+pub fn base_name(start: UnixMillis) -> String {
+    let secs = start.0 / 1000;
+    let days = secs / 86_400;
+    let rest = secs % 86_400;
+    let (year, month, day) = crate::model::history::civil_from_days(days);
+    format!(
+        "run-{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
+/// What went wrong with one file while loading the list.
+#[derive(Debug)]
+pub enum Problem {
+    /// Not this format: moved to the backup, or (if `None`) left where it is.
+    Corrupt {
+        /// Why.
+        error: String,
+        /// Where the original now is.
+        backup: Option<PathBuf>,
+    },
+    /// From a newer version: left alone.
+    Newer {
+        /// The version found.
+        version: u64,
+    },
+    /// Could not be read: left alone.
+    Unreadable(io::Error),
+    /// The same run id as a file already listed: left alone, not listed.
+    Duplicate,
+}
+
+/// What loading the list found besides the runs.
+#[derive(Debug, Default)]
+pub struct Report {
+    /// The files that were not listed, and why.
+    pub problems: Vec<(PathBuf, Problem)>,
+    /// Runs beyond [`MAX_RUNS`] (the oldest): not listed; their files go with the next save.
+    pub over_limit: usize,
+}
+
+/// The runs directory and which file holds which run.
+#[derive(Debug, Clone, Default)]
+pub struct Runs {
+    dir: Option<PathBuf>,
+    /// Every readable run file of this version, by run, with the run's start.
+    files: HashMap<RunId, (PathBuf, UnixMillis)>,
+    /// The run of the last delete, renamed to `<name>.deleted`: (run, original path, start,
+    /// deleted path).
+    deleted: Option<(RunId, PathBuf, UnixMillis, PathBuf)>,
+}
+
+impl Runs {
+    /// The runs in `dir`; `None` keeps them in memory only.
+    #[must_use]
+    pub fn new(dir: Option<PathBuf>) -> Self {
+        Self {
+            dir,
+            files: HashMap::new(),
+            deleted: None,
+        }
+    }
+
+    /// The directory.
+    #[must_use]
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
+    /// Reads the list: the info of every run file, newest first, at most [`MAX_RUNS`]. Removes
+    /// what an earlier session left half-done (`.tmp`, `.deleted`). Never fails: a missing
+    /// directory is an empty list.
+    pub fn load_index(&mut self) -> (Vec<RunInfo>, Report) {
+        let mut report = Report::default();
+        self.files.clear();
+        self.deleted = None;
+        let Some(dir) = self.dir.clone() else {
+            return (Vec::new(), report);
+        };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return (Vec::new(), report);
+        };
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(TEMP) || name.ends_with(DELETED) {
+                let _ = fs::remove_file(&path);
+            } else if name.ends_with(".json") {
+                paths.push(path);
+            }
+        }
+        // A fixed order, so which of two copies of a run is listed does not depend on the
+        // directory.
+        paths.sort();
+        let mut list: Vec<RunInfo> = Vec::new();
+        for path in paths {
+            let text = match read_text(&path) {
+                Ok(text) => text,
+                Err(Unread::Missing) => continue,
+                Err(Unread::Corrupt { error, backup }) => {
+                    report
+                        .problems
+                        .push((path, Problem::Corrupt { error, backup }));
+                    continue;
+                }
+                Err(Unread::Unreadable(e)) => {
+                    report.problems.push((path, Problem::Unreadable(e)));
+                    continue;
+                }
+            };
+            match head_from_text(&text) {
+                Ok(Ok(info)) => match self.files.entry(info.id) {
+                    Entry::Occupied(_) => report.problems.push((path, Problem::Duplicate)),
+                    Entry::Vacant(slot) => {
+                        slot.insert((path, info.start));
+                        list.push(info);
+                    }
+                },
+                Ok(Err(version)) => report.problems.push((path, Problem::Newer { version })),
+                Err(error) => {
+                    let Unread::Corrupt { error, backup } = Unread::corrupt(&path, error) else {
+                        continue;
+                    };
+                    report
+                        .problems
+                        .push((path, Problem::Corrupt { error, backup }));
+                }
+            }
+        }
+        list.sort_by_key(|r| std::cmp::Reverse((r.start, r.id)));
+        report.over_limit = list.len().saturating_sub(MAX_RUNS);
+        list.truncate(MAX_RUNS);
+        (list, report)
+    }
+
+    /// The sample series of a listed run; `None` if it has no file or the file cannot be read.
+    #[must_use]
+    pub fn load_series(&self, id: RunId) -> Option<Vec<Sample>> {
+        let (path, _) = self.files.get(&id)?;
+        let text = fs::read_to_string(path).ok()?;
+        match from_text(&text) {
+            Ok(Ok(run)) if run.info.id == id => Some(run.samples),
+            Ok(_) | Err(_) => None,
+        }
+    }
+
+    /// The whole stored run: info, pauses and series; `None` if it has no file or the file
+    /// cannot be read.
+    #[must_use]
+    pub fn load_run(&self, id: RunId) -> Option<StoredRun> {
+        let (path, _) = self.files.get(&id)?;
+        let text = fs::read_to_string(path).ok()?;
+        match from_text(&text) {
+            Ok(Ok(run)) if run.info.id == id => Some(run),
+            Ok(_) | Err(_) => None,
+        }
+    }
+
+    /// The ids of every run with a file, newest first.
+    #[must_use]
+    pub fn ids(&self) -> Vec<RunId> {
+        let mut all: Vec<(UnixMillis, RunId)> = self
+            .files
+            .iter()
+            .map(|(id, (_, start))| (*start, *id))
+            .collect();
+        all.sort_by_key(|&key| std::cmp::Reverse(key));
+        all.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// Whether this run has a file.
+    #[must_use]
+    pub fn contains(&self, id: RunId) -> bool {
+        self.files.contains_key(&id)
+    }
+
+    /// A free file name for a run starting at `start`.
+    fn free_path(dir: &Path, start: UnixMillis) -> io::Result<PathBuf> {
+        let base = base_name(start);
+        (1..=1000)
+            .map(|n| {
+                if n == 1 {
+                    dir.join(format!("{base}.json"))
+                } else {
+                    dir.join(format!("{base}-{n}.json"))
+                }
+            })
+            .find(|p| {
+                !p.exists()
+                    && !p
+                        .with_file_name(format!("{}{DELETED}", file_name(p)))
+                        .exists()
+                    && !p
+                        .with_file_name(format!("{}.corrupt", file_name(p)))
+                        .exists()
+            })
+            .ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "no free file name"))
+    }
+
+    /// Saves a new run in a file of its own, then drops the oldest runs beyond [`MAX_RUNS`].
+    /// Saving a run that already has a file writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Any I/O error; nothing is then left under a run file name.
+    pub fn save(&mut self, run: &StoredRun) -> io::Result<()> {
+        let Some(dir) = self.dir.clone() else {
+            return Ok(());
+        };
+        if self.files.contains_key(&run.info.id) {
+            return Ok(());
+        }
+        let text = to_text(run).map_err(io::Error::other)?;
+        fs::create_dir_all(&dir)?;
+        let path = Self::free_path(&dir, run.info.start)?;
+        let temp = path.with_file_name(format!("{}{TEMP}", file_name(&path)));
+        if let Err(e) = fs::write(&temp, &text).and_then(|()| fs::rename(&temp, &path)) {
+            let _ = fs::remove_file(&temp);
+            return Err(e);
+        }
+        self.files.insert(run.info.id, (path, run.info.start));
+        self.trim();
+        Ok(())
+    }
+
+    /// Deletes the oldest run files beyond [`MAX_RUNS`].
+    fn trim(&mut self) {
+        if self.files.len() <= MAX_RUNS {
+            return;
+        }
+        let mut all: Vec<(UnixMillis, RunId)> = self
+            .files
+            .iter()
+            .map(|(id, (_, start))| (*start, *id))
+            .collect();
+        all.sort();
+        let excess = all.len() - MAX_RUNS;
+        for (_, id) in all.into_iter().take(excess) {
+            if let Some((path, _)) = self.files.remove(&id) {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
+    /// Removes the file of the last delete for good.
+    pub fn forget_deleted(&mut self) {
+        if let Some((_, _, _, deleted)) = self.deleted.take() {
+            let _ = fs::remove_file(deleted);
+        }
+    }
+
+    /// Deletes a run, keeping its file as `<name>.deleted` for one [`Runs::restore`]. A run
+    /// kept from an earlier delete is removed for good. A run without a file is no error.
+    ///
+    /// # Errors
+    ///
+    /// The rename failed; the run's file is then left as it was.
+    pub fn delete(&mut self, id: RunId) -> io::Result<()> {
+        self.forget_deleted();
+        let Some((path, start)) = self.files.remove(&id) else {
+            return Ok(());
+        };
+        let deleted = path.with_file_name(format!("{}{DELETED}", file_name(&path)));
+        if let Err(e) = fs::rename(&path, &deleted) {
+            self.files.insert(id, (path, start));
+            return Err(e);
+        }
+        self.deleted = Some((id, path, start, deleted));
+        Ok(())
+    }
+
+    /// Brings back the run of the last delete under its old name (or a free one).
+    ///
+    /// # Errors
+    ///
+    /// The rename failed, or `id` is not the run of the last delete.
+    pub fn restore(&mut self, id: RunId) -> io::Result<()> {
+        let Some((kept, path, start, deleted)) = self.deleted.take() else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "nothing to restore",
+            ));
+        };
+        if kept != id {
+            self.deleted = Some((kept, path, start, deleted));
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "not the deleted run",
+            ));
+        }
+        let target = match (path.exists(), self.dir.clone()) {
+            (true, Some(dir)) => Self::free_path(&dir, start)?,
+            _ => path,
+        };
+        fs::rename(&deleted, &target)?;
+        self.files.insert(id, (target, start));
+        Ok(())
+    }
+
+    /// Deletes every listed run for good, and the one kept for undo. Files that are not runs
+    /// of this version (corrupt backups, newer versions) are left.
+    ///
+    /// # Errors
+    ///
+    /// The first file that could not be removed; the others are removed all the same.
+    pub fn delete_all(&mut self) -> io::Result<()> {
+        self.forget_deleted();
+        let mut first = Ok(());
+        for (_, (path, _)) in self.files.drain() {
+            if let Err(e) = fs::remove_file(&path)
+                && e.kind() != io::ErrorKind::NotFound
+                && first.is_ok()
+            {
+                first = Err(e);
+            }
+        }
+        first
+    }
+
+    /// How many run files are known.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    /// Whether no run file is known.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::expect_used,
+        clippy::panic,
+        reason = "test code: a failed expectation is a failed test"
+    )]
+
+    use super::*;
+    use crate::persist::tests::temp_dir;
+
+    /// 2026-12-09 07:30:15 UTC.
+    const START: u64 = 1_796_801_415_000;
+
+    fn sample(secs: u64, heart_rate: Option<u16>) -> Sample {
+        Sample {
+            time: Duration::from_secs(secs),
+            speed: Speed::from_centi_kmh(1000),
+            incline: secs
+                .is_multiple_of(2)
+                .then(|| Incline::from_deci_percent(-15)),
+            distance: Distance::from_metres(u32::try_from(secs * 3).expect("fits")),
+            heart_rate,
+        }
+    }
+
+    /// A run of `secs` samples starting `offset_s` after [`START`].
+    fn run(n: u128, offset_s: u64, secs: u64) -> StoredRun {
+        let samples: Vec<Sample> = (1..=secs).map(|t| sample(t, Some(140))).collect();
+        let start = UnixMillis(START + offset_s * 1000);
+        StoredRun {
+            info: RunInfo {
+                id: RunId::from_u128(n),
+                start,
+                end: UnixMillis(start.0 + secs * 1000 + 5000),
+                name: "Hill «pyramid»".to_owned(),
+                workout: Some(WorkoutId::from_u128(0x100)),
+                simulated: false,
+                moving_time: Duration::from_secs(secs),
+                paused_time: Duration::from_secs(5),
+                distance: Distance::from_metres(u32::try_from(secs * 3).expect("fits")),
+                correction: Correction::new(1035, 1000).expect("non-zero"),
+                ascent_m: Some(12),
+                kcal: Some(40),
+                link_lost: Duration::from_millis(1500),
+                max_speed: Speed::from_centi_kmh(1000),
+                max_incline: Some(Incline::from_deci_percent(-15)),
+                avg_hr: Some(140),
+                max_hr: Some(140),
+                laps: vec![Lap {
+                    index: 0,
+                    trigger: LapTrigger::Step,
+                    start: Duration::ZERO,
+                    time: Duration::from_secs(secs),
+                    distance: Distance::from_metres(u32::try_from(secs * 3).expect("fits")),
+                }],
+                pauses: Some(vec![
+                    Pause {
+                        at: Duration::ZERO,
+                        length: Duration::from_millis(3500),
+                    },
+                    Pause {
+                        at: Duration::from_secs(secs),
+                        length: Duration::from_millis(1500),
+                    },
+                ]),
+            },
+            samples,
+        }
+    }
+
+    fn store() -> (PathBuf, Runs) {
+        let dir = temp_dir().join(DIR_NAME);
+        (dir.clone(), Runs::new(Some(dir)))
+    }
+
+    fn files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .map(|e| {
+                e.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_run_round_trips_with_its_series() {
+        let (dir, mut runs) = store();
+        let saved = run(1, 0, 90);
+        runs.save(&saved).expect("saved");
+        assert_eq!(files(&dir), ["run-20261209-073015.json"]);
+        let mut again = Runs::new(Some(dir));
+        let (list, report) = again.load_index();
+        assert!(report.problems.is_empty());
+        assert_eq!(list, std::slice::from_ref(&saved.info));
+        assert_eq!(again.load_series(saved.info.id), Some(saved.samples));
+    }
+
+    #[test]
+    fn the_file_is_versioned_with_kebab_keys_and_compact_rows() {
+        let text = to_text(&run(1, 0, 2)).expect("text");
+        for key in [
+            "\"version\":1",
+            "\"id\":\"00000000000000000000000000000001\"",
+            "\"start-ms\":1796801415000",
+            "\"kind\":\"workout\"",
+            "\"workout-id\":\"00000000000000000000000000000100\"",
+            "\"simulated\":false",
+            "\"moving-ms\":2000",
+            "\"elapsed-ms\":7000",
+            "\"avg-speed-centi-kmh\":1080",
+            "\"energy-kcal\":40",
+            "\"ascent-m\":12",
+            "\"link-lost-ms\":1500",
+            "\"correction\":{\"numerator\":1035,\"denominator\":1000}",
+            "\"trigger\":\"step\"",
+            "\"series-columns\":[\"time-ms\",\"speed-centi-kmh\",\"incline-deci-percent\",\"distance-m\",\"heart-rate-bpm\"]",
+            "\"series\":[[1000,1000,null,3,140],[2000,1000,-15,6,140]]",
+        ] {
+            assert!(text.contains(key), "{key} missing in {text}");
+        }
+        assert!(!text.contains('\n'), "one line");
+    }
+
+    #[test]
+    fn pauses_are_written_as_pairs_and_read_back() {
+        let saved = run(1, 0, 90);
+        let text = to_text(&saved).expect("text");
+        assert!(
+            text.contains("\"pauses\":[[0,3500],[90000,1500]]"),
+            "{text}"
+        );
+        let Ok(Ok(loaded)) = from_text(&text) else {
+            panic!("readable");
+        };
+        assert_eq!(loaded.info.pauses, saved.info.pauses);
+        // A run without pauses has an empty list, which is not the same as an unknown one.
+        let mut none = run(2, 0, 2);
+        none.info.pauses = Some(Vec::new());
+        let text = to_text(&none).expect("text");
+        assert!(text.contains("\"pauses\":[]"), "{text}");
+        let Ok(Ok(loaded)) = from_text(&text) else {
+            panic!("readable");
+        };
+        assert_eq!(loaded.info.pauses, Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_file_written_before_pauses_were_kept_still_loads() {
+        let mut old = run(1, 0, 2);
+        old.info.pauses = None;
+        let text = to_text(&old).expect("text");
+        assert!(!text.contains("pauses"), "{text}");
+        let (dir, mut runs) = store();
+        fs::create_dir_all(&dir).expect("made");
+        fs::write(dir.join("old.json"), &text).expect("written");
+        let (list, report) = runs.load_index();
+        assert!(report.problems.is_empty(), "{report:?}");
+        assert_eq!(list.first().map(|r| r.pauses.clone()), Some(None));
+        assert_eq!(
+            list.first().map(|r| r.paused_time),
+            Some(Duration::from_secs(5))
+        );
+    }
+
+    #[test]
+    fn a_simulated_free_run_says_so() {
+        let mut free = run(1, 0, 2);
+        free.info.workout = None;
+        free.info.simulated = true;
+        let text = to_text(&free).expect("text");
+        assert!(text.contains("\"kind\":\"free-run\""), "{text}");
+        assert!(text.contains("\"simulated\":true"), "{text}");
+        assert!(!text.contains("workout-id"), "{text}");
+        let (dir, mut runs) = store();
+        runs.save(&free).expect("saved");
+        let (list, _) = Runs::new(Some(dir)).load_index();
+        assert!(list.first().expect("one").simulated);
+    }
+
+    #[test]
+    fn a_missing_or_empty_directory_is_an_empty_list() {
+        let (dir, mut runs) = store();
+        let (list, report) = runs.load_index();
+        assert!(list.is_empty());
+        assert!(report.problems.is_empty());
+        assert!(!dir.exists(), "loading creates nothing");
+        fs::create_dir_all(&dir).expect("made");
+        assert!(runs.load_index().0.is_empty());
+        let (list, _) = Runs::new(None).load_index();
+        assert!(list.is_empty());
+    }
+
+    #[test]
+    fn without_a_directory_nothing_is_written() {
+        let mut runs = Runs::new(None);
+        runs.save(&run(1, 0, 2)).expect("nothing to do");
+        assert!(runs.is_empty());
+        assert_eq!(runs.load_series(RunId::from_u128(1)), None);
+    }
+
+    #[test]
+    fn runs_list_newest_first() {
+        let (dir, mut runs) = store();
+        runs.save(&run(1, 0, 2)).expect("saved");
+        runs.save(&run(2, 3600, 2)).expect("saved");
+        runs.save(&run(3, 60, 2)).expect("saved");
+        let (list, _) = Runs::new(Some(dir)).load_index();
+        let ids: Vec<u128> = list.iter().map(|r| r.id.as_u128()).collect();
+        assert_eq!(ids, [2, 3, 1]);
+    }
+
+    #[test]
+    fn a_taken_file_name_gets_a_number() {
+        let (dir, mut runs) = store();
+        runs.save(&run(1, 0, 2)).expect("saved");
+        runs.save(&run(2, 0, 2)).expect("saved");
+        runs.save(&run(3, 0, 2)).expect("saved");
+        assert_eq!(
+            files(&dir),
+            [
+                "run-20261209-073015-2.json",
+                "run-20261209-073015-3.json",
+                "run-20261209-073015.json",
+            ]
+        );
+        assert_eq!(Runs::new(Some(dir)).load_index().0.len(), 3);
+    }
+
+    #[test]
+    fn saving_a_run_twice_writes_one_file() {
+        let (dir, mut runs) = store();
+        runs.save(&run(1, 0, 2)).expect("saved");
+        runs.save(&run(1, 0, 2)).expect("saved");
+        assert_eq!(files(&dir).len(), 1);
+    }
+
+    #[test]
+    fn exactly_the_limit_is_kept_and_one_more_drops_the_oldest() {
+        let (dir, mut runs) = store();
+        for n in 0..MAX_RUNS {
+            runs.save(&run(n as u128, n as u64, 1)).expect("saved");
+        }
+        assert_eq!(files(&dir).len(), MAX_RUNS);
+        let (list, report) = Runs::new(Some(dir.clone())).load_index();
+        assert_eq!(list.len(), MAX_RUNS);
+        assert_eq!(report.over_limit, 0);
+        // One past: the oldest run (id 0, the earliest start) goes with its file.
+        runs.save(&run(9999, 99_999, 1)).expect("saved");
+        assert_eq!(files(&dir).len(), MAX_RUNS);
+        assert_eq!(runs.len(), MAX_RUNS);
+        assert!(!files(&dir).contains(&base_name(UnixMillis(START)).add_json()));
+        let (list, _) = Runs::new(Some(dir)).load_index();
+        assert!(list.iter().all(|r| r.id.as_u128() != 0));
+        assert_eq!(list.first().map(|r| r.id.as_u128()), Some(9999));
+    }
+
+    trait AddJson {
+        fn add_json(self) -> String;
+    }
+
+    impl AddJson for String {
+        fn add_json(self) -> String {
+            self + ".json"
+        }
+    }
+
+    #[test]
+    fn more_files_than_the_limit_list_the_newest() {
+        let (dir, mut runs) = store();
+        for n in 0..=MAX_RUNS {
+            runs.save(&run(n as u128, n as u64, 1)).expect("saved");
+        }
+        // The store trimmed to the limit; put one extra file back by hand.
+        fs::write(
+            dir.join("run-extra.json"),
+            to_text(&run(77_777, 0, 1)).expect("text"),
+        )
+        .expect("written");
+        let (list, report) = Runs::new(Some(dir)).load_index();
+        assert_eq!(list.len(), MAX_RUNS);
+        assert_eq!(report.over_limit, 1);
+        assert!(
+            list.iter().all(|r| r.id.as_u128() != 77_777),
+            "oldest not listed"
+        );
+    }
+
+    #[test]
+    fn a_corrupt_file_is_moved_aside_and_the_others_load() {
+        let (dir, mut runs) = store();
+        runs.save(&run(1, 0, 3)).expect("saved");
+        let text = to_text(&run(2, 60, 3)).expect("text");
+        let cut = text.get(..text.len() / 2).expect("half");
+        fs::write(dir.join("run-20261209-073115.json"), cut).expect("written");
+        fs::write(dir.join("run-garbage.json"), [0xFF, 0xFE]).expect("written");
+        fs::write(dir.join("run-empty.json"), "").expect("written");
+        fs::write(
+            dir.join("run-zero.json"),
+            text.replace("\"numerator\":1035", "\"numerator\":0"),
+        )
+        .expect("written");
+        let (list, report) = Runs::new(Some(dir.clone())).load_index();
+        assert_eq!(list.len(), 1);
+        assert_eq!(report.problems.len(), 4);
+        assert!(report.problems.iter().all(|(_, p)| matches!(
+            p,
+            Problem::Corrupt {
+                backup: Some(_),
+                ..
+            }
+        )));
+        assert_eq!(
+            fs::read_to_string(dir.join("run-20261209-073115.json.corrupt")).expect("kept"),
+            cut
+        );
+        // The backups are not runs: the next load finds the same one run and no problem.
+        let (list, report) = Runs::new(Some(dir)).load_index();
+        assert_eq!(list.len(), 1);
+        assert!(report.problems.is_empty());
+    }
+
+    #[test]
+    fn a_newer_file_is_left_alone_and_never_overwritten() {
+        let (dir, mut runs) = store();
+        fs::create_dir_all(&dir).expect("made");
+        let name = format!("{}.json", base_name(UnixMillis(START)));
+        let text = r#"{"version":2,"anything":"new"}"#;
+        fs::write(dir.join(&name), text).expect("written");
+        let (list, report) = runs.load_index();
+        assert!(list.is_empty());
+        assert!(matches!(
+            report.problems.as_slice(),
+            [(_, Problem::Newer { version: 2 })]
+        ));
+        // A new run starting the same second takes another name.
+        runs.save(&run(1, 0, 2)).expect("saved");
+        assert_eq!(fs::read_to_string(dir.join(&name)).expect("kept"), text);
+        runs.delete_all().expect("deleted");
+        assert_eq!(fs::read_to_string(dir.join(&name)).expect("kept"), text);
+    }
+
+    #[test]
+    fn version_zero_and_a_missing_version_are_corrupt() {
+        let (dir, mut runs) = store();
+        fs::create_dir_all(&dir).expect("made");
+        fs::write(dir.join("a.json"), r#"{"version":0}"#).expect("written");
+        fs::write(dir.join("b.json"), r#"{"id":"1"}"#).expect("written");
+        let (_, report) = runs.load_index();
+        assert_eq!(report.problems.len(), 2);
+        assert!(dir.join("a.json.corrupt").exists());
+        assert!(dir.join("b.json.corrupt").exists());
+    }
+
+    #[test]
+    fn unknown_keys_are_ignored() {
+        let (dir, mut runs) = store();
+        fs::create_dir_all(&dir).expect("made");
+        let text = to_text(&run(1, 0, 2)).expect("text").replacen(
+            "\"version\":1,",
+            "\"version\":1,\"colour\":\"red\",\"extra\":{\"a\":[1,2]},",
+            1,
+        );
+        let text = text.replace(
+            "\"trigger\":\"step\",",
+            "\"trigger\":\"step\",\"cadence\":1,",
+        );
+        fs::write(dir.join("hand.json"), text).expect("written");
+        let (list, report) = runs.load_index();
+        assert!(report.problems.is_empty(), "{report:?}");
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            runs.load_series(RunId::from_u128(1)).map(|s| s.len()),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn a_second_file_of_the_same_run_is_not_listed() {
+        let (dir, mut runs) = store();
+        runs.save(&run(1, 0, 2)).expect("saved");
+        fs::copy(
+            dir.join("run-20261209-073015.json"),
+            dir.join("run-20261209-073015-copy.json"),
+        )
+        .expect("copied");
+        let (list, report) = Runs::new(Some(dir)).load_index();
+        assert_eq!(list.len(), 1);
+        assert!(matches!(
+            report.problems.as_slice(),
+            [(_, Problem::Duplicate)]
+        ));
+    }
+
+    #[test]
+    fn delete_keeps_one_run_for_undo() {
+        let (dir, mut runs) = store();
+        runs.save(&run(1, 0, 2)).expect("saved");
+        runs.save(&run(2, 60, 2)).expect("saved");
+        runs.delete(RunId::from_u128(1)).expect("deleted");
+        assert_eq!(
+            files(&dir),
+            [
+                "run-20261209-073015.json.deleted",
+                "run-20261209-073115.json"
+            ]
+        );
+        runs.restore(RunId::from_u128(1)).expect("restored");
+        assert_eq!(
+            files(&dir),
+            ["run-20261209-073015.json", "run-20261209-073115.json"]
+        );
+        assert_eq!(
+            runs.load_series(RunId::from_u128(1)).map(|s| s.len()),
+            Some(2)
+        );
+        // Only the last delete can be undone: a second delete removes the first for good.
+        runs.delete(RunId::from_u128(1)).expect("deleted");
+        runs.delete(RunId::from_u128(2)).expect("deleted");
+        assert_eq!(files(&dir), ["run-20261209-073115.json.deleted"]);
+        assert!(runs.restore(RunId::from_u128(1)).is_err());
+        runs.forget_deleted();
+        assert!(files(&dir).is_empty());
+        // Deleting a run without a file is nothing.
+        runs.delete(RunId::from_u128(42)).expect("nothing");
+    }
+
+    #[test]
+    fn delete_all_removes_every_run() {
+        let (dir, mut runs) = store();
+        runs.save(&run(1, 0, 2)).expect("saved");
+        runs.save(&run(2, 60, 2)).expect("saved");
+        runs.save(&run(3, 120, 2)).expect("saved");
+        runs.delete(RunId::from_u128(3)).expect("deleted");
+        fs::write(dir.join("old.json.corrupt"), "x").expect("written");
+        runs.delete_all().expect("deleted");
+        assert_eq!(files(&dir), ["old.json.corrupt"]);
+        assert!(runs.is_empty());
+        assert!(Runs::new(Some(dir)).load_index().0.is_empty());
+    }
+
+    #[test]
+    fn leftovers_of_a_killed_session_are_removed_and_not_loaded() {
+        let (dir, mut runs) = store();
+        runs.save(&run(1, 0, 2)).expect("saved");
+        fs::write(
+            dir.join("run-20261209-080000.json.tmp"),
+            "{\"version\":1,\"id\"",
+        )
+        .expect("written");
+        fs::write(
+            dir.join("run-20261209-090000.json.deleted"),
+            to_text(&run(5, 0, 1)).expect("text"),
+        )
+        .expect("written");
+        let (list, report) = Runs::new(Some(dir.clone())).load_index();
+        assert_eq!(list.len(), 1);
+        assert!(report.problems.is_empty());
+        assert_eq!(files(&dir), ["run-20261209-073015.json"]);
+    }
+
+    #[test]
+    fn a_run_without_samples_or_heart_rate_round_trips() {
+        let (dir, mut runs) = store();
+        let mut empty = run(1, 0, 0);
+        empty.info.avg_hr = None;
+        empty.info.max_hr = None;
+        empty.info.kcal = None;
+        empty.info.ascent_m = None;
+        empty.info.max_incline = None;
+        empty.info.laps.clear();
+        empty.info.moving_time = Duration::ZERO;
+        let text = to_text(&empty).expect("text");
+        for key in [
+            "avg-hr-bpm",
+            "max-hr-bpm",
+            "energy-kcal",
+            "ascent-m",
+            "max-incline",
+        ] {
+            assert!(!text.contains(key), "{key} in {text}");
+        }
+        assert!(text.contains("\"series\":[]"), "{text}");
+        assert!(
+            text.contains("\"avg-speed-centi-kmh\":0"),
+            "no moving time: {text}"
+        );
+        runs.save(&empty).expect("saved");
+        let mut again = Runs::new(Some(dir));
+        assert_eq!(again.load_index().0, std::slice::from_ref(&empty.info));
+        assert_eq!(again.load_series(empty.info.id), Some(Vec::new()));
+    }
+
+    #[test]
+    fn heart_rate_gaps_and_zero_stay_as_they_were() {
+        let (dir, mut runs) = store();
+        let mut gaps = run(1, 0, 3);
+        gaps.samples = vec![sample(1, None), sample(2, Some(0)), sample(3, Some(255))];
+        runs.save(&gaps).expect("saved");
+        let mut again = Runs::new(Some(dir));
+        let _ = again.load_index();
+        assert_eq!(again.load_series(gaps.info.id), Some(gaps.samples));
+    }
+
+    #[test]
+    fn a_whole_day_at_one_hertz_round_trips() {
+        let (dir, mut runs) = store();
+        let long = run(1, 0, 86_400);
+        runs.save(&long).expect("saved");
+        let size = fs::metadata(dir.join("run-20261209-073015.json"))
+            .expect("file")
+            .len();
+        assert!(size < 4_000_000, "{size} bytes");
+        let mut again = Runs::new(Some(dir));
+        assert_eq!(again.load_index().0, std::slice::from_ref(&long.info));
+        assert_eq!(again.load_series(long.info.id), Some(long.samples));
+    }
+
+    #[test]
+    fn values_at_their_limits_round_trip() {
+        let (dir, mut runs) = store();
+        let mut max = run(u128::MAX, 0, 1);
+        max.info.start = UnixMillis(0);
+        max.info.end = UnixMillis(u64::MAX);
+        max.info.distance = Distance::from_metres(u32::MAX);
+        max.info.max_speed = Speed::from_centi_kmh(u16::MAX);
+        max.info.max_incline = Some(Incline::from_deci_percent(i16::MIN));
+        max.info.kcal = Some(u32::MAX);
+        max.info.avg_hr = Some(u16::MAX);
+        max.info.max_hr = Some(u16::MAX);
+        max.samples = vec![Sample {
+            time: Duration::from_millis(u64::MAX),
+            speed: Speed::from_centi_kmh(u16::MAX),
+            incline: Some(Incline::from_deci_percent(i16::MAX)),
+            distance: Distance::from_metres(u32::MAX),
+            heart_rate: Some(u16::MAX),
+        }];
+        runs.save(&max).expect("saved");
+        assert_eq!(files(&dir), ["run-19700101-000000.json"]);
+        let mut again = Runs::new(Some(dir));
+        assert_eq!(again.load_index().0, std::slice::from_ref(&max.info));
+        assert_eq!(again.load_series(max.info.id), Some(max.samples));
+    }
+
+    #[test]
+    fn samples_out_of_order_in_a_file_are_sorted() {
+        let mut shuffled = run(1, 0, 3);
+        shuffled.samples.reverse();
+        let text = to_text(&shuffled).expect("text");
+        let Ok(Ok(loaded)) = from_text(&text) else {
+            panic!("readable");
+        };
+        assert!(loaded.samples.windows(2).all(|w| w[0].time <= w[1].time));
+    }
+
+    #[test]
+    fn file_names_follow_the_start_in_utc() {
+        assert_eq!(base_name(UnixMillis(0)), "run-19700101-000000");
+        assert_eq!(base_name(UnixMillis(START)), "run-20261209-073015");
+        assert_eq!(base_name(UnixMillis(START + 999)), "run-20261209-073015");
+        assert!(base_name(UnixMillis(u64::MAX)).starts_with("run-"));
+    }
+
+    /// Not a check: prints how long the list takes for [`MAX_RUNS`] runs of 2 h at 1 Hz.
+    /// `cargo test -p fennecpace --release -- --ignored --nocapture index_timing`
+    #[test]
+    #[ignore = "timing, run by hand"]
+    fn index_timing() {
+        let (dir, mut runs) = store();
+        let text = to_text(&run(0, 0, 7200)).expect("text");
+        fs::create_dir_all(&dir).expect("made");
+        for n in 0..MAX_RUNS {
+            let one = text.replacen(
+                "\"id\":\"00000000000000000000000000000000\"",
+                &format!("\"id\":\"{n:032x}\""),
+                1,
+            );
+            fs::write(dir.join(format!("run-{n:04}.json")), one).expect("written");
+        }
+        let started = std::time::Instant::now();
+        let (list, _) = runs.load_index();
+        let index = started.elapsed();
+        let started = std::time::Instant::now();
+        let series = runs.load_series(RunId::from_u128(7)).expect("loaded");
+        println!(
+            "{} runs, {} bytes each: list {index:?}, one series ({} samples) {:?}",
+            list.len(),
+            text.len(),
+            series.len(),
+            started.elapsed()
+        );
+    }
+}

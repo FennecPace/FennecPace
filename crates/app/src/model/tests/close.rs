@@ -204,6 +204,7 @@ fn close_during_the_workout_start_sheet() {
     );
     rig.connect();
     rig.start_belt();
+    rig.ui(UiIntent::ShowTemplates(true));
     rig.ui(UiIntent::SelectWorkout(0));
     rig.ui(UiIntent::StartSelected);
     assert!(rig.view().notices.start_confirm.visible);
@@ -241,6 +242,7 @@ fn close_during_a_running_workout_ends_it_as_stop_would() {
     );
     rig.connect();
     rig.start_belt();
+    rig.ui(UiIntent::ShowTemplates(true));
     rig.ui(UiIntent::SelectWorkout(0));
     rig.ui(UiIntent::StartSelected);
     rig.ui(UiIntent::ConfirmStart);

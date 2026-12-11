@@ -1,0 +1,25 @@
+// Preview only: Settings on the phone with the Troubleshooting section (feature `run-log`),
+// recording on, after a failed export. Taller than a phone so the whole page is in the frame.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, Troubleshooting } from "../globals.slint";
+import { LogStatus, Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 3000px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.settings;
+        Troubleshooting.enabled = true;
+        Troubleshooting.recording = true;
+        Troubleshooting.status = LogStatus.recording;
+        Troubleshooting.export-message = "no folder to write to";
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

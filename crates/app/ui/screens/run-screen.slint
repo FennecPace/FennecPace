@@ -30,7 +30,7 @@ import { Format } from "../format.slint";
 import {
     ChartMarker, ChartPoint, CloseConfirm, CommandFailure, ConsoleOverride, HrZone, Lap, LapFlash, LinkLost, LinkState,
     QuickButton, ReconnectConfirm, RunMode, RunPhase, RunStep, SpeedNote, StartConfirm, Targets, Telemetry, Toast,
-    WorkoutProgress,
+    WorkoutProgress, LogStatus,
 } from "../types.slint";
 import {
     Button, ButtonKind, ButtonSize, Chip, HoldStopButton, IconName, Lead, Numeral, Pager, Panel, RecentNotices, RunChart,
@@ -108,6 +108,8 @@ export component RunScreen inherits Rectangle {
 
     in property <string> treadmill-name;
     in property <LinkState> link: LinkState.in-control;
+    // The session log (feature `run-log`): a chip says that the session is recorded.
+    in property <LogStatus> log-status: LogStatus.off;
 
     in property <StartConfirm> start-confirm;
     in property <ConsoleOverride> console-override;
@@ -186,6 +188,11 @@ export component RunScreen inherits Rectangle {
         : link == LinkState.connecting ? "connecting" : "not connected";
     property <Tone> link-tone: link == LinkState.lost || link == LinkState.disconnected ? Tone.danger
         : link == LinkState.in-control ? Tone.ok : Tone.warning;
+    property <string> log-text: log-status == LogStatus.recording ? "REC"
+        : log-status == LogStatus.full ? "Log full" : "Log stopped";
+    property <Tone> log-tone: log-status == LogStatus.recording ? Tone.info : Tone.warning;
+    // Fixed slot of the log chip: its text may change, nothing around it moves.
+    property <length> log-slot: 8 * Theme.font-caption;
     property <string> shortcut-hint: workout-mode ? "Space pause · → skip · L lap · hold S stop" : "Space pause · L lap · hold S stop";
 
     // Stats. The heart-rate zone takes the bpm tile's caption slot (no resize when it appears).
@@ -346,6 +353,20 @@ export component RunScreen inherits Rectangle {
                     font-size: Theme.font-lead * root.kc;
                     color: Theme.text-muted;
                     vertical-alignment: center;
+                }
+            }
+
+            if root.log-status != LogStatus.off: VerticalLayout {
+                width: root.log-slot;
+                alignment: center;
+
+                HorizontalLayout {
+                    alignment: end;
+
+                    Chip {
+                        text: root.log-text;
+                        tone: root.log-tone;
+                    }
                 }
             }
 
@@ -708,6 +729,17 @@ export component RunScreen inherits Rectangle {
 
                     HorizontalLayout {
                         alignment: end;
+                        spacing: Theme.space-xs;
+
+                        if root.log-status != LogStatus.off: HorizontalLayout {
+                            width: root.log-slot;
+                            alignment: end;
+
+                            Chip {
+                                text: root.log-text;
+                                tone: root.log-tone;
+                            }
+                        }
 
                         Chip {
                             text: root.console-override.visible ? "Following console"

@@ -3,7 +3,8 @@
 // switches flush right). The panels flow into one,
 // two or three columns by the available width, each panel in a fixed column per layout so
 // nothing jumps when a value changes. Options that are stored but do nothing yet are gathered
-// in a "Planned" panel, switched off; data export and sync are not listed.
+// in a "Planned" panel, switched off; sync is not listed. "Your data" exports the user's data
+// as one file and imports one, each behind a sheet that says what happens first.
 //
 // Cues: the switches here govern the optional sounds only. The countdown before a faster step,
 // the tone when the belt speeds up early and the warnings always sound (the system volume still
@@ -12,7 +13,7 @@
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
 import { AutoLap, Density, FeatureFlag, HrZone, QuickButton, SettingOption, UnitSystem, Volume } from "../types.slint";
-import { Button, ButtonKind, ButtonSize, Chip, IconName, ListRow, PageHeader, Panel, ScrollThumb, Segmented, Small, Stepper, Switch, Tone, ToneStyle, Caption } from "../components/kit.slint";
+import { Banner, Button, ButtonKind, ButtonSize, Chip, IconName, ListRow, PageHeader, Panel, Scrim, ScrollThumb, Segmented, Sheet, Small, Stepper, Switch, Tone, ToneStyle, Caption } from "../components/kit.slint";
 
 export component SettingsPage inherits Rectangle {
     in property <bool> compact;
@@ -33,8 +34,11 @@ export component SettingsPage inherits Rectangle {
     in property <int> cap-speed;
     in property <int> cap-incline;
     in property <int> ramp-rate;
+    in property <int> ramp-preset;
     in property <int> machine-max-speed;
     in property <int> machine-max-incline;
+    // The machine maxima are what the treadmill reported at its last connection, not live.
+    in property <bool> machine-max-last;
     in property <[QuickButton]> quick-speeds;
     in property <[QuickButton]> quick-inclines;
     in property <[FeatureFlag]> features;
@@ -42,6 +46,12 @@ export component SettingsPage inherits Rectangle {
     in property <bool> hr-zones-enabled;
     in property <int> hr-max;
     in property <[HrZone]> hr-zones;
+    // Troubleshooting (experimental feature `run-log`): session log and debug export.
+    in property <bool> log-enabled;
+    in property <bool> log-recording;
+    in property <bool> log-exporting;
+    in property <bool> log-export-ok;
+    in property <string> log-export-message;
 
     callback set-units(UnitSystem);
     callback set-auto-lap(AutoLap);
@@ -51,11 +61,27 @@ export component SettingsPage inherits Rectangle {
     callback test-sound();
     callback change-cap-speed(int);
     callback change-cap-incline(int);
-    callback change-ramp-rate(int);
+    callback set-ramp-preset(int);
     callback set-feature(string, bool);
     callback change-hr-max(int);
     callback change-hr-zone-upper(int, int);
     callback reset-hr-zones();
+    callback set-log-recording(bool);
+    callback export-debug();
+    // Your data: export and import of the user's data file (see `YourData`).
+    in property <bool> data-import-available;
+    in property <bool> data-busy;
+    in property <string> data-busy-text;
+    in property <bool> data-ok;
+    in property <string> data-message;
+    in property <bool> data-confirm-open;
+    in property <string> data-confirm-file;
+    in property <string> data-confirm-counts;
+    in-out property <bool> data-export-open;
+    callback export-data();
+    callback import-data();
+    callback confirm-import();
+    callback cancel-import();
 
     // ------------------------------------------------------------------ geometry
     //
@@ -78,11 +104,12 @@ export component SettingsPage inherits Rectangle {
     property <length> stepper-value: (root.stack ? root.col-w - 2 * Theme.inset : root.control-width) - 2 * Theme.height-sm - 2 * Theme.gap;
 
     // Panels in reading order; each sits in a fixed column per layout:
-    //   0 Belt and limits, 1 Display, 2 Laps, 3 Cues, 4 Heart rate, 5 Experimental, 6 Planned.
+    //   0 Belt and limits, 1 Display, 2 Laps, 3 Cues, 4 Heart rate, 5 Experimental,
+    //   6 Your data, 7 Troubleshooting, 8 Planned.
     property <bool> hr: root.hr-zones-enabled;
     pure function col-of(i: int) -> int {
-        root.cols == 3 ? (root.hr ? [0, 0, 1, 1, 2, 1, 0][i] : [0, 0, 1, 1, 1, 2, 2][i])
-            : root.cols == 2 ? (root.hr ? [0, 0, 0, 0, 1, 1, 1][i] : [0, 0, 0, 1, 1, 1, 1][i])
+        root.cols == 3 ? (root.hr ? [0, 0, 1, 1, 2, 1, 2, 2, 0][i] : [0, 0, 1, 1, 1, 2, 0, 2, 2][i])
+            : root.cols == 2 ? (root.hr ? [0, 0, 0, 0, 1, 1, 0, 1, 1][i] : [0, 0, 0, 1, 1, 1, 0, 1, 1][i])
             : 0
     }
     // Height a panel takes in its column, gap included (0 when hidden).
@@ -93,6 +120,8 @@ export component SettingsPage inherits Rectangle {
         cues.preferred-height + root.col-gap,
         root.hr ? heart.preferred-height + root.col-gap : 0,
         experimental.preferred-height + root.col-gap,
+        your-data.preferred-height + root.col-gap,
+        root.log-enabled ? troubleshooting.preferred-height + root.col-gap : 0,
         planned.preferred-height + root.col-gap,
     ];
     pure function top-of(i: int) -> length {
@@ -102,6 +131,8 @@ export component SettingsPage inherits Rectangle {
             + (i > 3 && root.col-of(3) == root.col-of(i) ? root.spans[3] : 0)
             + (i > 4 && root.col-of(4) == root.col-of(i) ? root.spans[4] : 0)
             + (i > 5 && root.col-of(5) == root.col-of(i) ? root.spans[5] : 0)
+            + (i > 6 && root.col-of(6) == root.col-of(i) ? root.spans[6] : 0)
+            + (i > 7 && root.col-of(7) == root.col-of(i) ? root.spans[7] : 0)
     }
     pure function x-of(i: int) -> length {
         root.margin + root.col-of(i) * (root.col-w + root.col-gap)
@@ -110,7 +141,7 @@ export component SettingsPage inherits Rectangle {
         root.top-of(i) + root.spans[i]
     }
     property <length> content-h: max(max(root.bottom-of(0), root.bottom-of(1), root.bottom-of(2), root.bottom-of(3)),
-        max(root.bottom-of(4), root.bottom-of(5), root.bottom-of(6)));
+        max(root.bottom-of(4), root.bottom-of(5), root.bottom-of(6), root.bottom-of(7), root.bottom-of(8)));
 
     accessible-role: main;
     accessible-label: "Settings";
@@ -153,7 +184,7 @@ export component SettingsPage inherits Rectangle {
 
                 ListRow {
                     title: "Max speed";
-                    subtitle: "Never sent above this." + (root.machine-max-speed > 0 ? " Machine max " + Format.speed(root.machine-max-speed) + " " + Format.speed-unit() + "." : "");
+                    subtitle: "Never sent above this." + (root.machine-max-speed > 0 ? (root.machine-max-last ? " Last known machine max " : " Machine max ") + Format.speed(root.machine-max-speed) + " " + Format.speed-unit() + "." : "");
                     subtitle-lines: 0;
                     trailing-width: root.slot;
                     stacked: root.stack;
@@ -175,7 +206,7 @@ export component SettingsPage inherits Rectangle {
 
                 ListRow {
                     title: "Max incline";
-                    subtitle: "Never sent above this." + (root.machine-max-incline > 0 ? " Machine max " + Format.incline-short(root.machine-max-incline) + " %." : "");
+                    subtitle: "Never sent above this." + (root.machine-max-incline > 0 ? (root.machine-max-last ? " Last known machine max " : " Machine max ") + Format.incline-short(root.machine-max-incline) + " %." : "");
                     subtitle-lines: 0;
                     trailing-width: root.slot;
                     stacked: root.stack;
@@ -197,21 +228,20 @@ export component SettingsPage inherits Rectangle {
 
                 ListRow {
                     title: "Ramp rate";
-                    subtitle: "How fast the belt changes speed. Applies immediately, also during a run.";
+                    subtitle: (root.ramp-preset < 0 ? "Custom: " : "") + Format.speed(root.ramp-rate) + " " + Format.speed-unit()
+                        + "/s. How fast the belt changes speed. Applies immediately, also during a run.";
                     subtitle-lines: 0;
                     trailing-width: root.slot;
                     stacked: root.stack;
 
-                    Stepper {
+                    Segmented {
+                        width: root.stack ? root.col-w - 2 * Theme.inset : root.control-width;
                         size: ButtonSize.small;
                         label: "Ramp rate";
-                        value: Format.speed(root.ramp-rate) + " " + Format.speed-unit() + "/s";
-                        value-width: root.stepper-value;
-                        decrement => {
-                            root.change-ramp-rate(-10);
-                        }
-                        increment => {
-                            root.change-ramp-rate(10);
+                        options: ["Slow", "Normal", "Fast"];
+                        selected: root.ramp-preset;
+                        activated(i) => {
+                            root.set-ramp-preset(i);
                         }
                     }
                 }
@@ -576,10 +606,111 @@ export component SettingsPage inherits Rectangle {
                 }
             }
 
-            // ---------------------------------------------------- 6 Planned
-            planned := Panel {
+            // ---------------------------------------------------- 6 Your data
+            your-data := Panel {
                 x: root.x-of(6);
                 y: root.top-of(6);
+                width: root.col-w;
+                height: self.preferred-height;
+                title: "Your data";
+                inner-spacing: Theme.space-xs;
+
+                ListRow {
+                    title: "Export my data";
+                    subtitle: "Settings, workouts, saved devices and every run in one file.";
+                    subtitle-lines: 0;
+
+                    Button {
+                        text: "Export";
+                        size: ButtonSize.small;
+                        enabled: !root.data-busy;
+                        clicked => {
+                            root.data-export-open = true;
+                        }
+                    }
+                }
+
+                if root.data-import-available: ListRow {
+                    title: "Import data";
+                    subtitle: "From the newest data file in your documents or downloads folder. You see what it holds before anything changes.";
+                    subtitle-lines: 0;
+
+                    Button {
+                        text: "Import";
+                        size: ButtonSize.small;
+                        enabled: !root.data-busy;
+                        clicked => {
+                            root.import-data();
+                        }
+                    }
+                }
+
+                // One status in a fixed place under the rows.
+                if root.data-busy || root.data-message != "": Banner {
+                    tone: root.data-busy ? Tone.neutral : root.data-ok ? Tone.ok : Tone.danger;
+                    title: root.data-busy ? root.data-busy-text : root.data-ok ? "Done" : "Not done";
+                    text: root.data-busy ? "" : root.data-message;
+                }
+            }
+
+            // ---------------------------------------------------- 7 Troubleshooting
+            troubleshooting := Panel {
+                x: root.x-of(7);
+                y: root.top-of(7);
+                width: root.col-w;
+                height: self.preferred-height;
+                visible: root.log-enabled;
+                title: "Troubleshooting";
+                note: "Experimental";
+                inner-spacing: Theme.space-xs;
+
+                ListRow {
+                    title: "Record session logs";
+                    subtitle: "Keeps a log of each session on this device: what the treadmill reports, what the app sends, your heart rate and the treadmill's name. Never the Bluetooth address.";
+                    subtitle-lines: 0;
+
+                    Switch {
+                        label: "Record session logs";
+                        checked: root.log-recording;
+                        toggled(on) => {
+                            root.set-log-recording(on);
+                        }
+                    }
+                }
+
+                ListRow {
+                    title: "Export debug info";
+                    subtitle: root.log-recording
+                        ? "One zip file to send to us: the session logs, the last treadmill check and the app's settings."
+                        : "One zip file to send to us: the app's settings, older logs and the last treadmill check. Switch on recording first to include a log of your next session.";
+                    subtitle-lines: 0;
+                    trailing-width: root.slot;
+                    stacked: root.stack;
+
+                    Button {
+                        // The same slot as the other controls, whichever text it shows.
+                        width: root.stack ? root.col-w - 2 * Theme.inset : root.control-width;
+                        size: ButtonSize.small;
+                        fill: true;
+                        text: root.log-exporting ? "Exporting…" : "Export debug info";
+                        enabled: !root.log-exporting;
+                        clicked => {
+                            root.export-debug();
+                        }
+                    }
+                }
+
+                if root.log-export-message != "": Banner {
+                    tone: root.log-export-ok ? Tone.ok : Tone.danger;
+                    title: root.log-export-ok ? "Debug info exported" : "Not exported";
+                    text: root.log-export-message;
+                }
+            }
+
+            // ---------------------------------------------------- 8 Planned
+            planned := Panel {
+                x: root.x-of(8);
+                y: root.top-of(8);
                 width: root.col-w;
                 height: self.preferred-height;
                 title: "Planned";
@@ -617,6 +748,98 @@ export component SettingsPage inherits Rectangle {
                             text: q.incline ? Format.incline-short(b.value) : Format.speed-short(b.value);
                             icon: b.locked ? IconName.lock : IconName.none;
                         }
+                    }
+                }
+            }
+
+        }
+    }
+
+    // ---------------------------------------------------- sheets of "Your data"
+    property <length> sheet-width: min(root.width - 2 * Theme.space-page, 520px * Theme.zoom);
+
+    if root.data-export-open || root.data-confirm-open: Scrim {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if root.data-export-open: VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: root.compact ? end : center;
+        padding-left: (root.width - root.sheet-width) / 2;
+        padding-right: self.padding-left;
+        padding-bottom: root.compact ? Theme.space-page : 0;
+
+        Sheet {
+            title: "Export your data?";
+            text: "The file holds your settings, workouts and every run with its heart rate, and the Bluetooth ids of your saved devices, so they are recognised after an import. Keep it private.";
+
+            HorizontalLayout {
+                spacing: Theme.gap;
+
+                Button {
+                    text: "Export";
+                    kind: ButtonKind.primary;
+                    fill: true;
+                    clicked => {
+                        root.data-export-open = false;
+                        root.export-data();
+                    }
+                }
+
+                Button {
+                    text: "Cancel";
+                    fill: true;
+                    clicked => {
+                        root.data-export-open = false;
+                    }
+                }
+            }
+        }
+    }
+
+    if root.data-confirm-open: VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: root.compact ? end : center;
+        padding-left: (root.width - root.sheet-width) / 2;
+        padding-right: self.padding-left;
+        padding-bottom: root.compact ? Theme.space-page : 0;
+
+        Sheet {
+            title: "Import this data?";
+            text: root.data-confirm-counts + " in " + root.data-confirm-file + ".";
+
+            Small {
+                text: "Your settings and workouts are replaced by the file's. Saved devices are merged; the file's entry wins. Runs are added; runs you have stay, nothing is doubled, and beyond 500 runs the oldest go. Your current settings file is kept as a backup.";
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: Theme.gap;
+
+                Button {
+                    text: "Import";
+                    kind: ButtonKind.primary;
+                    fill: true;
+                    clicked => {
+                        root.confirm-import();
+                    }
+                }
+
+                Button {
+                    text: "Cancel";
+                    fill: true;
+                    clicked => {
+                        root.cancel-import();
                     }
                 }
             }

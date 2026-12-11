@@ -1,10 +1,12 @@
 //! The Android entry point and the three small links to the activity (`MainActivity.kt`):
 //! the Bluetooth permission answer (activity to Rust), whether a run is open (Rust to
-//! activity), and a report to share (Rust to activity).
+//! activity), and a file to share (Rust to activity).
 //!
 //! A report of "Check my treadmill" is written into the app's own storage (`files/reports/`)
 //! and handed to the system share sheet, so the user picks where it goes. The app needs no
-//! storage permission for that.
+//! storage permission for that. The debug info of "Export debug info" (a zip) goes the same
+//! way from its own folder below (`files/reports/debug/`), so the two never push each other
+//! out.
 //!
 //! Neither link sends anything to a treadmill: belt commands only ever come from the
 //! controller's belt controller, exactly as on the desktop.
@@ -14,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use fennecpace::export::{ReportExporter, write_new};
+use fennecpace::export::{FileKind, ReportExporter, write_new_bytes};
 use fennecpace::{Options, persist, ui};
 use jni::objects::{JObject, JValue};
 use jni::{jni_sig, jni_str};
@@ -30,6 +32,31 @@ const REPORTS: &str = "reports";
 
 /// Reports kept in [`REPORTS`]; older ones are removed at the next export.
 const REPORTS_KEPT: usize = 5;
+
+/// Debug zips kept: each can be tens of megabytes.
+const DEBUG_KEPT: usize = 2;
+
+/// Run files (FIT, TCX) kept.
+const RUNS_KEPT: usize = 5;
+
+/// Data files kept: one, as each holds every run (tens of megabytes).
+const DATA_KEPT: usize = 1;
+
+/// What a report of the check is, for the share sheet.
+const REPORT_MIME: &str = "application/json";
+
+/// Where an export of `kind` is kept, as a folder below [`REPORTS`] (so that the one
+/// provider path shares it; `""`: [`REPORTS`] itself, where reports of the check always were),
+/// and how many of them. Each kind has a folder of its own: pruning one kind never removes
+/// another's files.
+const fn place(kind: FileKind) -> (&'static str, usize) {
+    match kind {
+        FileKind::CheckReport => ("", REPORTS_KEPT),
+        FileKind::DebugInfo => ("debug", DEBUG_KEPT),
+        FileKind::Run => ("runs", RUNS_KEPT),
+        FileKind::Data => ("data", DATA_KEPT),
+    }
+}
 
 /// Entry point, looked up by name by the activity glue. Returning finishes the activity.
 #[allow(
@@ -81,6 +108,9 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
         settings_path,
         features: None,
         exporter: Some(Arc::new(exporter)),
+        // Picking a file needs the system's document picker, which is not wired up yet: the
+        // import is not offered.
+        import_from: None,
     };
     let controller = fennecpace::attach(&window, options)
         .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
@@ -135,7 +165,8 @@ fn set_run_active(app: &AndroidApp, active: bool) -> jni::errors::Result<()> {
     })
 }
 
-/// Writes a report into the app's storage and opens the system share sheet for it.
+/// Writes a report or the debug info into the app's storage and opens the system share sheet
+/// for it.
 struct ShareExporter {
     app: AndroidApp,
     folder: Option<PathBuf>,
@@ -151,26 +182,41 @@ impl std::fmt::Debug for ShareExporter {
 
 impl ReportExporter for ShareExporter {
     fn export(&self, file_name: &str, contents: &str) -> Result<String, String> {
-        let folder = self
+        self.export_bytes(file_name, contents.as_bytes(), REPORT_MIME)
+    }
+
+    fn export_bytes(&self, file_name: &str, contents: &[u8], mime: &str) -> Result<String, String> {
+        let reports = self
             .folder
             .as_deref()
             .ok_or("the app has no storage of its own")?;
-        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-        prune(folder, REPORTS_KEPT.saturating_sub(1));
-        let path = write_new(folder, file_name, contents).map_err(|e| e.to_string())?;
+        // The kind decides the folder, never the MIME type: a run's TCX and a report are both
+        // text, a run's FIT and the debug zip both binary.
+        let kind = FileKind::of(file_name)
+            .ok_or_else(|| format!("{file_name} is not a file this app exports"))?;
+        let (below, kept) = place(kind);
+        let folder = if below.is_empty() {
+            reports.to_path_buf()
+        } else {
+            reports.join(below)
+        };
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        prune(&folder, kept.saturating_sub(1));
+        let path = write_new_bytes(&folder, file_name, contents).map_err(|e| e.to_string())?;
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        share_report(&self.app, &path).map_err(|e| format!("could not open sharing: {e}"))?;
+        share_file(&self.app, &path, mime, kind)
+            .map_err(|e| format!("could not open sharing: {e}"))?;
         Ok(format!(
             "{name} is ready. Choose in the share sheet where to send or save it."
         ))
     }
 }
 
-/// Removes the oldest files of `folder` until at most `keep` are left. A file that cannot be
-/// removed stays; the export goes on.
+/// Removes the oldest files of `folder` until at most `keep` are left. Folders inside it are
+/// not counted and not touched. A file that cannot be removed stays; the export goes on.
 fn prune(folder: &Path, keep: usize) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
@@ -178,8 +224,11 @@ fn prune(folder: &Path, keep: usize) {
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
-            let modified = entry.metadata().ok()?.modified().ok()?;
-            Some((modified, entry.path()))
+            let metadata = entry.metadata().ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            Some((metadata.modified().ok()?, entry.path()))
         })
         .collect();
     files.sort();
@@ -189,10 +238,18 @@ fn prune(folder: &Path, keep: usize) {
     }
 }
 
-/// Calls `MainActivity.shareReport(String)`. Runs on the controller thread.
-fn share_report(app: &AndroidApp, path: &Path) -> jni::errors::Result<()> {
+/// Calls `MainActivity.shareFile(String, String, String)` with the file, its MIME type and its
+/// kind's key (for the share sheet's title). Runs on the controller thread (a report of the
+/// check, a run file) or on the debug export's own thread.
+fn share_file(
+    app: &AndroidApp,
+    path: &Path,
+    mime: &str,
+    kind: FileKind,
+) -> jni::errors::Result<()> {
     let activity = app.activity_as_ptr().cast::<jni::sys::_jobject>();
     let path = path.to_string_lossy().into_owned();
+    let mime = mime.to_owned();
     jni::JavaVM::singleton()?.attach_current_thread(|env| {
         // SAFETY: as in `set_run_active`: the glue keeps a global reference to the activity
         // until `onDestroy` has been handled, and the controller is shut down before the
@@ -203,11 +260,17 @@ fn share_report(app: &AndroidApp, path: &Path) -> jni::errors::Result<()> {
         )]
         let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
         let path = env.new_string(&path)?;
+        let mime = env.new_string(&mime)?;
+        let kind = env.new_string(kind.key())?;
         env.call_method(
             &*activity,
-            jni_str!("shareReport"),
-            jni_sig!("(Ljava/lang/String;)V"),
-            &[JValue::Object(&path)],
+            jni_str!("shareFile"),
+            jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+            &[
+                JValue::Object(&path),
+                JValue::Object(&mime),
+                JValue::Object(&kind),
+            ],
         )?;
         Ok(())
     })

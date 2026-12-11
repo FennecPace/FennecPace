@@ -33,6 +33,8 @@ export struct Device {
     status: DeviceStatus,
     // A simulated device: listed in its own group, apart from what a scan found.
     simulated: bool,
+    // A saved device (connected before): offers Forget.
+    saved: bool,
 }
 
 // State of the treadmill link as a whole.
@@ -366,6 +368,7 @@ export struct RunSummary {
     duration-s: int,
     avg-hr: int,
     note: string,             // for example "link lost 0:40"
+    simulated: bool,          // recorded on the simulated treadmill
 }
 
 // Time spent in one heart-rate zone during a run (history detail).
@@ -399,6 +402,8 @@ export struct RunDetail {
     // Five rows, lowest zone first, when the feature `heart-rate-zones` is on and the run has
     // heart-rate readings; empty otherwise.
     zone-times: [ZoneTime],
+    // The series is being read from the store: the chart is not there yet.
+    loading: bool,
 }
 
 // ---------------------------------------------------------------- settings
@@ -464,3 +469,8 @@ export struct TestRow {
     detail: string,           // what was asked, the answer, the measured value; "" before it ran
     mark: StepMark,
 }
+
+// Whether the session log (feature `run-log`) is being written: `off` nothing is recorded,
+// `recording` records go to the file, `full` the file reached its size bound, `stopped`
+// writing failed. Display only.
+export enum LogStatus { off, recording, full, stopped }

@@ -1,0 +1,21 @@
+// Preview only: settings 1024 wide and tall enough for the whole page, with the
+// Troubleshooting section (feature `run-log`) after an export.
+
+import { Nav, Troubleshooting } from "../../globals.slint";
+import { Page } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1024px;
+    height: 2400px;
+
+    init => {
+        Nav.page = Page.settings;
+        Troubleshooting.enabled = true;
+        Troubleshooting.export-ok = true;
+        Troubleshooting.export-message = "Saved as /home/user/Downloads/fennecpace-debug-20260101-120000.zip";
+    }
+
+    AppRoot {
+    }
+}

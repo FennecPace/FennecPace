@@ -9,6 +9,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::driver::Message;
 use crate::model::view::{self, View};
 use crate::model::{AutoLapChoice, Density, SettingKey, SimOp, UiIntent, Units, Volume};
+use crate::run_export::RunFormat;
 use crate::ui;
 
 /// Views waiting for the UI thread, and the last one applied.
@@ -124,6 +125,7 @@ bridge!(one view::CheckStage, ui::CheckStage {
 });
 bridge!(one view::CheckVerdict, ui::CheckVerdict { Unknown, Works, ShouldWork, WorksPartly, ControlFailed, DataOnly, NotFtms });
 bridge!(one view::StepMark, ui::StepMark { Pending, Current, Ok, Warning, Skipped, Failed });
+bridge!(one view::LogStatus, ui::LogStatus { Off, Recording, Full, Stopped });
 bridge!(one ui::SettingOption, SettingKey {
     LapSound, AutoLapInWorkouts, CountdownBeeps, Sounds, VoiceCues, KeepScreenOn, GentleStop,
 });
@@ -138,6 +140,12 @@ fn apply(window: &ui::AppWindow, next: &View, previous: Option<&View>) {
     settings(window, &next.settings, previous.map(|p| &p.settings));
     sim(window, &next.sim, previous.map(|p| &p.sim));
     check(window, &next.check, previous.map(|p| &p.check));
+    troubleshooting(
+        window,
+        &next.troubleshooting,
+        previous.map(|p| &p.troubleshooting),
+    );
+    data(window, &next.data, previous.map(|p| &p.data));
     if previous.is_none_or(|p| p.nav.serial != next.nav.serial) && next.nav.serial != 0 {
         window.global::<ui::Nav>().set_page(next.nav.page.into());
     }
@@ -147,6 +155,24 @@ fn apply(window: &ui::AppWindow, next: &View, previous: Option<&View>) {
         if let Err(error) = window.hide() {
             eprintln!("fennecpace: the window could not be closed: {error}");
         }
+    }
+}
+
+fn capabilities(c: &view::Capabilities) -> ui::Capabilities {
+    ui::Capabilities {
+        known: c.known,
+        data: c.data.into(),
+        speed_target: c.speed_target.into(),
+        incline_target: c.incline_target.into(),
+        start_stop: c.start_stop.into(),
+        status_events: c.status_events.into(),
+        speed_min: c.speed_min,
+        speed_max: c.speed_max,
+        speed_step: c.speed_step,
+        incline_min: c.incline_min,
+        incline_max: c.incline_max,
+        incline_step: c.incline_step,
+        firmware: s(&c.firmware),
     }
 }
 
@@ -162,6 +188,7 @@ fn connection(w: &ui::AppWindow, n: &view::ConnectionView, p: Option<&view::Conn
             kind: d.kind.into(),
             status: d.status.into(),
             simulated: d.simulated,
+            saved: d.saved,
         }),
         hr_sensors_enabled => set_hr_sensors_enabled,
         simulator_enabled => set_simulator_enabled,
@@ -171,21 +198,9 @@ fn connection(w: &ui::AppWindow, n: &view::ConnectionView, p: Option<&view::Conn
         heart_rate => set_heart_rate,
         heart_rate_source => set_heart_rate_source via s,
         heart_rate_detail => set_heart_rate_detail via s,
-        capabilities => set_capabilities via |c: &view::Capabilities| ui::Capabilities {
-            known: c.known,
-            data: c.data.into(),
-            speed_target: c.speed_target.into(),
-            incline_target: c.incline_target.into(),
-            start_stop: c.start_stop.into(),
-            status_events: c.status_events.into(),
-            speed_min: c.speed_min,
-            speed_max: c.speed_max,
-            speed_step: c.speed_step,
-            incline_min: c.incline_min,
-            incline_max: c.incline_max,
-            incline_step: c.incline_step,
-            firmware: s(&c.firmware),
-        },
+        capabilities => set_capabilities via capabilities,
+        last_machine => set_last_machine via capabilities,
+        last_machine_note => set_last_machine_note via s,
         control_result => set_control_result,
         control_detail => set_control_detail,
     });
@@ -371,6 +386,7 @@ fn workouts(w: &ui::AppWindow, n: &view::WorkoutsView, p: Option<&view::Workouts
                 }),
             }
         }),
+        templates_shown => set_templates_shown,
         selected_index => set_selected_index,
         selected_builtin => set_selected_builtin,
         editor_rows => set_editor_rows via |v: &Vec<view::EditorRow>| model(v, editor_row),
@@ -423,8 +439,13 @@ fn history(w: &ui::AppWindow, n: &view::HistoryView, p: Option<&view::HistoryVie
             duration_s: r.duration_s,
             avg_hr: r.avg_hr,
             note: s(&r.note),
+            simulated: r.simulated,
         }),
         selected_index => set_selected_index,
+        undo_text => set_undo_text,
+        export_busy => set_export_busy,
+        export_ok => set_export_ok,
+        export_message => set_export_message,
         detail => set_detail via |d: &view::RunDetail| ui::RunDetail {
             title: s(&d.title),
             distance_m: d.distance_m,
@@ -446,6 +467,7 @@ fn history(w: &ui::AppWindow, n: &view::HistoryView, p: Option<&view::HistoryVie
                 time_s: z.time_s,
                 share: z.share,
             }),
+            loading: d.loading,
         },
     });
 }
@@ -468,6 +490,7 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
         cap_speed => set_cap_speed,
         cap_incline => set_cap_incline,
         ramp_rate => set_ramp_rate,
+        ramp_preset => set_ramp_preset,
         features => set_features via |v: &Vec<view::FeatureFlag>| model(v, |f| ui::FeatureFlag {
             key: s(&f.key),
             name: s(&f.name),
@@ -482,6 +505,22 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
             low: z.low,
             high: z.high,
         }),
+    });
+}
+
+fn troubleshooting(
+    w: &ui::AppWindow,
+    n: &view::TroubleshootingView,
+    p: Option<&view::TroubleshootingView>,
+) {
+    let g = w.global::<ui::Troubleshooting>();
+    sync!(p, n, g {
+        enabled => set_enabled,
+        recording => set_recording,
+        status => set_status,
+        exporting => set_exporting,
+        export_ok => set_export_ok,
+        export_message => set_export_message,
     });
 }
 
@@ -506,6 +545,20 @@ fn fact(f: &view::Fact) -> ui::Fact {
         key: s(&f.key),
         value: s(&f.value),
     }
+}
+
+fn data(w: &ui::AppWindow, n: &view::DataView, p: Option<&view::DataView>) {
+    let g = w.global::<ui::YourData>();
+    sync!(p, n, g {
+        import_available => set_import_available,
+        busy => set_busy,
+        busy_text => set_busy_text,
+        ok => set_ok,
+        message => set_message,
+        confirm_open => set_confirm_open,
+        confirm_file => set_confirm_file,
+        confirm_counts => set_confirm_counts,
+    });
 }
 
 fn check(w: &ui::AppWindow, n: &view::CheckView, p: Option<&view::CheckView>) {
@@ -616,6 +669,9 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(Connection, on_disconnect, |id| UiIntent::Disconnect(
         id.to_string()
     ));
+    on!(Connection, on_forget, |id| UiIntent::ForgetDevice(
+        id.to_string()
+    ));
     on!(Connection, on_request_control, || UiIntent::RequestControl);
 
     on!(Run, on_start_free_run, || UiIntent::StartFreeRun);
@@ -663,6 +719,9 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
 
     on!(Workouts, on_select, |i| UiIntent::SelectWorkout(i));
     on!(Workouts, on_new_workout, || UiIntent::NewWorkout);
+    on!(Workouts, on_show_templates, |on| UiIntent::ShowTemplates(
+        on
+    ));
     on!(Workouts, on_duplicate, |i| UiIntent::DuplicateWorkout(i));
     on!(Workouts, on_rename, |i, name| UiIntent::RenameWorkout(
         i,
@@ -726,6 +785,23 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(Workouts, on_start_selected, || UiIntent::StartSelected);
 
     on!(History, on_select, |i| UiIntent::SelectRun(i));
+    on!(History, on_delete_run, |i| UiIntent::DeleteRun(i));
+    on!(History, on_undo_delete, || UiIntent::UndoDeleteRun);
+    on!(History, on_dismiss_undo, || UiIntent::DismissRunUndo);
+    on!(History, on_delete_all, || UiIntent::DeleteAllRuns);
+    on!(History, on_export_run, |format| {
+        UiIntent::ExportRun(if format == 1 {
+            RunFormat::Tcx
+        } else {
+            RunFormat::Fit
+        })
+    });
+    on!(History, on_dismiss_export, || UiIntent::DismissRunExport);
+
+    on!(YourData, on_export_data, || UiIntent::ExportData);
+    on!(YourData, on_import_data, || UiIntent::ImportData);
+    on!(YourData, on_confirm_import, || UiIntent::ConfirmImport);
+    on!(YourData, on_cancel_import, || UiIntent::CancelImport);
 
     on!(Settings, on_set_units, |u| UiIntent::SetUnits(u.into()));
     on!(Settings, on_set_auto_lap, |a| UiIntent::SetAutoLap(
@@ -741,9 +817,7 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(Settings, on_change_cap_incline, |d| {
         UiIntent::ChangeCapIncline(d)
     });
-    on!(Settings, on_change_ramp_rate, |d| UiIntent::ChangeRampRate(
-        d
-    ));
+    on!(Settings, on_set_ramp_preset, |i| UiIntent::SetRampPreset(i));
     on!(Settings, on_set_density, |d| UiIntent::SetDensity(d.into()));
     on!(Settings, on_set_volume, |v| UiIntent::SetVolume(v.into()));
     on!(Settings, on_test_sound, || UiIntent::TestSound);
@@ -771,6 +845,11 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
         UiIntent::CancelControlTest
     });
     on!(Check, on_set_sim_profile, |i| UiIntent::SetCheckProfile(i));
+
+    on!(Troubleshooting, on_set_recording, |on| {
+        UiIntent::SetRecordLogs(on)
+    });
+    on!(Troubleshooting, on_export_debug, || UiIntent::ExportDebug);
 
     on!(SimConsole, on_start_belt, || UiIntent::Sim(
         SimOp::StartBelt

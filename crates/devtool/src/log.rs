@@ -2,7 +2,8 @@
 
 use std::io::Write;
 
-use serde_json::{Map, Value};
+use fennecpace_scan::runlog::envelope;
+use serde_json::Value;
 use tokio::time::Instant;
 
 /// Writes records. A failing writer is reported once on stderr and then ignored: losing the log
@@ -40,22 +41,12 @@ impl Log {
     }
 
     /// Writes one record. `fields` should be an object; anything else is stored under `value`.
+    ///
+    /// The line is built by [`fennecpace_scan::runlog::envelope`], the envelope the app's
+    /// session log shares, so its reader reads these files too.
     pub fn record(&mut self, kind: &str, fields: Value) {
-        let mut object = Map::new();
-        object.insert("t_ms".to_owned(), Value::from(self.now_ms()));
-        object.insert("type".to_owned(), Value::from(kind));
-        match fields {
-            Value::Object(map) => {
-                for (k, v) in map {
-                    object.entry(k).or_insert(v);
-                }
-            }
-            Value::Null => {}
-            other => {
-                object.insert("value".to_owned(), other);
-            }
-        }
-        let line = Value::Object(object).to_string();
+        let t_ms = i64::try_from(self.now_ms()).unwrap_or(i64::MAX);
+        let line = envelope(t_ms, kind, fields);
         let written = writeln!(self.out, "{line}").and_then(|()| self.out.flush());
         if let Err(e) = written
             && !self.failed

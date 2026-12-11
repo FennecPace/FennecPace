@@ -1,16 +1,55 @@
-// History: the runs of this session and the detail of the selected one (summary, chart with
-// heart rate and zones, laps, time in zones). Runs live in memory only until saving is built.
+// History: the saved runs and the detail of the selected one (summary, chart with heart rate
+// and zones, laps, time in zones). A run is deleted from its detail (one step of undo, as on
+// the Workouts page); "Delete all" asks first and cannot be undone.
 //
 // Size classes, from the page width (window minus sidebar or rail):
 // - phone (`compact`): one column; the list, and a tapped run opens its detail with a Back
-//   button.
+//   button. Deleting the open run returns to the list.
 // - medium: run list on the left, the detail in a scrolling column on the right.
 // - wide (2560 px class): run list, detail with a large chart and the zones under it, laps in
 //   a column of their own.
 
 import { HrZone, RunDetail, RunSummary } from "../types.slint";
-import { Theme, IconName, Button, ButtonKind, ButtonSize, PageHeader, Panel, Title } from "../components/kit.slint";
-import { DetailColumn, DetailWide, HistoryEmpty, RunList } from "history/parts.slint";
+import {
+    Theme, IconName, Banner, Button, ButtonKind, ButtonSize, PageHeader, Panel, Scrim, Sheet, Title, Tone,
+} from "../components/kit.slint";
+import { DeleteRunButton, DetailColumn, DetailWide, ExportRunButton, HistoryEmpty, RunList } from "history/parts.slint";
+
+// The undo notice after a run was deleted.
+component UndoBanner inherits Banner {
+    callback undo();
+    callback dismiss();
+
+    tone: Tone.neutral;
+
+    Button {
+        text: "Undo";
+        size: ButtonSize.small;
+        fill: Theme.small;
+        clicked => {
+            root.undo();
+        }
+    }
+
+    Button {
+        round: true;
+        icon: IconName.cross;
+        kind: ButtonKind.ghost;
+        size: ButtonSize.small;
+        label: "Dismiss";
+        clicked => {
+            root.dismiss();
+        }
+    }
+}
+
+// "Delete all" in the page header.
+component DeleteAllButton inherits Button {
+    text: "Delete all";
+    label: "Delete all runs";
+    kind: ButtonKind.ghost;
+    size: ButtonSize.small;
+}
 
 export component HistoryPage inherits Rectangle {
     in property <bool> compact;
@@ -23,7 +62,23 @@ export component HistoryPage inherits Rectangle {
     in property <bool> hr-zones-enabled;
     // Phone: the detail of the selected run is open (Back returns to the list).
     in-out property <bool> detail-open;
+    // The undo notice after a delete, "" = none.
+    in property <string> undo-text;
+    // The "Delete all runs?" confirmation is open.
+    in-out property <bool> confirm-all;
     callback select(int);
+    callback delete-run(int);
+    callback undo-delete();
+    callback dismiss-undo();
+    callback delete-all();
+    // Export of the selected run: the sheet is open; a file is being written; the result
+    // ("" before an export). `export-run(0)` FIT, `export-run(1)` TCX.
+    in-out property <bool> export-open;
+    in property <bool> export-busy;
+    in property <bool> export-ok;
+    in property <string> export-message;
+    callback export-run(/* format */ int);
+    callback dismiss-export();
 
     // Page width from the window (not from this element, which would loop through layout).
     property <length> page-width: Theme.window-width - (Theme.window-width < Theme.rail-breakpoint ? Theme.rail-width : Theme.sidebar-width);
@@ -32,11 +87,22 @@ export component HistoryPage inherits Rectangle {
     property <length> list-width: (root.wide ? 440px : root.content-width / Theme.zoom >= 1100px ? 360px : 300px) * Theme.zoom;
     property <length> detail-width: root.content-width - root.list-width - Theme.space-lg;
     property <bool> empty: root.runs.length == 0;
-    property <string> note: "Kept until FennecPace closes; saving runs is not built yet.";
+    property <string> note: "Saved on this device";
+    property <length> sheet-width: min(root.width - 2 * Theme.space-page, 480px * Theme.zoom);
 
     function open(i: int) {
         root.selected-index = i;
         root.select(i);
+    }
+
+    function delete-selected() {
+        root.detail-open = false;
+        root.delete-run(root.selected-index);
+    }
+
+    function close-export() {
+        root.export-open = false;
+        root.dismiss-export();
     }
 
     accessible-role: main;
@@ -52,10 +118,30 @@ export component HistoryPage inherits Rectangle {
         PageHeader {
             title: "History";
             subtitle: root.empty ? "" : root.note;
+
+            if !root.empty: VerticalLayout {
+                alignment: center;
+
+                DeleteAllButton {
+                    clicked => {
+                        root.confirm-all = true;
+                    }
+                }
+            }
         }
 
         if root.empty: HistoryEmpty {
             vertical-stretch: 1;
+        }
+
+        if root.empty && root.undo-text != "": UndoBanner {
+            title: root.undo-text;
+            undo => {
+                root.undo-delete();
+            }
+            dismiss => {
+                root.dismiss-undo();
+            }
         }
 
         if !root.empty: HorizontalLayout {
@@ -76,6 +162,18 @@ export component HistoryPage inherits Rectangle {
                         root.open(i);
                     }
                 }
+
+                // Undo notice after a delete, under the list (the list shrinks; nothing else
+                // moves).
+                if root.undo-text != "": UndoBanner {
+                    title: root.undo-text;
+                    undo => {
+                        root.undo-delete();
+                    }
+                    dismiss => {
+                        root.dismiss-undo();
+                    }
+                }
             }
 
             if root.wide: DetailWide {
@@ -83,6 +181,12 @@ export component HistoryPage inherits Rectangle {
                 detail: root.detail;
                 hr-zones: root.hr-zones;
                 hr-zones-enabled: root.hr-zones-enabled;
+                delete => {
+                    root.delete-selected();
+                }
+                export => {
+                    root.export-open = true;
+                }
             }
 
             if !root.wide: DetailColumn {
@@ -92,6 +196,12 @@ export component HistoryPage inherits Rectangle {
                 hr-zones-enabled: root.hr-zones-enabled;
                 chart-height: max(14 * Theme.space-lg, min(28 * Theme.space-lg, root.detail-width * 0.4));
                 side-by-side: root.detail-width / Theme.zoom >= 820px;
+                delete => {
+                    root.delete-selected();
+                }
+                export => {
+                    root.export-open = true;
+                }
             }
         }
     }
@@ -100,11 +210,22 @@ export component HistoryPage inherits Rectangle {
         padding-left: Theme.space-page;
         padding-right: Theme.space-page;
         padding-top: Theme.space-lg;
+        padding-bottom: Theme.space-md;
         spacing: Theme.space-md;
 
         PageHeader {
             title: "History";
             subtitle: root.empty ? "" : root.note;
+
+            if !root.empty: VerticalLayout {
+                alignment: center;
+
+                DeleteAllButton {
+                    clicked => {
+                        root.confirm-all = true;
+                    }
+                }
+            }
         }
 
         if root.empty: HistoryEmpty {
@@ -122,6 +243,16 @@ export component HistoryPage inherits Rectangle {
                 root.detail-open = true;
             }
         }
+
+        if root.undo-text != "": UndoBanner {
+            title: root.undo-text;
+            undo => {
+                root.undo-delete();
+            }
+            dismiss => {
+                root.dismiss-undo();
+            }
+        }
     }
 
     if root.compact && !root.empty && root.detail-open: VerticalLayout {
@@ -131,7 +262,7 @@ export component HistoryPage inherits Rectangle {
         spacing: Theme.space-sm;
 
         HorizontalLayout {
-            alignment: start;
+            spacing: Theme.gap;
 
             Button {
                 text: "History";
@@ -141,6 +272,22 @@ export component HistoryPage inherits Rectangle {
                 label: "Back to the run list";
                 clicked => {
                     root.detail-open = false;
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            ExportRunButton {
+                clicked => {
+                    root.export-open = true;
+                }
+            }
+
+            DeleteRunButton {
+                clicked => {
+                    root.delete-selected();
                 }
             }
         }
@@ -157,6 +304,114 @@ export component HistoryPage inherits Rectangle {
             hr-zones-enabled: root.hr-zones-enabled;
             chart-height: 16 * Theme.space-lg;
             show-title: false;
+        }
+    }
+
+    // ---------------------------------------------------------------- export
+
+    if root.export-open && !root.empty: Scrim {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if root.export-open && !root.empty: VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: root.compact ? end : center;
+        padding-left: (root.width - root.sheet-width) / 2;
+        padding-right: self.padding-left;
+        padding-bottom: root.compact ? Theme.space-page : 0;
+
+        Sheet {
+            title: "Export this run";
+            text: "FIT suits most training apps; TCX is plain XML for those that take it. The file holds the run's times, distance, speed, incline and heart rate.";
+
+            HorizontalLayout {
+                spacing: Theme.gap;
+
+                Button {
+                    text: "FIT file";
+                    kind: ButtonKind.primary;
+                    fill: true;
+                    enabled: !root.export-busy;
+                    clicked => {
+                        root.export-run(0);
+                    }
+                }
+
+                Button {
+                    text: "TCX file";
+                    fill: true;
+                    enabled: !root.export-busy;
+                    clicked => {
+                        root.export-run(1);
+                    }
+                }
+            }
+
+            // One status in a fixed place: what happens, then where the file went or why
+            // there is none (pick a format again to retry).
+            Banner {
+                tone: root.export-busy ? Tone.neutral
+                    : root.export-message == "" ? Tone.neutral
+                    : root.export-ok ? Tone.ok : Tone.danger;
+                title: root.export-busy ? "Writing the file…"
+                    : root.export-message == "" ? "Pick a format"
+                    : root.export-ok ? "Exported" : "Not exported";
+                text: root.export-busy || root.export-message == "" ? "The file is saved where you find it, or offered to share." : root.export-message;
+            }
+
+            Button {
+                text: "Close";
+                clicked => {
+                    root.close-export();
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- delete all
+
+    if root.confirm-all: Scrim {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if root.confirm-all: VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: root.compact ? end : center;
+        padding-left: (root.width - root.sheet-width) / 2;
+        padding-right: self.padding-left;
+        padding-bottom: root.compact ? Theme.space-page : 0;
+
+        Sheet {
+            title: "Delete all runs?";
+            text: root.runs.length == 1 ? "The one saved run is deleted from this device. This cannot be undone." : "All \{root.runs.length} saved runs are deleted from this device. This cannot be undone.";
+
+            Button {
+                text: "Delete all runs";
+                kind: ButtonKind.danger;
+                clicked => {
+                    root.confirm-all = false;
+                    root.delete-all();
+                }
+            }
+
+            Button {
+                text: "Cancel";
+                clicked => {
+                    root.confirm-all = false;
+                }
+            }
         }
     }
 }

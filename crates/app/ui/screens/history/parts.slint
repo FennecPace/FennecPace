@@ -6,7 +6,7 @@ import { Format } from "../../format.slint";
 import { HrZone, Lap, RunDetail, RunSummary, ZoneTime } from "../../types.slint";
 import {
     Theme, Icon, IconName, Caption, Overline, Small, Body, Title, Heading, Panel, ListRow, ListRowStyle, StatTile, ScrollColumn,
-    RunChart, HrZoneColors,
+    RunChart, HrZoneColors, Button, ButtonKind, ButtonSize, Tone,
 } from "../../components/kit.slint";
 
 // Shared formulas of the detail.
@@ -46,8 +46,10 @@ export component RunList inherits ScrollColumn {
 
     for r[i] in root.runs: ListRow {
         title: r.name;
-        subtitle: r.date + " · " + Format.duration(r.duration-s);
-        tag: r.note;
+        // A simulated run carries a chip; its link note, if any, moves into the subtitle.
+        subtitle: r.date + " · " + Format.duration(r.duration-s) + (r.simulated && r.note != "" ? " · " + r.note : "");
+        tag: r.simulated ? "Simulated" : r.note;
+        tag-tone: r.simulated ? Tone.info : Tone.warning;
         clickable: true;
         style: root.cards ? ListRowStyle.card : ListRowStyle.plain;
         selected: root.show-selection && i == root.selected-index;
@@ -300,7 +302,7 @@ export component ZoneSummary {
 // Shown instead of the list and detail while no run has been recorded.
 export component HistoryEmpty {
     accessible-role: AccessibleRole.text;
-    accessible-label: "No runs yet. Runs are kept only until FennecPace closes; saving runs is not built yet.";
+    accessible-label: "No runs yet. Finished runs are saved on this device and show up here.";
 
     VerticalLayout {
         alignment: center;
@@ -333,11 +335,58 @@ export component HistoryEmpty {
             alignment: center;
 
             Body {
-                text: "Finished runs show up here with their chart, laps and heart rate. They are kept only until FennecPace closes: saving runs is not built yet.";
+                text: "Finished runs show up here with their chart, laps and heart rate. They are saved on this device.";
                 color: Theme.text-secondary;
                 horizontal-alignment: center;
                 wrap: word-wrap;
                 max-width: Theme.reading-width * 0.75;
+            }
+        }
+    }
+}
+
+// The Delete button of a run's detail.
+export component DeleteRunButton inherits Button {
+    text: "Delete";
+    label: "Delete this run";
+    kind: ButtonKind.ghost;
+    size: ButtonSize.small;
+}
+
+// The Export button of a run's detail: opens the sheet that offers FIT and TCX.
+export component ExportRunButton inherits Button {
+    text: "Export";
+    label: "Export this run as a file";
+    kind: ButtonKind.ghost;
+    size: ButtonSize.small;
+}
+
+// The run's title with its Export and Delete buttons on the right.
+export component DetailTitle {
+    in property <string> title;
+    callback delete();
+    callback export();
+
+    HorizontalLayout {
+        spacing: Theme.gap;
+
+        Title {
+            text: root.title;
+            overflow: elide;
+            horizontal-stretch: 1;
+            min-width: 0;
+            vertical-alignment: center;
+        }
+
+        ExportRunButton {
+            clicked => {
+                root.export();
+            }
+        }
+
+        DeleteRunButton {
+            clicked => {
+                root.delete();
             }
         }
     }
@@ -357,7 +406,7 @@ export component RunDetailChart inherits RunChart {
     hr-zones: root.zone-bounds;
     show-zones: root.zones-enabled;
     show-time-axis: true;
-    empty-text: "No measurements were recorded in this run.";
+    empty-text: root.detail.loading ? "Loading the run…" : "No measurements were recorded in this run.";
 }
 
 // Run detail stacked in one scrolling column: phone and narrow desktop windows. Laps and zones
@@ -370,12 +419,21 @@ export component DetailColumn inherits ScrollColumn {
     in property <length> chart-height;
     in property <bool> side-by-side;
     in property <bool> show-title: true;
+    // Deletes the shown run (the title row's Delete button).
+    callback delete();
+    // Opens the export of the shown run (the title row's Export button).
+    callback export();
 
     inner-spacing: Theme.gap;
 
-    if root.show-title: Title {
-        text: root.detail.title;
-        wrap: word-wrap;
+    if root.show-title: DetailTitle {
+        title: root.detail.title;
+        delete => {
+            root.delete();
+        }
+        export => {
+            root.export();
+        }
     }
 
     RunStats {
@@ -448,13 +506,20 @@ export component DetailWide {
     in property <int> lap-rows: 8;
 
     property <bool> zones: root.detail.zone-times.length > 0;
+    callback delete();
+    callback export();
 
     VerticalLayout {
         spacing: Theme.gap;
 
-        Title {
-            text: root.detail.title;
-            overflow: elide;
+        DetailTitle {
+            title: root.detail.title;
+            delete => {
+                root.delete();
+            }
+            export => {
+                root.export();
+            }
         }
 
         RunStats {

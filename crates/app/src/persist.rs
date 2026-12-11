@@ -1,5 +1,8 @@
-//! Settings and saved workouts on disk: two small JSON files in the platform config directory,
-//! `settings.json` and [`workouts::FILE_NAME`] next to it (see [`workouts`] for its format).
+//! Settings, saved workouts, saved devices and finished runs on disk: small JSON files in the
+//! platform config directory, `settings.json` with [`workouts::FILE_NAME`] and
+//! [`devices::FILE_NAME`] next to it, and one file per run in [`runs::DIR_NAME`] (see
+//! [`workouts`], [`devices`] and [`runs`] for their formats). On Android the directory is the
+//! app's internal data directory.
 //!
 //! - Linux and other Unix: `$XDG_CONFIG_HOME/fennecpace/settings.json`, else
 //!   `$HOME/.config/fennecpace/settings.json`.
@@ -10,10 +13,10 @@
 //! A missing file gives the defaults (no saved workouts). A file that cannot be parsed is renamed
 //! to `<name>.corrupt` (or `.corrupt-2`, `-3`, ...) before anything is written, so it is never
 //! overwritten without a copy; if it cannot be moved aside, or cannot be read, that file is not
-//! saved this session. A workouts file from a newer version is not loaded and not overwritten
-//! this session either. Writes go to a temporary file that is then renamed over the old one.
-//! Each file is guarded on its own: a corrupt settings file does not stop workouts from being
-//! saved.
+//! saved this session. A workouts or devices file from a newer version is not loaded and not
+//! overwritten this session either. Writes go to a temporary file that is then renamed over the old one.
+//! Each file is guarded on its own: a corrupt settings file does not stop workouts or devices
+//! from being saved.
 
 use std::fs;
 use std::io;
@@ -21,8 +24,11 @@ use std::path::{Path, PathBuf};
 
 use fennecpace_core::workout::model::Workout;
 
+use crate::model::saved::{SavedDevice, SavedDevices};
 use crate::model::settings::Settings;
 
+pub mod devices;
+pub mod runs;
 pub mod workouts;
 
 /// Overrides the settings directory, for example `FENNECPACE_CONFIG_DIR=/tmp/fennecpace`.
@@ -88,17 +94,76 @@ pub struct Store {
     /// Whether saving workouts is allowed (not after an unreadable file, one that could not be
     /// moved aside, or one from a newer version).
     workouts_writable: bool,
+    /// Whether saving devices is allowed (as for workouts).
+    devices_writable: bool,
+    /// The finished runs, one file each, in [`runs::DIR_NAME`] next to the settings file.
+    runs: runs::Runs,
 }
 
 impl Store {
     /// A store at `path` (the settings file); `None` keeps everything in memory only.
     #[must_use]
-    pub const fn new(path: Option<PathBuf>) -> Self {
+    pub fn new(path: Option<PathBuf>) -> Self {
+        let runs = runs::Runs::new(
+            path.as_deref()
+                .and_then(Path::parent)
+                .map(|dir| dir.join(runs::DIR_NAME)),
+        );
         Self {
             path,
             writable: true,
             workouts_writable: true,
+            devices_writable: true,
+            runs,
         }
+    }
+
+    /// The finished runs.
+    pub fn runs(&mut self) -> &mut runs::Runs {
+        &mut self.runs
+    }
+
+    /// The devices file: [`devices::FILE_NAME`] in the settings file's directory.
+    #[must_use]
+    pub fn devices_path(&self) -> Option<PathBuf> {
+        self.path
+            .as_ref()
+            .map(|p| p.with_file_name(devices::FILE_NAME))
+    }
+
+    /// Loads the saved devices; none when the file is missing or cannot be used. Never fails.
+    pub fn load_devices(&mut self) -> (SavedDevices, devices::Loaded) {
+        let Some(path) = self.devices_path() else {
+            return (SavedDevices::default(), devices::Loaded::Missing);
+        };
+        let loaded = devices::load(&path);
+        match &loaded {
+            devices::Loaded::Read(list) => return (list.clone(), loaded),
+            devices::Loaded::Corrupt { backup: None, .. }
+            | devices::Loaded::Newer { .. }
+            | devices::Loaded::Unreadable(_) => self.devices_writable = false,
+            devices::Loaded::Missing | devices::Loaded::Corrupt { .. } => {}
+        }
+        (SavedDevices::default(), loaded)
+    }
+
+    /// Saves the devices.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error, or `PermissionDenied` when saving is blocked to protect a file that
+    /// could not be read or moved aside, or that comes from a newer version.
+    pub fn save_devices(&self, list: &[SavedDevice]) -> io::Result<()> {
+        let Some(path) = self.devices_path() else {
+            return Ok(());
+        };
+        if !self.devices_writable {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the devices file could not be used; not overwriting it",
+            ));
+        }
+        devices::save(&path, list)
     }
 
     /// The workouts file: [`workouts::FILE_NAME`] in the settings file's directory.
@@ -196,10 +261,23 @@ pub fn load(path: &Path) -> Loaded {
         Ok(text) => text,
         Err(unread) => return unread.into(),
     };
-    match serde_json::from_str::<Settings>(&text) {
-        Ok(settings) => Loaded::Read(settings.sanitized()),
-        Err(e) => Unread::corrupt(path, e.to_string()).into(),
+    match settings_from_text(&text) {
+        Ok(settings) => Loaded::Read(settings),
+        Err(e) => Unread::corrupt(path, e).into(),
     }
+}
+
+/// Parses the text of a settings file and repairs what is out of range
+/// ([`Settings::sanitized`]: caps, ramp rate, zones, ...). The one way settings are read, from
+/// the file at start and from an imported data file.
+///
+/// # Errors
+///
+/// The text is not a settings object.
+pub fn settings_from_text(text: &str) -> Result<Settings, String> {
+    serde_json::from_str::<Settings>(text)
+        .map(Settings::sanitized)
+        .map_err(|e| e.to_string())
 }
 
 impl From<Unread> for Loaded {
@@ -645,6 +723,84 @@ mod tests {
         ));
         store.save_workouts(&[]).expect("saved");
         assert!(dir.join("workouts.json.corrupt").exists());
+    }
+
+    #[test]
+    fn store_round_trips_devices_next_to_the_settings() {
+        use crate::model::saved::{Learned, SavedDevice};
+        use crate::model::types::FoundKind;
+        let dir = temp_dir();
+        let mut store = Store::new(Some(dir.join(FILE_NAME)));
+        assert_eq!(store.devices_path(), Some(dir.join("devices.json")));
+        let (list, loaded) = store.load_devices();
+        assert!(list.list().is_empty());
+        assert!(matches!(loaded, devices::Loaded::Missing));
+        assert!(
+            !dir.join("devices.json").exists(),
+            "loading creates nothing"
+        );
+        let saved = vec![SavedDevice {
+            id: "AA:BB".to_owned(),
+            kind: FoundKind::HeartRateSensor,
+            name: "Strap".to_owned(),
+            last_used: fennecpace_core::session::UnixMillis(7),
+            learned: Learned::default(),
+        }];
+        store.save_devices(&saved).expect("saved");
+        let (list, _) = Store::new(Some(dir.join(FILE_NAME))).load_devices();
+        assert_eq!(list.list(), saved);
+    }
+
+    #[test]
+    fn a_newer_devices_file_is_never_overwritten() {
+        let dir = temp_dir();
+        let path = dir.join("devices.json");
+        let text = r#"{"version":9,"devices":[]}"#;
+        fs::write(&path, text).expect("written");
+        let mut store = Store::new(Some(dir.join(FILE_NAME)));
+        let (list, loaded) = store.load_devices();
+        assert!(list.list().is_empty());
+        assert!(matches!(loaded, devices::Loaded::Newer { version: 9 }));
+        let error = store.save_devices(&[]).expect_err("blocked");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_to_string(&path).expect("kept"), text);
+        // Settings and workouts are still saved.
+        store.save(&Settings::default()).expect("settings saved");
+        store.save_workouts(&[]).expect("workouts saved");
+    }
+
+    #[test]
+    fn an_unreadable_devices_file_starts_empty_and_is_not_overwritten() {
+        let dir = temp_dir();
+        // A directory where the file should be: it exists but cannot be read as text.
+        fs::create_dir(dir.join("devices.json")).expect("made");
+        let mut store = Store::new(Some(dir.join(FILE_NAME)));
+        let (list, loaded) = store.load_devices();
+        assert!(list.list().is_empty());
+        assert!(matches!(loaded, devices::Loaded::Unreadable(_)));
+        let error = store.save_devices(&[]).expect_err("blocked");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(dir.join("devices.json").is_dir(), "left as it was");
+        // Settings are still saved.
+        store.save(&Settings::default()).expect("settings saved");
+    }
+
+    #[test]
+    fn a_corrupt_devices_file_moved_aside_allows_saving() {
+        let dir = temp_dir();
+        fs::write(dir.join("devices.json"), "{\"version\":1,\"devi").expect("written");
+        let mut store = Store::new(Some(dir.join(FILE_NAME)));
+        let (list, loaded) = store.load_devices();
+        assert!(list.list().is_empty());
+        assert!(matches!(
+            loaded,
+            devices::Loaded::Corrupt {
+                backup: Some(_),
+                ..
+            }
+        ));
+        store.save_devices(&[]).expect("saved");
+        assert!(dir.join("devices.json.corrupt").exists());
     }
 
     #[test]

@@ -57,6 +57,11 @@
 //!   [`simulator`]: the simulated treadmill device.
 //! - [`export`]: where an exported check report goes (a file on the desktop; the Android crate
 //!   brings its own).
+//! - [`runlog`]: the session log (feature `run-log`): the driver's tap, the writer thread and
+//!   the debug export. It only observes.
+//! - [`run_export`]: a stored run as a FIT or TCX file, through the same exporter.
+//! - [`backup`]: the user's data (settings, workouts, devices, runs) as one file, and its
+//!   import.
 //! - [`sound`]: the cue sounds: tone synthesis (always built) and the audio output (cargo
 //!   feature `sound`; without it a silent player).
 
@@ -74,11 +79,14 @@ pub mod ui {
     slint::include_modules!();
 }
 
+pub mod backup;
 mod bind;
 mod driver;
 pub mod export;
 pub mod model;
 pub mod persist;
+pub mod run_export;
+pub mod runlog;
 pub mod simulator;
 pub mod sound;
 
@@ -132,6 +140,10 @@ pub struct Options {
     /// Where an exported report goes; `None`: a file in the user's documents or downloads
     /// folder ([`export::FileExporter`]).
     pub exporter: Option<std::sync::Arc<dyn export::ReportExporter>>,
+    /// Folders searched for a data file to import (the newest `fennecpace-data-*.json`).
+    /// `None`: the folders of [`export::FileExporter`] when `exporter` is `None` too (the
+    /// desktop), otherwise no import is offered.
+    pub import_from: Option<Vec<std::path::PathBuf>>,
 }
 
 impl Options {
@@ -142,6 +154,7 @@ impl Options {
             settings_path: persist::settings_path(),
             features: std::env::var(fennecpace_core::features::ENV_VAR).ok(),
             exporter: None,
+            import_from: None,
         }
     }
 }
@@ -153,15 +166,34 @@ impl Options {
 ///
 /// The driver thread could not be spawned.
 pub fn attach(window: &ui::AppWindow, options: Options) -> std::io::Result<Controller> {
-    let exporter = options.exporter.unwrap_or_else(|| {
-        // The last resort is the folder of the settings file.
-        let fallback = options
-            .settings_path
-            .as_deref()
-            .and_then(std::path::Path::parent)
-            .map(std::path::Path::to_path_buf);
-        std::sync::Arc::new(export::FileExporter::platform(fallback))
+    // The last resort is the folder of the settings file.
+    let fallback = options
+        .settings_path
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .map(std::path::Path::to_path_buf);
+    let desktop = options
+        .exporter
+        .is_none()
+        .then(|| export::FileExporter::platform(fallback));
+    // A data file to import is looked for where exports go.
+    let import_from = options.import_from.unwrap_or_else(|| {
+        desktop
+            .as_ref()
+            .map(|d| d.folders().to_vec())
+            .unwrap_or_default()
     });
+    // Session logs live next to the settings file; without one there is no place for them.
+    let logs = options
+        .settings_path
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .map(|dir| dir.join(runlog::writer::DIR_NAME));
+    let exporter = match (options.exporter, desktop) {
+        (Some(exporter), _) => exporter,
+        (None, Some(desktop)) => std::sync::Arc::new(desktop),
+        (None, None) => std::sync::Arc::new(export::FileExporter::new(Vec::new())),
+    };
     let mut store = Store::new(options.settings_path);
     let (settings, loaded) = store.load();
     match &loaded {
@@ -183,7 +215,12 @@ pub fn attach(window: &ui::AppWindow, options: Options) -> std::io::Result<Contr
     }
     let (saved, loaded) = store.load_workouts();
     report_workouts(&loaded);
-    let app = App::new(settings, options.features.as_deref()).with_workouts(saved);
+    let (devices, loaded) = store.load_devices();
+    report_devices(&loaded);
+    let app = App::new(settings, options.features.as_deref())
+        .with_workouts(saved)
+        .with_saved_devices(devices)
+        .with_data_import(!import_from.is_empty());
 
     let (messages, rx) = tokio::sync::mpsc::unbounded_channel();
     bind::wire(window, &messages);
@@ -192,7 +229,8 @@ pub fn attach(window: &ui::AppWindow, options: Options) -> std::io::Result<Contr
     let thread = std::thread::Builder::new()
         .name("fennecpace-controller".to_owned())
         .spawn(move || {
-            if let Err(error) = driver::run(app, store, rx, push, player, exporter) {
+            let folders = driver::Folders { logs, import_from };
+            if let Err(error) = driver::run(app, store, rx, push, player, exporter, folders) {
                 eprintln!("fennecpace: controller stopped: {error}");
             }
         })?;
@@ -218,6 +256,37 @@ pub fn attach(window: &ui::AppWindow, options: Options) -> std::io::Result<Contr
         messages,
         thread: Some(thread),
     })
+}
+
+/// Says on stderr why the saved devices were not loaded.
+fn report_devices(loaded: &persist::devices::Loaded) {
+    use persist::devices::Loaded;
+    match loaded {
+        Loaded::Read(_) | Loaded::Missing => {}
+        Loaded::Corrupt {
+            error,
+            backup: Some(backup),
+        } => eprintln!(
+            "fennecpace: devices file unreadable ({error}); moved to {}, starting with no saved \
+             devices",
+            backup.display()
+        ),
+        Loaded::Corrupt {
+            error,
+            backup: None,
+        } => eprintln!(
+            "fennecpace: devices file unreadable ({error}) and could not be moved; not saving \
+             devices this session"
+        ),
+        Loaded::Newer { version } => eprintln!(
+            "fennecpace: devices file has version {version}, newer than this FennecPace \
+             understands; not loading it and not overwriting it this session"
+        ),
+        Loaded::Unreadable(error) => eprintln!(
+            "fennecpace: devices file could not be read ({error}); not saving devices this \
+             session"
+        ),
+    }
 }
 
 /// Says on stderr why saved workouts were not loaded.

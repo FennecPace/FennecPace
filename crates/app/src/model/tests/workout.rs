@@ -25,16 +25,18 @@ fn rig_with_high_cap() -> Rig {
     rig
 }
 
-/// Opens the reference workout (the first in the list) with the belt running.
+/// Opens the reference workout (the first template) with the belt running.
 fn open_reference(rig: &mut Rig) {
     rig.start_belt();
+    rig.ui(UiIntent::ShowTemplates(true));
     rig.ui(UiIntent::SelectWorkout(0));
     rig.ui(UiIntent::StartSelected);
 }
 
 #[test]
-fn templates_are_listed() {
-    let rig = Rig::new(SimConfig::full_control());
+fn templates_are_listed_when_shown() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::ShowTemplates(true));
     let names: Vec<String> = rig
         .view()
         .workouts
@@ -64,6 +66,7 @@ fn templates_are_listed() {
 #[test]
 fn paste_errors_are_shown_and_a_valid_paste_on_a_template_is_kept() {
     let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::ShowTemplates(true));
     rig.ui(UiIntent::PasteEdited("15:00@".to_owned()));
     let view = rig.view().workouts;
     assert!(
@@ -79,8 +82,8 @@ fn paste_errors_are_shown_and_a_valid_paste_on_a_template_is_kept() {
         "5:00@8kmh + 3x(1:00@10kmh + 1:00@7kmh)".to_owned(),
     ));
     let view = rig.view().workouts;
-    assert_eq!(view.workouts.len(), 6);
-    assert_eq!(view.selected_index, 0, "saved workouts come first");
+    assert_eq!(view.workouts.len(), 1, "the templates are hidden again");
+    assert_eq!(view.selected_index, 0);
     assert_eq!(view.selected_name, "Pasted workout");
     assert!(!view.selected_builtin);
     // Skip last recovery: 5:00 + 3 × 1:00 + 2 × 1:00.

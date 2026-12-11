@@ -1,0 +1,38 @@
+// Preview only: history on the phone (412 x 915), the export sheet of the opened run after
+// a file was saved. The page is shown with the bottom bar, as in AppRoot.
+
+import { Theme } from "../../theme/tokens.slint";
+import { History, Settings } from "../../globals.slint";
+import { Page } from "../../types.slint";
+import { HistoryPage } from "../../screens/history.slint";
+import { BottomBar } from "../../screens/phone/bottom-bar.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+    background: Theme.background;
+
+    init => {
+        Theme.phone-layout = true;
+        Theme.window-width = 412px;
+    }
+
+    VerticalLayout {
+        HistoryPage {
+            vertical-stretch: 1;
+            compact: true;
+            runs: History.runs;
+            detail: History.detail;
+            hr-zones: Settings.hr-zones;
+            hr-zones-enabled: true;
+            detail-open: true;
+            export-open: true;
+            export-ok: true;
+            export-message: "fennecpace-run-20261209-073015.fit is ready. Choose in the share sheet where to send or save it.";
+        }
+
+        BottomBar {
+            page: Page.history;
+        }
+    }
+}

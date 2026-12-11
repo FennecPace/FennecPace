@@ -4,7 +4,7 @@
 // the screens' callbacks, so every screen previews on its own (see `previews/`).
 
 import { Theme } from "theme/tokens.slint";
-import { Check, Connection, History, Nav, Notices, Run, Settings, SimConsole, Workouts } from "globals.slint";
+import { Check, Connection, History, Nav, Notices, Run, Settings, SimConsole, Troubleshooting, Workouts } from "globals.slint";
 import { CheckStage, Page, RunMode } from "types.slint";
 import { DevicesPage } from "screens/devices.slint";
 import { CheckScreen } from "screens/check.slint";
@@ -16,6 +16,7 @@ import { ToastStack } from "components/toasts.slint";
 import { SimConsolePanel, SimConsoleMetrics } from "screens/sim-console.slint";
 import { Sidebar } from "screens/desktop/sidebar.slint";
 import { BottomBar } from "screens/phone/bottom-bar.slint";
+import { YourData } from "globals.slint";
 
 // Phone layout when `phone` is set.
 export component AppRoot inherits Rectangle {
@@ -106,6 +107,7 @@ export component AppRoot inherits Rectangle {
         }
         treadmill-name: Connection.treadmill-name;
         link: Connection.link;
+        log-status: Troubleshooting.status;
         start-confirm: Notices.start-confirm;
         console-override: Notices.console-override;
         link-lost: Notices.link-lost;
@@ -231,6 +233,8 @@ export component AppRoot inherits Rectangle {
                     simulator-status: Connection.simulator-status;
                     link: Connection.link;
                     capabilities: Connection.capabilities;
+                    last-machine: Connection.last-machine;
+                    last-machine-note: Connection.last-machine-note;
                     control-result: Connection.control-result;
                     control-detail: Connection.control-detail;
                     cap-speed: Settings.cap-speed;
@@ -250,6 +254,9 @@ export component AppRoot inherits Rectangle {
                     }
                     disconnect(id) => {
                         Connection.disconnect(id);
+                    }
+                    forget(id) => {
+                        Connection.forget(id);
                     }
                     request-control => {
                         Connection.request-control();
@@ -279,6 +286,7 @@ export component AppRoot inherits Rectangle {
                 if Nav.page == Page.workouts: WorkoutsPage {
                     compact: root.phone;
                     workouts: Workouts.workouts;
+                    templates-shown: Workouts.templates-shown;
                     selected-index <=> Workouts.selected-index;
                     selected-builtin: Workouts.selected-builtin;
                     selected-name: Workouts.selected-name;
@@ -302,6 +310,9 @@ export component AppRoot inherits Rectangle {
                     }
                     new-workout => {
                         Workouts.new-workout();
+                    }
+                    show-templates(on) => {
+                        Workouts.show-templates(on);
                     }
                     duplicate(i) => {
                         Workouts.duplicate(i);
@@ -366,8 +377,32 @@ export component AppRoot inherits Rectangle {
                     detail: History.detail;
                     hr-zones: Settings.hr-zones;
                     hr-zones-enabled: Settings.hr-zones-enabled;
+                    undo-text: History.undo-text;
+                    confirm-all <=> History.confirm-all;
                     select(i) => {
                         History.select(i);
+                    }
+                    delete-run(i) => {
+                        History.delete-run(i);
+                    }
+                    undo-delete => {
+                        History.undo-delete();
+                    }
+                    dismiss-undo => {
+                        History.dismiss-undo();
+                    }
+                    delete-all => {
+                        History.delete-all();
+                    }
+                    export-open <=> History.export-open;
+                    export-busy: History.export-busy;
+                    export-ok: History.export-ok;
+                    export-message: History.export-message;
+                    export-run(format) => {
+                        History.export-run(format);
+                    }
+                    dismiss-export => {
+                        History.dismiss-export();
                     }
                 }
 
@@ -388,6 +423,7 @@ export component AppRoot inherits Rectangle {
                     cap-speed: Settings.cap-speed;
                     cap-incline: Settings.cap-incline;
                     ramp-rate: Settings.ramp-rate;
+                    ramp-preset: Settings.ramp-preset;
                     density: Settings.density;
                     set-density(d) => {
                         Settings.set-density(d);
@@ -398,8 +434,12 @@ export component AppRoot inherits Rectangle {
                     test-sound => {
                         Settings.test-sound();
                     }
-                    machine-max-speed: Connection.capabilities.known ? Connection.capabilities.speed-max : 0;
-                    machine-max-incline: Connection.capabilities.known ? Connection.capabilities.incline-max : 0;
+                    // Live while known; otherwise what the saved treadmill used last reported.
+                    machine-max-speed: Connection.capabilities.known ? Connection.capabilities.speed-max
+                        : Connection.last-machine.known ? Connection.last-machine.speed-max : 0;
+                    machine-max-incline: Connection.capabilities.known ? Connection.capabilities.incline-max
+                        : Connection.last-machine.known ? Connection.last-machine.incline-max : 0;
+                    machine-max-last: !Connection.capabilities.known && Connection.last-machine.known;
                     quick-speeds: Run.quick-speeds;
                     quick-inclines: Run.quick-inclines;
                     features: Settings.features;
@@ -414,6 +454,27 @@ export component AppRoot inherits Rectangle {
                     }
                     reset-hr-zones => {
                         Settings.reset-hr-zones();
+                    }
+                    data-import-available: YourData.import-available;
+                    data-busy: YourData.busy;
+                    data-busy-text: YourData.busy-text;
+                    data-ok: YourData.ok;
+                    data-message: YourData.message;
+                    data-confirm-open: YourData.confirm-open;
+                    data-confirm-file: YourData.confirm-file;
+                    data-confirm-counts: YourData.confirm-counts;
+                    data-export-open <=> YourData.export-open;
+                    export-data => {
+                        YourData.export-data();
+                    }
+                    import-data => {
+                        YourData.import-data();
+                    }
+                    confirm-import => {
+                        YourData.confirm-import();
+                    }
+                    cancel-import => {
+                        YourData.cancel-import();
                     }
                     set-units(u) => {
                         Settings.set-units(u);
@@ -430,11 +491,22 @@ export component AppRoot inherits Rectangle {
                     change-cap-incline(d) => {
                         Settings.change-cap-incline(d);
                     }
-                    change-ramp-rate(d) => {
-                        Settings.change-ramp-rate(d);
+                    set-ramp-preset(i) => {
+                        Settings.set-ramp-preset(i);
                     }
                     set-feature(k, on) => {
                         Settings.set-feature(k, on);
+                    }
+                    log-enabled: Troubleshooting.enabled;
+                    log-recording: Troubleshooting.recording;
+                    log-exporting: Troubleshooting.exporting;
+                    log-export-ok: Troubleshooting.export-ok;
+                    log-export-message: Troubleshooting.export-message;
+                    set-log-recording(on) => {
+                        Troubleshooting.set-recording(on);
+                    }
+                    export-debug => {
+                        Troubleshooting.export-debug();
                     }
                 }
             }

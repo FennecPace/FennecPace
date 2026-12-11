@@ -1,0 +1,40 @@
+// Preview only: Devices on a phone after a start, before any scan: a saved treadmill and a saved
+// heart-rate sensor, listed from the store, with the machine facts of the last connection.
+
+import { Theme } from "../../theme/tokens.slint";
+import { Connection, Nav } from "../../globals.slint";
+import { DeviceKind, DeviceStatus, LinkState, Page, ScanState, Support, ControlResult } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.devices;
+        Connection.scan-state = ScanState.idle;
+        Connection.link = LinkState.disconnected;
+        Connection.control-result = ControlResult.not-requested;
+        Connection.control-detail = "";
+        Connection.treadmill-name = "";
+        Connection.capabilities = { known: false };
+        Connection.last-machine = {
+            known: true, data: Support.yes, speed-target: Support.yes, incline-target: Support.yes,
+            start-stop: Support.no, status-events: Support.yes,
+            speed-min: 100, speed-max: 2000, speed-step: 10, incline-min: 0, incline-max: 150, incline-step: 5,
+        };
+        Connection.last-machine-note = "Home treadmill, from its last connection: control was granted. Not live: FennecPace reads the machine again when it connects.";
+        Connection.devices = [
+            { id: "tm-1", name: "Home treadmill", detail: "Saved · last used yesterday", kind: DeviceKind.treadmill, status: DeviceStatus.available, saved: true },
+            { id: "hr-1", name: "Chest strap", detail: "Saved · chest strap · last used Mon 7 Dec", kind: DeviceKind.heart-rate, status: DeviceStatus.available, saved: true },
+        ];
+        Connection.heart-rate = 0;
+        Connection.heart-rate-source = "";
+        Connection.heart-rate-detail = "No heart rate. Connect a sensor, or wear the treadmill's strap.";
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

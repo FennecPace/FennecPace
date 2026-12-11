@@ -15,7 +15,9 @@ use fennecpace_ftms::session::{
 };
 
 use super::editor::{self, RowContext};
-use super::sensor::{SIM_SENSOR_KEY, SensorId};
+use super::saved::{self, LOOKING};
+use super::sensor::{SIM_SENSOR_KEY, SensorId, location_word};
+use super::settings::RampPreset;
 use super::toasts::Axis;
 use super::types::FoundKind;
 use super::view::{
@@ -62,6 +64,8 @@ impl App {
                 .view(self.feature(Feature::MachineCheck), self.settings.units),
             nav: self.nav,
             quit: self.close_outcome().is_some(),
+            troubleshooting: self.troubleshooting_view(),
+            data: self.data.view(),
         }
     }
 
@@ -107,22 +111,8 @@ impl App {
             },
             scan_message: self.scan_message.clone(),
             devices: self
-                .found
-                .iter()
-                .filter(|found| found.kind == FoundKind::Treadmill)
-                .map(|found| Device {
-                    id: found.id.clone(),
-                    name: found
-                        .name
-                        .clone()
-                        .unwrap_or_else(|| "Unnamed treadmill".to_owned()),
-                    detail: found
-                        .rssi
-                        .map_or_else(|| "FTMS".to_owned(), |rssi| format!("FTMS · {rssi} dBm")),
-                    kind: DeviceKind::Treadmill,
-                    status: self.device_status(&DeviceId::Ble(found.id.clone())),
-                    simulated: false,
-                })
+                .bluetooth_cards(FoundKind::Treadmill)
+                .into_iter()
                 .chain(self.sensor_devices())
                 .collect(),
             hr_sensors_enabled: self.feature(Feature::HeartRateSensor),
@@ -137,12 +127,28 @@ impl App {
                     .iter()
                     .find(|f| &f.id == id)
                     .and_then(|f| f.name.clone())
+                    .or_else(|| {
+                        self.saved
+                            .get(id)
+                            .map(|d| d.name.clone())
+                            .filter(|n| !n.is_empty())
+                    })
                     .unwrap_or_else(|| "Treadmill".to_owned()),
             },
             heart_rate: self.heart_rate().map_or(0, i32::from),
             heart_rate_source: self.heart_rate_source().unwrap_or_default().to_owned(),
             heart_rate_detail: self.heart_rate_detail(),
             capabilities: self.capabilities_view(),
+            last_machine: self
+                .saved
+                .last_machine()
+                .map(|d| d.learned.machine.clone())
+                .unwrap_or_default(),
+            last_machine_note: self
+                .saved
+                .last_machine()
+                .map(saved::last_machine_note)
+                .unwrap_or_default(),
             control_result,
             control_detail,
         }
@@ -155,25 +161,7 @@ impl App {
         if !self.feature(Feature::HeartRateSensor) {
             return Vec::new();
         }
-        let mut list: Vec<Device> = self
-            .found
-            .iter()
-            .filter(|found| found.kind == FoundKind::HeartRateSensor)
-            .map(|found| Device {
-                id: found.id.clone(),
-                name: found
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| "Heart-rate sensor".to_owned()),
-                detail: found.rssi.map_or_else(
-                    || "Heart rate".to_owned(),
-                    |rssi| format!("Heart rate · {rssi} dBm"),
-                ),
-                kind: DeviceKind::HeartRate,
-                status: self.sensor.status(&SensorId::Ble(found.id.clone())),
-                simulated: false,
-            })
-            .collect();
+        let mut list = self.bluetooth_cards(FoundKind::HeartRateSensor);
         if let Some(SensorId::Ble(id)) = self.sensor.wanted()
             && !list.iter().any(|d| &d.id == id)
         {
@@ -184,6 +172,7 @@ impl App {
                 kind: DeviceKind::HeartRate,
                 status: self.sensor.status(&SensorId::Ble(id.clone())),
                 simulated: false,
+                saved: false,
             });
         }
         if self.feature(Feature::SimulatedTreadmill) {
@@ -194,9 +183,93 @@ impl App {
                 kind: DeviceKind::HeartRate,
                 status: self.sensor.status(&SensorId::Simulator),
                 simulated: true,
+                saved: false,
             });
         }
         list
+    }
+
+    /// The Bluetooth cards of one kind: the saved devices first (most recently used first),
+    /// then what the scan found that is not saved. A saved device the scan found too is one
+    /// card, with the scan's live data.
+    fn bluetooth_cards(&self, kind: FoundKind) -> Vec<Device> {
+        let saved = self.saved.list().iter().filter_map(|d| {
+            let (id, of_kind) = self
+                .resolve(d)
+                .map_or((d.id.as_str(), d.kind), |f| (f.id.as_str(), f.kind));
+            (of_kind == kind).then_some(id)
+        });
+        let scanned = self
+            .found
+            .iter()
+            .filter(|f| f.kind == kind && self.saved_for(&f.id).is_none())
+            .map(|f| f.id.as_str());
+        saved
+            .chain(scanned)
+            .map(|id| self.bluetooth_card(id, kind))
+            .collect()
+    }
+
+    fn bluetooth_card(&self, id: &str, kind: FoundKind) -> Device {
+        let found = self.found.iter().find(|f| f.id == id);
+        let saved = self.saved_for(id);
+        let (status, note, base, unnamed, view_kind) = match kind {
+            FoundKind::Treadmill => (
+                self.device_status(&DeviceId::Ble(id.to_owned())),
+                &self.treadmill_note,
+                "FTMS",
+                "Unnamed treadmill",
+                DeviceKind::Treadmill,
+            ),
+            FoundKind::HeartRateSensor => (
+                self.sensor.status(&SensorId::Ble(id.to_owned())),
+                &self.sensor_note,
+                "Heart rate",
+                "Heart-rate sensor",
+                DeviceKind::HeartRate,
+            ),
+        };
+        let name = found
+            .and_then(|f| f.name.clone())
+            .or_else(|| saved.map(|d| d.name.clone()).filter(|n| !n.is_empty()))
+            .unwrap_or_else(|| unnamed.to_owned());
+        let live = found.map(|f| {
+            f.rssi
+                .map_or_else(|| base.to_owned(), |rssi| format!("{base} · {rssi} dBm"))
+        });
+        let detail = match note {
+            Some((key, why)) if status == DeviceStatus::Failed && key == id => sentence(why),
+            _ if status == DeviceStatus::Connecting && found.is_none() => LOOKING.to_owned(),
+            _ => match (saved, live) {
+                (Some(_), Some(live)) => format!("Saved · {live}"),
+                (Some(d), None) => {
+                    let used = saved::last_used(d.last_used, self.now);
+                    match d.learned.location {
+                        Some(raw) if kind == FoundKind::HeartRateSensor => format!(
+                            "Saved · {} · {used}",
+                            location_word(
+                                fennecpace_ftms::codec::heart_rate::BodySensorLocation::decode(&[
+                                    raw
+                                ])
+                                .ok()
+                            )
+                        ),
+                        _ => format!("Saved · {used}"),
+                    }
+                }
+                (None, Some(live)) => live,
+                (None, None) => base.to_owned(),
+            },
+        };
+        Device {
+            id: id.to_owned(),
+            name,
+            detail,
+            kind: view_kind,
+            status,
+            simulated: false,
+            saved: saved.is_some(),
+        }
     }
 
     /// One line on where the heart rate comes from, for the Devices details.
@@ -213,8 +286,14 @@ impl App {
         }
     }
 
-    fn capabilities_view(&self) -> Capabilities {
-        let Some(caps) = &self.capabilities else {
+    /// What the linked machine reports. Not known without a link: after a disconnect the
+    /// page shows the saved treadmill's facts, marked as from the last connection, instead.
+    pub(super) fn capabilities_view(&self) -> Capabilities {
+        let Some(caps) = self
+            .capabilities
+            .as_ref()
+            .filter(|_| self.link != Link::Idle)
+        else {
             return Capabilities::default();
         };
         let target = |bit| match caps.feature {
@@ -691,7 +770,13 @@ impl App {
                 .entries()
                 .map(|entry| workouts::summary(entry, &caps, increment))
                 .collect(),
-            selected_index: int(catalogue.selected_index()),
+            templates_shown: catalogue.templates_shown(),
+            // -1: nothing selected (empty list).
+            selected_index: if catalogue.selected().is_some() {
+                int(catalogue.selected_index())
+            } else {
+                -1
+            },
             name_error: catalogue.name_error().to_owned(),
             paste_error: catalogue.paste_error().to_owned(),
             undo_text: catalogue.undo_text(),
@@ -747,6 +832,7 @@ impl App {
             cap_speed: int(s.cap_speed),
             cap_incline: int(s.cap_incline),
             ramp_rate: int(s.ramp_rate),
+            ramp_preset: RampPreset::index_of_rate(s.ramp_rate).map_or(-1, int),
             features: Feature::ALL
                 .iter()
                 .filter(|f| f.stage() != Stage::Stable)
@@ -782,6 +868,14 @@ impl App {
             sensor_in_range,
         }
     }
+}
+
+/// `text` with a capital first letter, for a card line.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 fn gatt_failure(failure: GattFailure) -> String {

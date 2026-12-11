@@ -3,16 +3,19 @@
 use std::time::Duration;
 
 use fennecpace_core::cues::Cue;
-use fennecpace_core::session::UnixMillis;
+use fennecpace_core::session::{RunId, Sample, UnixMillis};
 use fennecpace_ftms::session::{Action, Characteristic, CommandId, GattFailure};
 use serde::{Deserialize, Serialize};
 
 use fennecpace_core::workout::model::Workout;
 
 use super::check::CheckDone;
+use super::history::{RunInfo, StoredRun};
+use super::saved::SavedDevice;
 use super::sensor::SensorId;
 use super::settings::Settings;
 use super::view::{EditorField, StepEnd, StepKind, TargetMode};
+use crate::run_export::RunFormat;
 
 /// A treadmill the user can connect.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -143,8 +146,10 @@ pub enum UiIntent {
     StartScan,
     /// Stop scanning.
     StopScan,
-    /// Connect a device found by the scan.
+    /// Connect a device found by the scan or a saved one.
     Connect(String),
+    /// Forget a saved device.
+    ForgetDevice(String),
     /// Connect the simulator.
     ConnectSimulator,
     /// Disconnect the device with this key.
@@ -205,6 +210,8 @@ pub enum UiIntent {
     SelectWorkout(i32),
     /// Add a new saved workout and select it.
     NewWorkout,
+    /// List the built-in templates after the saved workouts (`true`) or hide them again.
+    ShowTemplates(bool),
     /// Copy the workout at this index (templates too) as a new saved workout.
     DuplicateWorkout(i32),
     /// Rename the saved workout at this index.
@@ -285,6 +292,14 @@ pub enum UiIntent {
     StartSelected,
     /// Select a run in the history.
     SelectRun(i32),
+    /// Delete the run at this index in the history (one level of undo).
+    DeleteRun(i32),
+    /// Bring back the last deleted run.
+    UndoDeleteRun,
+    /// Hide the run undo notice; the delete stays.
+    DismissRunUndo,
+    /// Delete every run (asked for after a confirmation; no undo).
+    DeleteAllRuns,
     /// Display units.
     SetUnits(Units),
     /// Auto lap.
@@ -295,8 +310,9 @@ pub enum UiIntent {
     ChangeCapSpeed(i32),
     /// Change the incline cap by this many 0.1 %.
     ChangeCapIncline(i32),
-    /// Change the ramp rate by this many 0.01 km/h per second.
-    ChangeRampRate(i32),
+    /// Set the ramp rate to the preset at this place in `RampPreset::ALL` (slow, normal,
+    /// fast); any other index is ignored.
+    SetRampPreset(i32),
     /// Change the maximum heart rate by this many bpm.
     ChangeHrMax(i32),
     /// Move the upper boundary of heart-rate zone `number` (1 to 4) by this many bpm.
@@ -335,6 +351,22 @@ pub enum UiIntent {
     CancelControlTest,
     /// Check: the simulator profile to check and connect, by index.
     SetCheckProfile(i32),
+    /// Troubleshooting: record session logs (`true`) or stop recording.
+    SetRecordLogs(bool),
+    /// Troubleshooting: build the debug zip and hand it to the exporter.
+    ExportDebug,
+    /// History: export the selected run as a file of this format.
+    ExportRun(RunFormat),
+    /// History: the export sheet was closed; its result is let go.
+    DismissRunExport,
+    /// Your data: write the data file (the user has read what it holds).
+    ExportData,
+    /// Your data: find the file to import and check it; the confirmation follows.
+    ImportData,
+    /// Your data: import the checked file.
+    ConfirmImport,
+    /// Your data: do not import it.
+    CancelImport,
 }
 
 /// The result of one GATT operation, owned so it can cross threads.
@@ -443,6 +475,8 @@ pub enum Input {
     ScanResult(Vec<Found>),
     /// The scan could not run.
     ScanFailed(ScanFailure),
+    /// A connect looked for a saved device that no scan of this session had found, and saw it.
+    DeviceSeen(Found),
     /// The simulated treadmill as it is now.
     Sim(SimSnapshot),
     /// The sensor of the last [`Command::ConnectSensor`] is connected and its Heart Rate
@@ -465,6 +499,24 @@ pub enum Input {
     /// The result of the last [`Command::ExportReport`]: where the report went in plain words,
     /// or why it could not be written.
     Exported(Result<String, String>),
+    /// The stored runs, read at start: totals and laps, without their series.
+    RunsLoaded(Vec<RunInfo>),
+    /// The answer to [`Command::LoadRunSeries`]: the run's samples, or `None` if its file
+    /// could not be read.
+    RunSeries(RunId, Option<Vec<Sample>>),
+    /// The result of the last [`Command::ExportDebug`]: where the zip went in plain words, or
+    /// why it could not be written. Never mixed with [`Input::Exported`], the check's.
+    DebugExported(Result<String, String>),
+    /// The result of the last [`Command::ExportRun`]: where the file went in plain words, or
+    /// why there is none.
+    RunExported(Result<String, String>),
+    /// The result of [`Command::ExportData`].
+    DataExported(Result<String, String>),
+    /// The answer to [`Command::FindImport`]: what the checked file holds, or why there is
+    /// nothing to import.
+    ImportReady(Result<super::data::Preview, String>),
+    /// The answer to [`Command::ApplyImport`]: the runs are stored; the rest is for the model.
+    Imported(Result<Box<crate::backup::Imported>, String>),
 }
 
 /// One thing for the driver to do.
@@ -473,11 +525,15 @@ pub enum Command {
     /// Perform this GATT operation on the current link and report [`Input::Gatt`]. Comes only
     /// from the belt controller.
     Gatt(Action),
-    /// Connect this device and report [`Input::LinkUp`] or [`Input::ConnectFailed`].
+    /// Connect this device and report [`Input::LinkUp`] or [`Input::ConnectFailed`]. A
+    /// Bluetooth device no scan of this session found is looked for first (reported with
+    /// [`Input::DeviceSeen`]); if it is not seen the connect fails with
+    /// [`super::saved::NOT_FOUND`].
     Connect(DeviceId),
     /// Connect this heart-rate sensor next to the treadmill and report [`Input::SensorUp`] or
     /// [`Input::SensorConnectFailed`]; then its measurements, until [`Input::SensorDown`].
-    /// Independent of the treadmill link.
+    /// Independent of the treadmill link. A sensor no scan found is looked for first, as for
+    /// [`Command::Connect`].
     ConnectSensor(SensorId),
     /// Close the sensor link; report [`Input::SensorDown`] when it is closed.
     DisconnectSensor,
@@ -493,6 +549,8 @@ pub enum Command {
     SaveSettings(Settings),
     /// Store the user's saved workouts (not the built-in templates), in list order.
     SaveWorkouts(Vec<Workout>),
+    /// Store the saved devices, in list order. Never the simulated ones.
+    SaveDevices(Vec<SavedDevice>),
     /// Sound this cue at this volume. Fire and forget: the player never blocks and never fails
     /// the run.
     PlayCue(Cue, Volume),
@@ -511,4 +569,57 @@ pub enum Command {
         /// The file's text.
         contents: String,
     },
+    /// Store this finished run (a file of its own) and keep at most
+    /// [`super::history::MAX_RUNS`] runs, dropping the oldest.
+    SaveRun(Box<StoredRun>),
+    /// Read the sample series of this stored run and report [`Input::RunSeries`].
+    LoadRunSeries(RunId),
+    /// Delete this stored run, keeping it for one [`Command::RestoreRun`]; a run kept from
+    /// an earlier delete is gone for good.
+    DeleteRun(RunId),
+    /// Bring back the run of the last [`Command::DeleteRun`].
+    RestoreRun(RunId),
+    /// The run of the last [`Command::DeleteRun`] will not be restored: remove it for good.
+    ForgetDeletedRun,
+    /// Delete every stored run, for good.
+    DeleteAllRuns,
+    /// Build the debug zip (the session logs on disk, `info`, the check report) off the
+    /// driver loop, hand it to the exporter and report [`Input::DebugExported`].
+    ExportDebug {
+        /// File name of the zip, without directory.
+        file_name: String,
+        /// Text of `info.json`: app, platform, flags and settings, without device ids.
+        info: String,
+        /// The last check report of this session, already redacted.
+        check_report: Option<String>,
+    },
+    /// Write this run as a file of `format` where the user finds it and report
+    /// [`Input::RunExported`]. `samples`: the series if it is in memory; `None`: read it from
+    /// the store first.
+    ExportRun {
+        /// Totals, laps and pauses.
+        info: Box<RunInfo>,
+        /// The series, if the model has it.
+        samples: Option<Vec<Sample>>,
+        /// FIT or TCX.
+        format: RunFormat,
+    },
+    /// Write the user's data file (these and every stored run) where the user finds it and
+    /// report [`Input::DataExported`].
+    ExportData {
+        /// The settings in force.
+        settings: Box<Settings>,
+        /// The saved workouts.
+        workouts: Vec<Workout>,
+        /// The saved devices.
+        devices: Vec<SavedDevice>,
+    },
+    /// Find the data file to import, check all of it, keep it, and report
+    /// [`Input::ImportReady`]. Nothing is written.
+    FindImport,
+    /// Apply the kept file: back up the settings file, add its runs, report [`Input::Imported`]
+    /// and then the new run list ([`Input::RunsLoaded`]).
+    ApplyImport,
+    /// Let the kept file go.
+    ForgetImport,
 }

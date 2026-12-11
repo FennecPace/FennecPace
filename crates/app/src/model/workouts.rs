@@ -1,7 +1,9 @@
-//! The workout list: the user's saved workouts, then the built-in templates; the selection,
-//! names, delete with undo, the editor's edits and the shorthand paste field.
+//! The workout list: the user's saved workouts, then (only while the user has asked for them
+//! with "From template") the built-in templates; the selection, names, delete with undo, the
+//! editor's edits and the shorthand paste field.
 //!
-//! Templates are read-only: every edit of one is ignored; Duplicate makes an editable copy.
+//! A fresh install lists nothing: the templates are hidden until shown. Templates are
+//! read-only: every edit of one is ignored; Duplicate makes an editable copy.
 //! Every method that changes the saved workouts returns `true`; the caller then stores them.
 
 use std::time::Duration;
@@ -67,7 +69,10 @@ pub struct Catalogue {
     /// Keys of `saved`, kept in step with it.
     saved_keys: Vec<String>,
     templates: Vec<(String, Workout)>,
-    /// Index into saved followed by templates.
+    /// The templates are listed after the saved workouts.
+    templates_shown: bool,
+    /// Index into saved followed by the shown templates; may lie past the end when the list
+    /// is empty (then nothing is selected).
     selected: usize,
     name_error: String,
     paste_error: String,
@@ -84,7 +89,7 @@ impl Default for Catalogue {
 }
 
 impl Catalogue {
-    /// The five built-in templates and no saved workouts.
+    /// No saved workouts and the five built-in templates, hidden.
     #[must_use]
     pub fn new() -> Self {
         let templates = [
@@ -113,6 +118,7 @@ impl Catalogue {
                 .into_iter()
                 .map(|(key, workout)| (key.to_owned(), workout))
                 .collect(),
+            templates_shown: false,
             selected: 0,
             name_error: String::new(),
             paste_error: String::new(),
@@ -123,7 +129,7 @@ impl Catalogue {
     }
 
     /// The same list with these saved workouts in front of the templates; the first is
-    /// selected. New ids continue above the largest loaded one.
+    /// selected (nothing when there are none). New ids continue above the largest loaded one.
     #[must_use]
     pub fn with_saved(mut self, saved: Vec<Workout>) -> Self {
         self.next_id = saved
@@ -149,13 +155,41 @@ impl Catalogue {
         &self.saved
     }
 
-    /// Number of entries.
+    /// Number of entries: the saved workouts, plus the templates while they are shown.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.saved.len() + self.templates.len()
+        self.saved.len() + self.shown_templates().len()
     }
 
-    /// Never true: the templates are always there.
+    fn shown_templates(&self) -> &[(String, Workout)] {
+        if self.templates_shown {
+            &self.templates
+        } else {
+            &[]
+        }
+    }
+
+    /// Whether the templates are listed.
+    #[must_use]
+    pub const fn templates_shown(&self) -> bool {
+        self.templates_shown
+    }
+
+    /// Shows or hides the templates. Showing selects the first template; hiding while a
+    /// template is selected selects the first saved workout (nothing when there is none).
+    pub fn show_templates(&mut self, on: bool) {
+        if self.templates_shown == on {
+            return;
+        }
+        self.templates_shown = on;
+        if on {
+            self.select_index(self.saved.len());
+        } else if self.selected >= self.saved.len() {
+            self.select_index(0);
+        }
+    }
+
+    /// True without saved workouts while the templates are hidden.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -171,7 +205,7 @@ impl Catalogue {
                 builtin: false,
             });
         }
-        let (key, workout) = self.templates.get(index - self.saved.len())?;
+        let (key, workout) = self.shown_templates().get(index - self.saved.len())?;
         Some(Entry {
             key,
             workout,
@@ -279,8 +313,10 @@ impl Catalogue {
             .unwrap_or_else(|| fields::cut(base, MAX_NAME_CHARS))
     }
 
-    /// Appends a saved workout and selects it.
+    /// Appends a saved workout and selects it. The templates are hidden again: the new
+    /// workout is what the user works on now.
     fn add_saved(&mut self, name: &str, blocks: Vec<Block>) {
+        self.templates_shown = false;
         let workout = Workout {
             id: self.fresh_id(),
             name: self.unique_name(name),
@@ -297,12 +333,17 @@ impl Catalogue {
         true
     }
 
-    /// A copy of any entry as "<name> copy", saved and selected.
+    /// A copy of any entry, saved and selected: a saved workout as "<name> copy", a template
+    /// under its own name.
     pub fn duplicate(&mut self, index: i32) -> bool {
         let Some(entry) = Self::index(index, self.len()).and_then(|i| self.entry(i)) else {
             return false;
         };
-        let name = format!("{} copy", entry.workout.name);
+        let name = if entry.builtin {
+            entry.workout.name.clone()
+        } else {
+            format!("{} copy", entry.workout.name)
+        };
         let blocks = entry.workout.blocks.clone();
         self.add_saved(&name, blocks);
         true
@@ -332,7 +373,8 @@ impl Catalogue {
 
     /// Deletes a saved workout and keeps it for one undo. A selected workout that is deleted
     /// passes the selection to the entry now at its index if that is saved, else to the
-    /// previous saved one, else to the first template. Another selection stays on its workout.
+    /// previous saved one, else to the first shown template, else to nothing. Another
+    /// selection stays on its workout.
     pub fn delete(&mut self, index: i32) -> bool {
         let Some(index) = Self::index(index, self.saved.len()) else {
             return false;
@@ -344,8 +386,8 @@ impl Catalogue {
             let next = if index < self.saved.len() {
                 index
             } else {
-                // The previous saved one, or (with none left) the first template, which is
-                // then at index 0.
+                // The previous saved one, or (with none left) index 0: the first shown
+                // template, or nothing.
                 index.saturating_sub(1)
             };
             self.select_index(next);

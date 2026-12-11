@@ -259,6 +259,8 @@ pub struct Device {
     pub status: DeviceStatus,
     /// A simulated device: listed apart from what a scan found.
     pub simulated: bool,
+    /// A saved device (connected before): it can be forgotten.
+    pub saved: bool,
 }
 
 /// `Capabilities`.
@@ -304,6 +306,13 @@ pub struct ConnectionView {
     /// One sentence on the heart-rate source for the Devices details.
     pub heart_rate_detail: String,
     pub capabilities: Capabilities,
+    /// What the saved treadmill used last reported at its last connection: shown, marked as
+    /// such, while `capabilities` is not known. `known` false: nothing stored.
+    pub last_machine: Capabilities,
+    /// One sentence on it for the Devices page: its name, that the facts are from its last
+    /// connection, what it answered on control, and that they are not live. Empty when
+    /// nothing is stored.
+    pub last_machine_note: String,
     pub control_result: ControlResult,
     pub control_detail: String,
 }
@@ -671,6 +680,7 @@ pub struct EditorRow {
 #[allow(missing_docs, reason = "fields mirror the `Workouts` global")]
 pub struct WorkoutsView {
     pub workouts: Vec<WorkoutSummary>,
+    pub templates_shown: bool,
     pub selected_index: i32,
     pub selected_builtin: bool,
     pub selected_name: String,
@@ -698,6 +708,7 @@ pub struct RunSummary {
     pub duration_s: i32,
     pub avg_hr: i32,
     pub note: String,
+    pub simulated: bool,
 }
 
 /// `RunDetail`.
@@ -717,6 +728,7 @@ pub struct RunDetail {
     pub max_speed: i32,
     pub max_incline: i32,
     pub zone_times: Vec<ZoneTime>,
+    pub loading: bool,
 }
 
 /// `ZoneTime`.
@@ -749,6 +761,12 @@ pub struct HistoryView {
     pub runs: Vec<RunSummary>,
     pub selected_index: i32,
     pub detail: RunDetail,
+    pub undo_text: String,
+    /// A run export is under way.
+    pub export_busy: bool,
+    pub export_ok: bool,
+    /// Where the exported file went, or why there is none; "" before an export.
+    pub export_message: String,
 }
 
 /// `FeatureFlag`.
@@ -780,6 +798,8 @@ pub struct SettingsView {
     pub cap_speed: i32,
     pub cap_incline: i32,
     pub ramp_rate: i32,
+    /// Place of the ramp rate in `RampPreset::ALL`; -1 for a custom rate.
+    pub ramp_preset: i32,
     pub features: Vec<FeatureFlag>,
     /// Feature `heart-rate-zones` is on.
     pub hr_zones_enabled: bool,
@@ -958,6 +978,56 @@ pub struct View {
     pub nav: NavRequest,
     /// The window may close now. Never set while a run needs the window.
     pub quit: bool,
+    pub troubleshooting: TroubleshootingView,
+    pub data: DataView,
+}
+
+/// Whether the session log is being written. `LogStatus` in ui/types.slint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LogStatus {
+    /// Nothing is recorded.
+    #[default]
+    Off,
+    /// Records are being written.
+    Recording,
+    /// The file reached its size bound; the rest of the session is not recorded.
+    Full,
+    /// Writing failed; nothing more is recorded this session.
+    Stopped,
+}
+
+/// The `Troubleshooting` global: session log and debug export (feature `run-log`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror the `Troubleshooting` global")]
+pub struct TroubleshootingView {
+    /// The feature is on: Settings shows the section.
+    pub enabled: bool,
+    /// "Record session logs" is on.
+    pub recording: bool,
+    /// Set by the driver from its log tap; the model leaves it `Off`.
+    pub status: LogStatus,
+    pub exporting: bool,
+    pub export_ok: bool,
+    /// Where the zip went, or why it could not be written. Empty: nothing to say.
+    pub export_message: String,
+}
+
+/// `YourData`: export and import of the user's data (Settings, "Your data").
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror the `YourData` global")]
+pub struct DataView {
+    /// The platform has a place to import from; without it the import is not offered.
+    pub import_available: bool,
+    /// An export or import is under way; `busy_text` says which.
+    pub busy: bool,
+    pub busy_text: String,
+    /// The last result: what happened (`ok`) or why not; "" before any.
+    pub ok: bool,
+    pub message: String,
+    /// A checked file waits for the user's confirmation: where it is and what it holds.
+    pub confirm_open: bool,
+    pub confirm_file: String,
+    pub confirm_counts: String,
 }
 
 /// Saturating conversion for the Slint `int`.

@@ -83,21 +83,25 @@
 
 pub mod chart;
 pub mod check;
+pub mod data;
 pub mod editor;
 pub mod fields;
 pub mod history;
+pub mod journal;
 mod present;
+pub mod saved;
 pub mod sensor;
 pub mod settings;
 pub mod text;
 pub mod toasts;
+pub mod troubleshoot;
 pub mod types;
 pub mod view;
 pub mod workouts;
 pub mod zones;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::time::Duration;
 
@@ -124,16 +128,20 @@ use fennecpace_ftms::codec::treadmill_data::TreadmillData;
 use fennecpace_ftms::session::{
     Capabilities, Characteristic, CommandOutcome, ControlState, Event, RangeReport, SessionState,
 };
+use fennecpace_scan::runlog::IntentSource;
 
 use self::chart::Chart;
 use self::check::{Ask, Belt, BeltEvent, Bounds, Check, Kind, Plan, Wish};
-use self::history::{History, SavedRun};
+use self::history::{History, RunFacts, StoredRun};
+use self::journal::Journal;
+use self::saved::{SavedDevice, SavedDevices};
 use self::sensor::{HrSensor, SensorId};
 use self::settings::{
-    CAP_INCLINE_RANGE, CAP_SPEED_RANGE, RAMP_RATE_RANGE, Settings, step_i16, step_u16,
+    CAP_INCLINE_RANGE, CAP_SPEED_RANGE, RAMP_RATE_RANGE, RampPreset, Settings, step_i16, step_u16,
 };
 use self::text::Notice;
 use self::toasts::{Axis, ToastKey, Toasts};
+use self::troubleshoot::DebugExport;
 pub use self::types::{
     AutoLapChoice, Command, Density, DeviceId, Found, FoundKind, GattResult, Input, ScanFailure,
     SettingKey, SimOp, SimSnapshot, UiIntent, Units, Volume,
@@ -257,6 +265,10 @@ struct RunState {
     console: Option<ConsoleNotice>,
     /// Time without a usable link during the run.
     link_lost: Duration,
+    /// Wall clock when the run was opened.
+    started_at: UnixMillis,
+    /// The run is on the simulated treadmill.
+    simulated: bool,
     /// The timers ran in the previous settle, to notice when they start again.
     timers_running: bool,
     /// Measured values over the active time, and lap and step markers.
@@ -265,6 +277,8 @@ struct RunState {
     cues: CueTracker,
     /// Fed time not yet handed to the cue tracker.
     cue_elapsed: Duration,
+    /// When the recorder stood still, for the exported file.
+    pauses: Vec<history::Pause>,
 }
 
 /// The app model. See the [module documentation](self).
@@ -300,6 +314,12 @@ pub struct App {
     sensor: HrSensor,
     /// The stored sensor was looked for at start-up.
     sensor_restored: bool,
+    /// The Bluetooth devices the user has connected (never the simulated ones).
+    saved: SavedDevices,
+    /// Why the last connect of a treadmill failed, by its key, for its card.
+    treadmill_note: Option<(String, String)>,
+    /// Why the last connect of a sensor failed, by its key, for its card.
+    sensor_note: Option<(String, String)>,
     /// Fault state of the simulated sensor as set from the console panel: (contact, in range).
     sim_sensor_faults: (bool, bool),
     nav: NavRequest,
@@ -309,7 +329,15 @@ pub struct App {
     /// "Check my treadmill": the read-only check and the script of its control test. It
     /// never holds the belt controller; see [`check`].
     check: Check,
+    /// "Your data": export and import of the user's data file.
+    data: data::DataTransfer,
     out: Vec<Command>,
+    /// Notes for the session log. Written to, never read back: see [`journal`].
+    journal: Journal,
+    /// Where "Export debug info" stands.
+    debug_export: DebugExport,
+    /// The report of the last finished check of this session, for the debug export.
+    last_check_report: Option<String>,
 }
 
 impl App {
@@ -349,22 +377,51 @@ impl App {
             sim: None,
             sensor: HrSensor::default(),
             sensor_restored: false,
+            saved: SavedDevices::default(),
+            treadmill_note: None,
+            sensor_note: None,
             sim_sensor_faults: (true, true),
             nav: NavRequest::default(),
             now: UnixMillis(0),
             runs_saved: 0,
             closing: Closing::No,
             check: Check::default(),
+            data: data::DataTransfer::new(true),
             out: Vec::new(),
+            journal: Journal::default(),
+            debug_export: DebugExport::default(),
+            last_check_report: None,
         }
     }
 
-    /// The same model with the user's saved workouts (from `workouts.json`) in front of the
-    /// templates; the first is selected.
+    /// The same model on a platform that can (`true`, the default) or cannot import a data
+    /// file.
+    #[must_use]
+    pub fn with_data_import(mut self, available: bool) -> Self {
+        self.data = data::DataTransfer::new(available);
+        self
+    }
+
+    /// The same model with the user's saved workouts (from `workouts.json`); the first is
+    /// selected.
     #[must_use]
     pub fn with_workouts(mut self, saved: Vec<Workout>) -> Self {
         self.catalogue = std::mem::take(&mut self.catalogue).with_saved(saved);
         self
+    }
+
+    /// The same model with the devices the user connected before (from `devices.json`).
+    /// Nothing is connected by this: a saved device connects when the user taps it.
+    #[must_use]
+    pub fn with_saved_devices(mut self, saved: SavedDevices) -> Self {
+        self.saved = saved;
+        self
+    }
+
+    /// The saved devices, most recently used first.
+    #[must_use]
+    pub fn saved_devices(&self) -> &[SavedDevice] {
+        self.saved.list()
     }
 
     /// The workout list.
@@ -385,7 +442,7 @@ impl App {
         &self.belt
     }
 
-    /// The saved runs of this session.
+    /// The runs in the history.
     #[must_use]
     pub const fn history(&self) -> &History {
         &self.history
@@ -412,6 +469,7 @@ impl App {
 
     /// Takes one input and returns what the driver must do, in order.
     pub fn handle(&mut self, input: Input) -> Vec<Command> {
+        self.journal.begin(&self.recording(), &input);
         match input {
             Input::Ui(intent) => self.intent(intent),
             Input::Tick { elapsed, now } => self.tick(elapsed, now),
@@ -437,6 +495,13 @@ impl App {
                 self.found = found;
                 self.reconnect_stored_sensor();
             }
+            Input::DeviceSeen(found) => {
+                // Live data for the card, as if a scan had found it; nothing connects for it.
+                match self.found.iter_mut().find(|f| f.id == found.id) {
+                    Some(known) => *known = found,
+                    None => self.found.push(found),
+                }
+            }
             Input::ScanFailed(failure) => {
                 self.scanning = false;
                 self.found.clear();
@@ -450,9 +515,14 @@ impl App {
                 };
             }
             Input::Sim(snapshot) => self.sim = Some(snapshot),
-            Input::SensorUp => self.sensor.up(&mut self.out),
+            Input::SensorUp => {
+                self.sensor.up(&mut self.out);
+                self.remember_sensor();
+            }
             Input::SensorConnectFailed(reason) => {
+                let wanted = self.sensor.wanted().map(|id| id.key().to_owned());
                 if self.sensor.connect_failed() {
+                    self.sensor_note = wanted.map(|key| (key, reason.clone()));
                     self.toasts.push(
                         ToastKey::SensorConnectFailed,
                         "Could not connect the heart-rate sensor",
@@ -462,7 +532,10 @@ impl App {
                 }
             }
             Input::SensorDown => {
+                let wanted = self.sensor.wanted().map(|id| id.key().to_owned());
                 if self.sensor.down() {
+                    self.sensor_note =
+                        wanted.map(|key| (key, "the link closed while connecting".to_owned()));
                     self.toasts.push(
                         ToastKey::SensorConnectFailed,
                         "Could not connect the heart-rate sensor",
@@ -472,11 +545,37 @@ impl App {
                 }
             }
             Input::SensorMeasurement(value) => self.sensor.measurement(&value),
-            Input::SensorLocation(value) => self.sensor.location(&value),
+            Input::SensorLocation(value) => {
+                self.sensor.location(&value);
+                if let (Some(SensorId::Ble(id)), [raw]) = (self.sensor.wanted(), value.as_slice())
+                    && self.saved.learn_location(id, *raw)
+                {
+                    self.save_devices();
+                }
+            }
             Input::CheckStage(stage) => self.check.stage(stage),
             Input::CheckDone(done) => self.check.done(*done),
             Input::CheckFailed(reason) => self.check.failed(reason),
             Input::Exported(result) => self.check.exported(result),
+            Input::RunsLoaded(list) => {
+                self.history.loaded(list);
+                self.want_series();
+            }
+            Input::RunSeries(id, samples) => self.history.series_loaded(id, samples),
+            Input::DebugExported(result) => self.debug_export.finished(result),
+            Input::RunExported(result) => self.history.exported(result),
+            Input::DataExported(result) => self.data.exported(result),
+            Input::ImportReady(preview) => {
+                self.data.ready(preview);
+                if self.import_refused() {
+                    // Connected while the file was read: let it go.
+                    if self.data.cancel() {
+                        self.out.push(Command::ForgetImport);
+                    }
+                    self.data.refuse(data::REFUSED);
+                }
+            }
+            Input::Imported(result) => self.imported(result),
         }
         self.settle();
         std::mem::take(&mut self.out)
@@ -493,10 +592,12 @@ impl App {
     }
 
     fn intent_to_belt(&mut self, intent: Intent) {
+        self.journal.intent(&intent);
         self.feed(BeltInput::Intent(intent));
     }
 
     fn effect(&mut self, effect: Effect) {
+        self.journal.effect(&effect);
         match effect {
             Effect::Gatt(action) => self.out.push(Command::Gatt(action)),
             Effect::Connected { capabilities, .. } => {
@@ -504,6 +605,7 @@ impl App {
                 self.backoff.reset();
                 self.failed = None;
                 self.fit_caps_to_machine(&capabilities);
+                self.remember_treadmill();
             }
             Effect::Unusable(_) => {
                 self.failed = self.device.clone();
@@ -785,6 +887,135 @@ impl App {
         self.out.push(Command::SaveSettings(self.settings.clone()));
     }
 
+    fn save_devices(&mut self) {
+        self.out
+            .push(Command::SaveDevices(self.saved.list().to_vec()));
+    }
+
+    /// The scanned device a saved one is: the one with its stored id; else, for a device whose
+    /// id changed (a private address that rotates), the only scanned device of its kind with
+    /// exactly its name that is not saved itself. A saved device without a name is matched by
+    /// id only. Two or more such scanned candidates, or another saved entry of the same kind
+    /// and name that the scan did not find by id either, match none: nothing is guessed. Ids
+    /// are opaque strings from the platform and are only compared, never parsed.
+    pub(super) fn resolve(&self, saved: &SavedDevice) -> Option<&Found> {
+        if let Some(found) = self.found.iter().find(|f| f.id == saved.id) {
+            return Some(found);
+        }
+        if saved.name.is_empty() {
+            return None;
+        }
+        let twin = self.saved.list().iter().any(|d| {
+            d.id != saved.id
+                && d.kind == saved.kind
+                && d.name == saved.name
+                && !self.found.iter().any(|f| f.id == d.id)
+        });
+        if twin {
+            return None;
+        }
+        let mut candidates = self.found.iter().filter(|f| {
+            f.kind == saved.kind
+                && f.name.as_deref() == Some(saved.name.as_str())
+                && self.saved.get(&f.id).is_none()
+        });
+        match (candidates.next(), candidates.next()) {
+            (Some(only), None) => Some(only),
+            _ => None,
+        }
+    }
+
+    /// The saved entry of the device with this id: stored under it, or resolved to it.
+    pub(super) fn saved_for(&self, id: &str) -> Option<&SavedDevice> {
+        self.saved.get(id).or_else(|| {
+            self.saved
+                .list()
+                .iter()
+                .find(|d| self.resolve(d).is_some_and(|f| f.id == id))
+        })
+    }
+
+    /// Before `id` is remembered: if it is not saved under that id but a saved entry resolves
+    /// to it (see [`Self::resolve`]: its id changed, same kind, exactly the same name, and no
+    /// doubt about which device it is), that entry takes the new id. When the scan offered two
+    /// devices with the saved name, none was resolved and the one the user picked becomes a new
+    /// entry: nothing is guessed.
+    fn adopt_id(&mut self, id: &str) {
+        if self.saved.get(id).is_some() {
+            return;
+        }
+        if let Some(old) = self.saved_for(id).map(|d| d.id.clone()) {
+            self.saved.replace_id(&old, id);
+        }
+    }
+
+    /// The connected Bluetooth treadmill is saved, or its entry updated. Never the simulator.
+    fn remember_treadmill(&mut self) {
+        let Some(DeviceId::Ble(id)) = &self.device else {
+            return;
+        };
+        let name = self
+            .found
+            .iter()
+            .find(|f| &f.id == id)
+            .and_then(|f| f.name.clone());
+        let id = id.clone();
+        self.adopt_id(&id);
+        if self
+            .saved
+            .remember(&id, FoundKind::Treadmill, name.as_deref(), self.now)
+        {
+            self.save_devices();
+        }
+    }
+
+    /// The sensor that just came up is saved, or its entry updated. Never the simulated one,
+    /// and only when the link is really up (a late "up" of a closed link saves nothing).
+    fn remember_sensor(&mut self) {
+        let Some(SensorId::Ble(id)) = self.sensor.wanted() else {
+            return;
+        };
+        if self.sensor.status(&SensorId::Ble(id.clone())) != view::DeviceStatus::Connected {
+            return;
+        }
+        // The advertised name only: a placeholder such as "Heart-rate sensor" is no name and
+        // must never be matched as one. No name keeps the stored one.
+        let name = self
+            .found
+            .iter()
+            .find(|f| &f.id == id)
+            .and_then(|f| f.name.clone());
+        let id = id.clone();
+        self.adopt_id(&id);
+        if self
+            .saved
+            .remember(&id, FoundKind::HeartRateSensor, name.as_deref(), self.now)
+        {
+            self.save_devices();
+        }
+    }
+
+    /// Keeps what the connected saved treadmill reports in its entry: fresh values replace
+    /// stored ones. For display only; the belt controller has its own, from this link.
+    fn learn_machine(&mut self) {
+        let Some(DeviceId::Ble(id)) = &self.device else {
+            return;
+        };
+        if self.link != Link::Up || !self.session_ready() {
+            return;
+        }
+        let control = match self.belt.control() {
+            ControlState::Granted => Some(true),
+            ControlState::Denied(fennecpace_ftms::session::NoControl::NotConnected) => None,
+            ControlState::Denied(_) => Some(false),
+        };
+        let machine = self.capabilities_view();
+        let id = id.clone();
+        if self.saved.learn_machine(&id, &machine, control) {
+            self.save_devices();
+        }
+    }
+
     fn save_workouts(&mut self) {
         self.out
             .push(Command::SaveWorkouts(self.catalogue.saved().to_vec()));
@@ -820,8 +1051,10 @@ impl App {
         self.fresh_belt();
         self.backoff.reset();
         self.failed = None;
+        self.treadmill_note = None;
         self.device = Some(device.clone());
         self.link = Link::Connecting { attempt: 0 };
+        self.journal.connecting(&self.device_note(&device), &0);
         self.out.push(Command::Connect(device));
     }
 
@@ -830,6 +1063,7 @@ impl App {
             return;
         }
         if self.link != Link::Idle {
+            self.journal.closing();
             self.out.push(Command::Disconnect);
         }
         self.link = Link::Idle;
@@ -854,6 +1088,10 @@ impl App {
             Link::Connecting { attempt: 0 } => {
                 self.link = Link::Idle;
                 self.failed = self.device.clone();
+                self.treadmill_note = self
+                    .device
+                    .as_ref()
+                    .map(|d| (d.key().to_owned(), reason.to_owned()));
                 self.toasts.push(
                     ToastKey::ConnectFailed,
                     "Could not connect",
@@ -893,22 +1131,33 @@ impl App {
 
     // --- heart-rate sensor -------------------------------------------------------------------
 
-    /// The sensors the user can connect: those the scan found, and the simulated one while the
-    /// feature `simulated-treadmill` is on.
-    fn sensor_offered(&self, id: &SensorId) -> Option<String> {
+    /// The sensors the user can connect: those the scan found, the saved ones when
+    /// `with_saved` (only a tap connects those, never the automatic reconnect), and the
+    /// simulated one while the feature `simulated-treadmill` is on.
+    fn sensor_offered(&self, id: &SensorId, with_saved: bool) -> Option<String> {
         match id {
             SensorId::Simulator => self
                 .feature(Feature::SimulatedTreadmill)
                 .then(|| "Simulated sensor".to_owned()),
-            SensorId::Ble(key) => self
-                .found
-                .iter()
-                .find(|f| &f.id == key && f.kind == FoundKind::HeartRateSensor)
-                .map(|f| {
-                    f.name
-                        .clone()
-                        .unwrap_or_else(|| "Heart-rate sensor".to_owned())
-                }),
+            SensorId::Ble(key) => {
+                let found = self
+                    .found
+                    .iter()
+                    .find(|f| &f.id == key && f.kind == FoundKind::HeartRateSensor);
+                let saved = self
+                    .saved
+                    .get(key)
+                    .filter(|d| with_saved && d.kind == FoundKind::HeartRateSensor);
+                if found.is_none() && saved.is_none() {
+                    return None;
+                }
+                Some(
+                    found
+                        .and_then(|f| f.name.clone())
+                        .or_else(|| saved.map(|d| d.name.clone()).filter(|n| !n.is_empty()))
+                        .unwrap_or_else(|| "Heart-rate sensor".to_owned()),
+                )
+            }
         }
     }
 
@@ -917,9 +1166,11 @@ impl App {
         if !self.feature(Feature::HeartRateSensor) {
             return;
         }
-        let Some(name) = self.sensor_offered(&id) else {
+        let Some(name) = self.sensor_offered(&id, true) else {
             return;
         };
+        self.sensor_note = None;
+        self.journal.sensor_connecting(&name);
         self.sensor.connect(id.clone(), &name, &mut self.out);
         if self.settings.hr_sensor.as_deref() != Some(id.key()) {
             self.settings.hr_sensor = Some(id.key().to_owned());
@@ -935,7 +1186,8 @@ impl App {
         let Some(id) = self.settings.hr_sensor.as_deref().map(SensorId::from_key) else {
             return;
         };
-        if let Some(name) = self.sensor_offered(&id) {
+        if let Some(name) = self.sensor_offered(&id, false) {
+            self.journal.sensor_connecting(&name);
             self.sensor.connect(id, &name, &mut self.out);
         }
     }
@@ -956,6 +1208,8 @@ impl App {
             if left.is_zero() {
                 if let Some(device) = self.device.clone() {
                     self.link = Link::Connecting { attempt };
+                    self.journal
+                        .connecting(&self.device_note(&device), &attempt);
                     self.out.push(Command::Connect(device));
                 } else {
                     self.link = Link::Idle;
@@ -1025,6 +1279,18 @@ impl App {
                 run.link_lost = run.link_lost.saturating_add(elapsed);
             }
             run.cue_elapsed = run.cue_elapsed.saturating_add(elapsed);
+            if run.recorder.is_paused() && !elapsed.is_zero() {
+                let at = run.recorder.summary().active_time;
+                match run.pauses.last_mut() {
+                    Some(pause) if pause.at == at => {
+                        pause.length = pause.length.saturating_add(elapsed);
+                    }
+                    _ => run.pauses.push(history::Pause {
+                        at,
+                        length: elapsed,
+                    }),
+                }
+            }
             if let Some(lap) = run.recorder.tick(elapsed, &reading) {
                 laps.push(lap);
             }
@@ -1166,9 +1432,12 @@ impl App {
                 EngineEvent::Finished(FinishReason::Completed) => {
                     // The workout is over; the belt is stopped the same way as with the Stop
                     // button, so the run screen with its Stop stays until the belt is still.
+                    let asked = self.journal.scope(&IntentSource::Workout);
                     self.stop();
+                    self.journal.scope(&asked);
                 }
                 EngineEvent::StepStarted(info) => {
+                    self.journal.step(&info);
                     if let Some(run) = &mut self.run {
                         let active = run.recorder.summary().active_time;
                         run.chart.step(active, info.index);
@@ -1230,6 +1499,90 @@ impl App {
         self.settle_close();
         self.poll_check();
         self.update_cues();
+        self.learn_machine();
+        if self.journal.is_on() {
+            // The facts borrow the model, so the journal steps out for the call.
+            let mut journal = std::mem::take(&mut self.journal);
+            journal.observe(&self.journal_facts());
+            self.journal = journal;
+        }
+    }
+
+    // --- session log -----------------------------------------------------------------------
+
+    /// The facts the journal looks at after an input. Reads only.
+    fn journal_facts(&self) -> journal::Facts<'_> {
+        use fennecpace_scan::runlog::RunKind;
+        let link_ok = self.link_ok();
+        let run = self.run.as_ref().map(|run| journal::RunFacts {
+            kind: if self.check.is_testing() {
+                RunKind::Check
+            } else if run.workout.is_some() {
+                RunKind::Workout
+            } else {
+                RunKind::Free
+            },
+            workout: run
+                .workout
+                .as_ref()
+                .map(|w| (w.workout.name.as_str(), &w.engine)),
+            confirmed: run.workout.as_ref().is_none_or(|w| w.confirmed),
+            stopping: run.stopping,
+            completed: run.workout.as_ref().is_some_and(|w| {
+                w.engine.phase() == EnginePhase::Finished(FinishReason::Completed)
+            }),
+        });
+        let phase = match &self.run {
+            None => "idle",
+            Some(run) if run.stopping => "stopping",
+            Some(run) if run.workout.as_ref().is_some_and(|w| !w.confirmed) => "start_sheet",
+            Some(_) if !link_ok => "link_lost",
+            Some(run) if run.held_by_user => "paused",
+            Some(run) if run.timers_running => "running",
+            Some(_) => "waiting",
+        };
+        let machine = self.belt.machine();
+        journal::Facts {
+            gate: self.belt.gate(),
+            stop: self.belt.stop_state(),
+            stop_expired: self.belt.stop_expired(),
+            link_up: self.link == Link::Up,
+            link_ok,
+            lost: match self.link {
+                Link::Lost { retry_in, attempt } => Some((attempt, retry_in)),
+                Link::Idle | Link::Connecting { .. } | Link::Up => None,
+            },
+            cap_speed: self.settings.cap_speed,
+            cap_incline: self.settings.cap_incline,
+            ramp_rate: self.live_ramp_rate(),
+            gentle_stop: if self.settings.gentle_stop {
+                fennecpace_core::control::belt::GentleStop::default()
+                    .walking_pace
+                    .centi_kmh()
+            } else {
+                0
+            },
+            imperial: self.settings.units == Units::Imperial,
+            flags: Feature::ALL
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| self.feature(**f))
+                .fold(0, |mask, (i, _)| mask | (1 << i)),
+            capabilities: self.capabilities,
+            mode: self.belt.mode(),
+            control: self.belt.control(),
+            speed_increment: self.speed_increment(),
+            run,
+            speed: machine.measured_speed().map(Speed::centi_kmh),
+            incline: machine.measured_incline().map(Incline::deci_percent),
+            heart_rate: self.heart_rate(),
+            // Through the one place that names the source, not a further read of the sensor.
+            heart_rate_from_sensor: self
+                .heart_rate_source()
+                .is_some_and(|source| source != "treadmill"),
+            phase,
+            timers_running: self.run.as_ref().is_some_and(|run| run.timers_running),
+        }
     }
 
     // --- check my treadmill ---------------------------------------------------------------
@@ -1320,6 +1673,7 @@ impl App {
         if self.run.is_none() || !self.check.is_testing() {
             return;
         }
+        let asked = self.journal.scope(&IntentSource::Check);
         match ask {
             Ask::Start => self.intent_to_belt(Intent::Start),
             Ask::Speed(value) => self.intent_to_belt(Intent::SetSpeed(speed_of(i64::from(value)))),
@@ -1328,6 +1682,7 @@ impl App {
             }
             Ask::Stop => self.stop(),
         }
+        self.journal.scope(&asked);
     }
 
     /// The device with this UI key, if the check may be run on it: the simulator while its
@@ -1338,15 +1693,48 @@ impl App {
                 .feature(Feature::SimulatedTreadmill)
                 .then(|| (DeviceId::Simulator, "Simulated treadmill".to_owned()));
         }
-        self.found
+        let found = self
+            .found
             .iter()
-            .find(|f| f.id == key && f.kind == FoundKind::Treadmill)
-            .map(|f| {
-                (
-                    DeviceId::Ble(f.id.clone()),
-                    f.name.clone().unwrap_or_else(|| "Treadmill".to_owned()),
-                )
-            })
+            .find(|f| f.id == key && f.kind == FoundKind::Treadmill);
+        let saved = self
+            .saved
+            .get(key)
+            .filter(|d| d.kind == FoundKind::Treadmill);
+        if found.is_none() && saved.is_none() {
+            return None;
+        }
+        let name = found
+            .and_then(|f| f.name.clone())
+            .or_else(|| saved.map(|d| d.name.clone()).filter(|n| !n.is_empty()))
+            .unwrap_or_else(|| "Treadmill".to_owned());
+        Some((DeviceId::Ble(key.to_owned()), name))
+    }
+
+    /// Forgets a saved device. Not while it is connected or connecting: Disconnect first.
+    /// A forgotten sensor is not reconnected by a later scan either.
+    fn forget(&mut self, id: &str) {
+        let busy = (self.device.as_ref().is_some_and(|d| d.key() == id) && self.link != Link::Idle)
+            || self
+                .sensor
+                .wanted()
+                .is_some_and(|w| w.key() == id && !self.sensor.is_idle());
+        let Some(key) = self.saved_for(id).map(|d| d.id.clone()) else {
+            return;
+        };
+        if busy || !self.saved.forget(&key) {
+            return;
+        }
+        self.save_devices();
+        if self
+            .settings
+            .hr_sensor
+            .as_deref()
+            .is_some_and(|k| k == id || k == key)
+        {
+            self.settings.hr_sensor = None;
+            self.save();
+        }
     }
 
     fn check_intent(&mut self, intent: UiIntent) {
@@ -1363,7 +1751,10 @@ impl App {
                 self.check.start(device, name).into_iter().collect()
             }
             UiIntent::CancelCheck => self.check.cancel().into_iter().collect(),
-            UiIntent::CloseCheck => self.check.close(),
+            UiIntent::CloseCheck => {
+                self.keep_check_report();
+                self.check.close()
+            }
             UiIntent::ExportCheck => {
                 let stamp = fennecpace_scan::time::utc(
                     std::time::UNIX_EPOCH + Duration::from_millis(self.now.0),
@@ -1577,9 +1968,11 @@ impl App {
                 None => w.sent_incline = None,
             }
         }
+        let asked = self.journal.scope(&IntentSource::Workout);
         for intent in intents {
             self.intent_to_belt(intent);
         }
+        self.journal.scope(&asked);
     }
 
     // --- runs -----------------------------------------------------------------------------
@@ -1594,10 +1987,13 @@ impl App {
             flash: LapFlash::default(),
             console: None,
             link_lost: Duration::ZERO,
+            started_at: self.now,
+            simulated: self.device == Some(DeviceId::Simulator),
             timers_running: false,
             chart: Chart::default(),
             cues: CueTracker::new(),
             cue_elapsed: Duration::ZERO,
+            pauses: Vec::new(),
         }
     }
 
@@ -1717,6 +2113,13 @@ impl App {
         self.intent_to_belt(Intent::Stop);
     }
 
+    /// Asks the store for the selected run's series if it is not in memory yet.
+    fn want_series(&mut self) {
+        if let Some(id) = self.history.want_series() {
+            self.out.push(Command::LoadRunSeries(id));
+        }
+    }
+
     /// Ends the run; saves it if `save` and anything was recorded.
     fn finish_run(&mut self, save: bool) {
         let Some(run) = self.run.take() else {
@@ -1737,20 +2140,26 @@ impl App {
             .map_or_else(|| "Free run".to_owned(), |w| w.workout.name.clone());
         let workout_id = run.workout.as_ref().map(|w| w.workout.id);
         let data = self.last_data.as_ref();
-        let kcal = data
-            .and_then(|d| d.energy)
-            .map_or(0, |e| u32::from(e.total));
-        let climb_m = data
+        let kcal = data.and_then(|d| d.energy).map(|e| u32::from(e.total));
+        let ascent_m = data
             .and_then(|d| d.elevation_gain)
-            .map_or(0, |e| u32::from(e.positive) / 10);
+            .map(|e| u32::from(e.positive) / 10);
         let record = run.recorder.finish(id, self.now, workout_id);
-        self.history.add(SavedRun {
+        let stored = StoredRun::new(
             record,
-            name,
-            kcal,
-            climb_m,
-            link_lost: run.link_lost,
-        });
+            RunFacts {
+                start: run.started_at,
+                name,
+                simulated: run.simulated,
+                ascent_m,
+                kcal,
+                link_lost: run.link_lost,
+                pauses: run.pauses,
+            },
+        );
+        self.out.push(Command::SaveRun(Box::new(stored.clone())));
+        // The store drops the oldest file beyond the bound itself, after saving.
+        let _dropped = self.history.add(stored);
         self.navigate(Page::History);
     }
 
@@ -1766,6 +2175,7 @@ impl App {
                 if !self.scanning {
                     self.scanning = true;
                     self.scan_message.clear();
+                    self.journal.scan_started();
                     self.out.push(Command::StartScan);
                 }
             }
@@ -1777,12 +2187,19 @@ impl App {
             }
             // The check screen covers the pages: nothing connects under it.
             UiIntent::Connect(_) | UiIntent::ConnectSimulator if self.check.is_open() => {}
-            UiIntent::Connect(id) => match self.found.iter().find(|f| f.id == id).map(|f| f.kind) {
+            UiIntent::Connect(id) => match self
+                .found
+                .iter()
+                .find(|f| f.id == id)
+                .map(|f| f.kind)
+                .or_else(|| self.saved.get(&id).map(|d| d.kind))
+            {
                 Some(FoundKind::Treadmill) => self.connect(DeviceId::Ble(id)),
                 Some(FoundKind::HeartRateSensor) => self.connect_sensor(SensorId::Ble(id)),
                 None if id == sensor::SIM_SENSOR_KEY => self.connect_sensor(SensorId::Simulator),
                 None => {}
             },
+            UiIntent::ForgetDevice(id) => self.forget(&id),
             UiIntent::ConnectSimulator => {
                 if self.feature(Feature::SimulatedTreadmill) {
                     self.connect(DeviceId::Simulator);
@@ -1936,7 +2353,32 @@ impl App {
                     self.start_selected();
                 }
             }
-            UiIntent::SelectRun(index) => self.history.select(index),
+            UiIntent::SelectRun(index) => {
+                self.history.select(index);
+                self.want_series();
+            }
+            UiIntent::DeleteRun(index) => {
+                if let Some(id) = self.history.delete(index) {
+                    self.out.push(Command::DeleteRun(id));
+                    self.want_series();
+                }
+            }
+            UiIntent::UndoDeleteRun => {
+                if let Some(id) = self.history.undo_delete() {
+                    self.out.push(Command::RestoreRun(id));
+                    self.want_series();
+                }
+            }
+            UiIntent::DismissRunUndo => {
+                if self.history.dismiss_undo() {
+                    self.out.push(Command::ForgetDeletedRun);
+                }
+            }
+            UiIntent::DeleteAllRuns => {
+                if self.history.delete_all() {
+                    self.out.push(Command::DeleteAllRuns);
+                }
+            }
             UiIntent::SetUnits(units) => {
                 self.settings.units = units;
                 self.save();
@@ -1952,7 +2394,11 @@ impl App {
             }
             UiIntent::ChangeCapSpeed(delta) => self.change_cap_speed(delta),
             UiIntent::ChangeCapIncline(delta) => self.change_cap_incline(delta),
-            UiIntent::ChangeRampRate(delta) => self.change_ramp_rate(delta),
+            UiIntent::SetRampPreset(index) => {
+                if let Some(preset) = RampPreset::from_index(index) {
+                    self.set_ramp_rate(preset.rate());
+                }
+            }
             UiIntent::ChangeHrMax(delta) => self.change_hr_zones(|z| z.change_max(delta)),
             UiIntent::ChangeHrZoneUpper(number, delta) => {
                 self.change_hr_zones(|z| z.change_upper(number, delta));
@@ -1985,6 +2431,7 @@ impl App {
             UiIntent::Sim(op) => self.sim_op(op),
             UiIntent::SelectWorkout(_)
             | UiIntent::NewWorkout
+            | UiIntent::ShowTemplates(_)
             | UiIntent::DuplicateWorkout(_)
             | UiIntent::RenameWorkout(..)
             | UiIntent::DeleteWorkout(_)
@@ -2013,7 +2460,106 @@ impl App {
             UiIntent::CloseRequested => self.close_requested(),
             UiIntent::ConfirmClose => self.confirm_close(),
             UiIntent::CancelClose => self.cancel_close(),
+            UiIntent::SetRecordLogs(on) => self.set_record_logs(on),
+            UiIntent::ExportDebug => self.export_debug(),
+            UiIntent::ExportRun(format) => {
+                if let Some((info, samples)) = self.history.start_export() {
+                    self.out.push(Command::ExportRun {
+                        info: Box::new(info),
+                        samples,
+                        format,
+                    });
+                }
+            }
+            UiIntent::DismissRunExport => self.history.dismiss_export(),
+            UiIntent::ExportData => {
+                if self.data.idle() {
+                    self.data.export_started();
+                    self.out.push(Command::ExportData {
+                        settings: Box::new(self.settings.clone()),
+                        workouts: self.catalogue.saved().to_vec(),
+                        devices: self.saved.list().to_vec(),
+                    });
+                }
+            }
+            UiIntent::ImportData => {
+                if !self.data.import_available() || !self.data.idle() {
+                    return;
+                }
+                if self.import_refused() {
+                    self.data.refuse(data::REFUSED);
+                } else {
+                    self.data.finding();
+                    self.out.push(Command::FindImport);
+                }
+            }
+            UiIntent::ConfirmImport => {
+                if self.import_refused() {
+                    if self.data.cancel() {
+                        self.out.push(Command::ForgetImport);
+                    }
+                    self.data.refuse(data::REFUSED);
+                } else if self.data.confirm() {
+                    self.out.push(Command::ApplyImport);
+                }
+            }
+            UiIntent::CancelImport => {
+                if self.data.cancel() {
+                    self.out.push(Command::ForgetImport);
+                }
+            }
         }
+    }
+
+    /// An import is refused while a treadmill is connected or connecting, or a run is open:
+    /// it replaces the caps and the ramp rate the belt controller of that link works with.
+    fn import_refused(&self) -> bool {
+        self.link != Link::Idle || self.device.is_some() || self.run.is_some()
+    }
+
+    /// A confirmed import was applied by the driver: its runs are stored. The settings and
+    /// workouts are replaced, the saved devices merged, and all three stored.
+    fn imported(&mut self, result: Result<Box<crate::backup::Imported>, String>) {
+        if !self.data.applying() {
+            return;
+        }
+        let imported = match result {
+            Ok(imported) => *imported,
+            Err(why) => {
+                self.data.imported(Err(why));
+                return;
+            }
+        };
+        // Repaired again as every settings value that enters the model (see `App::new`); the
+        // belt controller is rebuilt from them, as after a settings change with no link.
+        self.settings = imported.settings.sanitized();
+        self.rebuild_belt_if_idle();
+        self.update_ramp_lead();
+        self.save();
+        self.catalogue = Catalogue::new().with_saved(imported.workouts);
+        self.save_workouts();
+        let merged = crate::backup::merge_devices(self.saved.list(), &imported.devices);
+        self.saved = merged;
+        self.save_devices();
+        let mut text = format!(
+            "Imported {}. {} new {} added.",
+            crate::backup::counts(
+                self.catalogue.saved().len(),
+                imported.devices.len(),
+                imported.runs_in_file
+            ),
+            imported.runs_added,
+            if imported.runs_added == 1 {
+                "run"
+            } else {
+                "runs"
+            }
+        );
+        if imported.runs_failed > 0 {
+            text.push_str(&format!(" {} could not be stored.", imported.runs_failed));
+        }
+        text.push_str(" Your previous settings were kept as a backup file.");
+        self.data.imported(Ok(text));
     }
 
     /// The Workouts page: list, names, editor, paste. Every change of the saved workouts is
@@ -2027,6 +2573,10 @@ impl App {
                 false
             }
             UiIntent::NewWorkout => c.new_workout(),
+            UiIntent::ShowTemplates(on) => {
+                c.show_templates(on);
+                false
+            }
             UiIntent::DuplicateWorkout(index) => c.duplicate(index),
             UiIntent::RenameWorkout(index, name) => c.rename(index, &name),
             UiIntent::DeleteWorkout(index) => c.delete(index),
@@ -2095,15 +2645,10 @@ impl App {
         }
     }
 
-    /// Ramp rate: stepped and clamped to [`RAMP_RATE_RANGE`], stored, and applied to the live
-    /// belt controller at once (its next ramp step uses it; it never jumps).
-    fn change_ramp_rate(&mut self, delta: i32) {
-        let next = step_u16(
-            self.settings.ramp_rate,
-            delta,
-            RAMP_RATE_RANGE.0,
-            RAMP_RATE_RANGE.1,
-        );
+    /// Ramp rate: clamped to [`RAMP_RATE_RANGE`], stored, and applied to the live belt
+    /// controller at once (its next ramp step uses it; it never jumps).
+    fn set_ramp_rate(&mut self, rate: u16) {
+        let next = rate.clamp(RAMP_RATE_RANGE.0, RAMP_RATE_RANGE.1);
         if next == self.settings.ramp_rate {
             return;
         }
@@ -2254,6 +2799,38 @@ impl App {
         if op == SimOp::RestoreLink {
             self.retry_now();
         }
+    }
+}
+
+/// An intent in the session log's words: its name and its value in raw units, if it has one.
+/// Names only; nothing is built here.
+pub(super) fn intent_note(intent: &Intent) -> (&'static str, Option<i32>) {
+    match *intent {
+        Intent::SetSpeed(speed) => ("set_speed", Some(i32::from(speed.centi_kmh()))),
+        Intent::SetIncline(incline) => ("set_incline", Some(i32::from(incline.deci_percent()))),
+        Intent::Start => ("start", None),
+        Intent::Pause => ("pause", None),
+        Intent::Stop => ("stop", None),
+        Intent::StopNow => ("stop_now", None),
+        Intent::ConfirmReconnect { resume } => ("confirm_reconnect", Some(i32::from(resume))),
+        Intent::RequestControl => ("request_control", None),
+        Intent::SetCaps(_) => ("set_caps", None),
+        Intent::SetRampRate(rate) => ("set_ramp_rate", Some(i32::from(rate.centi_kmh_per_s()))),
+    }
+}
+
+/// A command in the session log's words, as [`intent_note`].
+pub(super) fn command_note(command: &BeltCommand) -> (&'static str, Option<i32>) {
+    match *command {
+        BeltCommand::Speed(speed) => ("set_target_speed", Some(i32::from(speed.centi_kmh()))),
+        BeltCommand::Incline(incline) => (
+            "set_target_inclination",
+            Some(i32::from(incline.deci_percent())),
+        ),
+        BeltCommand::Start => ("start_or_resume", None),
+        BeltCommand::Stop => ("stop", None),
+        BeltCommand::Pause => ("pause", None),
+        BeltCommand::RequestControl => ("request_control", None),
     }
 }
 

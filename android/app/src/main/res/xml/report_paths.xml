@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- What the FileProvider may hand out: exported reports in files/reports/, nothing else. The
-     folder name is also in crates/app-android/src/android.rs (REPORTS). -->
+<!-- What the FileProvider may hand out: exports in files/reports/ and its folders, nothing
+     else: reports of the check in files/reports/, the debug info in files/reports/debug/, run
+     files in files/reports/runs/, the user's data file in files/reports/data/. The folder
+     names are also in crates/app-android/src/android.rs (REPORTS and place()). -->
 <paths>
     <files-path
         name="reports"

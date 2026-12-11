@@ -2,6 +2,8 @@
 //!
 //! - [`adapters`], [`Adapter::scan`]: list adapters and scan without a filter. Each
 //!   [`Advertisement`] carries name, id, address, RSSI and advertised service UUIDs.
+//!   [`Adapter::find`] scans until one known device shows up (a device saved in an earlier
+//!   session: a connect needs the adapter to have seen it).
 //! - [`Adapter::connect`]: connect, discover services and return a [`Connection`]: the
 //!   [`BleTransport`] plus a backend-neutral [`GattTable`].
 //! - [`heart_rate`]: tells treadmills from heart-rate sensors in a scan

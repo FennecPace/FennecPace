@@ -171,6 +171,7 @@ struct Run {
     end: End,
     out: String,
     log: Vec<Value>,
+    log_text: String,
     writes: Vec<Vec<u8>>,
     sim: Arc<SimulatedTreadmill>,
 }
@@ -257,8 +258,8 @@ where
             () = &mut driver, if driving => driving = false,
         }
     };
-    let log: Vec<Value> = log_buf
-        .text()
+    let log_text = log_buf.text();
+    let log: Vec<Value> = log_text
         .lines()
         .map(|l| serde_json::from_str(l).unwrap_or(Value::Null))
         .collect();
@@ -267,6 +268,7 @@ where
         end,
         out: out.text(),
         log,
+        log_text,
         writes,
         sim,
     }
@@ -961,4 +963,39 @@ async fn timed_passes_a_result_and_times_out_after_the_operation_timeout() {
     );
     assert_eq!(started.elapsed(), fennecpace_ble::OPERATION_TIMEOUT);
     assert_eq!(fennecpace_ble::OPERATION_TIMEOUT, Duration::from_secs(15));
+}
+
+// --- log format --------------------------------------------------------------------------------
+
+/// The app's session log reader reads a whole dev tool log: no errors, the dev tool's own
+/// types skipped, the shared `refused` read as such.
+#[tokio::test(start_paused = true)]
+async fn the_session_log_reader_reads_a_dev_tool_log() {
+    use fennecpace_scan::runlog::{Record, RunLogReader};
+    let opts = Opts {
+        config: SimConfig::data_only(),
+        ..Opts::default()
+    };
+    let r = session(opts, |c| async move {
+        c.play(&["speed 3", "mark here", "listen 2", "wait 3", "quit"])
+            .await;
+        c.hold().await;
+    })
+    .await;
+    let lines = u64::try_from(r.log.len()).unwrap_or(u64::MAX);
+    assert!(lines > 3, "{}", r.log_text);
+    let mut reader = RunLogReader::new(r.log_text.as_bytes());
+    let mut refused = Vec::new();
+    let mut other = Vec::new();
+    for item in reader.by_ref() {
+        match item.map(|entry| entry.record) {
+            Ok(Record::Refused(x)) => refused.push(x.reason),
+            unexpected => other.push(format!("{unexpected:?}")),
+        }
+    }
+    assert!(other.is_empty(), "{other:?}");
+    assert_eq!(refused.len(), 1, "{}", r.log_text);
+    assert!(refused[0].contains("control commands are unavailable"));
+    assert!(!reader.truncated());
+    assert_eq!(reader.skipped() + 1, lines);
 }

@@ -52,6 +52,10 @@ impl ReportExporter for Kept {
             .push((file_name.to_owned(), contents.to_owned()));
         Ok(format!("Kept {file_name}"))
     }
+
+    fn export_bytes(&self, name: &str, bytes: &[u8], _mime: &str) -> Result<String, String> {
+        self.export(name, &String::from_utf8_lossy(bytes))
+    }
 }
 
 fn temp_settings() -> PathBuf {
@@ -75,6 +79,7 @@ fn check_export_and_control_test_with_the_simulator_in_the_real_window() {
             settings_path: Some(settings.clone()),
             features: Some("simulated-treadmill,machine-check".to_owned()),
             exporter: Some(Arc::clone(&kept) as Arc<dyn ReportExporter>),
+            import_from: None,
         },
     )
     .expect("controller");

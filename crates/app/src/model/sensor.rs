@@ -298,14 +298,7 @@ impl HrSensor {
     /// The source word for status lines: "chest strap", "wrist sensor", or "sensor".
     #[must_use]
     pub fn source_word(&self) -> &'static str {
-        match self.location {
-            Some(BodySensorLocation::Chest) => "chest strap",
-            Some(BodySensorLocation::Wrist) => "wrist sensor",
-            Some(BodySensorLocation::Hand | BodySensorLocation::Finger) => "hand sensor",
-            Some(BodySensorLocation::EarLobe) => "ear sensor",
-            Some(BodySensorLocation::Foot) => "foot sensor",
-            Some(BodySensorLocation::Other | BodySensorLocation::Reserved(_)) | None => "sensor",
-        }
+        location_word(self.location)
     }
 
     /// One line for the Devices details: what the sensor link is doing.
@@ -323,6 +316,19 @@ impl HrSensor {
             Link::Up if self.bpm().is_some() => format!("{}: connected", self.name),
             Link::Up => format!("{}: connected, waiting for a reading", self.name),
         }
+    }
+}
+
+/// "chest strap", "wrist sensor" ... for a Body Sensor Location, or "sensor".
+#[must_use]
+pub const fn location_word(location: Option<BodySensorLocation>) -> &'static str {
+    match location {
+        Some(BodySensorLocation::Chest) => "chest strap",
+        Some(BodySensorLocation::Wrist) => "wrist sensor",
+        Some(BodySensorLocation::Hand | BodySensorLocation::Finger) => "hand sensor",
+        Some(BodySensorLocation::EarLobe) => "ear sensor",
+        Some(BodySensorLocation::Foot) => "foot sensor",
+        Some(BodySensorLocation::Other | BodySensorLocation::Reserved(_)) | None => "sensor",
     }
 }
 

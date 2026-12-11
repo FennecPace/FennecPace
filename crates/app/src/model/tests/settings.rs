@@ -5,7 +5,7 @@ use fennecpace_ftms::codec::control_point::Request;
 use fennecpace_sim::SimConfig;
 
 use super::{Rig, secs};
-use crate::model::settings::Settings;
+use crate::model::settings::{DEFAULT_RAMP_RATE, RAMP_RATE_RANGE, RampPreset, Settings};
 use crate::model::{AutoLapChoice, Command, Density, UiIntent};
 
 #[test]
@@ -86,25 +86,89 @@ fn ramp_rate_defaults_to_one_km_h_per_second() {
 }
 
 #[test]
-fn ramp_rate_above_three_km_h_per_second_is_clamped() {
-    let mut rig = Rig::new(SimConfig::full_control());
-    rig.ui(UiIntent::ChangeRampRate(200));
-    assert_eq!(rig.view().settings.ramp_rate, 300);
-    rig.ui(UiIntent::ChangeRampRate(10));
-    assert_eq!(rig.view().settings.ramp_rate, 300, "one past the maximum");
-    rig.ui(UiIntent::ChangeRampRate(i32::MAX));
-    assert_eq!(rig.view().settings.ramp_rate, 300);
+fn default_ramp_rate_is_the_normal_preset() {
+    assert_eq!(RampPreset::Normal.rate(), DEFAULT_RAMP_RATE);
+    assert_eq!(
+        Rig::new(SimConfig::full_control())
+            .view()
+            .settings
+            .ramp_preset,
+        1
+    );
 }
 
 #[test]
-fn ramp_rate_below_two_tenths_km_h_per_second_is_clamped() {
+fn every_ramp_preset_sets_its_rate_on_the_setting_and_the_controller() {
     let mut rig = Rig::new(SimConfig::full_control());
-    rig.ui(UiIntent::ChangeRampRate(-80));
-    assert_eq!(rig.view().settings.ramp_rate, 20);
-    rig.ui(UiIntent::ChangeRampRate(-10));
-    assert_eq!(rig.view().settings.ramp_rate, 20, "one past the minimum");
-    rig.ui(UiIntent::ChangeRampRate(i32::MIN));
-    assert_eq!(rig.view().settings.ramp_rate, 20);
+    for (index, rate) in [(0, 50), (1, 100), (2, 200)] {
+        rig.ui(UiIntent::SetRampPreset(index));
+        let view = rig.view();
+        assert_eq!(view.settings.ramp_rate, rate);
+        assert_eq!(view.settings.ramp_preset, index);
+        assert_eq!(view.run.ramp_rate, rate);
+    }
+}
+
+#[test]
+fn ramp_presets_lie_within_the_ramp_rate_range() {
+    for preset in RampPreset::ALL {
+        let rate = preset.rate();
+        assert!((RAMP_RATE_RANGE.0..=RAMP_RATE_RANGE.1).contains(&rate));
+    }
+}
+
+#[test]
+fn unknown_ramp_preset_is_ignored() {
+    let mut rig = Rig::connected();
+    rig.ui(UiIntent::SetRampPreset(2));
+    let saves = rig
+        .commands
+        .iter()
+        .filter(|c| matches!(c, Command::SaveSettings(_)))
+        .count();
+    // One past the last, below the first, and the extremes.
+    for index in [3, -1, i32::MAX, i32::MIN] {
+        rig.ui(UiIntent::SetRampPreset(index));
+        assert_eq!(rig.view().settings.ramp_rate, 200, "{index}");
+        assert_eq!(rig.view().run.ramp_rate, 200, "{index}");
+    }
+    let after = rig
+        .commands
+        .iter()
+        .filter(|c| matches!(c, Command::SaveSettings(_)))
+        .count();
+    assert_eq!(after, saves, "nothing stored");
+}
+
+#[test]
+fn custom_ramp_rate_selects_no_preset_until_one_is_picked() {
+    let mut rig = Rig::with(
+        Settings {
+            ramp_rate: 150,
+            ..Settings::default()
+        },
+        None,
+        SimConfig::full_control(),
+    );
+    let view = rig.view();
+    assert_eq!(
+        (view.settings.ramp_rate, view.settings.ramp_preset),
+        (150, -1)
+    );
+    assert_eq!(view.run.ramp_rate, 150, "a custom rate is still used");
+    rig.ui(UiIntent::SetRampPreset(0));
+    assert_eq!(rig.view().settings.ramp_preset, 0);
+    assert_eq!(rig.view().settings.ramp_rate, 50);
+}
+
+#[test]
+fn ramp_preset_index_of_a_rate_is_exact() {
+    assert_eq!(RampPreset::index_of_rate(50), Some(0));
+    assert_eq!(RampPreset::index_of_rate(49), None);
+    assert_eq!(RampPreset::index_of_rate(51), None);
+    assert_eq!(RampPreset::index_of_rate(200), Some(2));
+    assert_eq!(RampPreset::index_of_rate(0), None);
+    assert_eq!(RampPreset::index_of_rate(u16::MAX), None);
 }
 
 #[test]
@@ -137,14 +201,14 @@ fn ramp_rate_is_sanitized_on_load() {
 #[test]
 fn ramp_rate_change_is_saved_and_applied_at_once_without_a_treadmill() {
     let mut rig = Rig::new(SimConfig::full_control());
-    rig.ui(UiIntent::ChangeRampRate(50));
+    rig.ui(UiIntent::SetRampPreset(2));
     let view = rig.view();
-    assert_eq!(view.settings.ramp_rate, 150);
-    assert_eq!(view.run.ramp_rate, 150, "the idle controller was rebuilt");
+    assert_eq!(view.settings.ramp_rate, 200);
+    assert_eq!(view.run.ramp_rate, 200, "the idle controller was rebuilt");
     assert!(view.notices.toasts.is_empty());
     assert!(rig.commands.iter().any(|c| matches!(
         c,
-        Command::SaveSettings(s) if s.ramp_rate == 150
+        Command::SaveSettings(s) if s.ramp_rate == 200
     )));
 }
 
@@ -172,46 +236,37 @@ fn ramp_rate_change_mid_run_applies_to_the_next_write_without_a_jump() {
     assert!(before.len() >= 2, "{before:?}");
     assert!(before.windows(2).all(|w| w[1] - w[0] <= 100), "{before:?}");
 
-    rig.ui(UiIntent::ChangeRampRate(50));
+    rig.ui(UiIntent::SetRampPreset(2));
     let view = rig.view();
     assert_eq!(
-        view.run.ramp_rate, 150,
+        view.run.ramp_rate, 200,
         "the live controller takes it at once"
     );
     assert!(view.notices.toasts.is_empty(), "nothing to announce");
     rig.advance(secs(30));
-    // From the target the machine holds, in steps of at most 1.5 km/h: no jump.
+    // From the target the machine holds, in steps of at most 2.0 km/h: no jump.
     let after = speed_writes(&rig, at_change);
     let mut from = before.last().copied().into_iter().collect::<Vec<_>>();
     from.extend(&after);
-    assert!(from.windows(2).all(|w| w[1] - w[0] <= 150), "{from:?}");
+    assert!(from.windows(2).all(|w| w[1] - w[0] <= 200), "{from:?}");
     assert!(from.windows(2).any(|w| w[1] - w[0] > 100), "{from:?}");
     assert_eq!(after.last(), Some(&1200));
 }
 
 #[test]
-fn live_ramp_rate_is_clamped_like_the_setting() {
-    let mut rig = Rig::connected();
-    rig.ui(UiIntent::ChangeRampRate(i32::MAX));
-    assert_eq!(rig.view().run.ramp_rate, 300);
-    rig.ui(UiIntent::ChangeRampRate(i32::MIN));
-    assert_eq!(rig.view().run.ramp_rate, 20);
-}
-
-#[test]
 fn ramp_rate_change_survives_a_reconnect() {
     let mut rig = Rig::connected();
-    rig.ui(UiIntent::ChangeRampRate(50));
+    rig.ui(UiIntent::SetRampPreset(2));
     rig.ui(UiIntent::Disconnect("simulator".to_owned()));
     rig.connect();
-    assert_eq!(rig.view().run.ramp_rate, 150);
+    assert_eq!(rig.view().run.ramp_rate, 200);
     rig.ui(UiIntent::StartFreeRun);
     rig.start_belt();
     let before = rig.write_count();
     rig.ui(UiIntent::RequestSpeed(1200));
     rig.advance(secs(30));
     let speeds = speed_writes(&rig, before);
-    assert!(speeds.windows(2).all(|w| w[1] - w[0] <= 150), "{speeds:?}");
+    assert!(speeds.windows(2).all(|w| w[1] - w[0] <= 200), "{speeds:?}");
     assert!(speeds.windows(2).any(|w| w[1] - w[0] > 100), "{speeds:?}");
     assert_eq!(speeds.last(), Some(&1200));
 }

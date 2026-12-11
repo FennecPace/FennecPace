@@ -21,7 +21,7 @@ import {
     StartConfirm, StepEnd, StepKind, StepState, Support, Targets, TargetKind, Telemetry, UnitSystem,
     WorkoutProgress, WorkoutSummary, EditorRow, EditorRowKind, EditorField, TargetMode, Density, ChartPoint,
     ChartMarker, ChartMarkerKind, Toast, HrZone, SpeedNote, Volume, CheckStage, CheckVerdict, Fact,
-    StepMark, TestRow,
+    StepMark, TestRow, LogStatus,
 } from "types.slint";
 
 // Navigation outside a run. Run screens replace the whole window while `Run.mode` is not
@@ -78,6 +78,11 @@ export global Connection {
         incline-min: 0, incline-max: 120, incline-step: 5,
         firmware: "",
     };
+    // What the saved treadmill used last reported at its last connection, shown (marked as
+    // such) while `capabilities` is not known. `known` false: nothing stored.
+    in property <Capabilities> last-machine;
+    // One sentence on it: name, "from its last connection", control answer, not live.
+    in property <string> last-machine-note;
     in property <ControlResult> control-result: ControlResult.granted;
     // Extra line under the control result, preformatted ("granted · 80 00 01").
     in property <string> control-detail: "Response 80 00 01";
@@ -87,6 +92,8 @@ export global Connection {
     callback connect(/* device id */ string);
     callback connect-simulator();
     callback disconnect(/* device id */ string);
+    // Forget a saved device.
+    callback forget(/* device id */ string);
     // Request Control again after it was refused or timed out.
     callback request-control();
 }
@@ -307,7 +314,7 @@ export global Notices {
 
 // Workout list, quick entry and the read-only step view.
 export global Workouts {
-    // Saved workouts first, then the built-in templates.
+    // Saved workouts first, then the built-in templates while `templates-shown`.
     in property <[WorkoutSummary]> workouts: [
         {
             id: "w1", name: "Anaerobic intervals", builtin: false, duration-s: 3520, distance-m: 10180, peak-speed: 1670, peak-incline: 10, over-cap: true,
@@ -425,7 +432,10 @@ export global Workouts {
             ],
         },
     ];
-    // UI writes.
+    // The templates are listed after the saved workouts ("From template"); hidden by default,
+    // so a fresh install lists nothing.
+    in property <bool> templates-shown: false;
+    // UI writes. -1: nothing selected (empty list).
     in-out property <int> selected-index: 0;
 
     // The selected workout in the editor. Built-in templates are read-only: every edit
@@ -459,6 +469,7 @@ export global Workouts {
 
     callback select(/* index */ int);
     callback new-workout();
+    callback show-templates(/* on */ bool);
     callback duplicate(/* index */ int);
     callback rename(/* index */ int, /* name */ string);
     callback delete(/* index */ int);
@@ -493,7 +504,7 @@ export global History {
         { id: "r4", date: "Mon 7 Dec", name: "Free run", distance-m: 4100, duration-s: 1507, avg-hr: 144 },
         { id: "r3", date: "Sat 5 Dec", name: "6 × 2 min fast", distance-m: 6050, duration-s: 2040, avg-hr: 158 },
         { id: "r2", date: "Thu 3 Dec", name: "Easy 30", distance-m: 4750, duration-s: 1800, avg-hr: 138 },
-        { id: "r1", date: "Tue 1 Dec", name: "Free run", distance-m: 3200, duration-s: 1184, avg-hr: 141, note: "link lost 0:40" },
+        { id: "r1", date: "Tue 1 Dec", name: "Free run", distance-m: 3200, duration-s: 1184, avg-hr: 141, note: "link lost 0:40", simulated: true },
     ];
     // UI writes.
     in-out property <int> selected-index: 0;
@@ -585,8 +596,28 @@ export global History {
             { number: 6, auto: false, distance-m: 620, time-ms: 134000, avg-hr: 148 },
         ],
     };
+    // Shown as an undo notice after a run was deleted, "" = none.
+    in property <string> undo-text: "";
+    // UI state: the "Delete all runs?" confirmation is open.
+    in-out property <bool> confirm-all: false;
 
     callback select(/* index */ int);
+    // Deletes the run at this index; one step of undo.
+    callback delete-run(/* index */ int);
+    callback undo-delete();
+    callback dismiss-undo();
+    // Deletes every run, after the page's confirmation; no undo.
+    callback delete-all();
+
+    // Export of the selected run as a file: 0 FIT, 1 TCX. `export-message` says where it went
+    // or why there is none ("" before an export); `dismiss-export` lets the result go.
+    in property <bool> export-busy: false;
+    in property <bool> export-ok: false;
+    in property <string> export-message: "";
+    // UI state: the export sheet is open.
+    in-out property <bool> export-open: false;
+    callback export-run(/* format */ int);
+    callback dismiss-export();
 }
 
 export global Settings {
@@ -614,6 +645,8 @@ export global Settings {
     in property <int> cap-speed: 1200;
     in property <int> cap-incline: 100;
     in property <int> ramp-rate: 100;
+    // Place of `ramp-rate` among the presets (0 slow, 1 normal, 2 fast); -1 for a custom rate.
+    in property <int> ramp-preset: 1;
 
     // Experimental features, from the core's feature list.
     in property <[FeatureFlag]> features: [
@@ -631,7 +664,8 @@ export global Settings {
     // Requests a change by a step; the core clamps to the machine range.
     callback change-cap-speed(/* 0.01 km/h */ int);
     callback change-cap-incline(/* 0.1 % */ int);
-    callback change-ramp-rate(/* 0.01 km/h per s */ int);
+    // Ramp rate preset: 0 slow, 1 normal, 2 fast. The host owns the rates.
+    callback set-ramp-preset(/* index */ int);
     callback set-feature(/* key */ string, bool);
     callback set-density(Density);
     callback set-volume(Volume);
@@ -654,6 +688,29 @@ export global Settings {
     // Moves the upper boundary of zone `number` (1 to 4) by a step in bpm.
     callback change-hr-zone-upper(/* number */ int, /* bpm step */ int);
     callback reset-hr-zones();
+}
+
+// Settings, "Your data": the user's data as one file (settings, workouts, saved devices, every
+// run), out and back in. An import shows `confirm-file` and `confirm-counts` and waits for
+// `confirm-import` or `cancel-import`; nothing is written before. `message` is the last
+// result ("" before any), `ok` its tone.
+export global YourData {
+    // The platform has a place to import from; without it the import is not offered.
+    in property <bool> import-available: true;
+    in property <bool> busy: false;
+    in property <string> busy-text: "";
+    in property <bool> ok: false;
+    in property <string> message: "";
+    in property <bool> confirm-open: false;
+    in property <string> confirm-file: "";
+    in property <string> confirm-counts: "";
+    // UI state: the export notice (what the file holds) is open.
+    in-out property <bool> export-open: false;
+
+    callback export-data();
+    callback import-data();
+    callback confirm-import();
+    callback cancel-import();
 }
 
 // Console of the simulated treadmill: what a person standing at the machine would do. Shown
@@ -755,4 +812,24 @@ export global Check {
     callback confirm-control-test();
     callback cancel-control-test();
     callback set-sim-profile(int);
+}
+
+// Troubleshooting (experimental feature `run-log`): the session log and the debug export.
+// The log only observes; nothing here reaches the treadmill.
+export global Troubleshooting {
+    // The feature is on: Settings shows the section.
+    in property <bool> enabled: false;
+    // "Record session logs" is on.
+    in property <bool> recording: false;
+    // What the run screen's chip shows.
+    in property <LogStatus> status: LogStatus.off;
+    in property <bool> exporting: false;
+    in property <bool> export-ok: false;
+    // Where the zip went, or why it could not be written. Empty: nothing to say.
+    in property <string> export-message: "";
+
+    callback set-recording(bool);
+    // Builds the debug zip and hands it to the platform (a file on the desktop, the share
+    // sheet on a phone).
+    callback export-debug();
 }

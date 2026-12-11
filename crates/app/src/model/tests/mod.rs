@@ -15,14 +15,18 @@ mod chart;
 mod check;
 mod close;
 mod cues;
+mod data;
 mod editor;
 mod free_run;
 mod heart_rate;
+mod history;
+mod journal;
 mod limits;
 mod notices;
 mod profiles;
 mod ramp_lead;
 mod safety;
+mod saved;
 mod sensor;
 mod settings;
 mod workout;
@@ -86,6 +90,55 @@ pub struct Rig {
     pub mute_indications: bool,
     /// The machine answers every Set Target Speed with "Operation Failed", whatever it did.
     pub fail_speed_answers: bool,
+    /// Bluetooth connects reach the simulated treadmill and sensor, as a driver with an adapter
+    /// would; ids in [`Rig::absent`] are not found. Off: every Bluetooth connect fails.
+    pub bluetooth: bool,
+    /// Bluetooth ids that are switched off or out of range.
+    pub absent: Vec<String>,
+    /// Every saved-devices list the model asked to store, in order.
+    pub stored_devices: Vec<Vec<super::saved::SavedDevice>>,
+    /// The run store: the runs the model asked to save, minus deleted ones.
+    pub stored_runs: Vec<super::history::StoredRun>,
+    /// The run of the last delete, until it is restored or forgotten.
+    pub deleted_run: Option<super::history::StoredRun>,
+    /// The session log's tap, used exactly as the driver uses it. Inert unless a test sets one.
+    pub tap: crate::runlog::Tap,
+    /// Every debug export the model asked for: file name, `info.json`, check report.
+    pub debug_exports: Vec<(String, String, Option<String>)>,
+    /// Every exported run file: name, bytes, MIME type.
+    pub run_files: Vec<(String, Vec<u8>, String)>,
+    /// What a run export answers with instead of success.
+    pub run_export_error: Option<String>,
+    /// Every data export asked for: settings, workouts and devices handed over.
+    pub data_exports: Vec<Command>,
+    /// What a search for a data file to import finds.
+    pub import_ready: Result<super::data::Preview, String>,
+    /// What applying it gives back (as the driver's `backup::apply` would).
+    pub import_applied: Option<crate::backup::Imported>,
+}
+
+/// The exporter of [`Rig`]: keeps the files, or fails as told.
+#[derive(Debug, Default)]
+struct Shelf {
+    files: std::sync::Mutex<Vec<(String, Vec<u8>, String)>>,
+    error: Option<String>,
+}
+
+impl crate::export::ReportExporter for Shelf {
+    fn export(&self, file_name: &str, contents: &str) -> Result<String, String> {
+        self.export_bytes(file_name, contents.as_bytes(), "text/plain")
+    }
+
+    fn export_bytes(&self, name: &str, bytes: &[u8], mime: &str) -> Result<String, String> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        self.files
+            .lock()
+            .expect("lock")
+            .push((name.to_owned(), bytes.to_vec(), mime.to_owned()));
+        Ok(format!("Saved as /somewhere/{name}"))
+    }
 }
 
 impl Rig {
@@ -110,6 +163,18 @@ impl Rig {
             export_error: None,
             mute_indications: false,
             fail_speed_answers: false,
+            bluetooth: false,
+            absent: Vec::new(),
+            stored_devices: Vec::new(),
+            stored_runs: Vec::new(),
+            deleted_run: None,
+            tap: crate::runlog::Tap::inert(),
+            debug_exports: Vec::new(),
+            run_files: Vec::new(),
+            run_export_error: None,
+            data_exports: Vec::new(),
+            import_ready: Err("No data file found.".to_owned()),
+            import_applied: None,
         }
     }
 
@@ -120,8 +185,16 @@ impl Rig {
         rig
     }
 
+    /// The view as the driver pushes it: the model's, with the log status from the tap.
     pub fn view(&self) -> View {
-        self.app.view()
+        let mut view = self.app.view();
+        view.troubleshooting.status = self.tap.status();
+        view
+    }
+
+    /// The rig's virtual time as the session log's clock.
+    fn log_ms(&self) -> i64 {
+        i64::try_from(self.now.as_millis()).unwrap()
     }
 
     pub fn ui(&mut self, intent: UiIntent) {
@@ -131,7 +204,12 @@ impl Rig {
     pub fn input(&mut self, input: Input) {
         let mut queue = VecDeque::from([input]);
         while let Some(input) = queue.pop_front() {
+            // The tap sits where the driver has it: the input, then the model's notes.
+            let log_ms = self.log_ms();
+            self.tap.input(log_ms, &input);
             let commands = self.app.handle(input);
+            self.tap
+                .notes(log_ms, self.app.recording(), self.app.take_notes());
             for command in commands {
                 self.commands.push(command.clone());
                 queue.extend(self.perform(command));
@@ -153,6 +231,14 @@ impl Rig {
                     vec![Input::LinkUp]
                 }
             }
+            Command::Connect(DeviceId::Ble(id)) if self.bluetooth => {
+                if self.absent.contains(&id) {
+                    vec![Input::ConnectFailed(super::saved::NOT_FOUND.to_owned())]
+                } else {
+                    self.link = Some(self.device.sim.connect());
+                    vec![Input::LinkUp]
+                }
+            }
             Command::Connect(DeviceId::Ble(_)) => {
                 vec![Input::ConnectFailed("no Bluetooth here".to_owned())]
             }
@@ -164,6 +250,77 @@ impl Rig {
                 None => Vec::new(),
             },
             Command::StartScan => vec![Input::ScanFailed(ScanFailure::NoAdapter)],
+            Command::SaveDevices(list) => {
+                self.stored_devices.push(list);
+                Vec::new()
+            }
+            Command::SaveRun(run) => {
+                self.stored_runs.push(*run);
+                Vec::new()
+            }
+            Command::LoadRunSeries(id) => vec![Input::RunSeries(
+                id,
+                self.stored_runs
+                    .iter()
+                    .find(|r| r.info.id == id)
+                    .map(|r| r.samples.clone()),
+            )],
+            Command::DeleteRun(id) => {
+                if let Some(at) = self.stored_runs.iter().position(|r| r.info.id == id) {
+                    self.deleted_run = Some(self.stored_runs.remove(at));
+                }
+                Vec::new()
+            }
+            Command::RestoreRun(id) => {
+                if let Some(run) = self.deleted_run.take_if(|r| r.info.id == id) {
+                    self.stored_runs.push(run);
+                }
+                Vec::new()
+            }
+            Command::ForgetDeletedRun => {
+                self.deleted_run = None;
+                Vec::new()
+            }
+            Command::DeleteAllRuns => {
+                self.stored_runs.clear();
+                self.deleted_run = None;
+                Vec::new()
+            }
+            Command::ExportRun {
+                info,
+                samples,
+                format,
+            } => {
+                // As the driver: the series from the store when the model does not have it.
+                let samples = samples.or_else(|| {
+                    self.stored_runs
+                        .iter()
+                        .find(|r| r.info.id == info.id)
+                        .map(|r| r.samples.clone())
+                });
+                let shelf = Shelf {
+                    files: std::sync::Mutex::default(),
+                    error: self.run_export_error.clone(),
+                };
+                let result = crate::run_export::export(&info, samples.as_deref(), format, &shelf);
+                self.run_files
+                    .extend(shelf.files.into_inner().expect("lock"));
+                vec![Input::RunExported(result)]
+            }
+            command @ Command::ExportData { .. } => {
+                self.data_exports.push(command);
+                vec![Input::DataExported(Ok(
+                    "Saved as /somewhere/data.json".to_owned()
+                ))]
+            }
+            Command::FindImport => vec![Input::ImportReady(self.import_ready.clone())],
+            Command::ApplyImport => vec![Input::Imported(
+                self.import_applied
+                    .clone()
+                    .map(Box::new)
+                    .ok_or_else(|| "nothing to apply".to_owned()),
+            )],
+            Command::ForgetImport => Vec::new(),
             Command::StopScan
             | Command::SaveSettings(_)
             | Command::SaveWorkouts(_)
@@ -176,24 +333,16 @@ impl Rig {
                 self.device.apply(op);
                 vec![Input::Sim(self.device.snapshot())]
             }
-            Command::ConnectSensor(SensorId::Simulator) => match self.sensor.connect() {
-                Some(mut link) => {
-                    let subscribed = ready(poll_once(
-                        link.subscribe(fennecpace_ble::heart_rate::MEASUREMENT),
-                    ));
-                    assert!(subscribed.is_ok());
-                    let location = ready(poll_once(
-                        link.read(fennecpace_ble::heart_rate::BODY_SENSOR_LOCATION),
-                    ))
-                    .unwrap();
-                    self.sensor_link = Some(link);
-                    vec![Input::SensorUp, Input::SensorLocation(location)]
-                }
-                None => vec![Input::SensorConnectFailed("out of range".to_owned())],
-            },
+            Command::ConnectSensor(SensorId::Ble(id)) if self.absent.contains(&id) => {
+                vec![Input::SensorConnectFailed(
+                    super::saved::NOT_FOUND.to_owned(),
+                )]
+            }
+            Command::ConnectSensor(SensorId::Ble(_)) if self.bluetooth => self.connect_sim_sensor(),
             Command::ConnectSensor(SensorId::Ble(_)) => {
                 vec![Input::SensorConnectFailed("no Bluetooth here".to_owned())]
             }
+            Command::ConnectSensor(SensorId::Simulator) => self.connect_sim_sensor(),
             Command::DisconnectSensor => match self.sensor_link.take() {
                 Some(mut link) => {
                     let _ = poll_once(link.disconnect());
@@ -228,6 +377,37 @@ impl Rig {
                     None => Ok(format!("Saved as /somewhere/{file_name}")),
                 })]
             }
+            Command::ExportDebug {
+                file_name,
+                info,
+                check_report,
+            } => {
+                let answer = match &self.export_error {
+                    Some(error) => Err(error.clone()),
+                    None => Ok(format!("Saved as /somewhere/{file_name}")),
+                };
+                self.debug_exports.push((file_name, info, check_report));
+                vec![Input::DebugExported(answer)]
+            }
+        }
+    }
+
+    /// Connects the simulated sensor as the driver's sensor task would.
+    fn connect_sim_sensor(&mut self) -> Vec<Input> {
+        match self.sensor.connect() {
+            Some(mut link) => {
+                let subscribed = ready(poll_once(
+                    link.subscribe(fennecpace_ble::heart_rate::MEASUREMENT),
+                ));
+                assert!(subscribed.is_ok());
+                let location = ready(poll_once(
+                    link.read(fennecpace_ble::heart_rate::BODY_SENSOR_LOCATION),
+                ))
+                .unwrap();
+                self.sensor_link = Some(link);
+                vec![Input::SensorUp, Input::SensorLocation(location)]
+            }
+            None => vec![Input::SensorConnectFailed("out of range".to_owned())],
         }
     }
 
@@ -248,6 +428,11 @@ impl Rig {
     }
 
     fn gatt(&mut self, action: Action) -> Input {
+        self.tap.op(
+            self.log_ms(),
+            &crate::driver::log_op(&action),
+            self.link.is_some(),
+        );
         let Some(link) = self.link.as_mut() else {
             return match action {
                 Action::Subscribe(characteristic) => Input::Gatt(GattResult::Subscribed {

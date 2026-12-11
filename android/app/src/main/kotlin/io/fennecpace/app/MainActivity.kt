@@ -93,17 +93,21 @@ class MainActivity : NativeActivity() {
     }
 
     /**
-     * Called by the native library (on its own thread) with a report it wrote into
-     * `files/reports/`: opens the system share sheet for it. The receiving app gets read access
-     * to this one file through the app's FileProvider; nothing else of the app's storage is
-     * reachable. Throws if the file is not inside the shared folder.
+     * Called by the native library (on its own thread) with a file it wrote below
+     * `files/reports/`, the file's MIME type and its kind (`check`: a report of the check,
+     * `debug`: the debug info zip, `run`: a run as FIT or TCX, `data`: the user's data file;
+     * the keys of `FileKind` in `crates/app/src/export.rs`): opens the system share sheet for
+     * it. The kind only picks the sheet's title; the folder was chosen by the native library.
+     * The receiving app gets read access to this one file through the app's FileProvider;
+     * nothing else of the app's storage is reachable. Throws if the file is not inside the
+     * shared folder.
      */
     @Suppress("unused")
-    fun shareReport(path: String) {
+    fun shareFile(path: String, mime: String, kind: String) {
         val file = File(path)
         val uri = FileProvider.getUriForFile(this, "$packageName$REPORTS_AUTHORITY", file)
         val send = Intent(Intent.ACTION_SEND).apply {
-            type = "application/json"
+            type = mime
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, file.name)
             // Lets the share sheet show the file and carries the read grant on every version.
@@ -111,7 +115,14 @@ class MainActivity : NativeActivity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runOnUiThread {
-            startActivity(Intent.createChooser(send, getString(R.string.share_report)))
+            val title = when (kind) {
+                "check" -> R.string.share_report
+                "debug" -> R.string.share_debug
+                "run" -> R.string.share_run
+                "data" -> R.string.share_data
+                else -> R.string.share_file
+            }
+            startActivity(Intent.createChooser(send, getString(title)))
         }
     }
 

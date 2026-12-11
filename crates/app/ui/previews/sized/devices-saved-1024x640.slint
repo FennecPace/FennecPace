@@ -1,0 +1,38 @@
+// Preview only: Devices at 1024 x 640 after a scan: a saved treadmill the scan found, a scanned
+// one, and a saved sensor that was not found.
+
+import { Connection, Nav } from "../../globals.slint";
+import { DeviceKind, DeviceStatus, LinkState, Page, ScanState, Support, ControlResult } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1024px;
+    height: 640px;
+
+    init => {
+        Nav.page = Page.devices;
+        Connection.scan-state = ScanState.idle;
+        Connection.link = LinkState.disconnected;
+        Connection.control-result = ControlResult.not-requested;
+        Connection.control-detail = "";
+        Connection.treadmill-name = "";
+        Connection.capabilities = { known: false };
+        Connection.last-machine = {
+            known: true, data: Support.yes, speed-target: Support.yes, incline-target: Support.yes,
+            start-stop: Support.no, status-events: Support.yes,
+            speed-min: 100, speed-max: 2000, speed-step: 10, incline-min: 0, incline-max: 150, incline-step: 5,
+        };
+        Connection.last-machine-note = "Home treadmill, from its last connection: control was granted. Not live: FennecPace reads the machine again when it connects.";
+        Connection.devices = [
+            { id: "tm-1", name: "Home treadmill", detail: "Saved · FTMS · -54 dBm", kind: DeviceKind.treadmill, status: DeviceStatus.available, saved: true },
+            { id: "tm-2", name: "Gym treadmill with a long name", detail: "FTMS · -81 dBm", kind: DeviceKind.treadmill, status: DeviceStatus.available },
+            { id: "hr-1", name: "Chest strap", detail: "Not found. It may be switched off, out of range, or connected to another device.", kind: DeviceKind.heart-rate, status: DeviceStatus.failed, saved: true },
+        ];
+        Connection.heart-rate = 0;
+        Connection.heart-rate-source = "";
+        Connection.heart-rate-detail = "No heart rate. Connect a sensor, or wear the treadmill's strap.";
+    }
+
+    AppRoot {
+    }
+}

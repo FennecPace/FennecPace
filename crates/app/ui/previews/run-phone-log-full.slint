@@ -1,0 +1,23 @@
+// Preview only: phone free run after the session log reached its size limit.
+
+import { Theme } from "../theme/tokens.slint";
+import { Run, Troubleshooting } from "../globals.slint";
+import { LogStatus, RunMode } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Run.mode = RunMode.free;
+        Troubleshooting.enabled = true;
+        Troubleshooting.recording = true;
+        Troubleshooting.status = LogStatus.full;
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}
