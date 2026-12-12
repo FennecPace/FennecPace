@@ -6,6 +6,9 @@
 ;     packaging\windows\fennecpace.iss
 ; Relative paths are relative to this file. CI passes the values from packaging/version.sh.
 ;
+; The built-in voice must be in BinDir\voice (packaging/voice/fetch.sh windows); it is installed
+; to {app}\voice, where the app looks for it.
+;
 ; Installs the app and the two command line tools into one directory, adds a Start menu entry
 ; for the app, registers an uninstaller and, if the user picks the task, adds the directory to
 ; PATH. Always installs for the current user (%LOCALAPPDATA%\Programs\FennecPace): no administrator
@@ -69,6 +72,12 @@ Source: "{#BinDir}\fennecpace-dev.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\icons\fennecpace.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\licences\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\voice\voice.onnx"; DestDir: "{app}\voice"; Flags: ignoreversion
+Source: "{#BinDir}\voice\voice.onnx.json"; DestDir: "{app}\voice"; Flags: ignoreversion
+Source: "{#BinDir}\voice\onnxruntime.dll"; DestDir: "{app}\voice"; Flags: ignoreversion
+Source: "{#BinDir}\voice\NOTICE.txt"; DestDir: "{app}\voice"; Flags: ignoreversion
+Source: "{#BinDir}\voice\onnxruntime-ThirdPartyNotices.txt"; DestDir: "{app}\voice"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\FennecPace"; Filename: "{app}\fennecpace.exe"; IconFilename: "{app}\fennecpace.ico"; Comment: "Control an FTMS treadmill over Bluetooth"

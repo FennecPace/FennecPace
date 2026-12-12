@@ -34,7 +34,9 @@
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
 import { AutoLap, Density, FeatureFlag, HrZone, MuteConfirm, QuickAxis, QuickButton, QuickEdit, SettingOption, SteppedValue, UnitSystem, VoiceMessage, Volume } from "../types.slint";
-import { Banner, Body, Button, ButtonKind, ButtonMetrics, ButtonSize, ButtonTint, Chip, IconName, ListRow, PageHeader, Panel, Scrim, ScrollThumb, SearchField, Segmented, Sheet, Small, Stepper, Switch, Tabs, Tone, ToneStyle, Caption } from "../components/kit.slint";
+import { LicenceRow } from "../types.slint";
+import { LicencesSheet } from "licences.slint";
+import { Banner, Body, Button, ButtonKind, ButtonMetrics, ButtonSize, ButtonTint, Chip, Choice, IconName, ListRow, PageHeader, Panel, Scrim, ScrollThumb, SearchField, Segmented, Sheet, Small, Stepper, Switch, Tabs, Tone, ToneStyle, Caption } from "../components/kit.slint";
 
 // What the search reads of a row, and the tab it lives in.
 struct SettingText {
@@ -123,6 +125,20 @@ export component SettingsPage inherits Rectangle {
     in property <[VoiceMessage]> voice-messages;
     property <bool> voice-on: root.voice-available && root.voice-cues;
     callback set-voice-message(int, bool);
+    // The voice of the voice cues (see `Settings.voices-shown`), right under the switch.
+    in property <bool> voices-shown;
+    in property <int> voice-index;
+    in property <[string]> voice-options;
+    // The muted word beside each voice in the open list ("female", "male", "").
+    in property <[string]> voice-groups;
+    // Every voice's name in one line, for the search of the Voice row.
+    in property <string> voice-names;
+    in property <string> voice-status;
+    in property <string> voice-action;
+    in property <bool> voice-test-enabled;
+    callback set-voice(int);
+    callback voice-action-clicked();
+    callback test-voice();
     // Asks before a safety cue goes off (see `Settings.mute-confirm`).
     in property <MuteConfirm> mute-confirm;
     callback confirm-mute();
@@ -238,6 +254,17 @@ export component SettingsPage inherits Rectangle {
     callback check-updates();
     callback open-release-page();
     callback update-now();
+    // About, "Licences": the notice text, and its sheet open.
+    in property <string> licences;
+    in-out property <bool> licences-open;
+    // The sheet's "Libraries" part (see `LicencesSheet` and `Settings.licence-rows`).
+    in property <[LicenceRow]> licence-rows;
+    in property <string> licence-summary;
+    in property <string> licence-file;
+    in property <bool> licence-can-open;
+    in property <string> licence-open-label: "Open";
+    callback licence-filter(/* query */ string);
+    callback open-licence-file();
 
     // ------------------------------------------------------------------ geometry
     //
@@ -271,15 +298,18 @@ export component SettingsPage inherits Rectangle {
     //   Run        0 Units, 1 Quick speed buttons, 2 Quick incline buttons, 3 Auto lap,
     //              4 Auto lap in workouts, 5 Keep the screen on, 6 Export FIT on Finish,
     //              7 Density (desktop only)
-    //   Sound      8 Sounds, 9 Volume, 10 Countdown beeps, 11 Sound on lap, 12 Voice cues
-    //              (its kinds: `voice-messages`), 13 the always-on note with Test
-    //   Heart rate 14 Heart-rate sensors, 15 Heart-rate zones, 16 Max heart rate and
-    //              17 the zone limits (both while zones are in use)
-    //   Treadmill  18 Max speed, 19 Max incline, 20 Ramp rate, 21 Ramp lead, 22 Gentle stop,
-    //              23 Check my treadmill
-    //   Data       24 Export my data, 25 Import data (where the platform can), 26 Export debug info
-    //   About      27 Version with the update lines and buttons, 28 Check for updates
-    //              (then Experimental: `features`, Developer: `developer-features`)
+    //   Sound      8 Sounds, 9 Volume, 10 Countdown beeps, 11 Sound on lap, 12 Voice cues,
+    //              13 Voice (where the built-in voice is installed; its search text adds the
+    //              voices' names and the download: the row itself shows `voice-status`),
+    //              (the kinds: `voice-messages`), 14 the always-on note with Test
+    //   Heart rate 15 Heart-rate sensors, 16 Heart-rate zones, 17 Max heart rate and
+    //              18 the zone limits (both while zones are in use)
+    //   Treadmill  19 Max speed, 20 Max incline, 21 Ramp rate, 22 Ramp lead, 23 Gentle stop,
+    //              24 Check my treadmill
+    //   Data       25 Export my data, 26 Import data (where the platform can), 27 Export debug info
+    //   About      28 Version with the update lines and buttons, 29 Check for updates,
+    //              30 Licences (then Experimental: `features`, Developer:
+    //              `developer-features`)
     property <[SettingText]> rows: [
         { tab: 0, title: "Units", sub: "Display only. The treadmill always gets km/h." },
         { tab: 0, title: "Quick speed buttons", sub: "Speed in " + Format.speed-unit() + ". A lock marks a value above your cap." },
@@ -309,6 +339,11 @@ export component SettingsPage inherits Rectangle {
             tab: 1,
             title: "Voice cues",
             sub: root.voice-available ? "Says what you choose below. Replaces the step tones; the always-on tones stay." : root.voice-unavailable,
+        },
+        {
+            tab: 1,
+            title: "Voice",
+            sub: root.voice-status + " " + root.voice-names + " Download Remove",
         },
         { tab: 1, title: "Test", sub: "Always on: warnings, the countdown to a faster step, the early speed-up tone." },
         { tab: 2, title: "Heart-rate sensors", sub: "Chest straps and watches on the Devices page. The treadmill's own reading shows anyway." },
@@ -340,9 +375,13 @@ export component SettingsPage inherits Rectangle {
         { tab: 4, title: "Export debug info", sub: "One zip file to send to us." },
         { tab: 5, title: "Version", sub: root.app-version + " Release page Update now" },
         { tab: 5, title: "Check for updates", sub: "Asks GitHub for the newest release every two hours." },
+        // The row shows `licences-sub`; the search also reads the other spelling and the words
+        // people look for it by.
+        { tab: 5, title: "Licences", sub: root.licences-sub + " License open source third party" },
     ];
+    property <string> licences-sub: "Of the app and everything it is built with.";
     // The first row of each tab, and one past the last row.
-    property <[int]> tab-start: [0, 8, 14, 18, 24, 27, 29];
+    property <[int]> tab-start: [0, 8, 15, 19, 25, 28, 31];
     // The zone names, for the search of the zone limits.
     property <string> zone-names: root.zone-name(0) + " " + root.zone-name(1) + " " + root.zone-name(2) + " " + root.zone-name(3) + " " + root.zone-name(4);
     pure function zone-name(i: int) -> string {
@@ -354,7 +393,7 @@ export component SettingsPage inherits Rectangle {
     }
     // Whether row `i` exists on this platform and in this state.
     pure function present(i: int) -> bool {
-        i == 7 ? !root.compact : i == 16 || i == 17 ? root.hr : i == 25 ? root.data-import-available : true
+        i == 7 ? !root.compact : i == 13 ? root.voices-shown : i == 17 || i == 18 ? root.hr : i == 26 ? root.data-import-available : true
     }
     // Row `i` is on screen: in its open tab, or found by the search.
     pure function shown(i: int) -> bool {
@@ -703,6 +742,53 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
+                    // The voice: its status keeps two lines and the button sits in the control
+                    // slot beside the choice, so a pick, a download's progress or a new button
+                    // moves nothing.
+                    if root.shown(13): voice := ListRow {
+                        title: root.rows[13].title;
+                        subtitle: root.voice-status;
+                        subtitle-lines: 2;
+                        subtitle-reserve: "The download was damaged; nothing was kept. Until then: System voice";
+                        trailing-width: root.slot;
+                        stacked: root.stack;
+
+                        HorizontalLayout {
+                            width: root.wide;
+                            spacing: Theme.space-xs;
+
+                            Choice {
+                                label: "Voice";
+                                fit: true;
+                                options: root.voice-options;
+                                notes: root.voice-groups;
+                                selected: root.voice-index;
+                                activated(i) => {
+                                    root.set-voice(i);
+                                }
+                            }
+
+                            if root.voice-action != "": Button {
+                                text: root.voice-action;
+                                size: ButtonSize.small;
+                                clicked => {
+                                    root.voice-action-clicked();
+                                }
+                            }
+
+                            Button {
+                                icon: IconName.play;
+                                round: true;
+                                label: "Test the voice";
+                                size: ButtonSize.small;
+                                enabled: root.voice-test-enabled;
+                                clicked => {
+                                    root.test-voice();
+                                }
+                            }
+                        }
+                    }
+
                     // One row per kind, always listed so nothing moves; disabled while the
                     // master switch is off or the platform cannot speak. The gap above each
                     // row goes with it, so a row the search leaves out takes no room.
@@ -728,12 +814,12 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(13): HorizontalLayout {
+                    if root.shown(14): HorizontalLayout {
                         padding-top: Theme.space-sm;
                         spacing: Theme.space-md;
 
                         always-on := Small {
-                            text: root.rows[13].sub;
+                            text: root.rows[14].sub;
                             color: Theme.text-muted;
                             wrap: word-wrap;
                             vertical-alignment: center;
@@ -761,9 +847,9 @@ export component SettingsPage inherits Rectangle {
                     title: root.searching ? root.tab-names[2] : "";
                     inner-spacing: Theme.space-xs;
 
-                    if root.shown(14): heart-rate-sensors := ListRow {
-                        title: root.rows[14].title;
-                        subtitle: root.rows[14].sub;
+                    if root.shown(15): heart-rate-sensors := ListRow {
+                        title: root.rows[15].title;
+                        subtitle: root.rows[15].sub;
                         subtitle-lines: 0;
 
                         Switch {
@@ -775,9 +861,9 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(15): heart-rate-zones := ListRow {
-                        title: root.rows[15].title;
-                        subtitle: root.rows[15].sub;
+                    if root.shown(16): heart-rate-zones := ListRow {
+                        title: root.rows[16].title;
+                        subtitle: root.rows[16].sub;
                         // Keeps the height of the longer text, so switching sensors moves nothing.
                         subtitle-reserve: "Five zones from your maximum heart rate, in runs and history.";
                         subtitle-lines: 0;
@@ -794,9 +880,9 @@ export component SettingsPage inherits Rectangle {
                     }
 
                     // The zone editor, folded away while zones are not in use.
-                    if root.shown(16): hr-max := ListRow {
-                        title: root.rows[16].title;
-                        subtitle: root.rows[16].sub;
+                    if root.shown(17): hr-max := ListRow {
+                        title: root.rows[17].title;
+                        subtitle: root.rows[17].sub;
                         subtitle-lines: 0;
                         trailing-width: root.slot;
                         stacked: root.stack;
@@ -823,7 +909,7 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(17): zone-limits := VerticalLayout {
+                    if root.shown(18): zone-limits := VerticalLayout {
                         spacing: Theme.space-xs;
 
                         // The five ranges side by side, widths by their bpm span.
@@ -923,9 +1009,9 @@ export component SettingsPage inherits Rectangle {
                     title: root.searching ? root.tab-names[3] : "";
                     inner-spacing: Theme.space-xs;
 
-                    if root.shown(18): max-speed := ListRow {
-                        title: root.rows[18].title;
-                        subtitle: root.rows[18].sub;
+                    if root.shown(19): max-speed := ListRow {
+                        title: root.rows[19].title;
+                        subtitle: root.rows[19].sub;
                         subtitle-lines: 0;
                         trailing-width: root.slot;
                         stacked: root.stack;
@@ -951,9 +1037,9 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(19): max-incline := ListRow {
-                        title: root.rows[19].title;
-                        subtitle: root.rows[19].sub;
+                    if root.shown(20): max-incline := ListRow {
+                        title: root.rows[20].title;
+                        subtitle: root.rows[20].sub;
                         subtitle-lines: 0;
                         trailing-width: root.slot;
                         stacked: root.stack;
@@ -979,9 +1065,9 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(20): ramp-rate := ListRow {
-                        title: root.rows[20].title;
-                        subtitle: root.rows[20].sub;
+                    if root.shown(21): ramp-rate := ListRow {
+                        title: root.rows[21].title;
+                        subtitle: root.rows[21].sub;
                         subtitle-lines: 0;
                         trailing-width: root.slot;
                         stacked: root.stack;
@@ -1033,9 +1119,9 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(21): ramp-lead := ListRow {
-                        title: root.rows[21].title;
-                        subtitle: root.rows[21].sub;
+                    if root.shown(22): ramp-lead := ListRow {
+                        title: root.rows[22].title;
+                        subtitle: root.rows[22].sub;
                         subtitle-lines: 0;
 
                         Switch {
@@ -1047,9 +1133,9 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(22): gentle-stop := ListRow {
-                        title: root.rows[22].title;
-                        subtitle: root.rows[22].sub;
+                    if root.shown(23): gentle-stop := ListRow {
+                        title: root.rows[23].title;
+                        subtitle: root.rows[23].sub;
                         subtitle-lines: 0;
 
                         Switch {
@@ -1061,9 +1147,9 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(23): machine-check := ListRow {
-                        title: root.rows[23].title;
-                        subtitle: root.rows[23].sub;
+                    if root.shown(24): machine-check := ListRow {
+                        title: root.rows[24].title;
+                        subtitle: root.rows[24].sub;
                         subtitle-lines: 0;
 
                         Switch {
@@ -1081,9 +1167,9 @@ export component SettingsPage inherits Rectangle {
                     title: root.searching ? root.tab-names[4] : "";
                     inner-spacing: Theme.space-xs;
 
-                    if root.shown(24): export-data := ListRow {
-                        title: root.rows[24].title;
-                        subtitle: root.rows[24].sub;
+                    if root.shown(25): export-data := ListRow {
+                        title: root.rows[25].title;
+                        subtitle: root.rows[25].sub;
                         subtitle-lines: 0;
 
                         Button {
@@ -1096,9 +1182,9 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(25): import-data := ListRow {
-                        title: root.rows[25].title;
-                        subtitle: root.rows[25].sub;
+                    if root.shown(26): import-data := ListRow {
+                        title: root.rows[26].title;
+                        subtitle: root.rows[26].sub;
                         subtitle-lines: 0;
 
                         Button {
@@ -1111,10 +1197,10 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(26): export-debug := ListRow {
-                        title: root.rows[26].title;
+                    if root.shown(27): export-debug := ListRow {
+                        title: root.rows[27].title;
                         // One text whatever is switched.
-                        subtitle: root.rows[26].sub;
+                        subtitle: root.rows[27].sub;
                         subtitle-lines: 0;
                         trailing-width: root.slot;
                         stacked: root.stack;
@@ -1133,13 +1219,13 @@ export component SettingsPage inherits Rectangle {
                     }
 
                     // The results, under all rows of the tab, so a result moves no row.
-                    if (root.shown(24) || root.shown(25)) && (root.data-busy || root.data-message != ""): Banner {
+                    if (root.shown(25) || root.shown(26)) && (root.data-busy || root.data-message != ""): Banner {
                         tone: root.data-busy ? Tone.neutral : root.data-ok ? Tone.ok : Tone.danger;
                         title: root.data-busy ? root.data-busy-text : root.data-ok ? "Done" : "Not done";
                         text: root.data-busy ? "" : root.data-message;
                     }
 
-                    if root.shown(26) && root.log-export-message != "": Banner {
+                    if root.shown(27) && root.log-export-message != "": Banner {
                         tone: root.log-export-ok ? Tone.ok : Tone.danger;
                         title: root.log-export-ok ? "Debug info exported" : "Not exported";
                         text: root.log-export-message;
@@ -1153,11 +1239,11 @@ export component SettingsPage inherits Rectangle {
                     title: root.searching ? root.tab-names[5] : "";
                     inner-spacing: Theme.space-xs;
 
-                    if root.shown(27): VerticalLayout {
+                    if root.shown(28): VerticalLayout {
                         spacing: Theme.space-xs;
 
                         version := ListRow {
-                            title: root.rows[27].title;
+                            title: root.rows[28].title;
                             subtitle: root.app-version;
                             subtitle-lines: 1;
 
@@ -1212,9 +1298,9 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(28): update-checks := ListRow {
-                        title: root.rows[28].title;
-                        subtitle: root.rows[28].sub;
+                    if root.shown(29): update-checks := ListRow {
+                        title: root.rows[29].title;
+                        subtitle: root.rows[29].sub;
                         subtitle-lines: 0;
 
                         Switch {
@@ -1222,6 +1308,20 @@ export component SettingsPage inherits Rectangle {
                             checked: root.update-enabled;
                             toggled(on) => {
                                 root.set-update-checks(on);
+                            }
+                        }
+                    }
+
+                    if root.shown(30): licences := ListRow {
+                        title: root.rows[30].title;
+                        subtitle: root.licences-sub;
+                        subtitle-lines: 0;
+
+                        Button {
+                            text: "Show";
+                            size: ButtonSize.small;
+                            clicked => {
+                                root.licences-open = true;
                             }
                         }
                     }
@@ -1310,7 +1410,7 @@ export component SettingsPage inherits Rectangle {
     // ---------------------------------------------------- sheets of "Your data"
     property <length> sheet-width: min(root.width - 2 * Theme.space-page, 520px * Theme.zoom);
 
-    if root.data-export-open || root.data-confirm-open || root.quick-sheet-open || root.mute-confirm.visible: Scrim {
+    if root.data-export-open || root.data-confirm-open || root.quick-sheet-open || root.mute-confirm.visible || root.licences-open: Scrim {
         x: 0;
         y: 0;
         width: root.width;
@@ -1394,6 +1494,46 @@ export component SettingsPage inherits Rectangle {
                         root.cancel-import();
                     }
                 }
+            }
+        }
+    }
+
+    // ---------------------------------------------------- About, "Licences"
+    // Three parts in a box of fixed height (see `LicencesSheet`): most of the window, so the
+    // sheet with its file line and buttons always fits. The part and the filter are kept
+    // while the page lives.
+    property <int> licences-part: 0;
+    property <string> licence-query;
+
+    if root.licences-open: VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: root.compact ? end : center;
+        padding-left: (root.width - root.sheet-width) / 2;
+        padding-right: self.padding-left;
+        padding-bottom: root.compact ? Theme.space-page : 0;
+        padding-top: Theme.space-page;
+
+        licences-sheet := LicencesSheet {
+            body-height: max(160px, min(root.height * 0.6, root.height - 330px * Theme.zoom));
+            voices: root.licences;
+            rows: root.licence-rows;
+            summary: root.licence-summary;
+            file: root.licence-file;
+            can-open: root.licence-can-open;
+            open-label: root.licence-open-label;
+            part <=> root.licences-part;
+            filter <=> root.licence-query;
+            filter-changed(q) => {
+                root.licence-filter(q);
+            }
+            open-file => {
+                root.open-licence-file();
+            }
+            close => {
+                root.licences-open = false;
             }
         }
     }

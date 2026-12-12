@@ -16,6 +16,19 @@ The Android app, for maintainers. The UI and the whole app logic are the Rust cr
 - The Java side of the Bluetooth library is compiled from the library's crate sources (found with
   `cargo metadata`), so it always matches the Rust version in `Cargo.lock`.
 - `app/proguard-rules.pro`: keeps the classes that Rust calls through JNI.
+- Voice cues: the system's text to speech (`MainActivity.speak`), with the app's built-in voice
+  in front once the user picked and downloaded one in Settings, "Voice" (`crates/app-android/src/
+  voice.rs`). No voice model is in the APK; every voice of the table
+  (`crates/app/src/model/voices.rs`) is downloaded on a tap into `files/voices/`. The runtime, `libonnxruntime.so` for `arm64-v8a`, is taken from Microsoft's
+  `onnxruntime-android` AAR (Maven Central, version and SHA-256 pinned in `app/build.gradle.kts`,
+  downloaded into `app/build/downloads/`) and packed with the native libraries. Speech plays
+  through the cue tones' audio output (AAudio); `MainActivity.duckFor` takes the audio focus
+  with ducking for each sentence.
+- Licence notices of the voices and the runtime: `assets/licenses/voice-NOTICE.txt`
+  (`packaging/voice/NOTICE.txt` plus the runtime's licence) and
+  `assets/licenses/onnxruntime-ThirdPartyNotices.txt`, written at build time.
+- Native libraries are stored compressed (`useLegacyPackaging`) and unpacked at install: the APK
+  is about 29 MB instead of about 72 MB.
 - Icons: `icons/generate.sh` renders the adaptive launcher foreground and the status bar icon
   from `assets/logo/fennecpace-fox-icon.png`, `fennecpace-fox-mark.svg` and
   `fennecpace-fox-head.svg` (the status bar icon; needs `resvg` and python3). Commit the results.

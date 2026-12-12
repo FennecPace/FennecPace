@@ -1,0 +1,2 @@
+# Crates whose Cargo.toml has no usable licence expression, decided by hand.
+# name<TAB>version<TAB>SPDX expression<TAB>reason (where the licence was read)

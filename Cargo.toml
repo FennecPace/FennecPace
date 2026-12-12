@@ -32,6 +32,10 @@ i-slint-backend-testing = "=1.19.1"
 btleplug = "0.13"
 # Audio output of the app's cue sounds (feature `sound`); links ALSA on Linux.
 cpal = "0.18"
+# The built-in voice (app feature `voice`): ONNX Runtime, loaded at run time from the library
+# that ships in the voice folder (`load-dynamic`), so nothing is downloaded or linked at build
+# time. `api-24`: any runtime from 1.24 on.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24"] }
 jni = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }

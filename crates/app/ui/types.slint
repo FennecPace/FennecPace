@@ -576,3 +576,10 @@ export struct Watch {
     hint-title: string,       // a hint beside the status (a paired device is linked, unused); "": none
     hint: string,             // its text
 }
+
+// One line of the third-party list in Settings, About, "Licences": the part's name, and its
+// version and the licence we use ("1.0.228 · MIT").
+export struct LicenceRow {
+    name: string,
+    detail: string,
+}

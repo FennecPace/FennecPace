@@ -4,7 +4,8 @@
 //
 // Rules for screens
 // - One component per job. Anything clickable is a `Button` (Stop excepted: `HoldStopButton`,
-//   hold-to-stop). Lists and settings are `ListRow`s in a `Panel`. Status labels are `Chip`s.
+//   hold-to-stop). Lists and settings are `ListRow`s in a `Panel`; a list of hundreds of
+//   read-only entries is a `ListView` of `ListLine`s. Status labels are `Chip`s.
 // - Text through the text styles (`Caption`, `Overline`, `Small`, `Body`, `Lead`, `Title`,
 //   `Heading`, `Numeral`, `Mono`, `SectionLabel`); no `font-size`/`font-weight` literals. The
 //   run screen may scale a token with the window (`Theme.font-hero * k`).
@@ -28,7 +29,8 @@ export { Tabs } from "tabs.slint";
 export { Tone, ToneStyle, Panel, Chip, ChipSlot, ListRow, ListRowStyle, StatTile, StatusLine, KeyValue, ProgressBar, StepColors, StepBar } from "display.slint";
 export { Banner, Scrim, Sheet, LapFlashCard } from "feedback.slint";
 export { ToastCard, ToastStack, RecentNotices } from "toasts.slint";
-export { PageHeader, ScrollColumn, ScrollThumb } from "page.slint";
+export { PageHeader, ScrollColumn, ScrollThumb, ScrollText } from "page.slint";
+export { ListView, ListLine } from "list.slint";
 export { Pager } from "pager.slint";
 export { HeroValue } from "hero-value.slint";
 export { RunChart, HrZoneColors } from "run-chart.slint";

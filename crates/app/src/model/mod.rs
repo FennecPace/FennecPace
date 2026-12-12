@@ -109,6 +109,7 @@ pub mod types;
 mod update;
 pub mod view;
 pub mod voice;
+pub mod voices;
 pub mod workouts;
 pub mod zones;
 
@@ -362,6 +363,10 @@ pub struct App {
     /// Fault state of the simulated sensor as set from the console panel: (contact, in range).
     sim_sensor_faults: (bool, bool),
     nav: NavRequest,
+    /// Start was pressed on a workout with no treadmill to run it on: the Devices page offers
+    /// that workout's start (and a cancel) in place of the free run until a run starts. Only an
+    /// offer: the belt moves on the user's tap and the start sheet, as always.
+    start_wanted: bool,
     /// Phone: counts the times the workout editor was left for the list (Back), so the UI
     /// closes it once the draft is resolved.
     editor_closed: i32,
@@ -392,6 +397,15 @@ pub struct App {
     voice_available: bool,
     /// Without speech: what the user can install to get it (shown in Settings).
     voice_hint: Option<String>,
+    /// The platform offers the voice choice (the built-in voice can speak there).
+    voices_offered: bool,
+    /// The voice that ships with the app here ([`voices::VoiceChoice::BUNDLED`]); `None` on
+    /// Android, where every voice is downloaded.
+    bundled_voice: Option<voices::VoiceChoice>,
+    /// The downloadable voices, by place in [`voices::VoiceChoice::ALL`].
+    voice_stores: [voices::VoiceStore; voices::VoiceChoice::COUNT],
+    /// The voice that speaks now (see [`voices::speaking`]).
+    speaking: voices::VoiceChoice,
     /// "Send speed to a watch": the platform's foot pod. Data out only: see [`foot_pod`].
     foot_pod: foot_pod::FootPod,
     /// The update checker (Settings, "About"); `None`: this platform has none.
@@ -442,6 +456,7 @@ impl App {
             sensor_note: None,
             sim_sensor_faults: (true, true),
             nav: NavRequest::default(),
+            start_wanted: false,
             editor_closed: 0,
             now: UnixMillis(0),
             runs_saved: 0,
@@ -458,6 +473,10 @@ impl App {
             quick_selected: (0, 0),
             voice_available: false,
             voice_hint: None,
+            voices_offered: false,
+            bundled_voice: voices::VoiceChoice::BUNDLED,
+            voice_stores: [voices::VoiceStore::Missing; voices::VoiceChoice::COUNT],
+            speaking: voices::VoiceChoice::System,
             foot_pod: foot_pod::FootPod::default(),
             updates: None,
             uptime: Duration::ZERO,
@@ -496,6 +515,132 @@ impl App {
     pub fn with_voice_hint(mut self, hint: Option<String>) -> Self {
         self.voice_hint = hint;
         self
+    }
+
+    /// The same model on a platform that offers the voice choice (`offered`: the built-in voice
+    /// can speak there), where `bundled` ships with the app (see
+    /// [`voices::VoiceChoice::BUNDLED`]), with the downloaded voices `ready`. Sets the voice
+    /// that speaks.
+    #[must_use]
+    pub fn with_voices(
+        mut self,
+        offered: bool,
+        bundled: Option<voices::VoiceChoice>,
+        ready: &[voices::VoiceChoice],
+    ) -> Self {
+        self.voices_offered = offered;
+        self.bundled_voice = bundled;
+        for voice in ready {
+            if voice.downloadable(bundled) {
+                self.voice_stores[voice.index()] = voices::VoiceStore::Ready;
+            }
+        }
+        self.speaking = voices::VoiceChoice::System;
+        self.speaking = self.next_speaking();
+        self
+    }
+
+    /// The voice that speaks now; the speaker is told with [`Command::UseVoice`] whenever it
+    /// changes.
+    #[must_use]
+    pub const fn speaking_voice(&self) -> voices::VoiceChoice {
+        self.speaking
+    }
+
+    /// Whether `voice` can speak now, as far as the model knows.
+    fn voice_usable(&self, voice: voices::VoiceChoice) -> bool {
+        if voice == voices::VoiceChoice::System {
+            true
+        } else if Some(voice) == self.bundled_voice {
+            self.voices_offered
+        } else {
+            self.voices_offered && self.voice_stores[voice.index()] == voices::VoiceStore::Ready
+        }
+    }
+
+    fn next_speaking(&self) -> voices::VoiceChoice {
+        voices::speaking(
+            self.settings.voice,
+            self.speaking,
+            self.bundled_voice,
+            |v| self.voice_usable(v),
+        )
+    }
+
+    /// Tells the speaker when the voice that speaks changed.
+    fn follow_voice(&mut self) {
+        let next = self.next_speaking();
+        if next != self.speaking {
+            self.speaking = next;
+            self.out.push(Command::UseVoice(next));
+        }
+    }
+
+    /// Settings, "Voice": pick a voice. A voice that is not downloaded is not fetched: the
+    /// voice before goes on until the user downloads it.
+    fn set_voice(&mut self, index: i32) {
+        let Some(voice) = voices::VoiceChoice::from_index(index) else {
+            return;
+        };
+        if self.settings.voice != voice {
+            self.settings.voice = voice;
+            self.save();
+        }
+        self.follow_voice();
+    }
+
+    /// The button beside the voice: download, cancel or remove the chosen voice.
+    fn voice_action(&mut self) {
+        let voice = self.settings.voice;
+        if !self.voices_offered || !voice.downloadable(self.bundled_voice) {
+            return;
+        }
+        let slot = &mut self.voice_stores[voice.index()];
+        match *slot {
+            voices::VoiceStore::Missing | voices::VoiceStore::Failed(_) => {
+                *slot = voices::VoiceStore::Downloading {
+                    done: 0,
+                    total: crate::voices::download_bytes(voice),
+                };
+                self.out.push(Command::DownloadVoice(voice));
+            }
+            voices::VoiceStore::Downloading { .. } => {
+                self.out.push(Command::CancelVoiceDownload(voice));
+            }
+            voices::VoiceStore::Ready => {
+                // The speaker lets go of the voice first, then its files go.
+                *slot = voices::VoiceStore::Missing;
+                self.follow_voice();
+                self.out.push(Command::RemoveVoice(voice));
+            }
+        }
+    }
+
+    fn voice_report(&mut self, report: voices::VoiceReport) {
+        match report {
+            voices::VoiceReport::Progress(voice, done, total) => {
+                let slot = &mut self.voice_stores[voice.index()];
+                if matches!(slot, voices::VoiceStore::Downloading { .. }) {
+                    *slot = voices::VoiceStore::Downloading { done, total };
+                }
+            }
+            voices::VoiceReport::Downloaded(voice, result) => {
+                self.voice_stores[voice.index()] = match result {
+                    Ok(()) => voices::VoiceStore::Ready,
+                    Err(voices::VoiceFailure::Cancelled) => voices::VoiceStore::Missing,
+                    Err(failure) => voices::VoiceStore::Failed(failure),
+                };
+                self.follow_voice();
+            }
+            voices::VoiceReport::Removed(voice, removed) => {
+                self.voice_stores[voice.index()] = if removed {
+                    voices::VoiceStore::Missing
+                } else {
+                    voices::VoiceStore::Ready
+                };
+                self.follow_voice();
+            }
+        }
     }
 
     /// Voice cues are said: the feature is on, the user switched them on, the platform speaks.
@@ -709,6 +854,7 @@ impl App {
             Input::FootPodNote(text) => self.foot_pod_note(&text),
             Input::FootPodHint(hint) => self.foot_pod_hint(hint),
             Input::Update(report) => self.update_report(report),
+            Input::Voice(report) => self.voice_report(report),
         }
         self.settle();
         std::mem::take(&mut self.out)
@@ -1969,10 +2115,13 @@ impl App {
         self.grant(wishes);
     }
 
-    /// Stops the speech when voice cues were on and no longer are.
-    fn silence_if_voice_off(&mut self, was_on: bool) {
-        if was_on && !self.voice_on() {
-            self.out.push(Command::StopSpeech);
+    /// Stops the speech when voice cues were on and no longer are; gets it ready when they
+    /// were off and now are.
+    fn follow_voice_switch(&mut self, was_on: bool) {
+        match (was_on, self.voice_on()) {
+            (true, false) => self.out.push(Command::StopSpeech),
+            (false, true) => self.out.push(Command::PrepareSpeech),
+            _ => {}
         }
     }
 
@@ -2015,7 +2164,7 @@ impl App {
             self.out.push(Command::PlayCue(cue, volume));
         }
         if let Some(text) = speech {
-            self.out.push(Command::Speak(text));
+            self.out.push(Command::Speak(text, volume));
         }
     }
 
@@ -2203,6 +2352,7 @@ impl App {
             return;
         }
         self.notice = None;
+        self.start_wanted = false;
         self.run = Some(self.new_run(None));
     }
 
@@ -2217,7 +2367,8 @@ impl App {
             return;
         }
         if !self.session_ready() || self.link != Link::Up {
-            // Nothing to run on: show where to connect.
+            // Nothing to run on: show where to connect, and keep the workout on offer there.
+            self.start_wanted = self.catalogue.shown().is_some_and(|w| w.validate().is_ok());
             self.navigate(Page::Devices);
             return;
         }
@@ -2237,6 +2388,7 @@ impl App {
             return;
         };
         self.notice = None;
+        self.start_wanted = false;
         self.run = Some(self.new_run(Some(WorkoutRun {
             workout,
             engine,
@@ -2643,6 +2795,7 @@ impl App {
             UiIntent::DismissCommandFailure => self.notice = None,
             UiIntent::DismissToast(id) => self.toasts.dismiss(id),
             UiIntent::HoldToast(id, held) => self.toasts.hold(id, held),
+            UiIntent::CancelWantedStart => self.start_wanted = false,
             UiIntent::StartSelected => {
                 if !self.check.is_open() && self.finished.is_none() {
                     self.leave_workout(Leave::Start);
@@ -2712,7 +2865,7 @@ impl App {
                     self.settings.set_option(SettingKey::VoiceCues, false);
                     self.rebuild_belt_if_idle();
                     self.save();
-                    self.silence_if_voice_off(voice_was_on);
+                    self.follow_voice_switch(voice_was_on);
                 }
                 Some(voice::SafetyMute::ConnectionLost) => {
                     self.settings
@@ -2729,7 +2882,7 @@ impl App {
                 self.update_ramp_lead();
                 self.rebuild_belt_if_idle();
                 self.save();
-                self.silence_if_voice_off(voice_was_on);
+                self.follow_voice_switch(voice_was_on);
             }
             UiIntent::SetVoiceMessage(index, on) => {
                 if let Some(category) = voice::VoiceCategory::from_index(index)
@@ -2769,6 +2922,16 @@ impl App {
             UiIntent::TestSound => {
                 self.out
                     .push(Command::PlayCue(Cue::StepStart, self.settings.volume));
+            }
+            UiIntent::SetVoice(index) => self.set_voice(index),
+            UiIntent::VoiceAction => self.voice_action(),
+            UiIntent::TestVoice => {
+                if self.voice_available {
+                    self.out.push(Command::Speak(
+                        voices::TEST_SENTENCE.to_owned(),
+                        self.settings.volume,
+                    ));
+                }
             }
             UiIntent::SetFeature(key, on) if key == Feature::RunLog.key() => {
                 self.set_record_logs(on);

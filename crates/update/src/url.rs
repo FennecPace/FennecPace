@@ -82,6 +82,8 @@ pub struct Policy {
     loopback: bool,
     /// An extra HTTPS host (an `https://` override).
     extra: Option<String>,
+    /// The voice download hosts instead of the release hosts ([`Self::for_voices`]).
+    voices: bool,
 }
 
 impl Default for Policy {
@@ -90,6 +92,7 @@ impl Default for Policy {
             base: crate::API_BASE.to_owned(),
             loopback: false,
             extra: None,
+            voices: false,
         }
     }
 }
@@ -107,11 +110,13 @@ impl Policy {
                 base: value.to_owned(),
                 loopback: false,
                 extra: Some(p.host),
+                voices: false,
             },
             Some(p) if p.scheme == "http" && p.host == "127.0.0.1" && p.port.is_some() => Self {
                 base: value.to_owned(),
                 loopback: true,
                 extra: None,
+                voices: false,
             },
             _ => Self::default(),
         }
@@ -133,12 +138,32 @@ impl Policy {
         )
     }
 
+    /// The same policy for the voice downloads of the voice cues: the voice host
+    /// (`huggingface.co`) and its download hosts (`*.huggingface.co`, `*.hf.co`) instead of the
+    /// release hosts. The test server of an override stays allowed.
+    #[must_use]
+    pub fn for_voices(mut self) -> Self {
+        self.voices = true;
+        self
+    }
+
+    /// The policy of the voice downloads, without an override.
+    #[must_use]
+    pub fn voices() -> Self {
+        Self::default().for_voices()
+    }
+
     fn host_allowed(&self, host: &str) -> bool {
-        host == "api.github.com"
-            || host == "github.com"
-            || host.ends_with(".githubusercontent.com")
-            || self.extra.as_deref() == Some(host)
-            || (self.loopback && host == "127.0.0.1")
+        let listed = if self.voices {
+            host == "huggingface.co"
+                || host.ends_with(".huggingface.co")
+                || host.ends_with(".hf.co")
+        } else {
+            host == "api.github.com"
+                || host == "github.com"
+                || host.ends_with(".githubusercontent.com")
+        };
+        listed || self.extra.as_deref() == Some(host) || (self.loopback && host == "127.0.0.1")
     }
 
     /// Whether `url` may be fetched (also as a redirect's target).
@@ -185,6 +210,30 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voice_downloads_reach_only_the_voice_hosts_over_https() {
+        let p = Policy::voices();
+        assert!(
+            p.check("https://huggingface.co/rhasspy/piper-voices/resolve/x/a.onnx")
+                .is_ok()
+        );
+        assert!(
+            p.check("https://us.aws.cdn.hf.co/xet-bridge-us/abc")
+                .is_ok()
+        );
+        assert!(p.check("https://cdn-lfs.huggingface.co/x").is_ok());
+        assert_eq!(p.check("http://huggingface.co/x"), Err(Refused::NotHttps));
+        assert!(p.check("https://github.com/x").is_err());
+        assert!(p.check("https://evilhf.co/x").is_err());
+        assert!(p.check("https://huggingface.co.evil.com/x").is_err());
+        // The release policy does not reach the voice hosts.
+        assert!(Policy::default().check("https://huggingface.co/x").is_err());
+        // The local test server stays allowed for tests.
+        let local = Policy::from_env(Some("http://127.0.0.1:8080")).for_voices();
+        assert!(local.check("http://127.0.0.1:8080/a.onnx").is_ok());
+        assert!(local.check("https://github.com/x").is_err());
+    }
 
     #[test]
     fn urls_are_split() {

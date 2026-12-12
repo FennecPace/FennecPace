@@ -52,7 +52,8 @@ letter and uses letters, digits and dots (`rc.1`, `beta.2`); it makes a GitHub p
 ## Building locally
 
 Build the binaries first: `cargo build --release --locked -p fennecpace -p fennecpace-scan
--p fennecpace-devtool`. Every script takes `[BINDIR] [OUTDIR]` (default `target/release` and
+-p fennecpace-devtool --features fennecpace/voice`, then `packaging/voice/fetch.sh linux` (or
+`windows`) for the voice folder. Every script takes `[BINDIR] [OUTDIR]` (default `target/release` and
 `target/packages`, so nothing lands in the source tree) and, without `LABEL` etc. in the
 environment, versions the package as a development build of the current commit.
 
@@ -90,10 +91,43 @@ the simulator needs no Bluetooth. The foot pod ("Send speed to a watch", `fennec
 foot-pod`) registers a GATT application and an LE advertisement with a running `bluetoothd`
 over the system bus (the libdbus-1 already linked); it needs no further library.
 
-Voice cues link no speech library: the app runs a speech program it finds on `PATH` at start,
-`spd-say` first, then `espeak-ng`, then `espeak` (the text as one argument after `--`, never
-through a shell). Without one, Settings says to install speech-dispatcher or espeak-ng. They are
-weak dependencies:
+### The built-in voice
+
+The Linux and Windows packages ship one voice for the voice cues, run in the app: a neural
+voice model (`voice.onnx`, its settings `voice.onnx.json`) and the ONNX Runtime CPU library it
+runs on (`libonnxruntime.so` / `onnxruntime.dll`, loaded by path, not linked), with
+`NOTICE.txt` (licences and attribution) and `onnxruntime-ThirdPartyNotices.txt`. About 99 MB
+on Linux, 85 MB on Windows.
+
+- **Getting the files**: `packaging/voice/fetch.sh linux|windows [BINDIR]` downloads them from
+  pinned URLs, checks pinned SHA-256 sums and writes `BINDIR/voice/` (default
+  `target/release`). Downloads are cached in `$VOICE_CACHE` (default
+  `~/.cache/fennecpace-voice`; CI caches that folder). Needs `curl`, `sha256sum`, `tar`, and
+  `unzip`, `7z` or `python3` for the Windows zip. Build the app with `--features
+  fennecpace/voice` (takes `sound` with it); every packaging script then expects
+  `BINDIR/voice/`.
+- **Where it goes**: `<install dir>\voice\` on Windows and in the archives,
+  `/usr/lib/fennecpace/voice/` in deb, rpm, Arch and the AppImage. The app looks in this order:
+  `$FENNECPACE_VOICE_DIR`, `voice/` beside the program, `<prefix>/lib/fennecpace/voice`,
+  `<prefix>/share/fennecpace/voice` (prefix: the folder above the program's), then
+  `/usr/lib/fennecpace/voice` and `/usr/local/lib/fennecpace/voice`. The updater replaces the
+  `voice/` folder of an archive installation with the rest.
+- **More voices**: Settings, "Voice", offers two more, downloaded only when the user asks (pinned
+  URLs and SHA-256 sums in `crates/app/src/voices.rs`) into `voices/` beside the settings file.
+  "System voice" is the speech below.
+- **Android**: the APK holds the runtime only (see `android/README.md`); all three voices,
+  Kathleen too, are downloaded on demand, and "System voice" (the phone's text to speech) is the
+  default.
+- **Windows**: `onnxruntime.dll` needs the Visual C++ runtime (`MSVCP140.dll`,
+  `VCRUNTIME140_1.dll`), present on nearly every Windows 10/11. Without it the voice does not
+  load and SAPI speaks.
+- When the voice files are missing or cannot be loaded, or the model cannot say a sentence, the
+  speech below speaks instead.
+
+Below the built-in voice, voice cues link no speech library: the app runs a speech program it
+finds on `PATH` at start, `spd-say` first, then `espeak-ng`, then `espeak` (the text as one
+argument after `--`, never through a shell). Without one, Settings says to install
+speech-dispatcher or espeak-ng. They are weak dependencies:
 
 | Program | Debian / Ubuntu | Fedora / EL | Arch | Declared as |
 |---|---|---|---|---|
@@ -103,6 +137,30 @@ weak dependencies:
 Checked: Debian 13 package contents (`dpkg -c`), Fedora rawhide (mdapi file lists),
 archlinux.org file lists. Windows speaks through SAPI, part of every desktop Windows; nothing to
 install.
+
+### Third-party licences
+
+`packaging/licences/` holds the list of the third-party software in the programs and its
+licences. `generate.py` builds it from `Cargo.lock` (`cargo tree` per platform, normal
+dependencies only, with the packages and features of the release builds: dev-dependencies,
+build scripts and procedural macros are not in a program) and from `components.tsv` (what does
+not come through Cargo: the renderer's prebuilt binaries, ONNX Runtime, the Android libraries
+from Gradle, and the Linux system libraries the programs link but we do not ship). Every
+licence must be on `allowed.txt` (each with a reason); `overrides.tsv` gives a crate a licence
+by hand where its Cargo.toml has none. Outputs, both committed:
+
+- `libraries.tsv`: the list the app embeds (Settings, About, "Licences", part "Libraries").
+- `THIRD-PARTY-LICENSES.txt`: the list with every licence text once (from the crates' own
+  licence and NOTICE files), the voice notice, and the system libraries. Every package ships
+  it: beside the programs in the `.tar.gz` and `.zip` and in the Windows install folder,
+  `/usr/share/doc/fennecpace/` in the `.deb` and the AppImage, `/usr/share/licenses/fennecpace/`
+  in the Arch and RPM packages, `assets/licenses/` in the APK.
+
+After a change of `Cargo.lock`, `components.tsv` or `packaging/voice/NOTICE.txt`, run
+`python3 packaging/licences/generate.py` and commit both files. CI runs `generate.py check`
+(fails when they are out of date or a licence is not allowed) and the script's tests
+(`python3 -m unittest discover -s packaging/licences`); the Android job compares the Gradle
+rows of `components.tsv` with what Gradle resolves (`generate.py check-gradle`).
 
 ### glibc floor
 
@@ -124,6 +182,9 @@ Supporting EL9 would need the Linux binaries built in an older-glibc container (
 AlmaLinux 9) instead of on the Ubuntu runner. Not done.
 
 ## Not verified yet
+
+- **The built-in voice on Windows**: cross-built and linked, never run on Windows; the DLL load
+  and the SAPI fallback without the Visual C++ runtime are first checked by hand.
 
 - **Windows installer**: never built; first checked by CI, which installs it silently, runs the
   tools, checks the Start menu entry and PATH, and uninstalls. Unsigned: SmartScreen warns

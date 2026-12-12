@@ -1,0 +1,155 @@
+// Settings, About, "Licences": what the app is built with and under which licences, in three
+// parts picked at the top, each in the same fixed-height box so the sheet never changes size:
+//
+// - App: FennecPace's own licence (GPL-3.0-or-later) and where its source is.
+// - Voices: the notice of the voices and the speech runtime (`voices`, see `licences.rs`),
+//   scrolling.
+// - Libraries: every third-party part of this platform's program (`rows`, see
+//   `third_party.rs`) as one alphabetical list with a filter field above it. On a phone the
+//   filter finds a name at once, and typing a licence ("apache") lists its parts, so a
+//   grouping by licence is not needed; the summary line above gives the counts per licence.
+//   The list makes only the rows in view (`ListView`), so its hundreds of rows scroll
+//   smoothly.
+//
+// Under the box: where the file with every licence text is, and Open (the desktop opens the
+// file; Android shares it) and Close.
+
+import { Theme } from "../theme/tokens.slint";
+import { LicenceRow } from "../types.slint";
+import { Body, Button, ButtonKind, ButtonSize, ListLine, ListView, ScrollText, SearchField, Segmented, Sheet, Small } from "../components/kit.slint";
+
+export component LicencesSheet {
+    // The voices' notice.
+    in property <string> voices;
+    // Libraries: the rows the filter leaves, the summary line, the filter text.
+    in property <[LicenceRow]> rows;
+    in property <string> summary;
+    in-out property <string> filter;
+    // Where the full file is; whether and how it opens.
+    in property <string> file;
+    in property <bool> can-open;
+    in property <string> open-label: "Open";
+    // Height of the box that holds a part.
+    in property <length> body-height;
+    // The part shown: 0 App (FennecPace itself), 1 Voices, 2 Libraries. "FennecPace" would be
+    // cut on a phone.
+    in-out property <int> part: 0;
+    callback filter-changed(/* query */ string);
+    callback open-file();
+    callback close();
+
+    changed filter => {
+        root.filter-changed(root.filter);
+    }
+
+    Sheet {
+        title: "Licences";
+
+        parts := Segmented {
+            options: ["App", "Voices", "Libraries"];
+            selected: root.part;
+            label: "Part";
+            size: ButtonSize.small;
+            activated(i) => {
+                root.part = i;
+            }
+        }
+
+        Rectangle {
+            height: root.body-height;
+
+            if root.part == 0: VerticalLayout {
+                alignment: start;
+                spacing: Theme.gap;
+
+                Body {
+                    text: "FennecPace is free software under the GNU General Public License, version 3 or later.";
+                    wrap: word-wrap;
+                }
+
+                Small {
+                    text: "Source code: https://github.com/Dardrai/FennecPace";
+                    wrap: word-wrap;
+                }
+
+                Small {
+                    text: "It is built with the voices and libraries of the other two parts, each under its own licence.";
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.part == 1: ScrollText {
+                text: root.voices;
+                label: "Licence notice of the voices";
+            }
+
+            if root.part == 2: VerticalLayout {
+                spacing: Theme.space-xs;
+
+                summary-line := Small {
+                    text: root.summary;
+                    wrap: word-wrap;
+                }
+
+                filter-field := SearchField {
+                    text <=> root.filter;
+                    label: "Filter libraries";
+                    placeholder: "Name or licence";
+                    size: ButtonSize.small;
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+
+                    libraries := ListView {
+                        width: parent.width;
+                        height: parent.height;
+                        accessible-label: "Libraries";
+
+                        for row in root.rows: ListLine {
+                            title: row.name;
+                            detail: row.detail;
+                        }
+                    }
+
+                    if root.rows.length == 0: Small {
+                        y: 0;
+                        width: parent.width;
+                        text: "No library matches.";
+                        color: Theme.text-muted;
+                        vertical-alignment: top;
+                    }
+                }
+            }
+        }
+
+        file-note := Small {
+            text: root.file;
+            color: Theme.text-muted;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: Theme.gap;
+
+            Button {
+                text: root.open-label;
+                fill: true;
+                enabled: root.can-open;
+                clicked => {
+                    root.open-file();
+                }
+            }
+
+            Button {
+                text: "Close";
+                kind: ButtonKind.primary;
+                fill: true;
+                clicked => {
+                    root.close();
+                }
+            }
+        }
+    }
+}

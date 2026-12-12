@@ -16,8 +16,9 @@ crate-type = ["cdylib"]
 path = "src/lib.rs"
 
 [target.'cfg(target_os = "android")'.dependencies]
-# `sound`: cue tones through AAudio (Android 8.0, API 26, the app's minimum).
-fennecpace = { workspace = true, features = ["sound"] }
+# `sound`: cue tones through AAudio (Android 8.0, API 26, the app's minimum). `voice`: the
+# built-in voice, heard through the same output; its runtime library ships in the APK.
+fennecpace = { workspace = true, features = ["sound", "voice"] }
 fennecpace-ble.workspace = true
 # Skia draws the window here too, as on the desktop.
 slint = { workspace = true, features = ["backend-android-activity-06", "renderer-skia"] }

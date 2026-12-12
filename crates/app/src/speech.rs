@@ -1,12 +1,20 @@
 //! Where voice cues are said. The model hands over a sentence ([`crate::model::voice`]); the
 //! platform decides how it is spoken.
 //!
+//! - Linux and Windows, when the voice files are installed (cargo feature `voice`): the
+//!   built-in voice ([`neural`]), a neural voice model run in the app and heard through the
+//!   app's own audio output at the cue volume. The platform's old voice below stays behind it
+//!   and speaks whenever the built-in one cannot (still loading, files broken, a word it does not
+//!   know, no audio output). Where the files are: [`files`]; how words become phonemes:
+//!   [`lexicon`].
 //! - Linux: a speech program found on `PATH` at start ([`helper`]): `spd-say`
 //!   (speech-dispatcher), else `espeak-ng`, else `espeak`. Without one, [`Missing`] says what to
 //!   install and Settings shows that in place of the switch's description.
 //! - Windows: the system's SAPI voice ([`sapi`]) on a thread of its own.
 //! - Android: the platform crate implements [`Speaker`] itself, with the system's text to
-//!   speech in the activity.
+//!   speech in the activity. With the cargo feature `voice` it puts the built-in voice in
+//!   front of that ([`built_in`]): no voice ships in the APK, every one is downloaded, and the
+//!   runtime library ships in the APK's native libraries.
 //! - Elsewhere [`NoSpeech`]: unavailable, so Settings shows the voice cues switch disabled and
 //!   the model says nothing.
 //!
@@ -21,8 +29,16 @@
 use std::fmt::Debug;
 use std::sync::Arc;
 
+use crate::model::Volume;
+use crate::model::voices::VoiceChoice;
+
+pub mod files;
 #[cfg(target_os = "linux")]
 pub mod helper;
+pub mod lexicon;
+pub mod neural;
+#[cfg(feature = "voice")]
+mod onnx;
 #[cfg(windows)]
 mod sapi;
 mod worker;
@@ -51,6 +67,22 @@ pub trait Speaker: Debug + Send + Sync {
     /// Why it could not be stopped, in plain words.
     fn stop(&self) -> Result<(), String>;
 
+    /// Gets ready to speak soon (the built-in voice loads its model in the background). Called
+    /// at start when voice cues are on and when they are switched on; never blocks.
+    fn prepare(&self) {}
+
+    /// Whether this speaker offers the voice choice (the built-in voice is installed).
+    fn voices(&self) -> bool {
+        false
+    }
+
+    /// Which voice speaks from now on. Speakers without the voice choice ignore it.
+    fn use_voice(&self, _voice: VoiceChoice) {}
+
+    /// The cue volume for the sentences that follow. Engines that play through the system's
+    /// own speech output keep the system's volume.
+    fn set_volume(&self, _volume: Volume) {}
+
     /// When unavailable: what the user can install to get speech, in plain words. `None`: nothing
     /// to install (Settings then says it is not available on this device).
     fn install_hint(&self) -> Option<String> {
@@ -58,9 +90,75 @@ pub trait Speaker: Debug + Send + Sync {
     }
 }
 
-/// The speaker of this platform: the desktop's engine when one is there.
+/// The speaker of this platform: the built-in voice when its files are installed (cargo feature
+/// `voice`), with the downloaded voices in `downloads` (`<config dir>/voices`; `None`: no
+/// downloaded voices) and the
+/// desktop's own engine behind them; otherwise that engine alone.
 #[must_use]
-pub fn platform() -> Arc<dyn Speaker> {
+#[cfg_attr(
+    not(feature = "voice"),
+    expect(unused_variables, reason = "no voices to load")
+)]
+pub fn platform(downloads: Option<std::path::PathBuf>) -> Arc<dyn Speaker> {
+    let old = old_platform();
+    #[cfg(feature = "voice")]
+    if let Some(files) = files::installed()
+        && let Some(sink) = crate::sound::voice_sink()
+    {
+        let runtime = files.runtime();
+        let bundled = VoiceChoice::BUNDLED.map(|voice| (voice, files.dir));
+        return built_in(old, sink, bundled, downloads, runtime);
+    }
+    old
+}
+
+/// Where a voice's model is: the bundled voice in its folder (`bundled`), any other voice but
+/// the system's in its folder below `downloads`. `None`: nowhere.
+#[must_use]
+pub fn model_folder(
+    voice: VoiceChoice,
+    bundled: Option<&(VoiceChoice, std::path::PathBuf)>,
+    downloads: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    match (bundled, downloads) {
+        (Some((shipped, dir)), _) if *shipped == voice => Some(dir.clone()),
+        (_, Some(root)) if voice != VoiceChoice::System => Some(crate::voices::folder(root, voice)),
+        _ => None,
+    }
+}
+
+/// The built-in voice in front of `old`: models run with the runtime library `runtime` (a path,
+/// or on Android the library's bare name, found among the app's native libraries), heard
+/// through `sink`. `bundled`: the voice that ships with the app and its folder (`None` on
+/// Android); `downloads`: the folder of the downloaded voices. A thread that cannot start
+/// leaves `old` alone. Whatever cannot load later (a voice not downloaded, a broken file, a
+/// runtime that does not start) hands each sentence to `old`.
+#[cfg(feature = "voice")]
+#[must_use]
+pub fn built_in(
+    old: Arc<dyn Speaker>,
+    sink: Arc<dyn crate::sound::VoiceSink>,
+    bundled: Option<(VoiceChoice, std::path::PathBuf)>,
+    downloads: Option<std::path::PathBuf>,
+    runtime: std::path::PathBuf,
+) -> Arc<dyn Speaker> {
+    let shipped = bundled.as_ref().map(|(voice, _)| *voice);
+    let loader: neural::Loader = Box::new(move |voice| {
+        let dir = model_folder(voice, bundled.as_ref(), downloads.as_deref())
+            .ok_or_else(|| "no model for this voice".to_owned())?;
+        onnx::load(&files::VoiceFiles { dir }, &runtime)
+    });
+    match neural::Neural::spawn(Arc::clone(&old), sink, loader, shipped) {
+        Ok(voice) => Arc::new(voice),
+        Err(error) => {
+            eprintln!("fennecpace: voice cues: {error}; the old voice speaks");
+            old
+        }
+    }
+}
+
+/// The desktop's own speech engine.
+fn old_platform() -> Arc<dyn Speaker> {
     #[cfg(target_os = "linux")]
     {
         helper::platform(std::env::var_os("PATH").as_deref())
@@ -157,10 +255,21 @@ impl Voice {
         }
     }
 
-    /// Says `text`. A failure is reported once and otherwise ignored.
-    pub fn speak(&mut self, text: &str) {
+    /// Says `text` at the cue `volume`. A failure is reported once and otherwise ignored.
+    pub fn speak(&mut self, text: &str, volume: Volume) {
+        self.speaker.set_volume(volume);
         let result = self.speaker.speak(text);
         self.report(result);
+    }
+
+    /// Which voice speaks from now on (see [`Speaker::use_voice`]).
+    pub fn use_voice(&self, voice: VoiceChoice) {
+        self.speaker.use_voice(voice);
+    }
+
+    /// Gets the speaker ready (see [`Speaker::prepare`]).
+    pub fn prepare(&self) {
+        self.speaker.prepare();
     }
 
     /// Stops speaking. A failure is reported once and otherwise ignored.
@@ -264,6 +373,38 @@ mod tests {
     }
 
     #[test]
+    fn each_voice_is_looked_for_in_its_own_folder() {
+        use std::path::{Path, PathBuf};
+        let shipped = (VoiceChoice::Kathleen, PathBuf::from("/opt/fp/voice"));
+        let downloads = Path::new("/data/files/voices");
+        // Desktop: Kathleen beside the program, the others downloaded.
+        assert_eq!(
+            model_folder(VoiceChoice::Kathleen, Some(&shipped), Some(downloads)),
+            Some(PathBuf::from("/opt/fp/voice"))
+        );
+        assert_eq!(
+            model_folder(VoiceChoice::Joe, Some(&shipped), Some(downloads)),
+            Some(downloads.join("joe"))
+        );
+        // Android: nothing ships, Kathleen is downloaded too.
+        assert_eq!(
+            model_folder(VoiceChoice::Kathleen, None, Some(downloads)),
+            Some(downloads.join("kathleen"))
+        );
+        assert_eq!(
+            model_folder(VoiceChoice::Linda, None, Some(downloads)),
+            Some(downloads.join("linda"))
+        );
+        // No model for the system's voice, nor without a folder.
+        assert_eq!(
+            model_folder(VoiceChoice::System, None, Some(downloads)),
+            None
+        );
+        assert_eq!(model_folder(VoiceChoice::Joe, None, None), None);
+        assert_eq!(model_folder(VoiceChoice::Joe, Some(&shipped), None), None);
+    }
+
+    #[test]
     fn empty_text_says_nothing() {
         assert_eq!(prepare(""), None);
         assert_eq!(prepare(" \n\t "), None);
@@ -282,10 +423,10 @@ mod tests {
         let broken = Arc::new(Broken::default());
         let mut voice = Voice::new(Arc::clone(&broken) as Arc<dyn Speaker>);
         assert!(!voice.failed());
-        voice.speak("Next: finish.");
+        voice.speak("Next: finish.", Volume::Normal);
         assert!(voice.failed());
         voice.stop();
-        voice.speak("Workout complete.");
+        voice.speak("Workout complete.", Volume::Loud);
         // Every call still reaches the speaker: a later sentence may work again.
         assert_eq!(*broken.calls.lock().expect("lock"), 3);
     }

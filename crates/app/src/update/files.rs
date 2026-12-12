@@ -9,7 +9,9 @@
 //! ([`clean_up`]).
 //!
 //! Only the files of [`names`] are taken from an archive, by their exact path inside its one
-//! folder; nothing else in it is written anywhere.
+//! folder; nothing else in it is written anywhere. Besides the programs these are the files of
+//! the built-in voice in the folder `voice` ([`crate::speech::files`]); a missing `voice`
+//! folder is made.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -43,6 +45,11 @@ pub const fn names(kind: Kind) -> &'static [&'static str] {
             "fennecpace-dev.exe",
             "README.md",
             "LICENSE",
+            "voice/voice.onnx",
+            "voice/voice.onnx.json",
+            "voice/onnxruntime.dll",
+            "voice/NOTICE.txt",
+            "voice/onnxruntime-ThirdPartyNotices.txt",
         ],
         _ => &[
             "fennecpace",
@@ -50,6 +57,11 @@ pub const fn names(kind: Kind) -> &'static [&'static str] {
             "fennecpace-dev",
             "README.md",
             "LICENSE",
+            "voice/voice.onnx",
+            "voice/voice.onnx.json",
+            "voice/libonnxruntime.so",
+            "voice/NOTICE.txt",
+            "voice/onnxruntime-ThirdPartyNotices.txt",
         ],
     }
 }
@@ -80,8 +92,12 @@ fn make_runnable(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes `reader` to `path` (at most `max` bytes), synced to disk.
+/// Writes `reader` to `path` (at most `max` bytes), synced to disk. Makes a missing parent
+/// folder (`voice`).
 fn write_file(path: &Path, reader: &mut dyn Read, max: u64) -> Result<(), Failure> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|_| Failure::Failed)?;
+    }
     let mut file = File::create(path).map_err(|_| Failure::Failed)?;
     let copied = io::copy(&mut reader.take(max.saturating_add(1)), &mut file)
         .map_err(|_| Failure::Damaged)?;
@@ -340,6 +356,7 @@ mod tests {
 
     fn old_install(dir: &Path, names: &[&str]) {
         for name in names {
+            fs::create_dir_all(dir.join(name).parent().expect("parent")).expect("folder");
             fs::write(dir.join(name), format!("old {name}")).expect("old file");
         }
     }
@@ -386,6 +403,34 @@ mod tests {
     }
 
     #[test]
+    fn the_voice_folder_is_taken_too_and_made_when_missing() {
+        let dir = temp_dir("voice");
+        let staged = dir.join("staged.tar.gz");
+        let install = dir.join("install");
+        fs::create_dir_all(&install).expect("install dir");
+        old_install(&install, &["fennecpace"]);
+        tar_gz(
+            &staged,
+            "fennecpace-0.7.2-linux-x86_64",
+            &[
+                ("fennecpace", b"new app"),
+                ("voice/voice.onnx", b"model"),
+                ("voice/voice.onnx.json", b"settings"),
+                ("voice/libonnxruntime.so", b"runtime"),
+                ("voice/NOTICE.txt", b"notice"),
+                ("voice/other.onnx", b"never written"),
+            ],
+        );
+        apply_archive(&staged, Kind::LinuxArchive, "0.7.2", &install).expect("applied");
+        assert_eq!(read(&install.join("voice/voice.onnx")), "model");
+        assert_eq!(read(&install.join("voice/libonnxruntime.so")), "runtime");
+        assert_eq!(read(&install.join("voice/NOTICE.txt")), "notice");
+        assert!(!install.join("voice/other.onnx").exists());
+        assert!(!install.join("voice/voice.onnx.new").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_windows_archive_replaces_the_programs() {
         let dir = temp_dir("zip-ok");
         let staged = dir.join("staged.zip");
@@ -396,10 +441,12 @@ mod tests {
             &[
                 ("fennecpace.exe", b"new app"),
                 ("fennecpace-scan.exe", b"new scan"),
+                ("voice/onnxruntime.dll", b"new runtime"),
             ],
         );
         apply_archive(&staged, Kind::WindowsArchive, "0.7.2", &dir).expect("applied");
         assert_eq!(read(&dir.join("fennecpace.exe")), "new app");
+        assert_eq!(read(&dir.join("voice/onnxruntime.dll")), "new runtime");
         assert_eq!(read(&dir.join("fennecpace-scan.exe")), "new scan");
         // Not in the archive: kept.
         assert_eq!(

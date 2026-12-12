@@ -812,6 +812,7 @@ fn the_driver_records_a_session_and_exports_it_while_it_runs() {
                 logs: Some(logs_dir),
                 import: None,
                 updates: None,
+                voices: None,
             },
         )
         .expect("the driver ran");

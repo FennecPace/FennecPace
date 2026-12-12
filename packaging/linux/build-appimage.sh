@@ -12,7 +12,8 @@
 # APPIMAGE_RUNTIME=/path/to/runtime-x86_64 to use a local copy (it is checked the same way).
 # No libraries are bundled: the binaries need glibc (as new as on the build host), D-Bus,
 # fontconfig and ALSA (libasound, for the cue sounds), and load the graphics libraries (Wayland or X11, xkbcommon, EGL / OpenGL) of the
-# host, as every desktop has them.
+# host, as every desktop has them. The built-in voice must be in BINDIR/voice
+# (packaging/voice/fetch.sh linux); it goes to usr/lib/fennecpace/voice in the image.
 set -euo pipefail
 
 runtime_url="https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
@@ -50,6 +51,15 @@ done
 install -m 0644 "$root/packaging/icons/hicolor/256x256/fennecpace.png" "$app/fennecpace.png"
 ln -s fennecpace.png "$app/.DirIcon"
 install -m 0644 "$root/LICENSE" "$app/LICENSE"
+# The third-party software in the programs and its licence texts, where the app finds it.
+install -d -m 0755 "$app/usr/share/doc/fennecpace"
+install -m 0644 "$root/packaging/licences/THIRD-PARTY-LICENSES.txt" \
+  "$app/usr/share/doc/fennecpace/THIRD-PARTY-LICENSES.txt"
+install -d -m 0755 "$app/usr/lib/fennecpace/voice"
+for file in voice.onnx voice.onnx.json libonnxruntime.so NOTICE.txt onnxruntime-ThirdPartyNotices.txt; do
+  [[ -f "$bindir/voice/$file" ]] || { echo "missing $bindir/voice/$file: run packaging/voice/fetch.sh linux" >&2; exit 1; }
+  install -m 0644 "$bindir/voice/$file" "$app/usr/lib/fennecpace/voice/$file"
+done
 
 runtime="$work/runtime-x86_64"
 if [[ -n "${APPIMAGE_RUNTIME:-}" ]]; then

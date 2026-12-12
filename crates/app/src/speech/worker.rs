@@ -94,8 +94,17 @@ impl Worker {
         Ok(Self { orders, failure })
     }
 
+    /// Whether the engine's thread kept a failure not handed back yet.
+    #[cfg(test)]
+    pub fn has_failure(&self) -> bool {
+        self.failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
     /// Takes the failure the engine's thread kept, if any.
-    fn take_failure(&self) -> Option<String> {
+    pub fn take_failure(&self) -> Option<String> {
         self.failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

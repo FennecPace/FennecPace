@@ -82,7 +82,7 @@ jobs:
             bash packaging/version.sh | tee -a "$GITHUB_OUTPUT"
           fi
       # The debug build of every test program links the whole UI and its renderer: together with
-      # the second pass for `sound` that fills the runner's disk. These preinstalled tool sets are
+      # the second pass for `sound` and `voice` that fills the runner's disk. These preinstalled tool sets are
       # not used here and give back about 20 GB.
       - name: Free disk space
         run: |
@@ -104,13 +104,24 @@ jobs:
             target
           key: check-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: check-v3-${{ runner.os }}-
+      # The third-party licence list (packaging/licences): generated from Cargo.lock, so it must
+      # match it, and every licence must be on the allow-list. Reads the crates' sources and
+      # licence files only; nothing is built.
+      - name: Third-party licences
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python3 -m unittest discover -s packaging/licences
+          python3 packaging/licences/generate.py check
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      # The audio output (cargo feature `sound`, ALSA on Linux) is off by default; the release
-      # builds turn it on, so check it here too.
-      - run: cargo clippy -p fennecpace --all-targets --locked --features sound -- -D warnings
-      - run: cargo test -p fennecpace --locked --features sound
+      # The audio output (cargo feature `sound`, ALSA on Linux) and the built-in voice (`voice`,
+      # which needs `sound`) are off by default; the release builds turn them on, so check them
+      # here too, both in one second pass. The voice's tests use a fake model: nothing is
+      # downloaded.
+      - run: cargo clippy -p fennecpace --all-targets --locked --features sound,voice -- -D warnings
+      - run: cargo test -p fennecpace --locked --features sound,voice
 
   # One release build per OS; every package of that OS is made from it.
   package:
@@ -152,7 +163,18 @@ jobs:
             target
           key: package-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: package-${{ runner.os }}-
-      - run: cargo build --release --locked -p fennecpace -p fennecpace-scan -p fennecpace-devtool --features fennecpace/sound
+      - run: cargo build --release --locked -p fennecpace -p fennecpace-scan -p fennecpace-devtool --features fennecpace/voice
+      # The built-in voice and the runtime library it needs, from pinned URLs, checked against
+      # pinned SHA-256 sums (packaging/voice/fetch.sh), into target/release/voice.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/fennecpace-voice
+          key: voice-${{ runner.os }}-${{ hashFiles('packaging/voice/fetch.sh') }}
+      - name: Voice files
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then os=windows; else os=linux; fi
+          bash packaging/voice/fetch.sh "$os" target/release
 
       - name: Archive
         shell: bash
@@ -161,7 +183,9 @@ jobs:
           mkdir -p "$dir" dist
           if [[ "$RUNNER_OS" == "Windows" ]]; then exe=.exe; else exe=; fi
           cp "target/release/fennecpace$exe" "target/release/fennecpace-scan$exe" \
-            "target/release/fennecpace-dev$exe" README.md LICENSE "$dir/"
+            "target/release/fennecpace-dev$exe" README.md LICENSE \
+            packaging/licences/THIRD-PARTY-LICENSES.txt "$dir/"
+          cp -r target/release/voice "$dir/"
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             7z a "dist/$dir.zip" "$dir"
           else
@@ -181,11 +205,16 @@ jobs:
           dpkg-deb --info "$deb"
           dpkg-deb --contents "$deb"
           sudo apt-get install -y --no-install-recommends "./$deb"
+          test -f /usr/lib/fennecpace/voice/voice.onnx
+          test -f /usr/lib/fennecpace/voice/libonnxruntime.so
+          test -f /usr/share/doc/fennecpace/THIRD-PARTY-LICENSES.txt
           fennecpace-scan --simulate --listen 1 --output "$RUNNER_TEMP/scan.json"
           fennecpace-dev --version
           sudo apt-get remove -y fennecpace
           appimage="$PWD/dist/fennecpace-$LABEL-x86_64.AppImage"
           (cd "$RUNNER_TEMP" && "$appimage" --appimage-extract >/dev/null)
+          test -f "$RUNNER_TEMP/squashfs-root/usr/lib/fennecpace/voice/voice.onnx"
+          test -f "$RUNNER_TEMP/squashfs-root/usr/share/doc/fennecpace/THIRD-PARTY-LICENSES.txt"
           "$RUNNER_TEMP/squashfs-root/AppRun" fennecpace-scan --version
           "$RUNNER_TEMP/squashfs-root/AppRun" fennecpace-dev --version
 
@@ -204,6 +233,8 @@ jobs:
               pkg="dist/fennecpace-$ARCH_VERSION-1-x86_64.pkg.tar.zst"
               pacman -Syu --noconfirm --needed namcap >/dev/null
               pacman -U --noconfirm "$pkg"
+              test -f /usr/lib/fennecpace/voice/voice.onnx
+              test -f /usr/share/licenses/fennecpace/THIRD-PARTY-LICENSES.txt
               fennecpace-scan --simulate --listen 1 --output /tmp/scan.json
               fennecpace-dev --version
               namcap "$pkg" || echo "namcap reported problems (informational)"'
@@ -223,6 +254,8 @@ jobs:
                 echo "plain dnf install refused the unsigned package; retrying with --nogpgcheck"
                 dnf -y install --nogpgcheck "./$rpm"
               }
+              test -f /usr/lib/fennecpace/voice/voice.onnx
+              test -f /usr/share/licenses/fennecpace/THIRD-PARTY-LICENSES.txt
               fennecpace-scan --simulate --listen 1 --output /tmp/scan.json
               fennecpace-dev --version
               rpmlint "$rpm" || echo "rpmlint reported problems (informational)"'
@@ -250,6 +283,9 @@ jobs:
           $p = Start-Process -Wait -PassThru $setup -ArgumentList `
             '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir", '/TASKS=addtopath'
           if ($p.ExitCode) { throw "setup exited with $($p.ExitCode)" }
+          if (-not (Test-Path "$dir\voice\voice.onnx")) { throw "no voice in $dir\voice" }
+          if (-not (Test-Path "$dir\voice\onnxruntime.dll")) { throw "no voice runtime in $dir\voice" }
+          if (-not (Test-Path "$dir\THIRD-PARTY-LICENSES.txt")) { throw "no THIRD-PARTY-LICENSES.txt in $dir" }
           & "$dir\fennecpace-scan.exe" --version
           & "$dir\fennecpace-dev.exe" --version
           $link = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\FennecPace.lnk'
@@ -315,6 +351,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic
+      # The built-in voice's runtime (ONNX Runtime's Android package) and its notices, from
+      # pinned URLs checked against pinned SHA-256 sums in android/app/build.gradle.kts.
+      - uses: actions/cache@v6
+        with:
+          path: android/app/build/downloads
+          key: voice-runtime-android-${{ hashFiles('android/app/build.gradle.kts') }}
       # Every build is signed with the release key from the repository secrets, so any build
       # installs over the one before. Without the secrets it still builds, signed with a debug
       # key and named so nobody mistakes it for a release-signed one. Tags are release builds
@@ -355,6 +397,24 @@ jobs:
           grep -q "native-code: 'arm64-v8a'" "$RUNNER_TEMP/badging.txt"
           "$tools/apksigner" verify --verbose --print-certs "$apk"
           unzip -l "$apk" | grep -q "lib/arm64-v8a/libfennecpace_android.so"
+          # The voice runtime and the notices of the voices and the runtime; no voice model.
+          unzip -l "$apk" | grep -q "lib/arm64-v8a/libonnxruntime.so"
+          unzip -l "$apk" | grep -q "assets/licenses/voice-NOTICE.txt"
+          unzip -l "$apk" | grep -q "assets/licenses/onnxruntime-ThirdPartyNotices.txt"
+          unzip -l "$apk" | grep -q "assets/licenses/THIRD-PARTY-LICENSES.txt"
+          if unzip -l "$apk" | grep -q "\.onnx"; then
+            echo "a voice model is in the APK" >&2
+            exit 1
+          fi
+      # The Android libraries Gradle puts into the APK must be the ones the licence list names
+      # (packaging/licences/components.tsv, rows pinned "gradle").
+      - name: Android libraries in the licence list
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          (cd android && ./gradlew --no-daemon -q :app:dependencies \
+            --configuration releaseRuntimeClasspath) > "$RUNNER_TEMP/android-deps.txt"
+          python3 packaging/licences/generate.py check-gradle "$RUNNER_TEMP/android-deps.txt"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.APK_NAME }}

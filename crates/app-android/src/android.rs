@@ -10,7 +10,8 @@
 //! out.
 //!
 //! Voice cues go to the activity through `speak` and `stopSpeaking`: it says them with the
-//! system's text to speech. Nothing comes back from it.
+//! system's text to speech. Nothing comes back from it. The built-in voice (`voice`) stands in
+//! front of that once the user picked and downloaded one.
 //!
 //! When the activity pauses, text still typed in a workout editor field is committed into the
 //! editor's draft (`Workouts.flush-draft`), as Back or a page change would; the draft itself is
@@ -131,7 +132,11 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
         // The system's document picker (see `pick`).
         import_from: Some(Arc::new(crate::pick::DocumentPicker::new(app.clone()))),
         screen: Some(Arc::new(WindowKeeper { app: app.clone() })),
-        speaker: Some(Arc::new(TtsSpeaker { app: app.clone() })),
+        speaker: Some(crate::voice::speaker(
+            &app,
+            Arc::new(TtsSpeaker { app: app.clone() }),
+            app.internal_data_path().as_deref(),
+        )),
         // The app's own GATT server and advertiser (see `foot_pod`).
         foot_pod: Some(Arc::new(crate::foot_pod::ServerPod::new(app.clone()))),
     };
@@ -139,10 +144,59 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
     let installer = crate::update::ApkInstaller::new(app.clone());
     let controller = fennecpace::attach_with_updates(&window, options, Some(Arc::new(installer)))
         .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
+    // About, "Licences": the notice the APK carries (the built-in text where it cannot be read).
+    if let Some(notice) = notice_asset(&app) {
+        fennecpace::licences::show(&window, &notice);
+    }
+    // ... and its list of every licence text, which "Share" hands to the share sheet.
+    let licences_app = app.clone();
+    fennecpace::third_party::set_opener(
+        &window,
+        "Share",
+        "Every licence text: THIRD-PARTY-LICENSES.txt. Share sends it to an app that shows text.",
+        move || share_licences(&licences_app),
+    );
     let _run_watch = watch_run(&window, app);
     let result = window.run();
     controller.shut_down();
+    crate::voice::close();
     result
+}
+
+/// The licence notice among the APK's assets (`licenses/voice-NOTICE.txt`, built from
+/// `packaging/voice/NOTICE.txt` with the runtime's licence); `None` when it cannot be read.
+fn notice_asset(app: &AndroidApp) -> Option<String> {
+    use std::io::Read as _;
+    let mut asset = app.asset_manager().open(c"licenses/voice-NOTICE.txt")?;
+    let mut text = String::new();
+    asset.read_to_string(&mut text).ok()?;
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// Copies the APK's `licenses/THIRD-PARTY-LICENSES.txt` into the shared folder
+/// (`files/reports/licences/`, replacing the copy before) and opens the share sheet for it.
+fn share_licences(app: &AndroidApp) -> Result<(), String> {
+    use std::io::Read as _;
+    let name = fennecpace::third_party::FILE_NAME;
+    let mut asset = app
+        .asset_manager()
+        .open(c"licenses/THIRD-PARTY-LICENSES.txt")
+        .ok_or("The app carries no list of licence texts.")?;
+    let mut text = Vec::new();
+    asset
+        .read_to_end(&mut text)
+        .map_err(|e| format!("Could not read the licence texts: {e}"))?;
+    let folder = app
+        .internal_data_path()
+        .ok_or("The app has no storage of its own.")?
+        .join(REPORTS)
+        .join("licences");
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| format!("Could not copy the licence texts: {e}"))?;
+    let path = folder.join(name);
+    std::fs::write(&path, text).map_err(|e| format!("Could not copy the licence texts: {e}"))?;
+    share_file(app, &path, "text/plain", "licences")
+        .map_err(|e| format!("Could not open sharing: {e}"))
 }
 
 /// The activity pauses: text still typed in a workout editor field goes into the draft. The
@@ -243,7 +297,7 @@ impl ReportExporter for ShareExporter {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        share_file(&self.app, &path, mime, kind)
+        share_file(&self.app, &path, mime, kind.key())
             .map_err(|e| format!("could not open sharing: {e}"))?;
         Ok(format!(
             "{name} is ready. Choose in the share sheet where to send or save it."
@@ -275,14 +329,10 @@ fn prune(folder: &Path, keep: usize) {
 }
 
 /// Calls `MainActivity.shareFile(String, String, String)` with the file, its MIME type and its
-/// kind's key (for the share sheet's title). Runs on the controller thread (a report of the
-/// check, a run file) or on the debug export's own thread.
-fn share_file(
-    app: &AndroidApp,
-    path: &Path,
-    mime: &str,
-    kind: FileKind,
-) -> jni::errors::Result<()> {
+/// kind's key (for the share sheet's title: a [`FileKind`] key, or `licences`). Runs on the
+/// controller thread (a report of the check, a run file), on the debug export's own thread, or
+/// on the UI thread (the licence texts).
+fn share_file(app: &AndroidApp, path: &Path, mime: &str, kind: &str) -> jni::errors::Result<()> {
     let activity = app.activity_as_ptr().cast::<jni::sys::_jobject>();
     let path = path.to_string_lossy().into_owned();
     let mime = mime.to_owned();
@@ -297,7 +347,7 @@ fn share_file(
         let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
         let path = env.new_string(&path)?;
         let mime = env.new_string(&mime)?;
-        let kind = env.new_string(kind.key())?;
+        let kind = env.new_string(kind)?;
         env.call_method(
             &*activity,
             jni_str!("shareFile"),

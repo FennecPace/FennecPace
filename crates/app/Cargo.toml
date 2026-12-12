@@ -29,6 +29,7 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 tokio = { workspace = true, features = ["rt", "time", "sync", "macros"] }
 cpal = { workspace = true, optional = true }
+ort = { workspace = true, optional = true }
 zip.workspace = true
 # The update checker (Settings, "About"): its logic, HTTPS, and the Linux archive.
 fennecpace-update.workspace = true
@@ -56,6 +57,10 @@ windows = { workspace = true, features = ["Win32_Media_Speech", "Win32_System_Co
 # development package to build on Linux (`libasound2-dev`, `alsa-lib`). Without it the cues are
 # shown on screen only.
 sound = ["dep:cpal"]
+# The built-in voice for the voice cues on Linux and Windows: a neural voice model run in the
+# app and heard through the cue sound output. Its files (model, settings, runtime library) ship
+# in the packages, not in the program; without them the old voice speaks.
+voice = ["sound", "dep:ort"]
 
 [dev-dependencies]
 fennecpace-fit = { workspace = true, features = ["test-support"] }

@@ -310,6 +310,8 @@ pub enum UiIntent {
     LeaveToPage(super::view::Page),
     /// Start the selected workout (opens the start-confirm sheet).
     StartSelected,
+    /// Drop the workout that waits for a treadmill (see `Model::start_wanted`).
+    CancelWantedStart,
     /// Select a run in the history.
     SelectRun(i32),
     /// Delete the run at this index in the history (one level of undo).
@@ -355,6 +357,12 @@ pub enum UiIntent {
     SetVolume(Volume),
     /// Play one cue sound at the chosen volume, to try it.
     TestSound,
+    /// Pick the voice of the voice cues, by place in `VoiceChoice::ALL`.
+    SetVoice(i32),
+    /// The button beside the voice: download, cancel the download, or remove the voice.
+    VoiceAction,
+    /// Say one sentence with the voice that speaks now, to try it.
+    TestVoice,
     /// Switch an experimental feature by key.
     SetFeature(String, bool),
     /// Simulator console.
@@ -592,6 +600,8 @@ pub enum Input {
     /// A report of the updater thread (after [`Command::Update`] or
     /// [`Command::OpenReleasePage`]).
     Update(crate::update::Report),
+    /// A report of a voice download or removal.
+    Voice(super::voices::VoiceReport),
 }
 
 /// One thing for the driver to do.
@@ -634,10 +644,21 @@ pub enum Command {
     /// Sound this cue at this volume. Fire and forget: the player never blocks and never fails
     /// the run.
     PlayCue(Cue, Volume),
-    /// Say this sentence, cutting off whatever is still being said. Fire and forget like
-    /// [`Command::PlayCue`]: nothing comes back, and a speech engine that fails or is missing
-    /// changes nothing else.
-    Speak(String),
+    /// Say this sentence at this cue volume, cutting off whatever is still being said. Fire and
+    /// forget like [`Command::PlayCue`]: nothing comes back, and a speech engine that fails or
+    /// is missing changes nothing else.
+    Speak(String, Volume),
+    /// The voice cues are said by this voice from now on.
+    UseVoice(super::voices::VoiceChoice),
+    /// Download this voice (on a thread of its own) and report with [`Input::Voice`].
+    DownloadVoice(super::voices::VoiceChoice),
+    /// Stop the download of this voice; it reports [`super::voices::VoiceFailure::Cancelled`].
+    CancelVoiceDownload(super::voices::VoiceChoice),
+    /// Remove this downloaded voice and report with [`Input::Voice`].
+    RemoveVoice(super::voices::VoiceChoice),
+    /// Voice cues were switched on: get the speech engine ready (the built-in voice loads its
+    /// model in the background), so the first sentence of a run is not late.
+    PrepareSpeech,
     /// Stop speaking at once (the run was stopped, voice cues were switched off).
     StopSpeech,
     /// Check this device on a link of its own, read-only, and report [`Input::CheckStage`]s,

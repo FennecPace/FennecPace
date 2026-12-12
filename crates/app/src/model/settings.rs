@@ -13,6 +13,7 @@ use fennecpace_core::cues::CueSettings;
 use super::quick::{self, DEFAULT_QUICK_INCLINES, DEFAULT_QUICK_SPEEDS};
 use super::types::{AutoLapChoice, Density, SettingKey, Units, Volume};
 use super::voice::VoiceMessages;
+use super::voices::VoiceChoice;
 use super::zones::HrZones;
 
 /// Speed cap the app starts with, 0.01 km/h.
@@ -129,6 +130,10 @@ pub struct Settings {
     pub volume: Volume,
     /// Spoken cues (only where the platform can speak). The one switch of voice cues.
     pub voice_cues: bool,
+    /// The voice of the voice cues (Settings, "Voice"). Read leniently: an unknown name is the
+    /// default.
+    #[serde(deserialize_with = "VoiceChoice::lenient")]
+    pub voice: VoiceChoice,
     /// Which kinds of voice cue are said, by category; the master switch [`Self::voice_cues`]
     /// wins. Only speech: tones and on-screen notices do not depend on it.
     pub voice_messages: VoiceMessages,
@@ -206,6 +211,7 @@ impl Default for Settings {
             sounds: true,
             volume: Volume::Normal,
             voice_cues: false,
+            voice: VoiceChoice::default(),
             voice_messages: VoiceMessages::default(),
             keep_screen_on: true,
             gentle_stop: true,

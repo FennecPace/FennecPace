@@ -1,0 +1,32 @@
+# Licences a third-party part of FennecPace may use. FennecPace is licensed GPL-3.0-or-later;
+# every licence here is one we read as compatible with it (the FSF's list of GPL-compatible
+# licences, https://www.gnu.org/licenses/license-list.html, unless the reason says otherwise).
+# This is our reading, not legal advice. A dependency whose licence expression has no choice
+# made only of these fails packaging/licences/generate.py and so CI.
+#
+# The order is the preference when a dependency offers a choice ("MIT OR Apache-2.0"): the
+# first that the expression allows is the one we use.
+#
+# SPDX id<TAB>reason
+MIT	Permissive, notice only; GPL-compatible (FSF: Expat).
+Apache-2.0	Permissive with patent grant; compatible with GPL version 3 (not version 2).
+BSD-3-Clause	Permissive, notice only; GPL-compatible (FSF: Modified BSD).
+BSD-2-Clause	Permissive, notice only; GPL-compatible (FSF: FreeBSD).
+ISC	Permissive, notice only; GPL-compatible.
+Zlib	Permissive; GPL-compatible.
+0BSD	Public-domain-like, no conditions; GPL-compatible.
+MIT-0	MIT without the notice condition; GPL-compatible.
+BSL-1.0	Boost: permissive, notice in source copies only; GPL-compatible.
+Unlicense	Public-domain dedication with fallback licence; GPL-compatible.
+CC0-1.0	Public-domain dedication with fallback licence; GPL-compatible for code.
+Unicode-3.0	Unicode data and code licence, permissive with notice; GPL-compatible.
+CDLA-Permissive-2.0	Data licence (certificate roots): permissive, keep the licence text; no conflict found with the GPL for data.
+libpng-2.0	libpng's licence, permissive with notice; GPL-compatible (built into the renderer's binaries).
+IJG	Independent JPEG Group licence, permissive with notice; GPL-compatible (built into the renderer's binaries).
+FTL	FreeType licence, permissive with credit; compatible with GPL version 3 (not version 2).
+GPL-3.0-only	The UI toolkit's offer; combined with our GPL-3.0-or-later code the program as a whole is under GPL-3.0.
+LGPL-2.1-or-later	System libraries linked dynamically, not shipped by us (glibc, ALSA); GPL-compatible.
+GPL-3.0-or-later WITH GCC-exception-3.1	The GCC runtime libraries, linked from the system, not shipped by us.
+GPL-2.0-or-later	System libraries linked dynamically, not shipped by us (D-Bus, FreeType offer it); version 3 applies.
+HPND-sell-variant	Fontconfig's licence, permissive; linked from the system, not shipped by us.
+CC-BY-4.0	Attribution only; used for training data behind a voice model, not for code.

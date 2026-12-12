@@ -36,9 +36,13 @@ export component AppRoot inherits Rectangle {
     // The density rule needs the window width (see `Theme.dense`).
     init => {
         Theme.window-width = self.width;
+        Theme.window-height = self.height;
     }
     changed width => {
         Theme.window-width = self.width;
+    }
+    changed height => {
+        Theme.window-height = self.height;
     }
 
     // ------------------------------------------------ simulated console placement (session)
@@ -301,8 +305,15 @@ export component AppRoot inherits Rectangle {
                     request-control => {
                         Connection.request-control();
                     }
+                    wanted-workout: Workouts.wanted-name;
                     start-free-run => {
                         Run.start-free-run();
+                    }
+                    start-workout => {
+                        Workouts.start-selected();
+                    }
+                    cancel-wanted => {
+                        Workouts.cancel-wanted();
                     }
                     open-workouts => {
                         Nav.page = Page.workouts;
@@ -494,6 +505,25 @@ export component AppRoot inherits Rectangle {
                     voice-available: Settings.voice-available;
                     voice-unavailable: Settings.voice-unavailable;
                     voice-messages: Settings.voice-messages;
+                    voices-shown: Settings.voices-shown;
+                    voice-index: Settings.voice-index;
+                    voice-options: Settings.voice-options;
+                    voice-groups: Settings.voice-groups;
+                    voice-names: Settings.voice-names;
+                    licences: Settings.licences;
+                    licences-open <=> Settings.licences-open;
+                    voice-status: Settings.voice-status;
+                    voice-action: Settings.voice-action;
+                    voice-test-enabled: Settings.voice-test-enabled;
+                    set-voice(i) => {
+                        Settings.set-voice(i);
+                    }
+                    voice-action-clicked => {
+                        Settings.voice-action-clicked();
+                    }
+                    test-voice => {
+                        Settings.test-voice();
+                    }
                     mute-confirm: Settings.mute-confirm;
                     keep-screen-on: Settings.keep-screen-on;
                     keep-screen-on-supported: Settings.keep-screen-on-supported;
@@ -651,6 +681,17 @@ export component AppRoot inherits Rectangle {
                     query <=> Settings.search;
                     text-matches(q, t) => {
                         Settings.search-matches(q, t)
+                    }
+                    licence-rows: Settings.licence-rows;
+                    licence-summary: Settings.licence-summary;
+                    licence-file: Settings.licence-file;
+                    licence-can-open: Settings.licence-can-open;
+                    licence-open-label: Settings.licence-open-label;
+                    licence-filter(q) => {
+                        Settings.licence-filter(q);
+                    }
+                    open-licence-file => {
+                        Settings.open-licence-file();
                     }
                 }
             }

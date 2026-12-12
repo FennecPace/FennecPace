@@ -1,0 +1,84 @@
+// Long lists: a scrolling list that makes only the rows in view (`ListView`), and the one-line
+// entry for it (`ListLine`). Hundreds of entries scroll as smoothly as ten: a `for` placed
+// directly inside a `ListView` is instantiated lazily, only for the rows on screen (the Slint
+// compiler does this for an element named `ListView` that has the scroll properties below).
+// Give the list a height (or let a layout stretch it); rows should share one height.
+//
+//     ListView { for item in items: ListLine { title: item.name; detail: item.detail; } }
+
+import { Theme } from "../theme/tokens.slint";
+import { Body, Small } from "text.slint";
+
+export component ListView {
+    out property <length> visible-width <=> flick.width;
+    out property <length> visible-height <=> flick.height;
+    in-out property <length> content-width <=> flick.content-width;
+    in-out property <length> content-height <=> flick.content-height;
+    in-out property <length> content-x <=> flick.content-x;
+    in-out property <length> content-y <=> flick.content-y;
+
+    min-height: 0;
+    min-width: 0;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    accessible-role: list;
+
+    flick := Flickable {
+        width: root.width;
+        height: root.height;
+
+        @children
+    }
+
+    // The thumb of `ScrollThumb`, in the list's own coordinates (the rows are placed by the
+    // list, so nothing else may live in the Flickable).
+    Rectangle {
+        visible: flick.content-height > flick.height + 1px;
+        x: root.width - self.width;
+        y: (flick.height - self.height) * clamp(-flick.content-y / max(1px, flick.content-height - flick.height), 0, 1);
+        width: Theme.space-xs;
+        height: max(Theme.space-xl, flick.height * flick.height / max(1px, flick.content-height));
+        border-radius: self.width / 2;
+        background: Theme.text-muted.with-alpha(0.6);
+        accessible-role: none;
+    }
+}
+
+// One entry of a `ListView`: a title and a muted line under it, one line each (cut with an
+// ellipsis, never wrapped, so every entry has the same height), a hairline under both. Room on
+// the right for the list's thumb. Not pressable: for reading.
+//   title, detail
+export component ListLine {
+    in property <string> title;
+    in property <string> detail;
+
+    accessible-role: list-item;
+    accessible-label: root.title;
+    accessible-description: root.detail;
+
+    VerticalLayout {
+        padding-top: Theme.space-xs;
+        padding-bottom: Theme.space-xs;
+        padding-right: Theme.space-sm;
+        spacing: 0;
+
+        Body {
+            text: root.title;
+            overflow: elide;
+            wrap: no-wrap;
+        }
+
+        Small {
+            text: root.detail;
+            color: Theme.text-muted;
+            overflow: elide;
+            wrap: no-wrap;
+        }
+    }
+
+    Rectangle {
+        y: root.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+}

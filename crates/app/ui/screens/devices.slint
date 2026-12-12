@@ -329,9 +329,14 @@ component TreadmillPanel inherits Panel {
     // bottom of the page); `buttons-stacked` puts them one per line.
     in property <bool> next-step;
     in property <bool> buttons-stacked;
+    // A workout whose Start was pressed before a treadmill was connected: the two buttons
+    // become its start and a cancel (same cells, nothing moves).
+    in property <string> wanted-workout;
     callback request-control();
     callback start-free-run();
     callback open-workouts();
+    callback start-workout();
+    callback cancel-wanted();
 
     property <length> action-width: (Theme.dense ? Theme.height-sm * 3.75 : Theme.height-sm * 2.75);
     property <bool> linked: root.link == LinkState.in-control || root.link == LinkState.connected;
@@ -445,11 +450,16 @@ component TreadmillPanel inherits Panel {
                 row: 0;
                 col: 0;
                 fill: true;
-                text: "Start free run";
+                text: root.wanted-workout != "" ? "Start workout" : "Start free run";
+                caption: root.wanted-workout;
                 kind: ButtonKind.primary;
                 enabled: root.linked;
                 clicked => {
-                    root.start-free-run();
+                    if root.wanted-workout != "" {
+                        root.start-workout();
+                    } else {
+                        root.start-free-run();
+                    }
                 }
             }
 
@@ -457,9 +467,13 @@ component TreadmillPanel inherits Panel {
                 row: root.buttons-stacked ? 1 : 0;
                 col: root.buttons-stacked ? 0 : 1;
                 fill: true;
-                text: "Open workouts";
+                text: root.wanted-workout != "" ? "Cancel" : "Open workouts";
                 clicked => {
-                    root.open-workouts();
+                    if root.wanted-workout != "" {
+                        root.cancel-wanted();
+                    } else {
+                        root.open-workouts();
+                    }
                 }
             }
         }
@@ -846,6 +860,9 @@ export component DevicesPage inherits Rectangle {
     callback request-control();
     callback start-free-run();
     callback open-workouts();
+    in property <string> wanted-workout;
+    callback start-workout();
+    callback cancel-wanted();
     callback change-cap-speed(int);
     callback change-cap-incline(int);
     // A cap typed into its stepper (see `Settings.type-value`).
@@ -1007,11 +1024,18 @@ export component DevicesPage inherits Rectangle {
                     request-control => {
                         root.request-control();
                     }
+                    wanted-workout: root.wanted-workout;
                     start-free-run => {
                         root.start-free-run();
                     }
                     open-workouts => {
                         root.open-workouts();
+                    }
+                    start-workout => {
+                        root.start-workout();
+                    }
+                    cancel-wanted => {
+                        root.cancel-wanted();
                     }
                 }
 
@@ -1199,19 +1223,28 @@ export component DevicesPage inherits Rectangle {
 
             Button {
                 fill: true;
-                text: "Workouts";
+                text: root.wanted-workout != "" ? "Cancel" : "Workouts";
                 clicked => {
-                    root.open-workouts();
+                    if root.wanted-workout != "" {
+                        root.cancel-wanted();
+                    } else {
+                        root.open-workouts();
+                    }
                 }
             }
 
             Button {
                 fill: true;
-                text: "Start free run";
+                text: root.wanted-workout != "" ? "Start workout" : "Start free run";
+                caption: root.wanted-workout;
                 kind: ButtonKind.primary;
                 enabled: root.can-run;
                 clicked => {
-                    root.start-free-run();
+                    if root.wanted-workout != "" {
+                        root.start-workout();
+                    } else {
+                        root.start-free-run();
+                    }
                 }
             }
         }

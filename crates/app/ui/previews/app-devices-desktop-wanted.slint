@@ -1,0 +1,19 @@
+// Preview only: Devices page while a workout waits for a treadmill (Start was pressed on the
+// Workouts page with nothing connected).
+
+import { Nav, Workouts } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.devices;
+        Workouts.wanted-name = "Anaerobic intervals";
+    }
+
+    AppRoot {
+    }
+}

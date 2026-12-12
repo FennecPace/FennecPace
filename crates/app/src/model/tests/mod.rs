@@ -41,6 +41,7 @@ mod summary;
 mod typed;
 mod update;
 mod voice;
+mod voices;
 mod workout;
 
 use std::collections::VecDeque;
@@ -350,10 +351,16 @@ impl Rig {
             Command::FootPodStart | Command::FootPodStop | Command::FootPodSend(_) => Vec::new(),
             // The updater's answers are the tests' to send (`Input::Update`).
             Command::Update(_) | Command::OpenReleasePage(_) => Vec::new(),
+            // The voice downloads' answers are the tests' to send (`Input::Voice`).
+            Command::UseVoice(_)
+            | Command::DownloadVoice(_)
+            | Command::CancelVoiceDownload(_)
+            | Command::RemoveVoice(_) => Vec::new(),
             Command::StopScan
             | Command::SaveSettings(_)
             | Command::PlayCue(..)
-            | Command::Speak(_)
+            | Command::Speak(..)
+            | Command::PrepareSpeech
             | Command::StopSpeech => Vec::new(),
             Command::SaveWorkouts(_) => vec![Input::WorkoutsSaved(
                 self.workouts_save_error.clone().map_or(Ok(()), Err),

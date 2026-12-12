@@ -91,6 +91,8 @@ enum Event {
     FootPodHint(Option<crate::foot_pod::PodHint>),
     /// A report of an updater thread.
     Update(crate::update::Report),
+    /// A voice download or removal reported.
+    Voice(crate::model::voices::VoiceReport),
 }
 
 struct LinkHandle {
@@ -145,6 +147,8 @@ struct Driver<P> {
     pod: crate::foot_pod::Pod,
     /// The update checker's I/O.
     updates: Option<crate::update::Updates>,
+    /// The voices downloaded on demand.
+    voices: Option<crate::voices::Voices>,
 }
 
 /// Wall clock in ms since the Unix epoch; 0 if the clock is before it.
@@ -186,6 +190,8 @@ pub struct Folders {
     pub import: Option<std::sync::Arc<dyn ImportPicker>>,
     /// The update checker's I/O; `None`: nothing is asked (the model has no checker either).
     pub updates: Option<crate::update::Updates>,
+    /// The voices downloaded on demand; `None`: none (the model does not offer them either).
+    pub voices: Option<crate::voices::Voices>,
 }
 
 /// What the driver plays, says and sends out: the outputs that nothing comes back from into
@@ -228,6 +234,7 @@ pub fn run<P: FnMut(View)>(
         logs,
         import,
         updates,
+        voices,
     } = folders;
     let Audio { player, voice, pod } = audio;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -264,6 +271,7 @@ pub fn run<P: FnMut(View)>(
         clock: Instant::now(),
         pod,
         updates,
+        voices,
     };
     runtime.block_on(driver.main(messages, event_rx));
     Ok(())
@@ -490,6 +498,7 @@ impl<P: FnMut(View)> Driver<P> {
             Event::FootPodNote(text) => self.queue.push_back(Input::FootPodNote(text)),
             Event::FootPodHint(hint) => self.queue.push_back(Input::FootPodHint(hint)),
             Event::Update(report) => self.queue.push_back(Input::Update(report)),
+            Event::Voice(report) => self.queue.push_back(Input::Voice(report)),
         }
     }
 
@@ -531,7 +540,9 @@ impl<P: FnMut(View)> Driver<P> {
         match command {
             Command::Gatt(action) => self.gatt(action),
             Command::PlayCue(cue, volume) => self.player.play(cue, volume),
-            Command::Speak(text) => self.voice.speak(&text),
+            Command::Speak(text, volume) => self.voice.speak(&text, volume),
+            Command::PrepareSpeech => self.voice.prepare(),
+            Command::UseVoice(voice) => self.voice.use_voice(voice),
             Command::StopSpeech => self.voice.stop(),
             Command::Connect(DeviceId::Simulator) => {
                 self.end_link();
@@ -663,6 +674,27 @@ impl<P: FnMut(View)> Driver<P> {
                     let events = self.events.clone();
                     updates.spawn(effect, move |report| {
                         let _ = events.send(Event::Update(report));
+                    });
+                }
+            }
+            Command::DownloadVoice(voice) => {
+                if let Some(voices) = &self.voices {
+                    let events = self.events.clone();
+                    voices.download(voice, move |report| {
+                        let _ = events.send(Event::Voice(report));
+                    });
+                }
+            }
+            Command::CancelVoiceDownload(voice) => {
+                if let Some(voices) = &self.voices {
+                    voices.cancel(voice);
+                }
+            }
+            Command::RemoveVoice(voice) => {
+                if let Some(voices) = &self.voices {
+                    let events = self.events.clone();
+                    voices.remove(voice, move |report| {
+                        let _ = events.send(Event::Voice(report));
                     });
                 }
             }

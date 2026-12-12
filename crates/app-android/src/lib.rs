@@ -24,6 +24,9 @@
 //! - Updates (Settings, "About"): the APK of a newer release is downloaded into the app's own
 //!   storage, checked against the release's `SHA256SUMS` and handed to the system installer
 //!   (`update`); the user confirms there.
+//! - Voice cues: the built-in voice runs here too (`voice`), but no voice ships in the APK:
+//!   each is downloaded on the user's tap, and the system's text to speech speaks until then
+//!   and whenever the built-in voice cannot.
 //!
 //! On every other target this library is empty, so host builds and checks are not affected.
 
@@ -35,3 +38,5 @@ mod foot_pod;
 mod pick;
 #[cfg(target_os = "android")]
 mod update;
+#[cfg(target_os = "android")]
+mod voice;

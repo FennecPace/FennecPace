@@ -23,6 +23,11 @@ Source2:        fennecpace-dev
 Source3:        fennecpace.desktop
 Source5:        LICENSE
 Source6:        icons.tar
+# The built-in voice (packaging/voice/fetch.sh linux): data and the runtime library the app
+# loads from there (not linked).
+Source7:        voice.tar
+# The third-party software in the programs and its licence texts (packaging/licences).
+Source8:        THIRD-PARTY-LICENSES.txt
 
 BuildRequires:  binutils
 BuildRequires:  desktop-file-utils
@@ -44,8 +49,11 @@ Requires:       libglvnd-egl%{?_isa}
 Requires:       libglvnd-glx%{?_isa}
 Requires:       hicolor-icon-theme
 Recommends:     bluez
-# Voice cues run spd-say (speech-dispatcher-utils), else espeak-ng.
-Recommends:     (speech-dispatcher-utils or espeak-ng)
+# The voice's runtime library is loaded with dlopen, so its libstdc++ is not seen either.
+Requires:       libstdc++%{?_isa}
+# Voice cues use the built-in voice; spd-say (speech-dispatcher-utils), else espeak-ng, only
+# when it cannot speak.
+Suggests:       (speech-dispatcher-utils or espeak-ng)
 
 %description
 FennecPace controls treadmills that implement the Bluetooth Fitness Machine
@@ -59,6 +67,7 @@ can be tried without a machine. Bluetooth needs BlueZ.
 %prep
 %setup -q -c -T
 tar -xf %{SOURCE6}
+tar -xf %{SOURCE7}
 
 %install
 install -Dpm 0755 %{SOURCE0} %{buildroot}%{_bindir}/fennecpace
@@ -73,17 +82,23 @@ for dir in hicolor/*x*; do
     "%{buildroot}%{_datadir}/icons/hicolor/${dir#hicolor/}/apps/fennecpace.png"
 done
 install -pm 0644 %{SOURCE5} LICENSE
+install -pm 0644 %{SOURCE8} THIRD-PARTY-LICENSES.txt
+install -dm 0755 %{buildroot}%{_prefix}/lib/fennecpace/voice
+install -pm 0644 voice/voice.onnx voice/voice.onnx.json voice/libonnxruntime.so \
+  voice/NOTICE.txt voice/onnxruntime-ThirdPartyNotices.txt %{buildroot}%{_prefix}/lib/fennecpace/voice/
+cp -p voice/NOTICE.txt VOICE-NOTICE.txt
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/fennecpace.desktop
 
 %files
-%license LICENSE
+%license LICENSE VOICE-NOTICE.txt THIRD-PARTY-LICENSES.txt
 %{_bindir}/fennecpace
 %{_bindir}/fennecpace-scan
 %{_bindir}/fennecpace-dev
 %{_datadir}/applications/fennecpace.desktop
 %{_datadir}/icons/hicolor/*/apps/fennecpace.png
+%{_prefix}/lib/fennecpace
 
 %changelog
 * %{pkg_date} Dardrai <26252703+Dardrai@users.noreply.github.com> - %{pkg_version}-1

@@ -1,0 +1,49 @@
+# Parts of FennecPace that do not come through Cargo, kept by hand. generate.py merges them
+# into libraries.tsv and THIRD-PARTY-LICENSES.txt; its `check` verifies every pin below
+# against the file it names, and CI's Android job checks the "gradle" rows against what Gradle
+# resolves. When a version changes there, change it here and run generate.py.
+#
+# Columns (tab-separated):
+#   name, version, platforms (L Linux, W Windows, A Android),
+#   licence (SPDX expression), kind (bundled: shipped by us; system: linked from the
+#   system, not shipped), url (where the source and its notices are),
+#   text (a file under packaging/licences/, "standard" for the licence's usual text as found
+#   in the Cargo packages, "-" for none: system libraries and the notes below),
+#   pin ("path|text" that must occur in that repository file; "lock|crate version" that must be
+#   in the Cargo set; "gradle" for Android's resolved runtime classpath; "-" for none),
+#   note (one line, shown in the full text)
+Skia	from skia-bindings 0.157.0	LWA	BSD-3-Clause	bundled	https://github.com/rust-skia/skia	texts/skia.txt	lock|skia-bindings 0.157.0	Prebuilt by rust-skia (skia-binaries); drawn into the program.
+zlib (in Skia)	unknown	LWA	Zlib	bundled	https://github.com/madler/zlib	-	-	Unverified: Skia's default build compiles it in; not checked against the prebuilt binaries.
+libpng (in Skia)	unknown	LWA	libpng-2.0	bundled	https://github.com/pnggroup/libpng	-	-	Unverified: Skia's default build compiles it in; not checked against the prebuilt binaries.
+libjpeg-turbo (in Skia)	unknown	LWA	IJG AND BSD-3-Clause AND Zlib	bundled	https://github.com/libjpeg-turbo/libjpeg-turbo	-	-	Unverified: Skia's binaries are built with JPEG support; not checked against them.
+Wuffs (in Skia)	unknown	LWA	Apache-2.0 OR MIT	bundled	https://github.com/google/wuffs	-	-	Unverified: Skia's default build compiles it in (GIF); not checked against the prebuilt binaries.
+FreeType (in Skia, Android)	unknown	A	FTL OR GPL-2.0-or-later	bundled	https://freetype.org	-	-	Unverified: Skia for Android compiles its own copy in; not checked against the prebuilt binaries.
+ONNX Runtime	1.32.0	LWA	MIT	bundled	https://github.com/microsoft/onnxruntime	texts/onnxruntime.txt	packaging/voice/fetch.sh|ort_version="1.32.0"	Runtime of the built-in voice, a separate library beside the program; its own third-party notices ship with it (onnxruntime-ThirdPartyNotices.txt).
+androidx.annotation:annotation	1.8.1	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
+androidx.annotation:annotation-experimental	1.4.1	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
+androidx.annotation:annotation-jvm	1.8.1	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
+androidx.arch.core:core-common	2.2.0	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
+androidx.arch.core:core-runtime	2.2.0	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
+androidx.collection:collection	1.4.2	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
+androidx.collection:collection-jvm	1.4.2	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
+androidx.concurrent:concurrent-futures	1.0.0	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
+androidx.core:core	1.17.0	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	android/app/build.gradle.kts|"androidx.core:core:1.17.0"	-
+androidx.core:core-viewtree	1.0.0	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
+androidx.interpolator:interpolator	1.0.0	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
+androidx.lifecycle:lifecycle-common	2.6.2	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
+androidx.lifecycle:lifecycle-runtime	2.6.2	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
+androidx.tracing:tracing	1.2.0	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
+androidx.versionedparcelable:versionedparcelable	1.1.1	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
+com.google.guava:listenablefuture	1.0	A	Apache-2.0	bundled	https://github.com/google/guava	standard	gradle	-
+org.jetbrains:annotations	23.0.0	A	Apache-2.0	bundled	https://github.com/JetBrains/java-annotations	standard	gradle	-
+org.jetbrains.kotlin:kotlin-stdlib	2.2.10	A	Apache-2.0	bundled	https://github.com/JetBrains/kotlin	standard	gradle	-
+org.jetbrains.kotlinx:kotlinx-coroutines-android	1.8.1	A	Apache-2.0	bundled	https://github.com/Kotlin/kotlinx.coroutines	standard	gradle	-
+org.jetbrains.kotlinx:kotlinx-coroutines-core	1.8.1	A	Apache-2.0	bundled	https://github.com/Kotlin/kotlinx.coroutines	standard	gradle	-
+org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm	1.8.1	A	Apache-2.0	bundled	https://github.com/Kotlin/kotlinx.coroutines	standard	gradle	-
+org.jspecify:jspecify	1.0.0	A	Apache-2.0	bundled	https://github.com/jspecify/jspecify	standard	gradle	-
+GNU C Library (glibc)	system	L	LGPL-2.1-or-later	system	https://www.gnu.org/software/libc/	-	-	libc, libm, the dynamic loader.
+GCC runtime (libgcc_s, libstdc++)	system	L	GPL-3.0-or-later WITH GCC-exception-3.1	system	https://gcc.gnu.org	-	-	libstdc++ for the voice runtime.
+ALSA library (libasound)	system	L	LGPL-2.1-or-later	system	https://www.alsa-project.org	-	-	Sound output.
+D-Bus library (libdbus-1)	system	L	AFL-2.1 OR GPL-2.0-or-later	system	https://www.freedesktop.org/wiki/Software/dbus/	-	-	Bluetooth (BlueZ) and the screen-on request.
+Fontconfig	system	L	HPND-sell-variant	system	https://www.freedesktop.org/wiki/Software/fontconfig/	-	-	Finds the system's fonts.
+FreeType	system	L	FTL OR GPL-2.0-or-later	system	https://freetype.org	-	-	Reads the system's fonts.

@@ -5,7 +5,8 @@ import { Theme } from "../theme/tokens.slint";
 import { Icon, IconName } from "icon.slint";
 import { Pressable, FocusRing, InteractionStyle } from "pressable.slint";
 import { Button, ButtonKind, ButtonSize, ButtonMetrics } from "button.slint";
-import { Body } from "text.slint";
+import { Body, Caption } from "text.slint";
+import { ScrollThumb } from "page.slint";
 
 // One-line text field. Shows `value` until the user types; the typed text is handed over with
 // `committed` on Enter or when the field loses focus, and the host decides what to keep. A new
@@ -222,7 +223,14 @@ export component SearchField inherits Rectangle {
 // Drop-down choice. `selected` -1 shows `fallback` (for a value outside `options`).
 //   options, selected, fallback, enabled, label (accessible name)
 //   size       ButtonSize.small (default) or .regular.
+//   fit        never narrower than the shown option (with the arrow): the name is never cut;
+//              off (default) it shrinks like any stretching control.
+//   notes      a muted word beside each option in the open list, by index ("female"); empty
+//              or missing: none. The list is as wide as the widest name with its note.
 //   activated(index)
+//
+// The open list shows every option. Where the window is too short for it, the list gets the
+// window's height and scrolls, with a thumb; it opens scrolled to the selected option.
 //
 //     Choice { label: "Step kind"; options: ["Warm-up", "Run"]; selected: 1; activated(i) => { ... } }
 export component Choice {
@@ -232,6 +240,8 @@ export component Choice {
     in property <bool> enabled: true;
     in property <string> label;
     in property <ButtonSize> size: ButtonSize.small;
+    in property <bool> fit;
+    in property <[string]> notes;
     callback activated(int);
 
     property <length> h: ButtonMetrics.height(root.size);
@@ -241,7 +251,7 @@ export component Choice {
     min-height: root.h;
     preferred-height: root.h;
     vertical-stretch: 0;
-    min-width: 0;
+    min-width: root.fit ? shown.preferred-width + 2 * Theme.space-sm + Theme.space-xs + Theme.icon-size-small : 0;
     preferred-width: 0;
     horizontal-stretch: 1;
     accessible-role: combobox;
@@ -266,7 +276,7 @@ export component Choice {
         padding-right: Theme.space-sm;
         spacing: Theme.space-xs;
 
-        Text {
+        shown := Text {
             text: root.selected >= 0 ? root.options[root.selected] : root.fallback;
             font-size: root.font-size;
             color: root.enabled ? Theme.text : Theme.text-secondary;
@@ -298,10 +308,16 @@ export component Choice {
         }
     }
 
+    // The open list: one row per option, a gap between rows, padding around.
+    property <length> row-gap: 2px;
+    property <length> list-height: root.options.length * (root.h + root.row-gap) - root.row-gap + 2 * Theme.space-xs;
+
     popup := PopupWindow {
         x: 0;
         y: root.height + 2px;
-        width: max(root.width, 140px);
+        width: max(root.width, 140px, list.preferred-width);
+        // Never taller than the window (less a margin): the rest scrolls.
+        height: min(root.list-height, max(root.h * 3, Theme.window-height - 2 * Theme.space-sm));
 
         Rectangle {
             background: Theme.surface;
@@ -310,36 +326,65 @@ export component Choice {
             border-color: Theme.control-border;
             drop-shadow-blur: 16px;
             drop-shadow-color: Theme.shadow;
+            clip: true;
 
-            VerticalLayout {
-                padding: Theme.space-xs;
-                spacing: 2px;
+            flick := Flickable {
+                width: parent.width;
+                height: parent.height;
+                content-height: root.list-height;
+                // Opens with the selected option in view (the last rows at the bottom).
+                content-y: -clamp(root.selected * (root.h + root.row-gap) - (self.height - root.h) / 2, 0, max(0px, root.list-height - self.height));
 
-                for o[i] in root.options: Rectangle {
-                    height: root.h;
-                    border-radius: Theme.radius-sm;
-                    background: i == root.selected ? Theme.control-selected
-                        : InteractionStyle.fill(transparent, item.hovered, item.pressed);
-                    accessible-role: list-item;
-                    accessible-label: o;
-                    accessible-checked: i == root.selected;
+                list := VerticalLayout {
+                    padding: Theme.space-xs;
+                    spacing: root.row-gap;
 
-                    Body {
-                        x: Theme.space-sm;
-                        width: parent.width - 2 * Theme.space-sm;
-                        text: o;
-                        font-size: root.font-size;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
+                    for o[i] in root.options: Rectangle {
+                        height: root.h;
+                        border-radius: Theme.radius-sm;
+                        background: i == root.selected ? Theme.control-selected
+                            : InteractionStyle.fill(transparent, item.hovered, item.pressed);
+                        accessible-role: list-item;
+                        accessible-label: o;
+                        accessible-checked: i == root.selected;
 
-                    item := Pressable {
-                        focusable: false;
-                        activated => {
-                            root.activated(i);
-                            popup.close();
+                        HorizontalLayout {
+                            padding-left: Theme.space-sm;
+                            padding-right: Theme.space-sm;
+                            spacing: Theme.space-md;
+
+                            Body {
+                                text: o;
+                                font-size: root.font-size;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+
+                            if i < root.notes.length && root.notes[i] != "": Caption {
+                                text: root.notes[i];
+                                vertical-alignment: center;
+                                horizontal-alignment: right;
+                                horizontal-stretch: 0;
+                                accessible-role: none;
+                            }
+                        }
+
+                        item := Pressable {
+                            focusable: false;
+                            activated => {
+                                root.activated(i);
+                                popup.close();
+                            }
                         }
                     }
+                }
+
+                ScrollThumb {
+                    view-width: flick.width - 2px;
+                    view-height: flick.height;
+                    content-height: flick.content-height;
+                    content-y: flick.content-y;
                 }
             }
         }

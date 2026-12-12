@@ -30,8 +30,14 @@ src="$work/sources"
 mkdir -p "$src"
 
 cp "$bindir/fennecpace" "$bindir/fennecpace-scan" "$bindir/fennecpace-dev" "$src/"
-cp "$root/packaging/linux/fennecpace.desktop" "$root/LICENSE" "$src/"
+cp "$root/packaging/linux/fennecpace.desktop" "$root/LICENSE" \
+  "$root/packaging/licences/THIRD-PARTY-LICENSES.txt" "$src/"
 tar -C "$root/packaging/icons" -cf "$src/icons.tar" hicolor
+for file in voice.onnx voice.onnx.json libonnxruntime.so NOTICE.txt onnxruntime-ThirdPartyNotices.txt; do
+  [[ -f "$bindir/voice/$file" ]] || { echo "missing $bindir/voice/$file: run packaging/voice/fetch.sh linux" >&2; exit 1; }
+done
+tar -C "$bindir" -cf "$src/voice.tar" voice/voice.onnx voice/voice.onnx.json \
+  voice/libonnxruntime.so voice/NOTICE.txt voice/onnxruntime-ThirdPartyNotices.txt
 
 epoch="${SOURCE_DATE_EPOCH:-$(git -C "$root" log -1 --format=%ct 2>/dev/null || date +%s)}"
 export SOURCE_DATE_EPOCH="$epoch"

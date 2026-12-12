@@ -12,6 +12,9 @@
 // release APK is signed with the debug key of the machine that builds it.
 
 import groovy.json.JsonSlurper
+import java.net.URI
+import java.security.MessageDigest
+import java.util.zip.ZipFile
 import javax.inject.Inject
 
 plugins {
@@ -26,6 +29,31 @@ val appMinSdkLevel = 26
 
 /** Native ABIs: 64-bit ARM phones only (see android/README.md). */
 val appAbis = listOf("arm64-v8a")
+
+/**
+ * ONNX Runtime, the inference runtime of the built-in voice: Microsoft's official Android build
+ * (Maven Central `com.microsoft.onnxruntime:onnxruntime-android`), the version the desktop
+ * packages ship (packaging/voice/fetch.sh) and the `ort` crate's API level (24) accepts. Only its
+ * `libonnxruntime.so` for [appAbis] goes into the APK; the voices themselves are downloaded in
+ * the app. Each file is checked against its pinned SHA-256.
+ */
+val onnxRuntimeVersion = "1.32.0"
+val onnxRuntimeFiles = mapOf(
+    "onnxruntime-android.aar" to (
+        "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/" +
+            "$onnxRuntimeVersion/onnxruntime-android-$onnxRuntimeVersion.aar" to
+            "8e8dbb412ed4939675a157702f0c1e3621b436a645af7f7244536ac20bfad628"
+        ),
+    "LICENSE" to (
+        "https://raw.githubusercontent.com/microsoft/onnxruntime/v$onnxRuntimeVersion/LICENSE" to
+            "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+        ),
+    "ThirdPartyNotices.txt" to (
+        "https://raw.githubusercontent.com/microsoft/onnxruntime/v$onnxRuntimeVersion/" +
+            "ThirdPartyNotices.txt" to
+            "d8696258afcf9df7827a5e01d6b6d55ee9b461b4e82020f5f48242deb9cc2270"
+        ),
+)
 
 val workspaceDir: File = rootDir.parentFile
 val cargoExecutable = providers.gradleProperty("fennecpace.cargo").getOrElse("cargo")
@@ -74,6 +102,15 @@ android {
                 "proguard-rules.pro",
             )
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Native libraries compressed in the APK and unpacked at install: the download is
+            // about 40 MB smaller than with them stored (the voice runtime alone is 36 MB
+            // uncompressed, 14 MB compressed), for some disk space on the phone.
+            useLegacyPackaging = true
         }
     }
 
@@ -165,6 +202,119 @@ abstract class CargoNdk : DefaultTask() {
     }
 }
 
+/** Downloads pinned files into `outputDir`, each checked against its SHA-256. */
+abstract class PinnedDownload : DefaultTask() {
+    /** File name to (URL, SHA-256). */
+    @get:Input
+    abstract val files: MapProperty<String, Pair<String, String>>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun download() {
+        val out = outputDir.get().asFile
+        out.mkdirs()
+        for ((name, pin) in files.get()) {
+            val (url, sha256) = pin
+            val file = out.resolve(name)
+            if (file.isFile && sha256Of(file) == sha256) continue
+            val part = out.resolve("$name.part")
+            URI(url).toURL().openStream().use { input ->
+                part.outputStream().use { input.copyTo(it) }
+            }
+            val got = sha256Of(part)
+            if (got != sha256) {
+                part.delete()
+                throw GradleException("$url: SHA-256 $got, expected $sha256")
+            }
+            part.renameTo(file)
+        }
+    }
+
+    private fun sha256Of(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(1 shl 16)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+}
+
+/** The voice runtime's library for each ABI, taken from the downloaded AAR, as `<abi>/`. */
+abstract class VoiceRuntime : DefaultTask() {
+    @get:InputDirectory
+    abstract val downloads: DirectoryProperty
+
+    @get:Input
+    abstract val abis: ListProperty<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun extract() {
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        ZipFile(downloads.get().asFile.resolve("onnxruntime-android.aar")).use { aar ->
+            for (abi in abis.get()) {
+                val entry = aar.getEntry("jni/$abi/libonnxruntime.so")
+                    ?: throw GradleException("the ONNX Runtime AAR has no library for $abi")
+                val target = out.resolve("$abi/libonnxruntime.so")
+                target.parentFile.mkdirs()
+                aar.getInputStream(entry).use { input ->
+                    target.outputStream().use { input.copyTo(it) }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The licence notices of the built-in voice, as APK assets under `licenses/`: the voices' and
+ * the runtime's notice (packaging/voice/NOTICE.txt, the same file the desktop packages ship,
+ * with ONNX Runtime's licence appended) and the runtime's third-party notices.
+ */
+abstract class VoiceNotices : DefaultTask() {
+    @get:InputFile
+    abstract val notice: RegularFileProperty
+
+    @get:InputDirectory
+    abstract val downloads: DirectoryProperty
+
+    @get:Input
+    abstract val version: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val out = outputDir.get().asFile.resolve("licenses")
+        out.deleteRecursively()
+        out.mkdirs()
+        val downloaded = downloads.get().asFile
+        val rule = "-".repeat(78)
+        out.resolve("voice-NOTICE.txt").writeText(
+            notice.get().asFile.readText() + "\n" + rule + "\n" +
+                "ONNX Runtime ${version.get()}: LICENSE\n" + rule + "\n" +
+                downloaded.resolve("LICENSE").readText(),
+        )
+        downloaded.resolve("ThirdPartyNotices.txt")
+            .copyTo(out.resolve("onnxruntime-ThirdPartyNotices.txt"), overwrite = true)
+    }
+}
+
+val onnxRuntimeDownload = tasks.register<PinnedDownload>("downloadVoiceRuntime") {
+    files.set(onnxRuntimeFiles)
+    outputDir.set(layout.buildDirectory.dir("downloads/onnxruntime-$onnxRuntimeVersion"))
+}
+
 androidComponents {
     onVariants { variant ->
         val name = variant.name.replaceFirstChar(Char::uppercaseChar)
@@ -178,6 +328,41 @@ androidComponents {
             cargo.set(cargoExecutable)
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(build, CargoNdk::outputDir)
+        val runtime = tasks.register<VoiceRuntime>("voiceRuntime$name") {
+            downloads.set(onnxRuntimeDownload.flatMap { it.outputDir })
+            abis.set(appAbis)
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(runtime, VoiceRuntime::outputDir)
+        val notices = tasks.register<VoiceNotices>("voiceNotices$name") {
+            notice.set(workspaceDir.resolve("packaging/voice/NOTICE.txt"))
+            downloads.set(onnxRuntimeDownload.flatMap { it.outputDir })
+            version.set(onnxRuntimeVersion)
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(notices, VoiceNotices::outputDir)
         variant.sources.java?.addStaticSourceDirectory(btleplugJava)
+        val licenceList = tasks.register<LicenceList>("licenceList$name") {
+            list.set(workspaceDir.resolve("packaging/licences/THIRD-PARTY-LICENSES.txt"))
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(licenceList, LicenceList::outputDir)
+    }
+}
+
+/**
+ * The third-party software in the app and its licence texts (packaging/licences, generated
+ * from Cargo.lock), as the APK asset `licenses/THIRD-PARTY-LICENSES.txt`. Settings, About,
+ * "Licences" hands it to the share sheet.
+ */
+abstract class LicenceList : DefaultTask() {
+    @get:InputFile
+    abstract val list: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val out = outputDir.get().asFile.resolve("licenses")
+        out.mkdirs()
+        list.get().asFile.copyTo(out.resolve("THIRD-PARTY-LICENSES.txt"), overwrite = true)
     }
 }

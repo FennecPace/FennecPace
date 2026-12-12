@@ -908,6 +908,9 @@ impl App {
             let any_over = rows.iter().any(|r| r.over_cap);
             view.selected_builtin = entry.builtin;
             view.selected_name.clone_from(&workout.name);
+            if self.start_wanted {
+                view.wanted_name.clone_from(&workout.name);
+            }
             view.selected_duration_s = figures.duration.map_or(0, secs);
             view.selected_distance_m = figures.distance_m.map_or(0, int);
             view.selected_peak_speed = int(figures.peak_speed);
@@ -972,6 +975,38 @@ impl App {
                     on: s.voice_messages.is_on(c),
                 })
                 .collect(),
+            voices_shown: self.voices_offered,
+            voice_index: i32::try_from(s.voice.index()).unwrap_or(0),
+            voice_options: super::voices::VoiceChoice::ALL
+                .iter()
+                .map(|v| v.label().to_owned())
+                .collect(),
+            voice_groups: super::voices::VoiceChoice::ALL
+                .iter()
+                .map(|v| v.group().label().to_owned())
+                .collect(),
+            voice_names: super::voices::VoiceChoice::ALL
+                .iter()
+                .map(|v| v.label())
+                .collect::<Vec<_>>()
+                .join(" "),
+            voice_status: super::voices::status(
+                s.voice,
+                self.voice_stores[s.voice.index()],
+                self.speaking,
+                self.bundled_voice,
+            ),
+            voice_action: super::voices::action(
+                s.voice,
+                self.voice_stores[s.voice.index()],
+                self.bundled_voice,
+            ),
+            voice_test_enabled: self.voice_available
+                && super::voices::can_test(
+                    s.voice,
+                    self.voice_stores[s.voice.index()],
+                    self.bundled_voice,
+                ),
             mute_confirm: self
                 .mute_pending
                 .map_or_else(Default::default, |m| view::MuteConfirm {

@@ -88,3 +88,32 @@ export component ScrollColumn inherits Flickable {
         content-y: root.content-y;
     }
 }
+
+// A long text in a box of its own height that scrolls (a licence notice in a `Sheet`), with
+// the thumb of `ScrollThumb`. Give it a height; the text wraps at its width.
+//   text, label (accessible name)
+//
+//     ScrollText { height: 300px; text: notice; label: "Licences"; }
+export component ScrollText inherits Flickable {
+    in property <string> text;
+    in property <string> label;
+
+    content-height: body.preferred-height;
+    content-width: root.width;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.label;
+
+    body := Small {
+        x: 0;
+        width: root.width - Theme.space-sm;
+        text: root.text;
+        wrap: word-wrap;
+    }
+
+    ScrollThumb {
+        view-width: root.width;
+        view-height: root.height;
+        content-height: root.content-height;
+        content-y: root.content-y;
+    }
+}

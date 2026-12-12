@@ -12,6 +12,8 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
@@ -124,7 +126,8 @@ class MainActivity : NativeActivity() {
      * Called by the native library (on its own thread) with a file it wrote below
      * `files/reports/`, the file's MIME type and its kind (`check`: a report of the check,
      * `debug`: the debug info zip, `run`: a run as FIT or TCX, `data`: the user's data file;
-     * the keys of `FileKind` in `crates/app/src/export.rs`): opens the system share sheet for
+     * the keys of `FileKind` in `crates/app/src/export.rs`; `licences`: the list of every
+     * licence text, from Settings, About, "Licences"): opens the system share sheet for
      * it. The kind only picks the sheet's title; the folder was chosen by the native library.
      * The receiving app gets read access to this one file through the app's FileProvider;
      * nothing else of the app's storage is reachable. Throws if the file is not inside the
@@ -148,6 +151,7 @@ class MainActivity : NativeActivity() {
                 "debug" -> R.string.share_debug
                 "run" -> R.string.share_run
                 "data" -> R.string.share_data
+                "licences" -> R.string.share_licences
                 else -> R.string.share_file
             }
             startActivity(Intent.createChooser(send, getString(title)))
@@ -224,6 +228,31 @@ class MainActivity : NativeActivity() {
         }
     }
 
+    /** Gives the focus back once a sentence of the built-in voice has played. */
+    private val focusTimer: Handler by lazy { Handler(Looper.getMainLooper()) }
+
+    /**
+     * Called by the native library (on its speech thread) right before a sentence of the
+     * built-in voice plays through the app's own audio output: take the audio focus with
+     * ducking for [ms] milliseconds, as for the system's speech, so music gets quieter
+     * meanwhile. 0: give it back now (the sentence could not be played).
+     */
+    @Suppress("unused")
+    fun duckFor(ms: Long) {
+        runOnUiThread {
+            // A newer sentence (either voice) owns the focus from here on.
+            utterance += 1
+            val mine = utterance
+            focusTimer.removeCallbacksAndMessages(null)
+            if (ms <= 0) {
+                releaseFocus()
+            } else {
+                requestFocus()
+                focusTimer.postDelayed({ if (utterance == mine) releaseFocus() }, ms)
+            }
+        }
+    }
+
     private fun onSpeechReady(status: Int) {
         val engine = tts ?: return
         val language = if (status == TextToSpeech.SUCCESS) engine.setLanguage(Locale.US) else null
@@ -292,6 +321,7 @@ class MainActivity : NativeActivity() {
     }
 
     private fun shutDownSpeech() {
+        focusTimer.removeCallbacksAndMessages(null)
         releaseFocus()
         tts?.shutdown()
         tts = null

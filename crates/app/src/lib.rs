@@ -65,9 +65,15 @@
 //! - [`sound`]: the cue sounds: tone synthesis (always built) and the audio output (cargo
 //!   feature `sound`; without it a silent player).
 //! - [`speech`]: where voice cues are said (feature `voice-cues`): the platform's
-//!   [`speech::Speaker`]; on the desktop a speech program (Linux) or SAPI (Windows).
+//!   [`speech::Speaker`]; on the desktop the built-in voice (cargo feature `voice`, when its
+//!   files are installed) with a speech program (Linux) or SAPI (Windows) behind it.
 //! - [`foot_pod`]: where the foot pod runs (feature `foot-pod`, "Send speed to a watch"):
 //!   the platform's [`foot_pod::FootPodLink`]: BlueZ on Linux, WinRT on Windows.
+//! - [`voices`]: the voices downloaded on demand (Settings, "Voice"): download, checks,
+//!   removal.
+//! - [`licences`]: the licence notice shown in Settings, About, "Licences".
+//! - [`third_party`]: the third-party libraries listed there, and the file with every licence
+//!   text.
 //! - [`update`]: the update checker's I/O (release feed, download, install); the platform's
 //!   [`update::Installer`]. Its logic is the crate `fennecpace-update`.
 
@@ -92,6 +98,7 @@ pub mod desktop_entry;
 mod driver;
 pub mod export;
 pub mod foot_pod;
+pub mod licences;
 pub mod model;
 pub mod persist;
 pub mod run_export;
@@ -101,7 +108,9 @@ mod search;
 pub mod simulator;
 pub mod sound;
 pub mod speech;
+pub mod third_party;
 pub mod update;
+pub mod voices;
 
 use std::thread::JoinHandle;
 
@@ -178,7 +187,12 @@ impl Options {
             exporter: None,
             import_from: None,
             screen: None,
-            speaker: Some(speech::platform()),
+            speaker: Some(speech::platform(
+                persist::settings_path()
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
+                    .map(|dir| dir.join(voices::DIR)),
+            )),
             foot_pod: foot_pod::platform(),
         }
     }
@@ -229,6 +243,12 @@ pub fn attach_with_updates(
         .as_deref()
         .and_then(std::path::Path::parent)
         .map(|dir| dir.join(runlog::writer::DIR_NAME));
+    // Downloaded voices live next to the settings file too.
+    let downloads = options
+        .settings_path
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .map(|dir| voices::Voices::new(dir.join(voices::DIR)));
     let exporter = match (options.exporter, desktop) {
         (Some(exporter), _) => exporter,
         (None, Some(desktop)) => std::sync::Arc::new(desktop),
@@ -264,6 +284,13 @@ pub fn attach_with_updates(
     let foot_pod = options
         .foot_pod
         .unwrap_or_else(|| std::sync::Arc::new(foot_pod::NoFootPod));
+    let voice_cues = settings.voice_cues;
+    // The voice choice is offered where the built-in voice speaks and voices can be kept.
+    let downloads = downloads.filter(|_| speaker.voices());
+    let downloaded = downloads
+        .as_ref()
+        .map(voices::Voices::scan)
+        .unwrap_or_default();
     let mut app = App::new(settings, options.features.as_deref())
         .with_workouts(saved)
         .with_saved_devices(devices)
@@ -271,13 +298,25 @@ pub fn attach_with_updates(
         .with_screen_keeper(keeper.is_some())
         .with_voice(speaker.available())
         .with_voice_hint(speaker.install_hint())
-        .with_foot_pod(foot_pod.available());
+        .with_foot_pod(foot_pod.available())
+        .with_voices(
+            downloads.is_some(),
+            model::voices::VoiceChoice::BUNDLED,
+            &downloaded,
+        );
+    speaker.use_voice(app.speaking_voice());
+    // The built-in voice loads its model in the background now, so the first cue is not late.
+    if voice_cues {
+        speaker.prepare();
+    }
     if let Some(updates) = &updates {
         app = app.with_updates(updates.kind(), updates.policy().clone());
     }
 
     let (messages, rx) = tokio::sync::mpsc::unbounded_channel();
     bind::wire(window, &messages);
+    licences::show(window, &licences::installed());
+    third_party::show(window);
     let mut show = bind::pusher(window.as_weak());
     // The display is kept on from the view the window gets; the keeper's own thread does the
     // asking. Without a thread the run goes on with the screen as the system keeps it.
@@ -306,6 +345,7 @@ pub fn attach_with_updates(
                 logs,
                 import,
                 updates,
+                voices: downloads,
             };
             if let Err(error) = driver::run(app, store, rx, push, audio, exporter, folders) {
                 eprintln!("fennecpace: controller stopped: {error}");

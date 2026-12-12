@@ -6,6 +6,11 @@
 //! "Heart-rate zones" (switched by the zones and by the sensors), and the Developer section at
 //! the bottom of About. Inside an open Developer section the "Session log" switch moves
 //! nothing, and neither does an update that is offered (About: status, note, enabled buttons).
+//! In Sound the Voice row keeps its place and size whatever voice is picked and whatever its
+//! line and button say (a download's percentage, Download, Cancel, Remove), the phone's states
+//! included (the system's voice picked by default, Kathleen to download); and in every state, at
+//! every width, the voice's choice and its buttons lie inside the row, so the choice gets the
+//! whole width of the voice's name.
 //!
 //! Elements are found by their ids, which debug builds carry (see `build.rs`). The Slint
 //! testing platform allows one event loop per process: one test in this file (the search has
@@ -62,6 +67,8 @@ const TABS: [&[(&str, usize)]; 6] = [
         ("countdown-beeps", 1),
         ("lap-sound", 1),
         ("voice-cues", 1),
+        // The voice choice (the test's platform offers it).
+        ("voice", 1),
         // One per voice cue kind (see `Settings.voice-messages`).
         ("voice-kind", 5),
         ("always-on", 1),
@@ -80,12 +87,21 @@ const TABS: [&[(&str, usize)]; 6] = [
         ("machine-check", 1),
     ],
     &[("export-data", 1), ("import-data", 1), ("export-debug", 1)],
-    &[("version", 1), ("update-checks", 1), ("developer", 1)],
+    &[
+        ("version", 1),
+        ("update-checks", 1),
+        ("licences", 1),
+        ("developer", 1),
+    ],
 ];
 /// Ids measured besides the rows: the tab bar, and the rows inside Developer.
 const OTHERS: [&str; 2] = ["tabs", "developer-row"];
 /// Rounding of the layout.
 const SLACK: f32 = 0.5;
+/// Joe's and the system voice's places in the voice list.
+const JOE: i32 = 4;
+const NORMAN: i32 = 7;
+const SYSTEM: i32 = 9;
 
 fn temp_dir() -> PathBuf {
     let nanos = SystemTime::now()
@@ -168,6 +184,29 @@ struct Switch {
     fold: Fold,
 }
 
+/// A platform that speaks and offers the voice choice (as with the built-in voice installed),
+/// so the Voice row is there. Says nothing.
+#[derive(Debug)]
+struct Voices;
+
+impl fennecpace::speech::Speaker for Voices {
+    fn available(&self) -> bool {
+        true
+    }
+
+    fn voices(&self) -> bool {
+        true
+    }
+
+    fn speak(&self, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn stop(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 fn option(window: &AppWindow, option: SettingOption, on: bool) {
     window.global::<Settings>().invoke_set_option(option, on);
 }
@@ -202,6 +241,115 @@ fn offer_update(window: &AppWindow, on: bool) {
     updates.set_has_page(on);
     updates.set_can_update(on);
     updates.set_can_check(on);
+}
+
+/// The Voice row's line and button as the model shows them for the built-in voice.
+fn voice_built_in(window: &AppWindow) {
+    let settings = window.global::<Settings>();
+    settings.set_voice_status("Built in".into());
+    settings.set_voice_action("".into());
+}
+
+/// A download of Joe running (`on`): the percentage line and "Cancel". Set straight on the
+/// global: the test must not download, and the model leaves these as set until its own view of
+/// them changes. Off: back to what the model shows.
+fn voice_downloading(window: &AppWindow, on: bool) {
+    if on {
+        let settings = window.global::<Settings>();
+        settings.set_voice_status("Downloading… 42%. Until then: Kathleen".into());
+        settings.set_voice_action("Cancel".into());
+    } else {
+        voice_built_in(window);
+    }
+}
+
+/// Joe downloaded and chosen (`on`): "Downloaded" and "Remove". Set as above.
+fn voice_downloaded(window: &AppWindow, on: bool) {
+    if on {
+        let settings = window.global::<Settings>();
+        settings.set_voice_index(JOE);
+        settings.set_voice_status("Downloaded".into());
+        settings.set_voice_action("Remove".into());
+    } else {
+        window.global::<Settings>().set_voice_index(0);
+        voice_built_in(window);
+    }
+}
+
+/// The phone's default (`on`): the system's voice picked, no button. Set as above.
+fn voice_phone_system(window: &AppWindow, on: bool) {
+    if on {
+        let settings = window.global::<Settings>();
+        settings.set_voice_index(SYSTEM);
+        settings.set_voice_status("The device's own speech".into());
+        settings.set_voice_action("".into());
+    } else {
+        window.global::<Settings>().set_voice_index(0);
+        voice_built_in(window);
+    }
+}
+
+/// The phone with Kathleen picked and not downloaded (`on`): her line and "Download". Set as
+/// above.
+fn voice_phone_kathleen(window: &AppWindow, on: bool) {
+    if on {
+        let settings = window.global::<Settings>();
+        settings.set_voice_status("Not downloaded yet (63 MB). Until then: System voice".into());
+        settings.set_voice_action("Download".into());
+    } else {
+        voice_built_in(window);
+    }
+}
+
+/// Where the Voice row's choice or its buttons stick out of the row (at the window's width,
+/// in the state shown); `None` when all lie inside, or the row is not shown.
+fn voice_overflow(window: &AppWindow) -> Option<String> {
+    let row = ElementHandle::find_by_element_id(window, "SettingsPage::voice")
+        .find(|e| e.size().width > 0.0)?;
+    let (left, right) = (
+        row.absolute_position().x,
+        row.absolute_position().x + row.size().width,
+    );
+    let (top, bottom) = (
+        row.absolute_position().y,
+        row.absolute_position().y + row.size().height,
+    );
+    let settings = window.global::<Settings>();
+    let action = settings.get_voice_action();
+    let mut labels = vec!["Voice", "Test the voice"];
+    if !action.is_empty() {
+        labels.push(action.as_str());
+    }
+    let mut out = Vec::new();
+    for label in labels {
+        // Only what lies in the row's height: the same words elsewhere do not count.
+        let shown: Vec<ElementHandle> = ElementHandle::find_by_accessible_label(window, label)
+            .filter(|e| {
+                let (y, h) = (e.absolute_position().y, e.size().height);
+                e.size().width > 0.0 && y >= top - SLACK && y + h <= bottom + SLACK
+            })
+            .collect();
+        if shown.is_empty() {
+            out.push(format!("{label} not found"));
+        }
+        for e in shown {
+            let (x, w) = (e.absolute_position().x, e.size().width);
+            if x < left - SLACK || x + w > right + SLACK {
+                out.push(format!(
+                    "{label} at {x}..{} outside the row {left}..{right}",
+                    x + w
+                ));
+            }
+        }
+    }
+    (!out.is_empty()).then(|| {
+        format!(
+            "voice {} ({}): {}",
+            settings.get_voice_index(),
+            settings.get_voice_status(),
+            out.join("; ")
+        )
+    })
 }
 
 /// The switches per tab, in the order they are switched.
@@ -244,6 +392,52 @@ fn switches(tab: usize) -> Vec<Switch> {
                 name: "Sound on lap",
                 get: |w| w.global::<Settings>().get_lap_sound(),
                 set: |w, on| option(w, SettingOption::LapSound, on),
+                fold: Fold::None,
+            },
+            // Picking a voice that is not downloaded (through the model): its line says the
+            // voice before speaks, and "Download" comes beside the choice.
+            Switch {
+                name: "Voice Joe picked",
+                get: |w| w.global::<Settings>().get_voice_index() == JOE,
+                set: |w, on| {
+                    w.global::<Settings>()
+                        .invoke_set_voice(if on { JOE } else { 0 })
+                },
+                fold: Fold::None,
+            },
+            // A newer voice, near the end of the list.
+            Switch {
+                name: "Voice Norman picked",
+                get: |w| w.global::<Settings>().get_voice_index() == NORMAN,
+                set: |w, on| {
+                    w.global::<Settings>()
+                        .invoke_set_voice(if on { NORMAN } else { 0 })
+                },
+                fold: Fold::None,
+            },
+            Switch {
+                name: "Voice downloading",
+                get: |w| w.global::<Settings>().get_voice_action() == "Cancel",
+                set: voice_downloading,
+                fold: Fold::None,
+            },
+            Switch {
+                name: "Voice downloaded",
+                get: |w| w.global::<Settings>().get_voice_action() == "Remove",
+                set: voice_downloaded,
+                fold: Fold::None,
+            },
+            // The phone: the system's voice by default, Kathleen downloaded on demand.
+            Switch {
+                name: "Phone: system voice",
+                get: |w| w.global::<Settings>().get_voice_index() == SYSTEM,
+                set: voice_phone_system,
+                fold: Fold::None,
+            },
+            Switch {
+                name: "Phone: Kathleen to download",
+                get: |w| w.global::<Settings>().get_voice_action() == "Download",
+                set: voice_phone_kathleen,
                 fold: Fold::None,
             },
             // A kind that asks nothing before it goes off ("Connection lost" would).
@@ -384,6 +578,7 @@ fn reset(window: &AppWindow) {
     feature(window, "run-log", false);
     window.global::<Settings>().set_developer_open(false);
     offer_update(window, false);
+    window.global::<Settings>().invoke_set_voice(0);
 }
 
 fn at_start(window: &AppWindow) -> bool {
@@ -393,6 +588,8 @@ fn at_start(window: &AppWindow) -> bool {
         && !developer_feature(window, "run-log")
         && !window.global::<Troubleshooting>().get_recording()
         && !settings.get_developer_open()
+        && settings.get_voice_index() == 0
+        && settings.get_voice_action().is_empty()
 }
 
 struct Walk {
@@ -406,6 +603,8 @@ struct Walk {
     done: bool,
     /// Per size, per step: the layout after it.
     layouts: Vec<Vec<Layout>>,
+    /// Where the Voice row's controls stuck out of it, per width and state.
+    overflows: Vec<String>,
 }
 
 #[test]
@@ -421,7 +620,7 @@ fn settings_rows_stay_in_place_whatever_is_switched() {
             exporter: None,
             import_from: None,
             screen: Some(Arc::new(NoScreen)),
-            speaker: None,
+            speaker: Some(Arc::new(Voices)),
             foot_pod: None,
         },
     )
@@ -440,6 +639,7 @@ fn settings_rows_stay_in_place_whatever_is_switched() {
         target: false,
         done: false,
         layouts: vec![Vec::new(); SIZES.len()],
+        overflows: Vec::new(),
     }));
     let started = Instant::now();
     let timer = slint::Timer::default();
@@ -479,6 +679,10 @@ fn settings_rows_stay_in_place_whatever_is_switched() {
                     if walk.waited > 5 && ready {
                         let layout = measure(&w);
                         let size = walk.size;
+                        if let Some(overflow) = voice_overflow(&w) {
+                            walk.overflows
+                                .push(format!("{}: {overflow}", SIZES[size].0));
+                        }
                         walk.layouts[size].push(layout);
                         walk.waited = 0;
                         walk.step += 1;
@@ -592,5 +796,14 @@ fn settings_rows_stay_in_place_whatever_is_switched() {
             }
         }
     }
+    failed.extend(walk.overflows.iter().cloned());
+    // The check above ran: the Voice row was measured with its controls.
+    assert!(
+        walk.layouts
+            .iter()
+            .flatten()
+            .any(|l| l.get("voice").is_some_and(|r| !r.is_empty())),
+        "the Voice row was never shown"
+    );
     assert!(failed.is_empty(), "{failed:#?}");
 }

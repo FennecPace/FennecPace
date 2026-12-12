@@ -6,6 +6,38 @@ Source: https://github.com/Dardrai/FennecPace
 Files: *
 Copyright: 2026 FennecPace contributors
 License: GPL-3.0-or-later
+Comment: The programs contain third-party libraries, each under its own licence, among
+ them the UI toolkit under GPL-3.0-only (so the programs as a whole are under GPL-3.0).
+ The list, with every licence text, is /usr/share/doc/fennecpace/THIRD-PARTY-LICENSES.txt.
+
+Files: usr/lib/fennecpace/voice/voice.onnx usr/lib/fennecpace/voice/voice.onnx.json
+Copyright: Piper voice en_US-kathleen-medium, https://huggingface.co/rhasspy/piper-voices
+License: MIT
+Comment: Training data: kathleen dataset (CC0 1.0); base model trained on Hi-Fi TTS reader 92
+ by NVIDIA Corporation (CC BY 4.0). Details in usr/lib/fennecpace/voice/NOTICE.txt.
+
+Files: usr/lib/fennecpace/voice/libonnxruntime.so
+Copyright: Microsoft Corporation
+License: MIT
+Comment: ONNX Runtime; third-party notices in
+ usr/lib/fennecpace/voice/onnxruntime-ThirdPartyNotices.txt.
+
+License: MIT
+ Permission is hereby granted, free of charge, to any person obtaining a copy of this
+ software and associated documentation files (the "Software"), to deal in the Software
+ without restriction, including without limitation the rights to use, copy, modify, merge,
+ publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+ to whom the Software is furnished to do so, subject to the following conditions:
+ .
+ The above copyright notice and this permission notice shall be included in all copies or
+ substantial portions of the Software.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+ INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+ PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR
+ ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ SOFTWARE.
 
 License: GPL-3.0-or-later
  This program is free software: you can redistribute it and/or modify

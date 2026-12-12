@@ -430,6 +430,7 @@ fn workouts(w: &ui::AppWindow, n: &view::WorkoutsView, p: Option<&view::Workouts
         selected_builtin => set_selected_builtin,
         editor_rows => set_editor_rows via |v: &Vec<view::EditorRow>| model(v, editor_row),
         selected_name => set_selected_name,
+        wanted_name => set_wanted_name,
         selected_duration_s => set_selected_duration_s,
         selected_distance_m => set_selected_distance_m,
         selected_peak_speed => set_selected_peak_speed,
@@ -587,6 +588,14 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
             description: s(&m.description),
             on: m.on,
         }),
+        voices_shown => set_voices_shown,
+        voice_index => set_voice_index,
+        voice_options => set_voice_options via |v: &Vec<String>| model(v, |t| s(t)),
+        voice_groups => set_voice_groups via |v: &Vec<String>| model(v, |t| s(t)),
+        voice_names => set_voice_names via s,
+        voice_status => set_voice_status via s,
+        voice_action => set_voice_action via s,
+        voice_test_enabled => set_voice_test_enabled,
         mute_confirm => set_mute_confirm via |m: &view::MuteConfirm| ui::MuteConfirm {
             visible: m.visible,
             title: s(&m.title),
@@ -910,6 +919,7 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
         t.to_string()
     ));
     on!(Workouts, on_start_selected, || UiIntent::StartSelected);
+    on!(Workouts, on_cancel_wanted, || UiIntent::CancelWantedStart);
     on!(Workouts, on_set_profile_collapsed, |on| {
         UiIntent::SetProfileCollapsed(on)
     });
@@ -970,6 +980,9 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(Settings, on_set_density, |d| UiIntent::SetDensity(d.into()));
     on!(Settings, on_set_volume, |v| UiIntent::SetVolume(v.into()));
     on!(Settings, on_test_sound, || UiIntent::TestSound);
+    on!(Settings, on_set_voice, |i| UiIntent::SetVoice(i));
+    on!(Settings, on_voice_action_clicked, || UiIntent::VoiceAction);
+    on!(Settings, on_test_voice, || UiIntent::TestVoice);
     on!(Settings, on_change_hr_max, |d| UiIntent::ChangeHrMax(d));
     on!(Settings, on_change_hr_zone_upper, |zone, d| {
         UiIntent::ChangeHrZoneUpper(zone, d)

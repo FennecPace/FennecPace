@@ -715,6 +715,8 @@ pub struct WorkoutsView {
     pub selected_index: i32,
     pub selected_builtin: bool,
     pub selected_name: String,
+    /// The workout that waits for a treadmill (Start was pressed without one); empty: none.
+    pub wanted_name: String,
     pub editor_rows: Vec<EditorRow>,
     pub selected_duration_s: i32,
     pub selected_distance_m: i32,
@@ -910,6 +912,22 @@ pub struct SettingsView {
     pub voice_unavailable: String,
     /// The voice cue categories, in `VoiceCategory::ALL` order.
     pub voice_messages: Vec<VoiceMessage>,
+    /// The "Voice" row is shown (the platform offers the voice choice).
+    pub voices_shown: bool,
+    /// The chosen voice, by place in `voice_options`.
+    pub voice_index: i32,
+    /// The voices' names, in `VoiceChoice::ALL` order.
+    pub voice_options: Vec<String>,
+    /// The muted word beside each name in the open list ("female", "male", ""), same order.
+    pub voice_groups: Vec<String>,
+    /// Every voice's name in one line, for the search of the "Voice" row.
+    pub voice_names: String,
+    /// One line under the choice: where the chosen voice stands ("Downloading… 42%").
+    pub voice_status: String,
+    /// The button beside the choice ("Download", "Cancel", "Remove"); empty: none.
+    pub voice_action: String,
+    /// The Test button can speak (the platform speaks).
+    pub voice_test_enabled: bool,
     /// The sheet that asks before a safety cue is switched off.
     pub mute_confirm: MuteConfirm,
 }

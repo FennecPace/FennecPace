@@ -12,7 +12,8 @@ pkgdesc='Controls FTMS treadmills over Bluetooth (early development, includes a 
 arch=('x86_64')
 url='https://github.com/Dardrai/FennecPace'
 license=('GPL-3.0-or-later')
-# Linked: glibc, gcc-libs (libgcc_s), dbus (libdbus-1), fontconfig. Loaded at run time by the
+# Linked: glibc, gcc-libs (libgcc_s; libstdc++ for the voice's runtime library), dbus
+# (libdbus-1), fontconfig. Loaded at run time by the
 # UI toolkit, so not seen by any automatic check: wayland (libwayland-client, libwayland-egl),
 # libxkbcommon, libxkbcommon-x11, libx11 (libX11, libX11-xcb), libxcursor, libxi, libxrender,
 # libglvnd (libEGL, libGL).
@@ -20,17 +21,20 @@ depends=('alsa-lib' 'dbus' 'fontconfig' 'gcc-libs' 'glibc' 'hicolor-icon-theme'
          'libglvnd' 'libx11' 'libxcursor' 'libxi' 'libxkbcommon' 'libxkbcommon-x11'
          'libxrender' 'wayland')
 optdepends=('bluez: Bluetooth treadmill connection and the foot pod (send speed to a watch)'
-            'speech-dispatcher: voice cues (spd-say), the preferred speech program'
-            'espeak-ng: voice cues without speech-dispatcher')
+            'speech-dispatcher: voice cues when the built-in voice cannot speak (spd-say)'
+            'espeak-ng: voice cues when the built-in voice cannot speak, without speech-dispatcher')
 # Prebuilt binaries: nothing to compile, no separate debug package.
 options=('!debug' '!lto')
 _sizes=(16 24 32 48 64 128 256 512)
+_voice=('voice.onnx' 'voice.onnx.json' 'libonnxruntime.so' 'NOTICE.txt'
+        'onnxruntime-ThirdPartyNotices.txt')
 source=('fennecpace' 'fennecpace-scan' 'fennecpace-dev' 'fennecpace.desktop'
-        'LICENSE' 'icon-16.png' 'icon-24.png' 'icon-32.png' 'icon-48.png' 'icon-64.png'
-        'icon-128.png' 'icon-256.png' 'icon-512.png')
-# The inputs come from the same CI run; there is nothing to download and check.
+        'LICENSE' 'THIRD-PARTY-LICENSES.txt' 'icon-16.png' 'icon-24.png' 'icon-32.png' 'icon-48.png' 'icon-64.png'
+        'icon-128.png' 'icon-256.png' 'icon-512.png' "${_voice[@]}")
+# The inputs come from the same CI run (the voice checked by packaging/voice/fetch.sh); there
+# is nothing to download and check here.
 sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP'
-            'SKIP' 'SKIP')
+            'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
   install -Dm755 -t "$pkgdir/usr/bin" fennecpace fennecpace-scan fennecpace-dev
@@ -41,4 +45,9 @@ package() {
       "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/fennecpace.png"
   done
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  # The third-party software in the programs and its licence texts (packaging/licences).
+  install -Dm644 THIRD-PARTY-LICENSES.txt "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-LICENSES.txt"
+  # The built-in voice: data and the runtime library the app loads from there (not linked).
+  install -Dm644 -t "$pkgdir/usr/lib/fennecpace/voice" "${_voice[@]}"
+  install -Dm644 NOTICE.txt "$pkgdir/usr/share/licenses/$pkgname/VOICE-NOTICE.txt"
 }

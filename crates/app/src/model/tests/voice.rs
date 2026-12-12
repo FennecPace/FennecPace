@@ -50,7 +50,7 @@ fn spoken(commands: &[Command]) -> Vec<String> {
     commands
         .iter()
         .filter_map(|c| match c {
-            Command::Speak(text) => Some(text.clone()),
+            Command::Speak(text, _) => Some(text.clone()),
             _ => None,
         })
         .collect()
@@ -71,7 +71,7 @@ fn said_and_sounded(commands: &[Command]) -> Vec<String> {
     commands
         .iter()
         .filter_map(|c| match c {
-            Command::Speak(text) => Some(format!("say {text}")),
+            Command::Speak(text, _) => Some(format!("say {text}")),
             Command::PlayCue(cue, _) => Some(format!("tone {cue:?}")),
             _ => None,
         })

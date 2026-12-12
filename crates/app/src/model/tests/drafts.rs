@@ -337,3 +337,48 @@ fn a_delete_writes_at_once_and_keeps_the_draft_of_another_workout() {
     rig.ui(UiIntent::SaveWorkout);
     assert_eq!(saves(&rig)[1][0].name, "B2");
 }
+
+// --- a workout started without a treadmill stays on offer ---------------------------------
+
+#[test]
+fn start_without_a_treadmill_keeps_the_workout_on_offer_until_it_starts() {
+    let mut rig = rig();
+    assert_eq!(rig.view().workouts.wanted_name, "");
+    rig.ui(UiIntent::StartSelected);
+    assert_eq!(rig.view().nav.page, Page::Devices);
+    assert_eq!(rig.view().workouts.wanted_name, "A");
+    // Connecting alone starts nothing: the offer waits for the user's tap.
+    rig.connect();
+    assert_eq!(rig.view().workouts.wanted_name, "A");
+    assert!(!rig.view().notices.start_confirm.visible);
+    // The tap opens the start sheet, as Start on the Workouts page does; the offer is used up.
+    rig.ui(UiIntent::StartSelected);
+    assert!(rig.view().notices.start_confirm.visible);
+    assert_eq!(rig.view().workouts.wanted_name, "");
+}
+
+#[test]
+fn the_offered_workout_can_be_cancelled_or_replaced_by_a_free_run() {
+    let mut rig = rig();
+    rig.ui(UiIntent::StartSelected);
+    rig.ui(UiIntent::CancelWantedStart);
+    assert_eq!(rig.view().workouts.wanted_name, "");
+    // Cancelling with nothing on offer changes nothing.
+    rig.ui(UiIntent::CancelWantedStart);
+    assert_eq!(rig.view().workouts.wanted_name, "");
+
+    rig.ui(UiIntent::StartSelected);
+    assert_eq!(rig.view().workouts.wanted_name, "A");
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    assert_eq!(rig.view().workouts.wanted_name, "");
+}
+
+#[test]
+fn start_with_a_treadmill_connected_offers_nothing() {
+    let mut rig = rig();
+    rig.connect();
+    rig.ui(UiIntent::StartSelected);
+    assert!(rig.view().notices.start_confirm.visible);
+    assert_eq!(rig.view().workouts.wanted_name, "");
+}

@@ -20,6 +20,7 @@ mod tests;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use fennecpace_update::checker::{CheckError, Failure};
 use fennecpace_update::release::{self, Asset, Release};
@@ -213,14 +214,19 @@ pub fn check(client: &Client, url: &str, list: bool) -> Result<Option<Release>, 
     }
 }
 
-/// Writes through to a file and hashes what it writes.
+/// Writes through to a file and hashes what it writes. Fails the write once `cancel` is set.
 struct Hashing<'a> {
     file: &'a mut std::fs::File,
     hasher: sums::Hasher,
+    cancel: Option<&'a AtomicBool>,
 }
 
 impl Write for Hashing<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            // Not `Interrupted`: `write_all` would try that again for ever.
+            return Err(std::io::Error::other("cancelled"));
+        }
         let n = self.file.write(buf)?;
         self.hasher.update(&buf[..n]);
         Ok(n)
@@ -267,25 +273,12 @@ pub fn download(
     std::fs::create_dir_all(dir).map_err(|_| Failure::Failed)?;
     let part = dir.join(format!("{}.part", file.name));
     let done = dir.join(&file.name);
-    let result = (|| {
-        let mut out = std::fs::File::create(&part).map_err(|_| Failure::Failed)?;
-        let mut hashing = Hashing {
-            file: &mut out,
-            hasher: sums::Hasher::new(),
-        };
-        let size = client
-            .download(&file.url, file.size, &mut hashing, progress)
-            .map_err(|e| match e {
-                HttpError::TooBig | HttpError::Cut(_) => Failure::Damaged,
-                _ => Failure::Failed,
-            })?;
-        let digest = hashing.hasher.finish();
-        out.sync_all().map_err(|_| Failure::Failed)?;
-        drop(out);
-        sums::trusted(&listed, &file.name, &digest, size, file.size)
-            .map_err(|_| Failure::Damaged)?;
-        std::fs::rename(&part, &done).map_err(|_| Failure::Failed)
-    })();
+    let result =
+        fetch_to(client, &file.url, file.size, &part, None, progress).and_then(|(size, digest)| {
+            sums::trusted(&listed, &file.name, &digest, size, file.size)
+                .map_err(|_| Failure::Damaged)?;
+            std::fs::rename(&part, &done).map_err(|_| Failure::Failed)
+        });
     match result {
         Ok(()) => Ok(done),
         Err(failure) => {
@@ -293,6 +286,40 @@ pub fn download(
             Err(failure)
         }
     }
+}
+
+/// Downloads `url` (at most `max` bytes) into the file `part`, synced to disk, and returns its
+/// size and SHA-256. The one download of the app: updates and the voices of the voice cues.
+/// The caller checks the result and removes `part` on any failure. A set `cancel` stops the
+/// download at the next block.
+///
+/// # Errors
+///
+/// [`Failure::Damaged`]: cut short or bigger than `max`. [`Failure::Failed`]: the network,
+/// the disk, a refused URL, or cancelled.
+pub fn fetch_to(
+    client: &Client,
+    url: &str,
+    max: u64,
+    part: &Path,
+    cancel: Option<&AtomicBool>,
+    progress: &mut dyn FnMut(u64),
+) -> Result<(u64, sums::Sum), Failure> {
+    let mut out = std::fs::File::create(part).map_err(|_| Failure::Failed)?;
+    let mut hashing = Hashing {
+        file: &mut out,
+        hasher: sums::Hasher::new(),
+        cancel,
+    };
+    let size = client
+        .download(url, max, &mut hashing, progress)
+        .map_err(|e| match e {
+            HttpError::TooBig | HttpError::Cut(_) => Failure::Damaged,
+            _ => Failure::Failed,
+        })?;
+    let digest = hashing.hasher.finish();
+    out.sync_all().map_err(|_| Failure::Failed)?;
+    Ok((size, digest))
 }
 
 /// Removes the files in the staging folder `dir` (downloads of an earlier session). Folders

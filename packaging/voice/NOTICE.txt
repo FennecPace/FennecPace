@@ -1,0 +1,108 @@
+FennecPace: the voices of the voice cues
+========================================
+
+On Linux and Windows this folder holds the built-in voice FennecPace uses for its spoken cues.
+On Android no voice ships in the app: every voice, Kathleen too, is downloaded only when the
+user asks (see "The voices downloaded on demand"), and the app carries the runtime library
+only. These files are third-party works under their own licences, listed below. They are
+separate from the FennecPace program, which is licensed under the GNU General Public License
+version 3 or later (see LICENSE beside the program or in the package's documentation folder).
+
+voice.onnx, voice.onnx.json
+---------------------------
+"Kathleen": Piper voice "en_US-kathleen-medium" from
+https://huggingface.co/rhasspy/piper-voices (revision 5e5cbfd83ff2692b1220d72e3effc4a4a62c6dd7),
+file names changed. The voice files of that repository are published under the MIT licence
+(text below).
+
+Training data of the voice:
+- kathleen dataset, https://github.com/OHF-Voice/voice-datasets, released under CC0 1.0.
+- The voice was finetuned from the "hifi_tts_92" base model, which was trained on reader 92
+  (Cori Samuel) of the Hi-Fi Multi-Speaker English TTS Dataset (Hi-Fi TTS) by NVIDIA
+  Corporation, https://www.openslr.org/109/, licensed under the Creative Commons Attribution
+  4.0 International licence (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/).
+  Bakhturina, Lavrukhin, Ginsburg and Zhang, "Hi-Fi Multi-Speaker English TTS Dataset",
+  Interspeech 2021, https://arxiv.org/abs/2104.01497. Hi-Fi TTS is built from LibriVox
+  public-domain audiobooks (https://librivox.org). The base model and this voice were changed
+  from the recordings by training; no recordings are included.
+
+Attribution: Kathleen: fine-tuned from a model trained on the Hi-Fi Multi-Speaker English TTS
+Dataset (Bakhturina et al., NVIDIA, 2021), CC BY 4.0, https://www.openslr.org/109/
+
+The voices downloaded on demand
+-------------------------------
+Settings, "Voice", offers eight more voices that are not shipped but downloaded only when the
+user asks, from the same repository and revision, checked against pinned SHA-256 sums, and kept
+in the "voices" folder beside the settings file (on Android Kathleen, above, is downloaded the
+same way). All are US English, medium quality, one speaker each.
+
+Female voices:
+
+- "Linda": Piper voice "en_US-ljspeech-medium". Training data: the LJ Speech Dataset by
+  Keith Ito and Linda Johnson, https://keithito.com/LJ-Speech-Dataset/, in the public domain
+  (recordings of LibriVox public-domain audiobooks); trained from scratch. No attribution
+  required.
+- "Kristin": Piper voice "en_US-kristin-medium", made by Bryce Beattie from LibriVox
+  public-domain recordings and released into the public domain
+  (https://brycebeattie.com/files/tts/); trained from scratch. No attribution required.
+- "Cori": Piper voice "en_US-hifi_tts_92-medium", trained from scratch on reader 92 (Cori
+  Samuel) of the Hi-Fi Multi-Speaker English TTS Dataset (Hi-Fi TTS) by NVIDIA Corporation,
+  https://www.openslr.org/109/, licensed under the Creative Commons Attribution 4.0
+  International licence (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/). Built from
+  LibriVox public-domain audiobooks; no recordings are included.
+  Attribution: Cori: trained on the Hi-Fi Multi-Speaker English TTS Dataset (Bakhturina et al.,
+  NVIDIA, 2021), reader Cori Samuel (LibriVox), CC BY 4.0, https://www.openslr.org/109/
+
+Male voices:
+
+- "Joe": Piper voice "en_US-joe-medium". Training data: the joe dataset
+  (https://github.com/OHF-Voice/voice-datasets), released under CC0 1.0; finetuned from the
+  "rdh" base model, also CC0 1.0. No attribution required.
+- "Mike": Piper voice "en_US-mike-medium". Training data: the mike dataset
+  (https://github.com/OHF-Voice/voice-datasets), released under CC0 1.0; finetuned from the
+  "rdh" base model, also CC0 1.0. No attribution required.
+- "John": Piper voice "en_US-john-medium", made by Bryce Beattie from LibriVox public-domain
+  recordings and released into the public domain (https://brycebeattie.com/files/tts/);
+  finetuned from his "kristin" model, also public domain. No attribution required.
+- "Norman": Piper voice "en_US-norman-medium", made by Bryce Beattie from LibriVox
+  public-domain recordings and released into the public domain
+  (https://brycebeattie.com/files/tts/); trained from scratch. No attribution required.
+- "Bryce": Piper voice "en_US-bryce-medium", Bryce Beattie's own voice, recorded and released
+  by him into the public domain (https://brycebeattie.com/files/tts/). No attribution
+  required.
+
+The voice files of the repository are published under the MIT licence (text below).
+
+MIT License (piper-voices)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+and associated documentation files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+libonnxruntime.so / onnxruntime.dll
+-----------------------------------
+ONNX Runtime, https://github.com/microsoft/onnxruntime, the unchanged CPU library of
+Microsoft's release build (on Android: libonnxruntime.so for arm64-v8a from Microsoft's
+onnxruntime-android package on Maven Central, inside the app). Copyright (c) Microsoft Corporation. MIT licence (text at the end of
+this file). It contains third-party components; their notices are in
+onnxruntime-ThirdPartyNotices.txt.
+
+The program's interface to it
+-----------------------------
+The FennecPace program reaches ONNX Runtime through the Rust crates "ort" and "ort-sys"
+(https://github.com/pykeio/ort), Copyright (c) 2023-2026 pyke.io, used under the
+MIT licence (the crates are offered under MIT or Apache-2.0).
+
+The words the voice says are spelled out by FennecPace itself; no eSpeak NG or other
+phonemizer is included.

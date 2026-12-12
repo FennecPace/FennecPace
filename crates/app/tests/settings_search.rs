@@ -30,7 +30,7 @@ const SIZES: [(f32, f32); 2] = [(360.0, 9000.0), (1536.0, 9000.0)];
 const TAB: i32 = 3;
 
 /// Every row id of the page (see `SettingsPage`), and the page's other parts the search swaps.
-const IDS: [&str; 37] = [
+const IDS: [&str; 39] = [
     "units",
     "quick-speeds",
     "quick-inclines",
@@ -44,6 +44,7 @@ const IDS: [&str; 37] = [
     "countdown-beeps",
     "lap-sound",
     "voice-cues",
+    "voice",
     "voice-kind",
     "always-on",
     "heart-rate-sensors",
@@ -60,6 +61,7 @@ const IDS: [&str; 37] = [
     "export-debug",
     "version",
     "update-checks",
+    "licences",
     "developer",
     "developer-row",
     "run-panel",
@@ -76,7 +78,7 @@ struct Case {
     shows: &'static [(&'static str, usize)],
 }
 
-const CASES: [Case; 5] = [
+const CASES: [Case; 22] = [
     // Two words, in titles and sub texts of two tabs ("Manual and auto laps." under Sound on
     // lap); "Density" holds "auto" only, "Sounds" "laps" only.
     Case {
@@ -104,6 +106,79 @@ const CASES: [Case; 5] = [
         query: "workout complete",
         shows: &[("sound-panel", 1), ("voice-kind", 1)],
     },
+    // The Voice row: by its title, a voice's name, its download.
+    Case {
+        query: "voice",
+        shows: &[("sound-panel", 1), ("voice-cues", 1), ("voice", 1)],
+    },
+    Case {
+        query: "kathleen",
+        shows: &[("sound-panel", 1), ("voice", 1)],
+    },
+    // Every other voice by its name.
+    Case {
+        query: "linda",
+        shows: &[("sound-panel", 1), ("voice", 1)],
+    },
+    Case {
+        query: "Kristin",
+        shows: &[("sound-panel", 1), ("voice", 1)],
+    },
+    Case {
+        query: "cori",
+        shows: &[("sound-panel", 1), ("voice", 1)],
+    },
+    Case {
+        query: "joe",
+        shows: &[("sound-panel", 1), ("voice", 1)],
+    },
+    Case {
+        query: "MIKE",
+        shows: &[("sound-panel", 1), ("voice", 1)],
+    },
+    Case {
+        query: "john",
+        shows: &[("sound-panel", 1), ("voice", 1)],
+    },
+    Case {
+        query: "norman",
+        shows: &[("sound-panel", 1), ("voice", 1)],
+    },
+    Case {
+        query: "bryce",
+        shows: &[("sound-panel", 1), ("voice", 1)],
+    },
+    Case {
+        query: "system voice",
+        shows: &[("sound-panel", 1), ("voice", 1)],
+    },
+    // The licence notice, in About.
+    Case {
+        query: "licences",
+        shows: &[("about-panel", 1), ("licences", 1)],
+    },
+    // ... also by the other spelling and the words people look for it by.
+    Case {
+        query: "License",
+        shows: &[("about-panel", 1), ("licences", 1)],
+    },
+    Case {
+        query: "licence",
+        shows: &[("about-panel", 1), ("licences", 1)],
+    },
+    Case {
+        query: "third party",
+        shows: &[("about-panel", 1), ("licences", 1)],
+    },
+    Case {
+        query: "open source",
+        shows: &[("about-panel", 1), ("licences", 1)],
+    },
+    // Also the import's hint, which names the downloads folder.
+    Case {
+        query: "download",
+        shows: &[("sound-panel", 1), ("voice", 1), ("import-data", 1)],
+    },
     Case {
         query: "xyzzy",
         shows: &[("no-match", 1)],
@@ -128,6 +203,29 @@ struct NoScreen;
 
 impl fennecpace::screen::ScreenKeeper for NoScreen {
     fn keep_on(&self, _on: bool) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// A platform that speaks and offers the voice choice (as with the built-in voice installed),
+/// so the Voice row is there. Says nothing.
+#[derive(Debug)]
+struct Voices;
+
+impl fennecpace::speech::Speaker for Voices {
+    fn available(&self) -> bool {
+        true
+    }
+
+    fn voices(&self) -> bool {
+        true
+    }
+
+    fn speak(&self, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn stop(&self) -> Result<(), String> {
         Ok(())
     }
 }
@@ -171,7 +269,7 @@ fn settings_search_finds_exactly_the_matching_rows() {
             exporter: None,
             import_from: None,
             screen: Some(Arc::new(NoScreen)),
-            speaker: None,
+            speaker: Some(Arc::new(Voices)),
             foot_pod: None,
         },
     )

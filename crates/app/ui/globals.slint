@@ -24,6 +24,7 @@ import {
     StepMark, TestRow, LogStatus, QuickAxis, QuickEdit, SteppedValue, EditorDraft, LeavePrompt,
 } from "types.slint";
 import { Watch, WatchTone, VoiceMessage, MuteConfirm } from "types.slint";
+import { LicenceRow } from "types.slint";
 
 // Navigation outside a run. Run screens replace the whole window while `Run.mode` is not
 // `none`; there is no navigation during a run.
@@ -470,6 +471,9 @@ export global Workouts {
     // callback is ignored for them; Duplicate makes an editable copy.
     in property <bool> selected-builtin: false;
     in property <string> selected-name: "Anaerobic intervals";
+    // The workout whose Start was pressed with no treadmill connected; empty: none. The
+    // Devices page offers its start in place of the free run.
+    in property <string> wanted-name;
     in property <[EditorRow]> editor-rows: [
         { kind: EditorRowKind.step, block: 0, step: -1, step-kind: StepKind.warmup, end: StepEnd.time, end-text: "15:00", target: TargetMode.pace, target-text: "5:30", belt-speed: 1090, belt-pace-s: 330, incline-text: "1", can-move-down: true },
         { kind: EditorRowKind.repeat, block: 1, step: -1, repeat-count: 10, skip-last-recovery: true, can-move-up: true, can-move-down: true },
@@ -524,6 +528,7 @@ export global Workouts {
 
     // Opens the run with the start-confirm sheet; nothing moves before the user confirms.
     callback start-selected();
+    callback cancel-wanted();
 
     // Editing works on a draft; the stored workout changes only on Save. `dirty`: the draft
     // differs from the stored workout (a new workout always does). `can-save`: dirty, valid
@@ -800,6 +805,28 @@ export global Settings {
     callback set-volume(Volume);
     // Plays one cue sound at the chosen volume.
     callback test-sound();
+    // The voice of the voice cues: shown where the built-in voice is installed. `voice-index`
+    // in `voice-options` (host order: female voices, male voices, the system's), with
+    // `voice-groups` the muted word beside each name in the open list ("female", "male", "");
+    // `voice-names` every name in one line, for the search; `voice-status` one line on the
+    // chosen voice;
+    // `voice-action` the button beside it ("Download", "Cancel", "Remove"; empty: none).
+    in property <bool> voices-shown: false;
+    in property <int> voice-index: 0;
+    in property <[string]> voice-options: ["Kathleen", "Linda", "Kristin", "Cori", "Joe", "Mike", "John", "Norman", "Bryce", "System voice"];
+    in property <[string]> voice-groups: ["female", "female", "female", "female", "male", "male", "male", "male", "male", ""];
+    in property <string> voice-names: "Kathleen Linda Kristin Cori Joe Mike John Norman Bryce System voice";
+    in property <string> voice-status: "Built in";
+    in property <string> voice-action;
+    in property <bool> voice-test-enabled: true;
+    callback set-voice(int);
+    callback voice-action-clicked();
+    // Says one sentence with the chosen voice.
+    callback test-voice();
+    // About, "Licences": the licence notice of the voices and the libraries they need, shown
+    // in a sheet while `licences-open`. Set once by the host.
+    in property <string> licences;
+    in-out property <bool> licences-open: false;
 
     // Heart rate. `heart-rate-sensors`: external sensors are listed on the Devices page.
     // `heart-rate-zones`: the zones switch as set; zones are in use (`hr-zones-enabled`) only
@@ -826,6 +853,19 @@ export global Settings {
     // typed: the host reads it, puts it on the stepper's step grid and into its range, and
     // applies it as the buttons would. `zone`: the zone number for `hr-zone-upper`, else 0.
     callback type-value(SteppedValue, /* zone */ int, /* text */ string);
+
+    // About, "Licences", part "Libraries" (set once by the host, see `third_party.rs`): the
+    // third-party parts of this platform's program that `licence-filter` (the typed text)
+    // leaves, a summary line with the counts per licence, and where the file with every
+    // licence text is. `open-licence-file` shows that file (desktop) or shares it (Android,
+    // `licence-open-label` "Share"); disabled while `licence-can-open` is false.
+    in property <[LicenceRow]> licence-rows;
+    in property <string> licence-summary;
+    in property <string> licence-file;
+    in property <bool> licence-can-open;
+    in property <string> licence-open-label: "Open";
+    callback licence-filter(/* query */ string);
+    callback open-licence-file();
 }
 
 // Settings, "Your data": the user's data as one file (settings, workouts, saved devices, every

@@ -6,7 +6,8 @@
 # BINDIR defaults to target/release, OUTDIR to target/packages. LABEL and DEB_VERSION come from
 # the environment (CI passes the output of packaging/version.sh); without them the script runs
 # packaging/version.sh itself (development build). Needs dpkg-deb and dpkg-shlibdeps (package
-# dpkg-dev) and the shared libraries the binaries link against; no root.
+# dpkg-dev) and the shared libraries the binaries link against; no root. The built-in voice must
+# be in BINDIR/voice (packaging/voice/fetch.sh linux); it goes to /usr/lib/fennecpace/voice.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,6 +32,11 @@ bins=(fennecpace fennecpace-scan fennecpace-dev)
 runtime_libs="libwayland-client0, libwayland-egl1, libxkbcommon0, libxkbcommon-x11-0, \
 libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrender1, libegl1, libgl1"
 
+voice="$bindir/voice"
+for file in voice.onnx voice.onnx.json libonnxruntime.so NOTICE.txt onnxruntime-ThirdPartyNotices.txt; do
+  [[ -f "$voice/$file" ]] || { echo "missing $voice/$file: run packaging/voice/fetch.sh linux" >&2; exit 1; }
+done
+
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 pkg="$work/pkg"
@@ -49,6 +55,14 @@ for dir in "$root"/packaging/icons/hicolor/*x*; do
   install -m 0644 "$dir/fennecpace.png" "$pkg/usr/share/icons/hicolor/$size/apps/fennecpace.png"
 done
 install -m 0644 "$here/debian/copyright" "$pkg/usr/share/doc/fennecpace/copyright"
+# The third-party software in the programs and its licence texts (packaging/licences). Not
+# compressed: the app opens it from Settings, About, "Licences".
+install -m 0644 "$root/packaging/licences/THIRD-PARTY-LICENSES.txt" \
+  "$pkg/usr/share/doc/fennecpace/THIRD-PARTY-LICENSES.txt"
+# The built-in voice: data and the runtime library the app loads from there (not linked).
+install -d -m 0755 "$pkg/usr/lib/fennecpace/voice"
+install -m 0644 "$voice"/voice.onnx "$voice"/voice.onnx.json "$voice"/libonnxruntime.so \
+  "$voice"/NOTICE.txt "$voice"/onnxruntime-ThirdPartyNotices.txt "$pkg/usr/lib/fennecpace/voice/"
 
 # Dates come from the commit (or SOURCE_DATE_EPOCH), so the same commit gives the same package.
 epoch="${SOURCE_DATE_EPOCH:-$(git -C "$root" log -1 --format=%ct 2>/dev/null || date +%s)}"
@@ -66,7 +80,9 @@ chmod 0644 "$pkg/usr/share/doc/fennecpace/changelog.gz"
 # Libraries the binaries link against, with minimum versions, from the installed packages.
 mkdir -p "$work/src/debian"
 printf 'Source: fennecpace\n\nPackage: fennecpace\nArchitecture: amd64\n' > "$work/src/debian/control"
-shlibs="$(cd "$work/src" && dpkg-shlibdeps -O "${bins[@]/#/-e$pkg/usr/bin/}")"
+# The voice's runtime library counts too (libstdc++): the app loads it.
+shlibs="$(cd "$work/src" && dpkg-shlibdeps -O "${bins[@]/#/-e$pkg/usr/bin/}" \
+  "-e$pkg/usr/lib/fennecpace/voice/libonnxruntime.so")"
 shlibs="${shlibs#shlibs:Depends=}"
 
 installed_size="$(du -sk --exclude=DEBIAN "$pkg" | cut -f1)"
@@ -77,7 +93,8 @@ Architecture: amd64
 Maintainer: $maintainer
 Installed-Size: $installed_size
 Depends: $shlibs, $runtime_libs
-Recommends: bluez, speech-dispatcher | espeak-ng
+Suggests: speech-dispatcher | espeak-ng
+Recommends: bluez
 Section: utils
 Priority: optional
 Homepage: https://github.com/Dardrai/FennecPace
@@ -88,7 +105,9 @@ Description: control FTMS treadmills over Bluetooth
  The package contains the desktop app (fennecpace), a tool that inspects a
  fitness machine and writes a JSON report (fennecpace-scan) and a developer
  console (fennecpace-dev). All three include a simulated treadmill, so they
- can be tried without a machine. Bluetooth needs BlueZ.
+ can be tried without a machine. Bluetooth needs BlueZ. The voice cues use a
+ built-in voice (ONNX Runtime and a Piper voice, see
+ /usr/lib/fennecpace/voice/NOTICE.txt).
 EOF
 
 find "$pkg" -exec touch -h -d "@$epoch" {} +

@@ -31,6 +31,8 @@ export global Theme {
     //
     // `window-width` is written by `AppRoot`; the host never writes it.
     in-out property <length> window-width: 1536px;
+    // The window's height, written by `AppRoot` too: a drop-down list never grows past it.
+    in-out property <length> window-height: 1000px;
     out property <length> auto-compact-width: 1800px;
     out property <bool> dense-preferred: !small && (Settings.density == Density.compact
         || (Settings.density == Density.auto && window-width >= auto-compact-width));
