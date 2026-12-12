@@ -11,6 +11,7 @@
     reason = "test code: a failed expectation is a failed test"
 )]
 
+mod cancel;
 mod chart;
 mod check;
 mod close;
@@ -25,6 +26,7 @@ mod history;
 mod journal;
 mod level;
 mod limits;
+mod mute;
 mod notices;
 mod profiles;
 mod quick;
@@ -36,6 +38,8 @@ mod screen;
 mod sensor;
 mod settings;
 mod summary;
+mod typed;
+mod update;
 mod voice;
 mod workout;
 
@@ -103,6 +107,9 @@ pub struct Rig {
     pub bluetooth: bool,
     /// Bluetooth ids that are switched off or out of range.
     pub absent: Vec<String>,
+    /// Connects of the treadmill and the sensor (simulated ones too) are left in flight: no
+    /// answer comes until the test sends one, as with a slow device.
+    pub stall_connects: bool,
     /// Every saved-devices list the model asked to store, in order.
     pub stored_devices: Vec<Vec<super::saved::SavedDevice>>,
     /// The run store: the runs the model asked to save, minus deleted ones.
@@ -178,6 +185,7 @@ impl Rig {
             fail_speed_answers: false,
             bluetooth: false,
             absent: Vec::new(),
+            stall_connects: false,
             stored_devices: Vec::new(),
             stored_runs: Vec::new(),
             deleted_run: None,
@@ -237,6 +245,7 @@ impl Rig {
 
     fn perform(&mut self, command: Command) -> Vec<Input> {
         match command {
+            Command::Connect(_) | Command::ConnectSensor(_) if self.stall_connects => Vec::new(),
             Command::Gatt(action) => vec![self.gatt(action)],
             Command::Connect(DeviceId::Simulator) => {
                 if self.device.link_blocked {
@@ -339,6 +348,8 @@ impl Rig {
             Command::ForgetImport => Vec::new(),
             // The platform's answers are the tests' to send (`Input::FootPod`).
             Command::FootPodStart | Command::FootPodStop | Command::FootPodSend(_) => Vec::new(),
+            // The updater's answers are the tests' to send (`Input::Update`).
+            Command::Update(_) | Command::OpenReleasePage(_) => Vec::new(),
             Command::StopScan
             | Command::SaveSettings(_)
             | Command::PlayCue(..)

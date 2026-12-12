@@ -110,13 +110,17 @@ export component WorkoutsPage inherits Rectangle {
     property <length> page-width: Theme.window-width - (Theme.window-width < Theme.rail-breakpoint ? Theme.rail-width : Theme.sidebar-width);
     property <bool> wide: !root.compact && root.page-width / Theme.zoom >= 1500px;
     property <length> list-width: root.wide ? min(400px * Theme.zoom, max(300px * Theme.zoom, root.page-width * 0.16)) : Theme.dense ? 250px * Theme.zoom : 280px;
-    property <length> table-width: root.page-width - 2 * Theme.space-page - root.list-width - Theme.space-lg - 2 * Theme.inset;
+    property <length> table-width: root.page-width - 2 * Theme.space-page - root.list-width - Theme.space-section - 2 * Theme.inset;
     property <RowMode> row-mode: root.compact ? RowMode.stacked : root.table-width < Columns.two-line-min ? RowMode.three-line
         : root.wide && root.table-width >= Columns.wide-min ? RowMode.wide : RowMode.two-line;
     // Wide pages with room to spare put the shorthand beside the table, else under the steps.
     property <bool> side: root.wide && root.table-width - Columns.wide-min - Theme.gap - 2 * Theme.inset >= 440px * Theme.zoom;
     // Totals as tiles when there is room, else as the note of the chart.
     property <bool> tiles: !root.compact && root.table-width / Theme.zoom >= 700px && root.height / Theme.zoom >= 960px;
+    // Desktop editor head: name field and actions share one height; Save, Duplicate and Delete
+    // one width (Start half as wide again).
+    property <ButtonSize> head-size: root.height / Theme.zoom >= 760px ? ButtonSize.large : ButtonSize.regular;
+    property <length> head-button-width: (Theme.dense ? 7.5 : 7.25) * Theme.font-lead;
     property <length> chart-height: max(Theme.height-tile, root.height * (root.compact ? 0.16 : root.wide ? 0.36 : 0.2));
 
     // Status line: what blocks Start, or that all is fine.
@@ -234,7 +238,7 @@ export component WorkoutsPage inherits Rectangle {
         width: root.width;
         height: root.height;
         padding: root.compact ? Theme.space-md : Theme.space-page;
-        spacing: Theme.space-lg;
+        spacing: Theme.space-section;
 
         // ---------------------------------------------------------------- list
         if !root.compact || !root.phone-editor || !root.has-selection: VerticalLayout {
@@ -265,7 +269,7 @@ export component WorkoutsPage inherits Rectangle {
                 inner-spacing: 0;
 
                 VerticalLayout {
-                    padding-bottom: Theme.space-sm;
+                    padding-bottom: Theme.gap;
 
                     SectionLabel {
                         text: "Saved";
@@ -300,7 +304,7 @@ export component WorkoutsPage inherits Rectangle {
 
                 for pass in 2: VerticalLayout {
                     if pass == 1 && root.templates-shown: VerticalLayout {
-                        padding-bottom: Theme.space-sm;
+                        padding-bottom: Theme.gap;
 
                         SectionLabel {
                             text: "Templates";
@@ -309,7 +313,7 @@ export component WorkoutsPage inherits Rectangle {
                     }
 
                     for w[i] in root.workouts: VerticalLayout {
-                        padding-bottom: w.builtin == (pass == 1) && (pass == 0 || root.templates-shown) ? Theme.space-sm : 0;
+                        padding-bottom: w.builtin == (pass == 1) && (pass == 0 || root.templates-shown) ? Theme.gap : 0;
 
                         if w.builtin == (pass == 1) && (pass == 0 || root.templates-shown): ListRow {
                             style: ListRowStyle.card;
@@ -334,13 +338,15 @@ export component WorkoutsPage inherits Rectangle {
 
                     // Templates on request, under the saved workouts.
                     if pass == 0: VerticalLayout {
-                        padding-top: root.has-saved ? 0 : Theme.space-sm;
-                        padding-bottom: Theme.space-lg;
+                        padding-top: root.has-saved ? 0 : Theme.gap;
+                        padding-bottom: Theme.space-section;
 
+                        // A button with its shape, like every other action of the page.
                         Button {
                             text: root.templates-shown ? "Hide templates" : "From template";
                             icon: root.templates-shown ? IconName.up : IconName.down;
-                            kind: ButtonKind.ghost;
+                            kind: ButtonKind.secondary;
+                            size: ButtonSize.small;
                             fill: true;
                             clicked => {
                                 root.flush();
@@ -416,9 +422,10 @@ export component WorkoutsPage inherits Rectangle {
             min-width: 0;
             spacing: Theme.gap;
 
-            // Name and the actions; Start is the main one. The name field gives way.
+            // Name and the actions on one height; Start is the main one (accent, wider). Save,
+            // Duplicate and Delete share one width. The name field gives way.
             HorizontalLayout {
-                spacing: Theme.space-sm;
+                spacing: Theme.gap;
 
                 VerticalLayout {
                     alignment: center;
@@ -429,7 +436,7 @@ export component WorkoutsPage inherits Rectangle {
                         placeholder: "Name";
                         enabled: !root.selected-builtin;
                         invalid: root.name-error != "";
-                        size: ButtonSize.regular;
+                        size: root.head-size;
                         edited(t) => {
                             root.type-name(t);
                         }
@@ -443,6 +450,8 @@ export component WorkoutsPage inherits Rectangle {
                     alignment: center;
 
                     Button {
+                        width: root.head-button-width;
+                        size: root.head-size;
                         text: "Save";
                         kind: ButtonKind.primary;
                         enabled: root.can-save;
@@ -457,6 +466,8 @@ export component WorkoutsPage inherits Rectangle {
                     alignment: center;
 
                     Button {
+                        width: root.head-button-width;
+                        size: root.head-size;
                         text: b;
                         kind: i == 1 ? ButtonKind.danger : ButtonKind.secondary;
                         enabled: i == 0 || !root.selected-builtin;
@@ -472,8 +483,8 @@ export component WorkoutsPage inherits Rectangle {
                 }
 
                 Button {
-                    min-width: Theme.dense ? 4 * Theme.height-lg : 2.5 * Theme.height-md;
-                    size: root.height / Theme.zoom >= 760px ? ButtonSize.large : ButtonSize.regular;
+                    width: 1.5 * root.head-button-width;
+                    size: root.head-size;
                     text: "Start";
                     caption: root.can-start ? "" : root.over-cap ? "over your cap" : "not ready";
                     icon: IconName.play;
@@ -500,7 +511,7 @@ export component WorkoutsPage inherits Rectangle {
                 vertical-stretch: root.wide ? 1 : 0;
                 max-height: root.wide ? root.height * 0.5 : 100000px;
                 title: "Profile";
-                note: root.tiles ? "height: target speed · blue line: incline · dashed: your cap"
+                note: root.tiles ? "height: target speed" + (root.cap-speed > 0 && root.cap-speed <= root.current.peak-speed * 1.15 ? " · dashed: your cap" : "")
                     : EditorText.totals(root.selected-duration-s, root.selected-distance-m, root.selected-peak-speed);
                 inner-spacing: Theme.space-sm;
 
@@ -511,6 +522,7 @@ export component WorkoutsPage inherits Rectangle {
                     bars: root.current.profile;
                     peak: root.current.peak-speed;
                     peak-incline: root.current.peak-incline;
+                    low-incline: root.current.low-incline;
                     cap-speed: root.cap-speed;
                     duration-s: root.selected-duration-s;
                     highlight: root.lit-row;
@@ -604,17 +616,45 @@ export component WorkoutsPage inherits Rectangle {
                         }
                     }
 
+                    // Over the steps' columns (steps sit at the indent, see `StepRows`).
                     if root.row-mode == RowMode.wide: HorizontalLayout {
                         spacing: Theme.space-sm;
-                        padding-left: Theme.space-sm + Columns.stripe + Theme.space-sm;
-                        padding-right: Theme.space-sm + Columns.indent;
+                        padding-left: Theme.space-sm + Columns.indent + Columns.stripe + Theme.space-sm;
+                        padding-right: Theme.space-sm;
 
-                        for h[i] in ["Kind", "Ends", "Length", "Target", "Value", "Belt", "Incline", "Note", ""]: Overline {
+                        for h[i] in ["Kind", "Ends", "Length", "Target", "Value", "Belt", "Incline", "Note"]: Overline {
                             horizontal-stretch: i == 7 ? 1 : 0;
                             min-width: [Columns.kind, Columns.end-mode, Columns.end-value, Columns.target-mode, Columns.target-value,
-                                Columns.belt, Columns.incline, Columns.note, Columns.tools][i];
-                            max-width: i == 7 ? 100000px : self.min-width;
+                                Columns.belt, Columns.incline, Columns.note][i];
+                            max-width: i == 7 ? Columns.note-max : self.min-width;
                             text: h.to-uppercase();
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                        }
+
+                        Rectangle {
+                            width: root.selected-builtin ? 0 : Columns.tools;
+                        }
+                    }
+
+                    // Two-line table: each column names its upper and its lower field.
+                    if root.row-mode == RowMode.two-line: HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        padding-left: Theme.space-sm + Columns.indent + Columns.stripe + Theme.space-sm;
+                        padding-right: Theme.space-sm;
+
+                        for h in ["Kind / Target", "Ends / Value", "Length / Incline", "Belt / Note"]: Overline {
+                            horizontal-stretch: 1;
+                            min-width: 0;
+                            preferred-width: 0;
+                            text: h.to-uppercase();
+                            overflow: elide;
+                        }
+
+                        Rectangle {
+                            width: root.selected-builtin ? 0 : Columns.tools;
                         }
                     }
 
@@ -643,13 +683,15 @@ export component WorkoutsPage inherits Rectangle {
 
                         // Shorthand after the steps (beside the table when there is room).
                         if !root.side: HorizontalLayout {
-                            padding-top: Theme.space-sm;
-                            spacing: Theme.space-sm;
+                            padding-top: Theme.gap;
+                            padding-left: Theme.space-sm + Columns.indent;
+                            spacing: Theme.gap;
                             alignment: start;
 
+                            // Same width, so "Copied" never moves Paste.
                             Button {
-                                min-width: 9 * Theme.font-small;
-                                kind: ButtonKind.ghost;
+                                width: 12 * Theme.font-small;
+                                size: ButtonSize.small;
                                 text: root.copied ? "Copied" : "Copy shorthand";
                                 enabled: root.shorthand != "";
                                 clicked => {
@@ -658,8 +700,8 @@ export component WorkoutsPage inherits Rectangle {
                             }
 
                             Button {
-                                min-width: 9 * Theme.font-small;
-                                kind: ButtonKind.ghost;
+                                width: 12 * Theme.font-small;
+                                size: ButtonSize.small;
                                 selected: root.paste-open;
                                 text: "Paste shorthand";
                                 clicked => {
@@ -701,7 +743,8 @@ export component WorkoutsPage inherits Rectangle {
                         alignment: start;
 
                         Button {
-                            min-width: 9 * Theme.font-small;
+                            width: 12 * Theme.font-small;
+                            size: ButtonSize.small;
                             text: root.copied ? "Copied" : "Copy shorthand";
                             enabled: root.shorthand != "";
                             clicked => {
@@ -816,6 +859,7 @@ export component WorkoutsPage inherits Rectangle {
                         bars: root.current.profile;
                         peak: root.current.peak-speed;
                         peak-incline: root.current.peak-incline;
+                        low-incline: root.current.low-incline;
                         cap-speed: root.cap-speed;
                         duration-s: root.selected-duration-s;
                         highlight: root.lit-row;

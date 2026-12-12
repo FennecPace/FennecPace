@@ -2,9 +2,14 @@
 <!-- What the FileProvider may hand out: exports in files/reports/ and its folders, nothing
      else: reports of the check in files/reports/, the debug info in files/reports/debug/, run
      files in files/reports/runs/, the user's data file in files/reports/data/. The folder
-     names are also in crates/app-android/src/android.rs (REPORTS and place()). -->
+     names are also in crates/app-android/src/android.rs (REPORTS and place()). A checked
+     update (APK) for the system installer in files/updates/ (STAGING_DIR in
+     crates/app/src/update/mod.rs). -->
 <paths>
     <files-path
         name="reports"
         path="reports/" />
+    <files-path
+        name="updates"
+        path="updates/" />
 </paths>

@@ -17,7 +17,7 @@ use fennecpace_ftms::session::{
 
 /// Experiments for developers only: listed in the collapsed "Developer" section of Settings,
 /// not under "Experimental".
-const DEVELOPER_FEATURES: [Feature; 1] = [Feature::SimulatedTreadmill];
+const DEVELOPER_FEATURES: [Feature; 2] = [Feature::SimulatedTreadmill, Feature::RunLog];
 
 use super::editor::{self, RowContext};
 use super::quick::{self, QuickAxis};
@@ -58,11 +58,12 @@ impl App {
             quit: self.close_outcome().is_some(),
             troubleshooting: self.troubleshooting_view(),
             data: self.data.view(),
+            update: self.update_view(),
             screen_on: self.screen_on_wanted(),
         }
     }
 
-    fn link_state(&self) -> LinkState {
+    pub(super) fn link_state(&self) -> LinkState {
         match self.link {
             Link::Idle => LinkState::Disconnected,
             Link::Connecting { attempt: 0 } => LinkState::Connecting,
@@ -81,6 +82,10 @@ impl App {
     fn device_status(&self, device: &DeviceId) -> DeviceStatus {
         if self.device.as_ref() == Some(device) {
             match self.link_state() {
+                // During a run the treadmill's reconnect is not the user's to cancel.
+                LinkState::Connecting | LinkState::Lost if self.run.is_some() => {
+                    return DeviceStatus::Reconnecting;
+                }
                 LinkState::Connecting | LinkState::Lost => return DeviceStatus::Connecting,
                 LinkState::Connected => return DeviceStatus::Connected,
                 LinkState::InControl => return DeviceStatus::InControl,
@@ -233,7 +238,13 @@ impl App {
         });
         let detail = match note {
             Some((key, why)) if status == DeviceStatus::Failed && key == id => sentence(why),
-            _ if status == DeviceStatus::Connecting && found.is_none() => LOOKING.to_owned(),
+            _ if matches!(
+                status,
+                DeviceStatus::Connecting | DeviceStatus::Reconnecting
+            ) && found.is_none() =>
+            {
+                LOOKING.to_owned()
+            }
             _ => match (saved, live) {
                 (Some(_), Some(live)) => format!("Saved · {live}"),
                 (Some(d), None) => {
@@ -923,6 +934,7 @@ impl App {
             voice_cues: s.voice_cues,
             keep_screen_on: s.keep_screen_on,
             gentle_stop: s.gentle_stop,
+            ramp_lead: s.ramp_lead,
             export_fit_on_finish: s.export_fit_on_finish,
             density: s.density,
             cap_speed: int(s.cap_speed),
@@ -941,6 +953,7 @@ impl App {
             quick_speed_edit: self.quick_edit_view(QuickAxis::Speed),
             quick_incline_edit: self.quick_edit_view(QuickAxis::Incline),
             ramp_rate_text: super::fields::ramp_rate_label(s.ramp_rate, s.units),
+            ramp_rate_number: super::fields::ramp_rate_number(s.ramp_rate, s.units),
             ramp_can_lower: s.ramp_rate > RAMP_RATE_RANGE.0,
             ramp_can_raise: s.ramp_rate < RAMP_RATE_RANGE.1,
             voice_available: self.voice_available,
@@ -959,6 +972,13 @@ impl App {
                     on: s.voice_messages.is_on(c),
                 })
                 .collect(),
+            mute_confirm: self
+                .mute_pending
+                .map_or_else(Default::default, |m| view::MuteConfirm {
+                    visible: true,
+                    title: m.title().to_owned(),
+                    text: m.text().to_owned(),
+                }),
         }
     }
 

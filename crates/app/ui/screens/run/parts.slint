@@ -251,35 +251,48 @@ export component QuickPanel inherits VerticalLayout {
         n <= 0 ? 1 : root.columns > 0 ? ceil(n / ceil(n / root.columns)) : n
     }
 
-    spacing: (Theme.small ? Theme.space-sm : Theme.space-md) * root.scale;
+    // Each label sits nearer its own tiles than the row above it; the total height is that of
+    // three equal gaps, so the run screen's layout keeps its sizes.
+    property <length> gap: (Theme.small ? Theme.space-sm : Theme.space-md) * root.scale;
+    property <length> label-gap: root.gap - Theme.space-xs * root.scale;
 
-    SectionLabel {
-        scale: root.scale;
-        text: "Quick speed · " + Format.speed-unit();
-        note: "your cap " + Format.speed(root.cap-speed);
+    spacing: 3 * root.gap - 2 * root.label-gap;
+
+    VerticalLayout {
+        spacing: root.label-gap;
+
+        SectionLabel {
+            scale: root.scale;
+            text: "Quick speed · " + Format.speed-unit();
+            note: "your cap " + Format.speed(root.cap-speed);
+        }
+
+        QuickGrid {
+            buttons: root.speeds;
+            columns: root.per-row(root.speeds.length);
+            enabled: root.speed-enabled;
+            scale: root.tile-scale;
+            activated(v) => { root.speed(v); }
+        }
     }
 
-    QuickGrid {
-        buttons: root.speeds;
-        columns: root.per-row(root.speeds.length);
-        enabled: root.speed-enabled;
-        scale: root.tile-scale;
-        activated(v) => { root.speed(v); }
-    }
+    VerticalLayout {
+        spacing: root.label-gap;
 
-    SectionLabel {
-        scale: root.scale;
-        text: "Quick incline · %";
-        note: "your cap " + Format.incline-short(root.cap-incline);
-    }
+        SectionLabel {
+            scale: root.scale;
+            text: "Quick incline · %";
+            note: "your cap " + Format.incline-short(root.cap-incline);
+        }
 
-    QuickGrid {
-        buttons: root.inclines;
-        incline: true;
-        columns: root.per-row(root.inclines.length);
-        enabled: root.incline-enabled;
-        scale: root.tile-scale;
-        activated(v) => { root.incline(v); }
+        QuickGrid {
+            buttons: root.inclines;
+            incline: true;
+            columns: root.per-row(root.inclines.length);
+            enabled: root.incline-enabled;
+            scale: root.tile-scale;
+            activated(v) => { root.incline(v); }
+        }
     }
 }
 

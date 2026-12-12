@@ -135,7 +135,9 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
         // The app's own GATT server and advertiser (see `foot_pod`).
         foot_pod: Some(Arc::new(crate::foot_pod::ServerPod::new(app.clone()))),
     };
-    let controller = fennecpace::attach(&window, options)
+    // Updates: the APK goes to the system installer (see `update`).
+    let installer = crate::update::ApkInstaller::new(app.clone());
+    let controller = fennecpace::attach_with_updates(&window, options, Some(Arc::new(installer)))
         .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
     let _run_watch = watch_run(&window, app);
     let result = window.run();

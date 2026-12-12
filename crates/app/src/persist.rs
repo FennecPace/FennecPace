@@ -809,9 +809,10 @@ mod tests {
             r#"{"features":["simulated-treadmill","machine-check","from-the-future","ramp-lead"],
                 "features-off":["quick-button-editor","removed-flag"]}"#,
         );
-        assert_eq!(
-            s.features,
-            ["simulated-treadmill", "from-the-future", "ramp-lead"]
+        assert_eq!(s.features, ["simulated-treadmill", "from-the-future"]);
+        assert!(
+            s.ramp_lead,
+            "a file from before version 1 migrates to 2 as well"
         );
         assert_eq!(s.features_off, ["removed-flag"]);
         let flags = s.flags();
@@ -824,10 +825,61 @@ mod tests {
     }
 
     #[test]
+    fn migration_ramp_lead_flag_on_switches_the_setting_on() {
+        let s = migrated(r#"{"version":1,"features":["simulated-treadmill","ramp-lead"]}"#);
+        assert!(s.ramp_lead);
+        assert_eq!(
+            s.features,
+            ["simulated-treadmill"],
+            "the old key leaves the list"
+        );
+    }
+
+    #[test]
+    fn migration_ramp_lead_flag_off_or_absent_leaves_the_setting_off() {
+        for text in [
+            r#"{"version":1}"#,
+            r#"{"version":1,"features":[]}"#,
+            r#"{"version":1,"features":["simulated-treadmill"]}"#,
+            // Stored as "off" it never was (an experiment is off unless listed): no effect.
+            r#"{"version":1,"features-off":["ramp-lead"]}"#,
+            // A file from before version 1 without the flag.
+            "{}",
+        ] {
+            let s = migrated(text);
+            assert!(!s.ramp_lead, "{text}");
+        }
+        // A new install: off.
+        assert!(!Settings::default().ramp_lead);
+    }
+
+    #[test]
+    fn migration_ramp_lead_keeps_unknown_keys() {
+        let s = migrated(
+            r#"{"version":1,"features":["from-the-future","ramp-lead","removed-flag"],
+                "features-off":["gone"]}"#,
+        );
+        assert!(s.ramp_lead);
+        assert_eq!(s.features, ["from-the-future", "removed-flag"]);
+        assert_eq!(s.features_off, ["gone"]);
+    }
+
+    #[test]
+    fn migration_ramp_lead_leaves_a_migrated_file_untouched() {
+        // Version 2: the setting is the one switch; a stray key changes nothing.
+        let s = migrated(r#"{"version":2,"ramp-lead":false,"features":["ramp-lead"]}"#);
+        assert!(!s.ramp_lead);
+        assert_eq!(s.features, ["ramp-lead"], "not touched");
+        let s = migrated(r#"{"version":2,"ramp-lead":true}"#);
+        assert!(s.ramp_lead);
+        assert!(s.features.is_empty());
+    }
+
+    #[test]
     fn migration_runs_once() {
         // A file written by this build: nothing is migrated again, so a user's later choice
         // (voice cues on, no flag any more) stays.
-        let s = migrated(r#"{"version":1,"voice-cues":true,"features-off":["heart-rate-zones"]}"#);
+        let s = migrated(r#"{"version":2,"voice-cues":true,"features-off":["heart-rate-zones"]}"#);
         assert!(s.voice_cues);
         assert_eq!(s.features_off, ["heart-rate-zones"], "not touched");
         assert!(s.heart_rate_zones);

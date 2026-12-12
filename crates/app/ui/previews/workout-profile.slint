@@ -1,5 +1,5 @@
 // Preview only: the workout profile chart (`components/workout-profile.slint`): detailed (bracket,
-// incline, cap line, a highlighted row), detailed with distance steps (estimated time) and the
+// incline lane, cap line, a highlighted row), detailed with distance steps (estimated time) and the
 // mini form of the list cards.
 
 import { Theme } from "../theme/tokens.slint";
@@ -24,6 +24,7 @@ export component Preview inherits Window {
                 bars: Workouts.workouts[0].profile;
                 peak: Workouts.workouts[0].peak-speed;
                 peak-incline: Workouts.workouts[0].peak-incline;
+                low-incline: Workouts.workouts[0].low-incline;
                 duration-s: Workouts.workouts[0].duration-s;
                 cap-speed: 1200;
                 highlight: 2;

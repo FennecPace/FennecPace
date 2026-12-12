@@ -5,8 +5,8 @@
 
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
-import { Capabilities, ControlResult, Device, DeviceKind, DeviceStatus, LinkState, ScanState, Support } from "../types.slint";
-import { Banner, Button, ButtonKind, ButtonSize, Chip, IconName, KeyValue, ListRow, ListRowStyle, Mono, PageHeader, Panel, ScrollColumn, SectionLabel, Segmented, Small, StatusLine, Stepper, Switch, Tone } from "../components/kit.slint";
+import { Capabilities, ControlResult, Device, DeviceKind, DeviceStatus, LinkState, ScanState, SteppedValue, Support } from "../types.slint";
+import { Banner, Button, ButtonKind, ButtonSize, Chip, ChipSlot, IconName, KeyValue, ListRow, ListRowStyle, PageHeader, Panel, ScrollColumn, SectionLabel, Segmented, Small, Stepper, Switch, Tone } from "../components/kit.slint";
 import { Watch, WatchTone } from "../types.slint";
 
 // Status of a device as a chip: text and tone. Available devices show no chip.
@@ -16,13 +16,14 @@ global DeviceText {
             : s == DeviceStatus.connected ? "Connected"
             : s == DeviceStatus.connecting ? "Connecting"
             : s == DeviceStatus.failed ? "Failed"
+            : s == DeviceStatus.reconnecting ? "Reconnecting"
             : ""
     }
 
     public pure function tone(s: DeviceStatus) -> Tone {
         s == DeviceStatus.in-control ? Tone.accent
             : s == DeviceStatus.connected ? Tone.ok
-            : s == DeviceStatus.connecting ? Tone.warning
+            : s == DeviceStatus.connecting || s == DeviceStatus.reconnecting ? Tone.warning
             : Tone.danger
     }
 
@@ -39,9 +40,27 @@ global DeviceText {
     }
 }
 
-// One device as a card: icon, name, detail, status chip, then its action in a fixed slot. A
-// saved device has a second slot, Forget, that stays in place (disabled) while it is connected
-// or connecting, so the card does not change shape.
+// The longest status a device card or the control row shows: their chip slots are this wide.
+global StatusWidest {
+    out property <string> device: "Reconnecting";
+    out property <string> control: "Not requested";
+}
+
+// The spacing of the device list, the same in every state: a group stands apart from the next
+// (`section`), its label sits closer to its content (`label`), and its cards closer still to
+// each other (`item`). `lead`: from the Scan button to the first group, as between groups.
+global ListRhythm {
+    out property <length> section: Theme.space-2xl;
+    out property <length> label: Theme.space-md;
+    out property <length> item: Theme.space-sm;
+    out property <length> lead: Theme.space-2xl - Theme.gap;
+}
+
+// One device as a card: icon, name, one line of detail, then the status chip and the action,
+// each in a fixed slot (the chip slot stays, empty, while the device is only available). A
+// saved device has a third slot, Forget, that stays in place (disabled) while it is connected
+// or connecting, so the card does not change shape. The slots sit beside the name when it fits
+// uncut with them, else under the text across the card (Forget then on a line of its own).
 component DeviceCard inherits ListRow {
     in property <DeviceStatus> status;
     in property <bool> saved;
@@ -49,19 +68,40 @@ component DeviceCard inherits ListRow {
     callback disconnect();
     callback forget();
 
-    property <length> action-width: (Theme.dense ? Theme.height-sm * 3.25 : Theme.height-sm * 2.5);
+    property <length> action-width: (Theme.dense ? Theme.height-sm * 3.75 : Theme.height-sm * 2.75);
     property <bool> idle: root.status == DeviceStatus.available || root.status == DeviceStatus.failed;
+    // Connecting: the action slot cancels. A run's treadmill reconnect keeps the slot, disabled.
+    property <bool> connecting: root.status == DeviceStatus.connecting || root.status == DeviceStatus.reconnecting;
 
     style: ListRowStyle.card;
-    tag: DeviceText.status(root.status);
-    tag-tone: DeviceText.tone(root.status);
     selected: DeviceText.linked(root.status);
-    // Set by a narrow list column: the action goes under the text there too.
-    in property <bool> narrow;
+    // The card's width, from the list column (not from the card's own layout, which would
+    // loop through `stacked`).
+    in property <length> column-width;
 
-    // Phone (or a narrow column): the action goes under the text, so the name is never cut.
-    stacked: Theme.small || root.narrow;
-    trailing-width: root.saved ? 2 * root.action-width + Theme.gap : root.action-width;
+    // Chip and actions beside the name only while the name fits uncut with them; otherwise
+    // they go under the text. Decided from the widest chip, so a status change never restacks.
+    // 1px for the layout's rounding.
+    stacked: root.one-line-width + 1px > root.column-width;
+    // Under the text the chip and the action take the card's whole width, so the label fits;
+    // a saved device's Forget then gets a line of its own at the end.
+    stacked-span: true;
+    footer-action: root.saved && root.stacked ? "Forget" : "";
+    footer-action-label: "Forget " + root.title;
+    footer-enabled: root.idle;
+    footer-clicked => {
+        root.forget();
+    }
+    trailing-width: status-slot.min-width + Theme.gap
+        + (root.saved ? 2 * root.action-width + Theme.gap : root.action-width);
+    // One line: a long detail elides, the name keeps its room.
+    subtitle-lines: 1;
+
+    status-slot := ChipSlot {
+        text: DeviceText.status(root.status);
+        tone: DeviceText.tone(root.status);
+        widest: StatusWidest.device;
+    }
 
     if root.idle: Button {
         min-width: root.stacked ? 0 : root.action-width;
@@ -75,24 +115,23 @@ component DeviceCard inherits ListRow {
         }
     }
 
-    // Connecting or reconnecting: the same slot cancels it.
-    if DeviceText.linked(root.status) || root.status == DeviceStatus.connecting: Button {
+    // Connecting or reconnecting: the same slot cancels it (not during a run).
+    if DeviceText.linked(root.status) || root.connecting: Button {
         min-width: root.stacked ? 0 : root.action-width;
         max-width: root.stacked ? 100000px : root.action-width;
         fill: root.stacked;
         size: ButtonSize.small;
-        kind: ButtonKind.ghost;
-        text: root.status == DeviceStatus.connecting ? "Cancel" : "Disconnect";
-        label: (root.status == DeviceStatus.connecting ? "Stop connecting " : "Disconnect ") + root.title;
+        enabled: root.status != DeviceStatus.reconnecting;
+        text: root.connecting ? "Cancel" : "Disconnect";
+        label: (root.connecting ? "Stop connecting " : "Disconnect ") + root.title;
         clicked => {
             root.disconnect();
         }
     }
 
-    if root.saved: Button {
-        min-width: root.stacked ? 0 : root.action-width;
-        max-width: root.stacked ? 100000px : root.action-width;
-        fill: root.stacked;
+    // Stacked, Forget goes to a line of its own under the actions (see `footer-action`).
+    if root.saved && !root.stacked: Button {
+        width: root.action-width;
         size: ButtonSize.small;
         kind: ButtonKind.ghost;
         enabled: root.idle;
@@ -180,19 +219,26 @@ component LimitsPanel inherits Panel {
     in property <bool> from-last;
     callback change-cap-speed(int);
     callback change-cap-incline(int);
+    // A cap typed into its stepper (see `Settings.type-value`).
+    callback type-value(SteppedValue, int, string);
 
     title: "Your limits";
     inner-spacing: Theme.space-xs;
 
     ListRow {
         title: "Max speed";
+        // The row keeps one height whether the machine was read or not.
+        subtitle-reserve: "Last known machine max 20.0 km/h";
         subtitle: root.caps.known ? (root.from-last ? "Last known machine max " : "Machine max ") + Format.speed(root.caps.speed-max) + " " + Format.speed-unit() : "Machine max not read yet";
         stacked: Theme.small;
 
         Stepper {
             size: ButtonSize.small;
             label: "Max speed";
+            editable: true;
             value: Format.speed(root.cap-speed) + " " + Format.speed-unit();
+            edit-text: Format.speed(root.cap-speed);
+            unit: Format.speed-unit();
             value-color: Theme.speed-text;
             decrement => {
                 root.change-cap-speed(-50);
@@ -200,18 +246,26 @@ component LimitsPanel inherits Panel {
             increment => {
                 root.change-cap-speed(50);
             }
+            typed(t) => {
+                root.type-value(SteppedValue.cap-speed, 0, t);
+            }
         }
     }
 
     ListRow {
         title: "Max incline";
+        // The row keeps one height whether the machine was read or not.
+        subtitle-reserve: "Last known machine max 15 %";
         subtitle: root.caps.known ? (root.from-last ? "Last known machine max " : "Machine max ") + Format.incline-short(root.caps.incline-max) + " %" : "Machine max not read yet";
         stacked: Theme.small;
 
         Stepper {
             size: ButtonSize.small;
             label: "Max incline";
+            editable: true;
             value: Format.incline-short(root.cap-incline) + " %";
+            edit-text: Format.incline-short(root.cap-incline);
+            unit: "%";
             value-color: Theme.incline-text;
             decrement => {
                 root.change-cap-incline(-5);
@@ -219,27 +273,24 @@ component LimitsPanel inherits Panel {
             increment => {
                 root.change-cap-incline(5);
             }
+            typed(t) => {
+                root.type-value(SteppedValue.cap-incline, 0, t);
+            }
         }
     }
 
     Small {
-        text: "FennecPace never sends a target above these, whatever a workout or quick button says.";
-        color: Theme.text-muted;
-        wrap: word-wrap;
-    }
-
-    Small {
-        text: "If the link drops, FennecPace retries and sends nothing until you confirm. If you use the console, FennecPace follows the machine.";
+        text: "FennecPace never sends a target above these.";
         color: Theme.text-muted;
         wrap: word-wrap;
     }
 }
 
-// Heart rate: the value shown everywhere, where it comes from, and what the sensor link does.
+// Heart rate: the value shown everywhere and where it comes from (the sensor's own state is on
+// its card).
 component HeartRatePanel inherits Panel {
     in property <int> heart-rate;
     in property <string> source;
-    in property <string> detail;
 
     title: "Heart rate";
     note: root.heart-rate > 0 ? "Live" : "No reading";
@@ -257,14 +308,165 @@ component HeartRatePanel inherits Panel {
     }
 
     Small {
-        text: root.detail;
-        wrap: word-wrap;
-    }
-
-    Small {
-        text: "A connected sensor with skin contact comes first, then the treadmill's own value. Heart rate is shown and recorded only; it never changes the belt.";
+        text: "Shown and recorded only; never changes the belt.";
         color: Theme.text-muted;
         wrap: word-wrap;
+    }
+}
+
+// The connected treadmill: what FennecPace can do with it, whether it holds control, and (wide)
+// the next step. One height in every state: the two rows keep the room of their longest text,
+// the control state is a chip in a fixed slot, and "Ask again" has a slot of its own that stays
+// empty until control is refused or not answered.
+component TreadmillPanel inherits Panel {
+    in property <LinkState> link;
+    in property <Capabilities> caps;
+    in property <ControlResult> control-result;
+    in property <string> treadmill-name;
+    // Set by a narrow column: the row's chip and action go under its text.
+    in property <bool> narrow;
+    // Wide layout: Start free run and Open workouts close the panel (the phone pins them at the
+    // bottom of the page); `buttons-stacked` puts them one per line.
+    in property <bool> next-step;
+    in property <bool> buttons-stacked;
+    callback request-control();
+    callback start-free-run();
+    callback open-workouts();
+
+    property <length> action-width: (Theme.dense ? Theme.height-sm * 3.75 : Theme.height-sm * 2.75);
+    property <bool> linked: root.link == LinkState.in-control || root.link == LinkState.connected;
+    property <bool> in-control: root.link == LinkState.in-control;
+    property <bool> speed-ok: root.in-control && root.caps.speed-target == Support.yes;
+    property <bool> incline-ok: root.in-control && root.caps.incline-target == Support.yes;
+    property <bool> control-failed: root.control-result == ControlResult.refused || root.control-result == ControlResult.timed-out;
+
+    property <string> link-text: root.link == LinkState.in-control ? "In control"
+        : root.link == LinkState.connected ? "Connected"
+        : root.link == LinkState.connecting ? "Connecting"
+        : root.link == LinkState.lost ? "Link lost"
+        : "Not connected";
+
+    property <string> mode-title: root.link == LinkState.connecting ? "Connecting"
+        : root.link == LinkState.lost ? "Link lost"
+        : !root.linked ? "No treadmill connected"
+        : !root.caps.known ? "Reading the machine"
+        : root.speed-ok && root.incline-ok ? "Full control"
+        : root.speed-ok ? "Speed only"
+        : root.incline-ok ? "Incline only"
+        : "Data only";
+    // The longest of these is `mode-reserve`: the row keeps its height.
+    property <string> mode-reserve: "FennecPace sets speed and incline, never above your limits. You start the belt on the console; FennecPace takes over once it moves.";
+    property <string> mode-text: root.link == LinkState.connecting ? "FennecPace reads what the machine can do once it is connected."
+        : root.link == LinkState.lost ? "FennecPace retries and sends nothing until you confirm."
+        : !root.linked ? "Connect a treadmill from the list. FennecPace then shows what it can do here."
+        : !root.caps.known ? "Waiting for the machine to report its features and ranges."
+        : root.speed-ok && root.incline-ok ? root.mode-reserve
+        : root.speed-ok ? "FennecPace sets the speed, never above your limit. Set the incline on the console."
+        : root.incline-ok ? "FennecPace sets the incline, never above your limit. Set the speed on the console."
+        : "FennecPace shows speed, distance and time and records the run. Set speed and incline on the console.";
+    property <Tone> mode-tone: !root.linked || !root.caps.known ? Tone.neutral
+        : root.speed-ok && root.incline-ok ? Tone.accent
+        : root.speed-ok || root.incline-ok ? Tone.info
+        : Tone.warning;
+
+    property <string> control-text: !root.linked && root.link != LinkState.connecting && root.link != LinkState.lost ? ""
+        : root.control-result == ControlResult.granted ? "Granted"
+        : root.control-result == ControlResult.pending ? "Waiting"
+        : root.control-result == ControlResult.refused ? "Refused"
+        : root.control-result == ControlResult.timed-out ? "No answer"
+        : "Not requested";
+    property <Tone> control-tone: root.control-result == ControlResult.granted ? Tone.accent
+        : root.control-result == ControlResult.pending ? Tone.warning
+        : root.control-failed ? Tone.danger
+        : Tone.neutral;
+    property <string> control-reserve: "Only one app can control a treadmill at a time. Close other training apps first.";
+    property <string> control-hint: root.control-text == "" ? "FennecPace asks for it when a treadmill connects."
+        : root.control-failed ? root.control-reserve
+        : root.control-result == ControlResult.granted ? "The treadmill takes targets from FennecPace."
+        : root.control-result == ControlResult.pending ? "Waiting for the machine to answer."
+        : "This treadmill takes no targets from apps.";
+
+    title: root.linked ? root.treadmill-name : "Treadmill";
+    note: root.link-text;
+
+    ListRow {
+        icon: root.linked ? IconName.check : IconName.devices;
+        icon-tone: root.mode-tone;
+        title: root.mode-title;
+        subtitle: root.mode-text;
+        subtitle-lines: 0;
+        subtitle-reserve: root.mode-reserve;
+    }
+
+    ListRow {
+        title: "Control of the treadmill";
+        subtitle: root.control-hint;
+        subtitle-lines: 0;
+        subtitle-reserve: root.control-reserve;
+        stacked: Theme.small || root.narrow;
+
+        // Always there, so nothing moves when the button comes and goes. The chip sits at the
+        // end, under the panel's note.
+        Rectangle {
+            min-width: root.action-width;
+            max-width: Theme.small || root.narrow ? 100000px : root.action-width;
+            horizontal-stretch: Theme.small || root.narrow ? 1 : 0;
+            min-height: Theme.height-sm;
+
+            if root.linked && root.control-failed: Button {
+                width: parent.width;
+                height: parent.height;
+                size: ButtonSize.small;
+                text: "Ask again";
+                label: "Request control again";
+                clicked => {
+                    root.request-control();
+                }
+            }
+        }
+
+        ChipSlot {
+            text: root.control-text;
+            tone: root.control-tone;
+            widest: StatusWidest.control;
+        }
+    }
+
+    // Next step: equal buttons, together at most two thirds of a reading width.
+    // The spacer keeps the row's max width from capping the whole column.
+    // Narrow column: one button per line, so neither label is cut.
+    if root.next-step: HorizontalLayout {
+        GridLayout {
+            spacing: Theme.gap;
+            max-width: Theme.reading-width * 2 / 3;
+            horizontal-stretch: 2;
+
+            Button {
+                row: 0;
+                col: 0;
+                fill: true;
+                text: "Start free run";
+                kind: ButtonKind.primary;
+                enabled: root.linked;
+                clicked => {
+                    root.start-free-run();
+                }
+            }
+
+            Button {
+                row: root.buttons-stacked ? 1 : 0;
+                col: root.buttons-stacked ? 0 : 1;
+                fill: true;
+                text: "Open workouts";
+                clicked => {
+                    root.open-workouts();
+                }
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+        }
     }
 }
 
@@ -286,7 +488,6 @@ component CheckPanel inherits Panel {
     property <bool> stacked: Theme.small || root.narrow;
 
     title: "Check my treadmill";
-    note: "Experimental";
 
     Small {
         text: "Finds out what FennecPace can do with a treadmill and writes a report you can share. It only reads and listens for about half a minute; nothing is sent to the belt.";
@@ -355,85 +556,76 @@ component CheckPanel inherits Panel {
 }
 
 // "Send speed to a watch" (feature `foot-pod`): the phone or the computer acts as a Bluetooth
-// foot pod. The card holds the switch; `WatchStatus` below it the status line, its button and
-// the how-to.
+// foot pod. One card with the switch beside its title. While the switch is on, a line under
+// the row holds the state as a chip (none while off, like an idle device) and the action
+// ("Allow", "Try again") at its end, then the platform's reason, how to set up the watch and
+// who can see the data. All of it sits under the switch, so the switch never moves.
 component WatchCard inherits ListRow {
     in property <Watch> watch;
     callback set-watch(bool);
+    callback retry();
+
+    property <bool> on: root.watch.available && root.watch.on;
 
     style: ListRowStyle.card;
-    icon: IconName.devices;
-    icon-tone: root.watch.on ? Tone.accent : Tone.neutral;
+    selected: root.watch.tone == WatchTone.sending || root.watch.tone == WatchTone.connected;
+    // Phone: no icon, so the title has room beside the switch.
+    icon: Theme.small ? IconName.none : IconName.devices;
+    icon-tone: root.on ? Tone.accent : Tone.neutral;
     title: "Send speed to a watch";
-    subtitle: root.watch.available ? root.watch.about : "Not available on this device yet";
-    subtitle-lines: 0;
+    subtitle: root.watch.available ? root.watch.about : "Not available on this device.";
+    footer-chip: root.on && root.watch.tone != WatchTone.off ? root.watch.status : "";
+    footer-tone: root.watch.tone == WatchTone.sending ? Tone.accent
+        : root.watch.tone == WatchTone.connected ? Tone.ok
+        : root.watch.tone == WatchTone.waiting ? Tone.info
+        : root.watch.tone == WatchTone.attention ? Tone.warning
+        : Tone.neutral;
+    footer-action: root.on ? root.watch.action : "";
+    footer-action-label: root.watch.action + ": send speed to a watch";
+    footer-clicked => {
+        root.retry();
+    }
+    detail: !root.on ? ""
+        : (root.watch.reason != "" ? root.watch.reason + "\n" : "")
+            + "On the watch, add an indoor foot pod.\nNearby devices see your speed and distance.";
 
     Switch {
         label: "Send speed to a watch";
         enabled: root.watch.available;
-        checked: root.watch.available && root.watch.on;
+        checked: root.on;
         toggled(on) => {
             root.set-watch(on);
         }
     }
 }
 
-// The Watch status under the card: the status line, the button in a slot that is always there
-// (so nothing moves when the button comes and goes), a hint when the platform suspects a paired
-// device is in the way, then how to set up the watch and what does not work on this device.
-component WatchStatus inherits VerticalLayout {
-    in property <Watch> watch;
-    callback retry();
+// One group of the device list: its label, then its content. Every item of the content brings
+// `ListRhythm.item` above itself (a `for` over all devices leaves empty entries, which must not
+// add room), so the label keeps `ListRhythm.label` to the first item.
+component DeviceSection inherits VerticalLayout {
+    in property <string> text;
+    in property <string> note;
 
-    property <length> action-width: (Theme.dense ? Theme.height-sm * 3.25 : Theme.height-sm * 2.5);
-    property <Tone> tone: root.watch.tone == WatchTone.sending ? Tone.accent
-        : root.watch.tone == WatchTone.connected ? Tone.ok
-        : root.watch.tone == WatchTone.waiting ? Tone.info
-        : root.watch.tone == WatchTone.attention ? Tone.warning
-        : Tone.neutral;
-
-    spacing: Theme.space-sm;
-
-    HorizontalLayout {
-        spacing: Theme.gap;
-        min-height: Theme.height-sm;
-
-        StatusLine {
-            horizontal-stretch: 1;
-            text: root.watch.status;
-            tone: root.tone;
-        }
-
-        Rectangle {
-            width: root.action-width;
-
-            if root.watch.action != "": Button {
-                width: parent.width;
-                size: ButtonSize.small;
-                kind: ButtonKind.ghost;
-                text: root.watch.action;
-                label: root.watch.action + ": send speed to a watch";
-                clicked => {
-                    root.retry();
-                }
-            }
-        }
+    SectionLabel {
+        text: root.text;
+        note: root.note;
     }
 
-    if root.watch.hint-title != "": Banner {
-        title: root.watch.hint-title;
-        text: root.watch.hint;
-        tone: Tone.info;
+    VerticalLayout {
+        padding-top: ListRhythm.label - ListRhythm.item;
+
+        @children
     }
+}
+
+// One muted line where a section has nothing to list.
+component EmptyLine inherits VerticalLayout {
+    in property <string> text;
+
+    padding-top: ListRhythm.item;
 
     Small {
-        text: "On the watch, add a sensor of type foot pod. Then set the foot pod's speed and distance to be used indoors.";
-        color: Theme.text-muted;
-        wrap: word-wrap;
-    }
-
-    if root.watch.limit != "": Small {
-        text: root.watch.limit;
+        text: root.text;
         color: Theme.text-muted;
         wrap: word-wrap;
     }
@@ -441,10 +633,12 @@ component WatchStatus inherits VerticalLayout {
 
 // The device lists: the saved devices and what the scan found, by kind (the host lists each
 // device once, saved ones first), then the simulated devices in a group of their own, so they
-// never sit between real ones.
+// never sit between real ones, then the Watch. One rhythm in every state: `ListRhythm`.
 component DeviceSections inherits VerticalLayout {
     in property <[Device]> devices;
-    in property <bool> narrow;
+    // Width of the cards: device cards decide from it whether chip and action fit beside the
+    // name.
+    in property <length> column-width;
     in property <bool> scanning;
     // Shows "Scanning…" beside the first heading (the wide layout says it in its panel title).
     in property <bool> scan-note;
@@ -462,24 +656,26 @@ component DeviceSections inherits VerticalLayout {
     callback set-watch(bool);
     callback watch-retry();
 
-    spacing: Theme.gap;
+    padding-top: ListRhythm.lead;
+    // The panels after the list (phone) stand apart from it like a group.
+    padding-bottom: ListRhythm.lead;
+    spacing: ListRhythm.section;
 
-    SectionLabel {
+    DeviceSection {
         text: "Treadmills";
         note: root.scan-note && root.scanning ? "Scanning…" : "";
-    }
 
-    if root.has-treadmill: VerticalLayout {
         for d in root.devices: VerticalLayout {
-            padding-bottom: d.kind == DeviceKind.treadmill && !d.simulated ? Theme.gap : 0;
+            padding-top: d.kind == DeviceKind.treadmill && !d.simulated ? ListRhythm.item : 0;
 
             if d.kind == DeviceKind.treadmill && !d.simulated: DeviceCard {
-                narrow: root.narrow;
+                column-width: root.column-width;
                 saved: d.saved;
                 icon: IconName.treadmill;
                 icon-tone: Tone.info;
                 title: d.name;
-                subtitle: d.detail;
+                // Most often another app holds the treadmill.
+                subtitle: d.status == DeviceStatus.failed ? "Close other training apps first." : d.detail;
                 status: d.status;
                 connect => {
                     root.connect(d.id);
@@ -492,24 +688,21 @@ component DeviceSections inherits VerticalLayout {
                 }
             }
         }
+
+        if !root.has-treadmill: EmptyLine {
+            text: root.scanning ? "Searching… Switch it on and stay close." : "None found. Switch it on, then scan.";
+        }
     }
 
-    if !root.has-treadmill: Small {
-        text: root.scanning ? "Looking for treadmills… Switch the treadmill on and stay close to it." : "No treadmill found. Switch it on, then scan again.";
-        color: Theme.text-muted;
-        wrap: word-wrap;
-    }
-
-    if root.sensors: SectionLabel {
+    if root.sensors: DeviceSection {
         text: "Heart-rate sensors";
-    }
+        note: "Optional";
 
-    if root.sensors && root.has-sensor: VerticalLayout {
         for d in root.devices: VerticalLayout {
-            padding-bottom: d.kind == DeviceKind.heart-rate && !d.simulated ? Theme.gap : 0;
+            padding-top: d.kind == DeviceKind.heart-rate && !d.simulated ? ListRhythm.item : 0;
 
             if d.kind == DeviceKind.heart-rate && !d.simulated: DeviceCard {
-                narrow: root.narrow;
+                column-width: root.column-width;
                 saved: d.saved;
                 icon: IconName.heart;
                 icon-tone: Tone.danger;
@@ -527,25 +720,21 @@ component DeviceSections inherits VerticalLayout {
                 }
             }
         }
+
+        if !root.has-sensor: EmptyLine {
+            text: root.scanning ? "Searching… Put the strap on, or start a watch's broadcast." : "None found.";
+        }
     }
 
-    if root.sensors && !root.has-sensor: Small {
-        text: root.scanning ? "Looking for sensors… Put the strap on; most wake up on skin contact. On a watch, switch on heart-rate broadcast." : "No heart-rate sensor found. Optional.";
-        color: Theme.text-muted;
-        wrap: word-wrap;
-    }
-
-    if root.simulator: SectionLabel {
+    if root.simulator: DeviceSection {
         text: "Simulated";
         note: "Nothing is sent over Bluetooth";
-    }
 
-    if root.simulator: VerticalLayout {
         VerticalLayout {
-            padding-bottom: Theme.gap;
+            padding-top: ListRhythm.item;
 
-            DeviceCard {
-                narrow: root.narrow;
+            sim-treadmill := DeviceCard {
+                column-width: root.column-width;
                 icon: IconName.treadmill;
                 icon-tone: Tone.warning;
                 title: "Simulated treadmill";
@@ -561,10 +750,10 @@ component DeviceSections inherits VerticalLayout {
         }
 
         for d in root.devices: VerticalLayout {
-            padding-bottom: d.simulated ? Theme.gap : 0;
+            padding-top: d.simulated ? ListRhythm.item : 0;
 
             if d.simulated: DeviceCard {
-                narrow: root.narrow;
+                column-width: root.column-width;
                 icon: d.kind == DeviceKind.heart-rate ? IconName.heart : IconName.treadmill;
                 icon-tone: Tone.warning;
                 title: d.name;
@@ -580,22 +769,38 @@ component DeviceSections inherits VerticalLayout {
         }
     }
 
-    if root.watch.enabled: SectionLabel {
+    // Last in the list: the card may grow while the switch is on, and nothing is under it.
+    if root.watch.enabled: DeviceSection {
         text: "Watch";
-        note: "Experimental";
-    }
 
-    if root.watch.enabled: WatchCard {
-        watch: root.watch;
-        set-watch(on) => {
-            root.set-watch(on);
+        VerticalLayout {
+            padding-top: ListRhythm.item;
+
+            watch-card := WatchCard {
+                watch: root.watch;
+                set-watch(on) => {
+                    root.set-watch(on);
+                }
+                retry => {
+                    root.watch-retry();
+                }
+            }
         }
-    }
 
-    if root.watch.enabled && root.watch.available: WatchStatus {
-        watch: root.watch;
-        retry => {
-            root.watch-retry();
+        // A paired device seems to be in the way (phone only).
+        if root.watch.available && root.watch.hint-title != "": VerticalLayout {
+            padding-top: ListRhythm.item;
+
+            Banner {
+                title: root.watch.hint-title;
+                text: root.watch.hint;
+                tone: Tone.info;
+            }
+        }
+
+        // What does not work on this kind of device (phone only).
+        if root.watch.available && root.watch.limit != "": EmptyLine {
+            text: root.watch.limit;
         }
     }
 }
@@ -643,6 +848,8 @@ export component DevicesPage inherits Rectangle {
     callback open-workouts();
     callback change-cap-speed(int);
     callback change-cap-incline(int);
+    // A cap typed into its stepper (see `Settings.type-value`).
+    callback type-value(SteppedValue, int, string);
     // Feature `foot-pod`: "Send speed to a watch".
     in property <Watch> watch;
     callback set-watch(bool);
@@ -658,43 +865,11 @@ export component DevicesPage inherits Rectangle {
     property <bool> linked: root.link == LinkState.in-control || root.link == LinkState.connected;
     // Connected but not in control still runs: data only, targets set on the console.
     property <bool> can-run: root.linked;
-    property <bool> in-control: root.link == LinkState.in-control;
-    property <bool> speed-ok: root.in-control && root.capabilities.speed-target == Support.yes;
-    property <bool> incline-ok: root.in-control && root.capabilities.incline-target == Support.yes;
-    property <bool> control-failed: root.control-result == ControlResult.refused || root.control-result == ControlResult.timed-out;
-
     property <string> link-text: root.link == LinkState.in-control ? "In control"
         : root.link == LinkState.connected ? "Connected"
         : root.link == LinkState.connecting ? "Connecting"
         : root.link == LinkState.lost ? "Link lost"
         : "Not connected";
-    property <Tone> link-tone: root.link == LinkState.in-control ? Tone.accent
-        : root.link == LinkState.connected ? Tone.ok
-        : root.link == LinkState.connecting ? Tone.warning
-        : root.link == LinkState.lost ? Tone.danger
-        : Tone.neutral;
-    property <string> control-text: root.control-result == ControlResult.granted ? "Granted"
-        : root.control-result == ControlResult.pending ? "Waiting for the machine"
-        : root.control-result == ControlResult.refused ? "Refused"
-        : root.control-result == ControlResult.timed-out ? "No answer"
-        : "Not requested";
-
-    property <string> mode-title: !root.linked ? "No treadmill connected"
-        : !root.capabilities.known ? "Reading the machine"
-        : root.speed-ok && root.incline-ok ? "Full control"
-        : root.speed-ok ? "Speed only"
-        : root.incline-ok ? "Incline only"
-        : "Data only";
-    property <string> mode-text: !root.linked ? "Connect a treadmill from the list. FennecPace then reads what it can do and shows it here."
-        : !root.capabilities.known ? "Waiting for the machine to report its features and ranges."
-        : root.speed-ok && root.incline-ok ? "FennecPace sets speed and incline, never above your limits. You start the belt on the console; FennecPace takes over once it moves."
-        : root.speed-ok ? "FennecPace sets the speed, never above your limit. Set the incline on the console."
-        : root.incline-ok ? "FennecPace sets the incline, never above your limit. Set the speed on the console."
-        : "FennecPace shows speed, distance and time and records the run. Set speed and incline on the console.";
-    property <Tone> mode-tone: !root.linked || !root.capabilities.known ? Tone.neutral
-        : root.speed-ok && root.incline-ok ? Tone.accent
-        : root.speed-ok || root.incline-ok ? Tone.info
-        : Tone.warning;
 
     // Whether the scan found a device of this kind, simulated ones aside (Slint has no filter; the first 16 entries
     // are checked, more than that is not expected from one scan).
@@ -723,7 +898,7 @@ export component DevicesPage inherits Rectangle {
     property <length> page-width: root.compact ? Theme.window-width
         : Theme.window-width - (Theme.window-width < Theme.rail-breakpoint ? Theme.rail-width : Theme.sidebar-width);
     property <length> content-w: root.page-width - 2 * Theme.space-page;
-    property <length> list-w: max(Theme.reading-width / 2, min(Theme.reading-width, root.content-w * 0.4));
+    property <length> list-w: max(Theme.reading-width / 2, min(Theme.reading-width, root.content-w * 0.45));
     property <length> details-w: root.content-w - root.list-w - Theme.space-lg;
     // Details wide enough for "What the machine reports" and "Your limits" side by side.
     property <bool> details-split: root.details-w >= 2 * Theme.reading-width * 0.75;
@@ -752,19 +927,24 @@ export component DevicesPage inherits Rectangle {
             vertical-stretch: 1;
 
             // ---------------------------------------------- list
-            Panel {
+            list := Panel {
                 width: root.list-w;
                 title: "Devices";
                 note: root.scanning ? "Scanning…" : "";
 
-                Button {
-                    text: root.scanning ? "Stop scan" : "Scan for devices";
-                    kind: root.linked ? ButtonKind.secondary : ButtonKind.primary;
-                    clicked => {
-                        if (root.scanning) {
-                            root.stop-scan();
-                        } else {
-                            root.start-scan();
+                // As wide as the cards under it, which leave room for the scroll thumb.
+                HorizontalLayout {
+                    padding-right: Theme.space-sm;
+
+                    Button {
+                        text: root.scanning ? "Stop scan" : "Scan for devices";
+                        kind: root.linked ? ButtonKind.secondary : ButtonKind.primary;
+                        clicked => {
+                            if (root.scanning) {
+                                root.stop-scan();
+                            } else {
+                                root.start-scan();
+                            }
                         }
                     }
                 }
@@ -780,7 +960,8 @@ export component DevicesPage inherits Rectangle {
 
                     DeviceSections {
                         devices: root.devices;
-                        narrow: root.list-w / Theme.zoom < 480px;
+                        // The panel's padding, and the scroll thumb's gutter.
+                        column-width: root.list-w - 2 * Theme.inset - Theme.space-sm;
                         scanning: root.scanning;
                         has-treadmill: root.has-kind(DeviceKind.treadmill);
                         has-sensor: root.has-kind(DeviceKind.heart-rate);
@@ -808,12 +989,6 @@ export component DevicesPage inherits Rectangle {
                         }
                     }
                 }
-
-                Small {
-                    text: "Only one app can control a treadmill at a time. Close other training apps first.";
-                    color: Theme.text-muted;
-                    wrap: word-wrap;
-                }
             }
 
             // ---------------------------------------------- details
@@ -821,81 +996,26 @@ export component DevicesPage inherits Rectangle {
                 horizontal-stretch: 1;
                 inner-spacing: Theme.space-lg;
 
-                Panel {
-                    title: root.linked ? root.treadmill-name : "Treadmill";
-                    note: root.link-text;
-
-                    ListRow {
-                        icon: root.linked ? IconName.check : IconName.devices;
-                        icon-tone: root.mode-tone;
-                        title: root.mode-title;
-                        subtitle: root.mode-text;
-                        subtitle-lines: 0;
+                treadmill := TreadmillPanel {
+                    link: root.link;
+                    caps: root.capabilities;
+                    control-result: root.control-result;
+                    treadmill-name: root.treadmill-name;
+                    narrow: root.details-w / Theme.zoom < 480px;
+                    next-step: true;
+                    buttons-stacked: root.details-w / Theme.zoom < 520px;
+                    request-control => {
+                        root.request-control();
                     }
-
-                    if root.linked: KeyValue {
-                        key: "Control of the treadmill";
-                        value: root.control-text;
-                        value-color: root.control-failed ? Theme.warning-text : Theme.text;
+                    start-free-run => {
+                        root.start-free-run();
                     }
-
-                    if root.linked && root.control-detail != "": Mono {
-                        text: root.control-detail;
-                        color: Theme.text-muted;
-                    }
-
-                    if root.linked && root.control-failed: Banner {
-                        title: root.control-result == ControlResult.refused ? "The treadmill refused control" : "The treadmill did not answer";
-                        text: "Another app may hold control, or the machine does not allow it. Close other apps and try again.";
-
-                        Button {
-                            text: "Request control again";
-                            kind: ButtonKind.ghost;
-                            clicked => {
-                                root.request-control();
-                            }
-                        }
-                    }
-
-                    // Next step: equal buttons, together at most two thirds of a reading width.
-                    // The spacer keeps the row's max width from capping the whole column.
-                    // Narrow column: one button per line, so neither label is cut.
-                    HorizontalLayout {
-                        GridLayout {
-                            spacing: Theme.gap;
-                            max-width: Theme.reading-width * 2 / 3;
-                            horizontal-stretch: 2;
-
-                            Button {
-                                row: 0;
-                                col: 0;
-                                fill: true;
-                                text: "Start free run";
-                                kind: ButtonKind.primary;
-                                enabled: root.can-run;
-                                clicked => {
-                                    root.start-free-run();
-                                }
-                            }
-
-                            Button {
-                                row: root.details-w / Theme.zoom < 520px ? 1 : 0;
-                                col: root.details-w / Theme.zoom < 520px ? 0 : 1;
-                                fill: true;
-                                text: "Open workouts";
-                                clicked => {
-                                    root.open-workouts();
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            horizontal-stretch: 1;
-                        }
+                    open-workouts => {
+                        root.open-workouts();
                     }
                 }
 
-                if root.check-enabled: CheckPanel {
+                if root.check-enabled: check := CheckPanel {
                     devices: root.devices;
                     empty: !root.has-kind(DeviceKind.treadmill) && !root.simulator-enabled;
                     simulator: root.simulator-enabled;
@@ -912,7 +1032,7 @@ export component DevicesPage inherits Rectangle {
                 GridLayout {
                     spacing: Theme.space-lg;
 
-                    MachinePanel {
+                    machine := MachinePanel {
                         row: 0;
                         col: 0;
                         rowspan: root.details-split ? 2 : 1;
@@ -924,7 +1044,7 @@ export component DevicesPage inherits Rectangle {
                     }
 
                     // Split: the heart-rate panel sits under the limits, beside the machine.
-                    LimitsPanel {
+                    limits := LimitsPanel {
                         row: root.details-split ? 0 : 1;
                         col: root.details-split ? 1 : 0;
                         horizontal-stretch: 2;
@@ -938,15 +1058,17 @@ export component DevicesPage inherits Rectangle {
                         change-cap-incline(d) => {
                             root.change-cap-incline(d);
                         }
+                        type-value(k, n, t) => {
+                            root.type-value(k, n, t);
+                        }
                     }
 
-                    HeartRatePanel {
+                    heart := HeartRatePanel {
                         row: root.details-split ? 1 : 2;
                         col: root.details-split ? 1 : 0;
                         horizontal-stretch: 2;
                         heart-rate: root.heart-rate;
                         source: root.heart-rate-source;
-                        detail: root.heart-rate-detail;
                     }
                 }
             }
@@ -989,6 +1111,8 @@ export component DevicesPage inherits Rectangle {
 
             DeviceSections {
                 devices: root.devices;
+                // The page's sides, and the scroll thumb's gutter.
+                column-width: root.page-width - 2 * Theme.space-page - Theme.space-sm;
                 scan-note: true;
                 scanning: root.scanning;
                 has-treadmill: root.has-kind(DeviceKind.treadmill);
@@ -1017,7 +1141,7 @@ export component DevicesPage inherits Rectangle {
                 }
             }
 
-            if root.check-enabled: CheckPanel {
+            if root.check-enabled: phone-check := CheckPanel {
                 devices: root.devices;
                 empty: !root.has-kind(DeviceKind.treadmill) && !root.simulator-enabled;
                 simulator: root.simulator-enabled;
@@ -1030,52 +1154,29 @@ export component DevicesPage inherits Rectangle {
                 }
             }
 
-            Panel {
-                title: root.linked ? root.treadmill-name : "Treadmill";
-                note: root.link-text;
-
-                ListRow {
-                    icon: root.linked ? IconName.check : IconName.devices;
-                    icon-tone: root.mode-tone;
-                    title: root.mode-title;
-                    subtitle: root.mode-text;
-                    subtitle-lines: 0;
-                }
-
-                if root.linked: KeyValue {
-                    key: "Control";
-                    value: root.control-text;
-                    value-color: root.control-failed ? Theme.warning-text : Theme.text;
-                }
-
-                if root.linked && root.control-failed: Banner {
-                    title: root.control-result == ControlResult.refused ? "The treadmill refused control" : "The treadmill did not answer";
-                    text: "Another app may hold control. Close other apps and try again.";
-
-                    Button {
-                        text: "Request control again";
-                        kind: ButtonKind.ghost;
-                        clicked => {
-                            root.request-control();
-                        }
-                    }
+            phone-treadmill := TreadmillPanel {
+                link: root.link;
+                caps: root.capabilities;
+                control-result: root.control-result;
+                treadmill-name: root.treadmill-name;
+                request-control => {
+                    root.request-control();
                 }
             }
 
-            MachinePanel {
+            phone-machine := MachinePanel {
                 caps: root.shown-caps;
                 from-last: root.caps-from-last;
                 last-note: root.last-machine-note;
                 cols: 1;
             }
 
-            HeartRatePanel {
+            phone-heart := HeartRatePanel {
                 heart-rate: root.heart-rate;
                 source: root.heart-rate-source;
-                detail: root.heart-rate-detail;
             }
 
-            LimitsPanel {
+            phone-limits := LimitsPanel {
                 caps: root.shown-caps;
                 from-last: root.caps-from-last;
                 cap-speed: root.cap-speed;
@@ -1085,6 +1186,9 @@ export component DevicesPage inherits Rectangle {
                 }
                 change-cap-incline(d) => {
                     root.change-cap-incline(d);
+                }
+                type-value(k, n, t) => {
+                    root.type-value(k, n, t);
                 }
             }
         }

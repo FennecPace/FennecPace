@@ -30,8 +30,8 @@
 // Callback
 //   clicked()    pointer or touch release inside, Enter, or Space release.
 //
-// Sizes (dense / phone / touch desktop): small 28/44/44, regular 32/48/60, large 40/64/78,
-// tile 48/52/86 px; `round` is a circle of the same height.
+// Sizes (dense / phone / touch desktop): small 32/44/44, regular 36/48/60, large 44/64/78,
+// tile 56/52/86 px (dense sizes times `Theme.zoom`); `round` is a circle of the same height.
 //
 //     Button { text: "Start free run"; kind: ButtonKind.primary; size: ButtonSize.large; }
 //     Button { icon: IconName.plus; round: true; label: "Faster"; tint: ButtonTint.speed; kind: ButtonKind.primary; }
@@ -68,10 +68,10 @@ export global ButtonMetrics {
     }
 
     public pure function padding(size: ButtonSize) -> length {
-        size == ButtonSize.small ? Theme.space-md
+        size == ButtonSize.small ? Theme.space-md * (Theme.dense ? Theme.zoom : 1)
             : size == ButtonSize.large ? (Theme.small ? Theme.space-sm : Theme.space-xl)
             : size == ButtonSize.tile ? Theme.space-sm
-            : Theme.dense ? Theme.space-md : Theme.space-lg
+            : Theme.space-lg * (Theme.dense ? Theme.zoom : 1)
     }
 }
 

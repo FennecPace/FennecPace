@@ -1,5 +1,5 @@
 //! Heart rate from the treadmill: telemetry, chart, history, and the zones with their switch in
-//! the Heart rate panel of Settings (on by default; in use only with heart-rate sensors on).
+//! the Heart rate tab of Settings (on by default; in use only with heart-rate sensors on).
 
 use fennecpace_sim::{HR_REST, SimConfig};
 

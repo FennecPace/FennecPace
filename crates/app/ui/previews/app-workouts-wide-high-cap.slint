@@ -1,0 +1,20 @@
+// Preview only: Workouts page full screen (compact density) with a speed cap far above the
+// workout: the profile scales to the workout, the cap shows as its value only.
+
+import { Nav, Settings } from "../globals.slint";
+import { Density, Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 2560px;
+    height: 1440px;
+
+    init => {
+        Nav.page = Page.workouts;
+        Settings.density = Density.compact;
+        Settings.cap-speed = 2500;
+    }
+
+    AppRoot {
+    }
+}

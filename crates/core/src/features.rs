@@ -7,7 +7,8 @@
 //! switchable as a flag.
 //!
 //! A flag is not a setting. Where the user should still be able to switch a working feature on
-//! or off (voice cues, keeping the screen on, heart-rate sensors and zones, the foot pod), the
+//! or off (voice cues, keeping the screen on, heart-rate sensors and zones, the foot pod, the
+//! ramp lead), the
 //! feature becomes [`Stage::Stable`] and the app holds that choice as an ordinary setting, with
 //! one switch where the feature lives. The app migrates a stored flag into that setting once.
 //!
@@ -49,7 +50,8 @@ pub enum Feature {
     /// Offers the in-memory simulator as a device, so the app can be used without a treadmill.
     SimulatedTreadmill,
     /// Starts the ramp to a faster workout step before the step begins, so the belt is at pace
-    /// when it starts. Switches the lead on and off only; every safety rule applies to a led
+    /// when it starts. Stable: the "Ramp lead" setting under Belt and limits is the one switch
+    /// (off by default). Switches the lead on and off only; every safety rule applies to a led
     /// target as to any other.
     RampLead,
     /// Heart-rate zones: five zones from the maximum heart rate, shown as bands behind the
@@ -69,7 +71,7 @@ pub enum Feature {
     MachineCheck,
     /// Session log: records what the treadmill reports and what the app sends, with the app's
     /// decisions in between, to a local file for troubleshooting. Observes only; it gates no
-    /// control of the belt.
+    /// control of the belt. Experimental, listed under "Developer" in Settings.
     RunLog,
     /// Keeps the display on during a run. Stable: the setting "Keep the screen on" is the one
     /// switch. It gates no control of the belt.
@@ -156,11 +158,11 @@ impl Feature {
     pub const fn description(self) -> &'static str {
         match self {
             Self::SimulatedTreadmill => "Adds a simulated treadmill to the device list.",
-            Self::RampLead => "Speeds up before a faster workout step, so the belt is at pace.",
+            Self::RampLead => "Reaches the pace as a faster step starts.",
             Self::HeartRateZones => "Five zones from your maximum heart rate, in runs and history.",
             Self::HeartRateSensor => "Lists heart-rate sensors on the Devices page.",
             Self::MachineCheck => "Offers a check of a treadmill on the Devices page.",
-            Self::RunLog => "Records each session on this device, for troubleshooting.",
+            Self::RunLog => "Records each session, for troubleshooting.",
             Self::KeepScreenOn => "The display stays on while a run is open.",
             Self::QuickButtonEditor => "Change the quick speed and incline buttons.",
             Self::VoiceCues => "Says the next step, each step start and the end of a workout.",
@@ -172,9 +174,10 @@ impl Feature {
     #[must_use]
     pub const fn stage(self) -> Stage {
         match self {
-            Self::SimulatedTreadmill | Self::RampLead | Self::RunLog => Stage::Experimental,
+            Self::SimulatedTreadmill | Self::RunLog => Stage::Experimental,
             Self::MachineCheck => Stage::Preview,
-            Self::HeartRateZones
+            Self::RampLead
+            | Self::HeartRateZones
             | Self::HeartRateSensor
             | Self::KeepScreenOn
             | Self::QuickButtonEditor
@@ -418,14 +421,9 @@ mod tests {
     }
 
     #[test]
-    fn ramp_lead_is_experimental_and_off_by_default() {
-        assert_eq!(Feature::RampLead.key(), "ramp-lead");
-        assert_eq!(Feature::RampLead.stage(), Stage::Experimental);
-        assert!(!FeatureFlags::default().is_enabled(Feature::RampLead));
-        let mut flags = FeatureFlags::default();
-        assert!(flags.apply_env_override("ramp-lead").is_empty());
-        assert!(flags.is_enabled(Feature::RampLead));
-        assert!(!flags.is_enabled(Feature::SimulatedTreadmill));
+    fn ramp_lead_is_stable_and_always_on() {
+        // The app's "Ramp lead" setting (off by default) is the one switch now.
+        assert_stable_and_always_on(Feature::RampLead, "ramp-lead");
     }
 
     /// A feature that works and is switched by an app setting: stable, always on as a flag,
@@ -523,10 +521,7 @@ mod tests {
             .filter(|f| f.stage() == Stage::Experimental)
             .map(|f| f.key())
             .collect();
-        assert_eq!(
-            experimental,
-            ["simulated-treadmill", "ramp-lead", "run-log"]
-        );
+        assert_eq!(experimental, ["simulated-treadmill", "run-log"]);
     }
 
     #[test]
@@ -573,13 +568,9 @@ mod tests {
         let mut loaded = FeatureFlags::default();
         // An experimental key cannot be switched off this way: it is off already. A stable
         // key cannot either: a stable feature is always on.
-        let skipped = loaded.apply_persisted_off([
-            "unknown",
-            "machine-check",
-            "ramp-lead",
-            "heart-rate-zones",
-        ]);
-        assert_eq!(skipped, ["unknown", "ramp-lead", "heart-rate-zones"]);
+        let skipped =
+            loaded.apply_persisted_off(["unknown", "machine-check", "run-log", "heart-rate-zones"]);
+        assert_eq!(skipped, ["unknown", "run-log", "heart-rate-zones"]);
         assert_eq!(loaded, flags);
         assert!(!loaded.is_enabled(Feature::MachineCheck));
         assert!(loaded.is_enabled(Feature::HeartRateZones));

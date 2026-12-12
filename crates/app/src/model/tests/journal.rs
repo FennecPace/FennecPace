@@ -81,7 +81,7 @@ fn scenario(rig: &mut Rig) {
 fn comparable(rig: &Rig) -> View {
     let mut view = rig.app.view();
     view.troubleshooting = Default::default();
-    for feature in &mut view.settings.features {
+    for feature in &mut view.settings.developer_features {
         if feature.key == "run-log" {
             feature.enabled = false;
         }
@@ -266,8 +266,12 @@ fn the_setting_alone_records_nothing_without_the_feature() {
     let view = rig.view();
     assert!(!view.troubleshooting.enabled);
     assert_eq!(view.troubleshooting.status, LogStatus::Off);
-    let row = view.settings.features.iter().find(|f| f.key == "run-log");
-    assert!(!row.expect("listed under Experimental").enabled);
+    let row = view
+        .settings
+        .developer_features
+        .iter()
+        .find(|f| f.key == "run-log");
+    assert!(!row.expect("listed under Developer").enabled);
     // The debug export is always offered: settings and the last check, no log.
     rig.ui(UiIntent::ExportDebug);
     let (_, info, _) = rig.debug_exports.last().cloned().expect("exported");
@@ -285,7 +289,7 @@ fn the_one_session_log_switch_sets_flag_and_choice_together() {
     assert!(rig.app.recording(), "one switch, no second one");
     assert!(rig.app.settings().record_logs);
     assert_eq!(rig.app.settings().features, ["run-log"]);
-    let row = rig.view().settings.features;
+    let row = rig.view().settings.developer_features;
     assert!(row.iter().any(|f| f.key == "run-log" && f.enabled));
     rig.ui(UiIntent::SetFeature("run-log".to_owned(), false));
     assert!(!rig.app.recording());

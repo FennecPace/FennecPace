@@ -115,6 +115,8 @@ pub enum SettingKey {
     HeartRateZones,
     /// Ramp to walking pace before stopping.
     GentleStop,
+    /// Speed up before a faster workout step, so the belt is at pace when it starts.
+    RampLead,
     /// Export a FIT file when a run is finished on its summary.
     ExportFitOnFinish,
 }
@@ -327,6 +329,10 @@ pub enum UiIntent {
     /// One voice cue category on or off, by its place in `VoiceCategory::ALL`; a place outside
     /// it is ignored.
     SetVoiceMessage(i32, bool),
+    /// The sheet that asks before a safety cue is switched off: switch it off.
+    ConfirmMute,
+    /// The same sheet: keep the cue on.
+    KeepCue,
     /// Change the speed cap by this many 0.01 km/h.
     ChangeCapSpeed(i32),
     /// Change the incline cap by this many 0.1 %.
@@ -340,6 +346,9 @@ pub enum UiIntent {
     ChangeHrZoneUpper(i32, i32),
     /// Heart-rate zones back to their defaults for the maximum.
     ResetHrZones,
+    /// A value typed into a stepper: read, put on the stepper's grid and range, and applied
+    /// the way its buttons are (see `typed`). Text without a number changes nothing.
+    TypeValue(super::typed::Target, String),
     /// Display density.
     SetDensity(Density),
     /// Loudness of the cue sounds.
@@ -376,6 +385,14 @@ pub enum UiIntent {
     SetRecordLogs(bool),
     /// Troubleshooting: build the debug zip and hand it to the exporter.
     ExportDebug,
+    /// About: the switch "Check for updates".
+    SetCheckUpdates(bool),
+    /// About: "Check now".
+    CheckForUpdates,
+    /// About: "Update now", or "Restart" once the update is in place.
+    UpdateNow,
+    /// About: "Release page".
+    OpenReleasePage,
     /// History: export the selected run as a file of this format.
     ExportRun(RunFormat),
     /// History: the export sheet was closed; its result is let go.
@@ -572,11 +589,19 @@ pub enum Input {
     /// A hint of the platform's foot pod for the user (`None`: cleared); changes no state and
     /// nothing that is sent.
     FootPodHint(Option<super::foot_pod::PodHint>),
+    /// A report of the updater thread (after [`Command::Update`] or
+    /// [`Command::OpenReleasePage`]).
+    Update(crate::update::Report),
 }
 
 /// One thing for the driver to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    /// Do this effect of the update checker off the driver loop (a request, a download, the
+    /// install, a restart) and report [`Input::Update`]. Never touches a treadmill.
+    Update(fennecpace_update::Effect),
+    /// Open this release page in the system's browser.
+    OpenReleasePage(String),
     /// Perform this GATT operation on the current link and report [`Input::Gatt`]. Comes only
     /// from the belt controller.
     Gatt(Action),

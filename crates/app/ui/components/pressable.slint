@@ -28,6 +28,8 @@ export component Pressable inherits Rectangle {
     in property <bool> enabled: true;
     // Takes Tab focus. Off during a run (see `Theme.keyboard-nav`).
     in property <bool> focusable: Theme.keyboard-nav;
+    // Mouse pointer while enabled (a value typed in place shows the text cursor).
+    in property <MouseCursor> cursor: MouseCursor.pointer;
     out property <bool> hovered: root.enabled && touch.has-hover;
     out property <bool> pressed: root.enabled && (touch.pressed || root.key-down);
     out property <bool> focus-visible: root.enabled && focus.has-focus && root.from-keyboard;
@@ -35,6 +37,12 @@ export component Pressable inherits Rectangle {
 
     property <bool> key-down;
     property <bool> from-keyboard;
+
+    // Gives it the keyboard focus (after an edit in place ends; the ring stays hidden, as
+    // after a click). Does nothing while it cannot take the focus.
+    public function take-focus() {
+        focus.focus();
+    }
 
     focus := FocusScope {
         enabled: root.enabled && root.focusable;
@@ -72,7 +80,7 @@ export component Pressable inherits Rectangle {
 
     touch := TouchArea {
         enabled: root.enabled;
-        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        mouse-cursor: root.enabled ? root.cursor : MouseCursor.default;
         clicked => {
             root.activated();
         }

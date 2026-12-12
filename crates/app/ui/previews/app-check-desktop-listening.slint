@@ -1,0 +1,22 @@
+// Preview only: "Check my treadmill" while it listens, on a tall desktop window.
+
+import { Check, Nav } from "../globals.slint";
+import { CheckStage, Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1156px;
+    height: 1380px;
+
+    init => {
+        Nav.page = Page.devices;
+        Check.enabled = true;
+        Check.open = true;
+        Check.stage = CheckStage.listening;
+        Check.device-name = "Simulated treadmill";
+        Check.progress = 700;
+        Check.seconds-left = 6;
+    }
+
+    AppRoot { }
+}

@@ -1,11 +1,12 @@
 //! The Watch card of the Devices page ("Send speed to a watch", feature `foot-pod`) is as tall as
-//! its wrapped text on a phone: the real `AppWindow`, binding and driver thread, headless. At 320,
-//! 360 and 412 px wide (phone layout) the subtitle lies inside the card and the status line under
-//! the card starts below it.
+//! its wrapped text on a phone: the real `AppWindow`, binding and driver thread, headless. With
+//! the switch on, at 320, 360 and 412 px wide (phone layout) the subtitle and the lines under the
+//! row (how to set up the watch, who can see the data; wrapped on the narrower phones) lie inside
+//! the card, and the panel after the list starts below the card.
 //!
-//! The card is a kit `ListRow` in an `if`. Its subtitle wraps to several lines beside the switch;
-//! the row was once measured as if the text had the whole row to itself (icon and switch columns
-//! included), so it was a line short and the last line hung over the status line.
+//! The card is a kit `ListRow` in an `if`. Wrapped text in such a row was once measured as if it
+//! had the whole row to itself (icon and switch columns included), so the row was a line short
+//! and the last line hung over what came next.
 //!
 //! Elements are found by their type names and labels, which debug builds carry (see `build.rs`).
 //! The Slint testing platform allows one event loop per process: one test in this file.
@@ -22,7 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fennecpace::foot_pod::{FootPodLink, PodReport};
-use fennecpace::ui::{AppWindow, Nav, Page};
+use fennecpace::ui::{AppWindow, Connection, Nav, Page};
 use fennecpace::{Options, attach};
 use i_slint_backend_testing::ElementHandle;
 use slint::{ComponentHandle, LogicalSize};
@@ -56,8 +57,8 @@ impl fennecpace::screen::ScreenKeeper for NoScreen {
     }
 }
 
-/// A platform with a foot pod, so the card shows its long subtitle. Never started here (the
-/// switch stays off).
+/// A platform with a foot pod, so the switch can be used. Started when the switch goes on; it
+/// never reports, so the card waits for a treadmill.
 #[derive(Debug)]
 struct IdlePod;
 
@@ -85,7 +86,24 @@ fn span(e: &ElementHandle) -> (f32, f32) {
     (y, y + e.size().height)
 }
 
-/// The card, its subtitle and the status line under it, measured. `None` until all are there.
+/// The lines under the card's row while the switch is on (no platform reason).
+const DETAIL: &str =
+    "On the watch, add an indoor foot pod.\nNearby devices see your speed and distance.";
+
+/// Whether `inner` lies inside `outer`.
+fn inside(inner: &ElementHandle, outer: &ElementHandle) -> bool {
+    let (top, bottom) = span(inner);
+    let (outer_top, outer_bottom) = span(outer);
+    let left = inner.absolute_position().x;
+    let outer_left = outer.absolute_position().x;
+    top + SLACK >= outer_top
+        && bottom <= outer_bottom + SLACK
+        && left + SLACK >= outer_left
+        && left + inner.size().width <= outer_left + outer.size().width + SLACK
+}
+
+/// The card, its subtitle, the lines under its row and the panel after the list, measured.
+/// `None` until all are there.
 fn measure(window: &AppWindow, width: f32) -> Option<Result<String, String>> {
     let card = ElementHandle::find_by_element_type_name(window, "WatchCard").next()?;
     let subtitle_text = card.accessible_description()?;
@@ -96,36 +114,29 @@ fn measure(window: &AppWindow, width: f32) -> Option<Result<String, String>> {
         .query_descendants()
         .match_accessible_label(subtitle_text.as_str())
         .find_first()?;
-    let status = ElementHandle::find_by_element_type_name(window, "WatchStatus")
-        .next()?
+    let detail = card
         .query_descendants()
-        .match_type_name("StatusLine")
+        .match_accessible_label(DETAIL)
         .find_first()?;
+    let next = ElementHandle::find_by_element_id(window, "DevicesPage::phone-treadmill").next()?;
 
     let (card_top, card_bottom) = span(&card);
-    let (sub_top, sub_bottom) = span(&subtitle);
-    let card_left = card.absolute_position().x;
-    let card_right = card_left + card.size().width;
-    let sub_left = subtitle.absolute_position().x;
-    let sub_right = sub_left + subtitle.size().width;
-    let (status_top, _) = span(&status);
+    let (detail_top, detail_bottom) = span(&detail);
+    let (next_top, _) = span(&next);
     let at = format!(
-        "{width}: card {card_top}..{card_bottom} x {card_left}..{card_right}, subtitle \
-         {sub_top}..{sub_bottom} x {sub_left}..{sub_right}, status line from {status_top}"
+        "{width}: card {card_top}..{card_bottom}, lines under the row \
+         {detail_top}..{detail_bottom}, next panel from {next_top}"
     );
 
-    let inside = sub_top + SLACK >= card_top
-        && sub_bottom <= card_bottom + SLACK
-        && sub_left + SLACK >= card_left
-        && sub_right <= card_right + SLACK;
-    let below = status_top + SLACK >= card_bottom;
-    // More than one line at every width: the case the card has to grow for.
-    let lines = subtitle.size().height > 1.5 * 16.0;
-    Some(if inside && below && lines {
+    let held = inside(&subtitle, &card) && inside(&detail, &card);
+    let below = next_top + SLACK >= card_bottom;
+    // More than one line (two at least, more where they wrap): the case the card grows for.
+    let lines = detail.size().height > 1.5 * 16.0;
+    Some(if held && below && lines {
         Ok(at)
     } else {
         Err(format!(
-            "{at} (inside {inside}, status below {below}, wrapped {lines})"
+            "{at} (inside {held}, next panel below {below}, wrapped {lines})"
         ))
     })
 }
@@ -161,6 +172,7 @@ fn the_watch_card_holds_its_subtitle_on_a_phone() {
         .set_size(LogicalSize::new(WIDTHS[0], HEIGHT));
     window.show().expect("shown");
     window.global::<Nav>().set_page(Page::Devices);
+    window.global::<Connection>().invoke_set_watch(true);
 
     let walk = Rc::new(RefCell::new(Walk {
         width: 0,

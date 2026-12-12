@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.view.WindowManager
@@ -40,7 +41,9 @@ import kotlin.concurrent.thread
  * - starts and stops the foot pod ([FootPodServer], "Send speed to a watch") and asks for the
  *   advertise permission it needs,
  * - turns Back into "move to the background", so Back never ends the app (and with it the link
- *   to the treadmill) during a run.
+ *   to the treadmill) during a run,
+ * - hands a checked update (APK) to the system installer and opens a release page in the
+ *   browser.
  */
 class MainActivity : NativeActivity() {
 
@@ -388,6 +391,52 @@ class MainActivity : NativeActivity() {
         return Pair(uri.lastPathSegment.orEmpty(), null)
     }
 
+    // --- updates (Settings, About) -------------------------------------------------------------
+
+    /**
+     * Called by the native library (on an updater thread, only after the user tapped "Update
+     * now" and outside a run) with an APK it downloaded below `files/updates/` and checked
+     * against the release's SHA256SUMS: hands it to the system installer, where the user
+     * confirms. If the user has not yet allowed installs from this app, the system setting for
+     * that opens instead; the next tap on "Update now" goes on from there.
+     */
+    @Suppress("unused")
+    fun installUpdate(path: String) {
+        val uri = FileProvider.getUriForFile(this, "$packageName$REPORTS_AUTHORITY", File(path))
+        runOnUiThread {
+            try {
+                if (!packageManager.canRequestPackageInstalls()) {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:$packageName"),
+                        ),
+                    )
+                } else {
+                    val install = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, APK_MIME)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(install)
+                }
+            } catch (e: ActivityNotFoundException) {
+                // No installer or settings screen: nothing is changed.
+            }
+        }
+    }
+
+    /** Called by the native library (on an updater thread): opens a release page. */
+    @Suppress("unused")
+    fun openUrl(url: String) {
+        runOnUiThread {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (e: ActivityNotFoundException) {
+                // No browser: nothing happens.
+            }
+        }
+    }
+
     // --- foot pod ("Send speed to a watch") ---------------------------------------------------
 
     /**
@@ -458,6 +507,9 @@ class MainActivity : NativeActivity() {
 
         /** MIME type of a data file. */
         const val DATA_MIME = "application/json"
+
+        /** MIME type of an APK, for the system installer. */
+        const val APK_MIME = "application/vnd.android.package-archive"
 
         /**
          * Largest document copied for an import: 128 MB. An export of 500 one-hour runs is 30

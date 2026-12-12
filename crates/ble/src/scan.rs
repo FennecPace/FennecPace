@@ -161,20 +161,47 @@ impl Adapter {
         device: &str,
         within: Duration,
     ) -> Result<Option<Advertisement>, BleError> {
+        self.find_unless(device, within, std::future::pending())
+            .await
+    }
+
+    /// [`Self::find`] that ends early when `cancel` completes: the scan is stopped and
+    /// [`BleError::Cancelled`] returned.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::find`], and [`BleError::Cancelled`].
+    pub async fn find_unless<C>(
+        &self,
+        device: &str,
+        within: Duration,
+        cancel: C,
+    ) -> Result<Option<Advertisement>, BleError>
+    where
+        C: Future<Output = ()>,
+    {
         /// How often the adapter's list is looked at during the scan.
         const POLL: Duration = Duration::from_millis(250);
+        let mut cancel = std::pin::pin!(cancel);
         self.inner
             .start_scan(ScanFilter::default())
             .await
             .map_err(BleError::backend("start scan"))?;
         let deadline = tokio::time::Instant::now() + within;
-        let seen = loop {
-            match self.listed(device).await {
-                Ok(Some(peripheral)) => break Ok(Some(peripheral)),
-                Ok(None) if tokio::time::Instant::now() >= deadline => break Ok(None),
-                Ok(None) => tokio::time::sleep(POLL).await,
-                Err(error) => break Err(error),
+        let look = async {
+            loop {
+                match self.listed(device).await {
+                    Ok(Some(peripheral)) => break Ok(Some(peripheral)),
+                    Ok(None) if tokio::time::Instant::now() >= deadline => break Ok(None),
+                    Ok(None) => tokio::time::sleep(POLL).await,
+                    Err(error) => break Err(error),
+                }
             }
+        };
+        let seen = tokio::select! {
+            biased;
+            () = &mut cancel => Err(BleError::Cancelled),
+            seen = look => seen,
         };
         // As in `scan`: a failed stop costs power, not correctness.
         let _ = self.inner.stop_scan().await;
@@ -236,6 +263,25 @@ impl Adapter {
     /// [`BleError::TimedOut`] if connecting or discovery takes longer than [`CONNECT_TIMEOUT`] or
     /// [`DISCOVERY_TIMEOUT`], [`BleError::Backend`] for other failures.
     pub async fn connect(&self, device: &str) -> Result<Connection, BleError> {
+        self.connect_unless(device, std::future::pending()).await
+    }
+
+    /// [`Self::connect`] that the caller can abandon: when `cancel` completes before the link
+    /// is set up, the platform is asked to drop the attempt or the half-made link
+    /// ([`Peripheral::disconnect`]: on Linux the system Bluetooth service's disconnect, which
+    /// also ends a connect in progress; on Android the GATT disconnect, documented to cancel a
+    /// connection attempt in progress; on Windows the device object is released) and
+    /// [`BleError::Cancelled`] is
+    /// returned. Dropping the future alone would leave the platform's attempt running.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::connect`], and [`BleError::Cancelled`].
+    pub async fn connect_unless<C>(&self, device: &str, cancel: C) -> Result<Connection, BleError>
+    where
+        C: Future<Output = ()>,
+    {
+        let mut cancel = std::pin::pin!(cancel);
         let peripheral = self
             .listed(device)
             .await?
@@ -246,13 +292,25 @@ impl Adapter {
             .events()
             .await
             .map_err(BleError::backend("adapter events"))?;
-        let mtu_refused = connect_link(&peripheral).await?;
-        let discovered = timed(
-            "service discovery",
-            DISCOVERY_TIMEOUT,
-            peripheral.discover_services(),
-        )
-        .await;
+        let linked = tokio::select! {
+            biased;
+            () = &mut cancel => None,
+            linked = connect_link(&peripheral) => Some(linked),
+        };
+        let Some(linked) = linked else {
+            abandon(&peripheral).await;
+            return Err(BleError::Cancelled);
+        };
+        let mtu_refused = linked?;
+        let discovered = tokio::select! {
+            biased;
+            () = &mut cancel => Err(BleError::Cancelled),
+            discovered = timed(
+                "service discovery",
+                DISCOVERY_TIMEOUT,
+                peripheral.discover_services(),
+            ) => discovered,
+        };
         if let Err(error) = discovered {
             // Best effort: do not leave a half-set-up link open.
             let _ignored = peripheral.disconnect().await;
@@ -291,6 +349,8 @@ async fn connect_link(peripheral: &Peripheral) -> Result<Option<String>, BleErro
     let result = match tokio::time::timeout(CONNECT_TIMEOUT, peripheral.connect()).await {
         Ok(result) => result,
         Err(_elapsed) => {
+            // The platform's attempt outlives the dropped future: end it.
+            abandon(peripheral).await;
             return Err(BleError::TimedOut {
                 what: "connect",
                 after: CONNECT_TIMEOUT,
@@ -304,6 +364,12 @@ async fn connect_link(peripheral: &Peripheral) -> Result<Option<String>, BleErro
         }
         Err(error) => Err(BleError::backend("connect")(error)),
     }
+}
+
+/// Asks the platform to end a connect in progress or a half-made link. Best effort: a failure
+/// (typically "not connected") changes nothing.
+async fn abandon(peripheral: &Peripheral) {
+    let _ignored = peripheral.disconnect().await;
 }
 
 async fn timed<F>(what: &'static str, after: Duration, future: F) -> Result<(), BleError>

@@ -529,6 +529,8 @@ pub enum LinkEvent {
     MachineChanged,
     /// Waiting before the next reconnect attempt.
     Backoff,
+    /// The user cancelled a connect or reconnect.
+    Cancelled,
     /// A value from a newer writer.
     #[serde(other)]
     Unknown,

@@ -249,6 +249,41 @@ impl VoiceMessages {
     }
 }
 
+/// A cue switch whose Off takes a safety warning away: switching it off asks first (a `Sheet`
+/// in Settings), switching it on does not. Only the spoken "Treadmill connection lost." counts:
+/// the warning tones always sound and have no switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SafetyMute {
+    /// The master switch "Voice cues", while "Connection lost" is said.
+    VoiceCues,
+    /// The category "Connection lost".
+    ConnectionLost,
+}
+
+impl SafetyMute {
+    /// The sheet's title.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::VoiceCues => "Switch off voice cues?",
+            Self::ConnectionLost => "Switch off the connection lost voice cue?",
+        }
+    }
+
+    /// The sheet's text: what the user will no longer be told.
+    #[must_use]
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::VoiceCues => {
+                "FennecPace will no longer speak, so it will not say \"Treadmill connection lost.\" when it loses the treadmill during a run. The belt may still be moving then, and only the console or the safety key stops it. The warning tone and the notice on screen stay."
+            }
+            Self::ConnectionLost => {
+                "FennecPace will no longer say \"Treadmill connection lost.\" when it loses the treadmill during a run. The belt may still be moving then, and only the console or the safety key stops it. The warning tone and the notice on screen stay."
+            }
+        }
+    }
+}
+
 /// A blocking safety notice, as far as it is said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Warning {

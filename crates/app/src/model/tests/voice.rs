@@ -309,6 +309,7 @@ fn switching_voice_cues_off_silences_the_voice_once() {
     let mut rig = rig(voice_settings(), ENV, true);
     let from = rig.commands.len();
     rig.ui(UiIntent::SetOption(SettingKey::VoiceCues, false));
+    rig.ui(UiIntent::ConfirmMute);
     rig.ui(UiIntent::SetOption(SettingKey::VoiceCues, false));
     let stops = rig.commands[from..]
         .iter()
@@ -546,6 +547,7 @@ fn a_category_switch_is_stored_and_shown() {
     let mut rig = rig(voice_settings(), ENV, true);
     rig.ui(UiIntent::SetVoiceMessage(4, true));
     rig.ui(UiIntent::SetVoiceMessage(0, false));
+    rig.ui(UiIntent::ConfirmMute);
     assert!(rig.app.settings().voice_messages.treadmill_changes);
     assert!(!rig.app.settings().voice_messages.connection_lost);
     let on: Vec<bool> = rig

@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use fennecpace_ble::{Adapter, Advertisement, BleError, BleTransport, DeviceKind};
+use fennecpace_scan::abort::Abort;
 
 use crate::model::saved::NOT_FOUND;
 use crate::model::{Found, FoundKind, ScanFailure};
@@ -80,11 +81,17 @@ pub async fn scan() -> ScanDone {
 /// Looks for the device `id` on every adapter in turn, scanning each for at most
 /// [`FIND_TIME`]. `kind` is what it was saved as; what it advertises now wins. Fails with
 /// [`NOT_FOUND`] when no adapter sees it, or with the reason Bluetooth cannot be used.
-pub async fn find(id: &str, kind: FoundKind) -> Result<Located, String> {
+/// Raising `cancel` stops the search (the scan is stopped too).
+pub async fn find(id: &str, kind: FoundKind, cancel: &Abort) -> Result<Located, String> {
     let adapters = fennecpace_ble::adapters().await.map_err(|e| e.plain())?;
     let mut last_error = None;
     for adapter in &adapters {
-        match adapter.find(id, FIND_TIME).await {
+        let mut abort = cancel.clone();
+        match adapter
+            .find_unless(id, FIND_TIME, async move { abort.wait().await })
+            .await
+        {
+            Err(BleError::Cancelled) => return Err(BleError::Cancelled.plain()),
             Ok(Some(ad)) => {
                 let kind = match ad.kind() {
                     Some(DeviceKind::FitnessMachine) => FoundKind::Treadmill,
@@ -117,9 +124,14 @@ pub async fn find(id: &str, kind: FoundKind) -> Result<Located, String> {
 
 /// Connects a device seen by `adapter`: a treadmill or a heart-rate sensor. Each call is its
 /// own link; a sensor connect never waits for the treadmill's. A failure comes back in plain
-/// words for the user.
-pub async fn connect(adapter: Adapter, id: String) -> Result<BleTransport, String> {
-    let connection = adapter.connect(&id).await.map_err(|e| e.plain())?;
+/// words for the user. Raising `cancel` abandons the attempt: the platform is asked to drop it
+/// (see [`Adapter::connect_unless`]).
+pub async fn connect(adapter: Adapter, id: String, cancel: &Abort) -> Result<BleTransport, String> {
+    let mut abort = cancel.clone();
+    let connection = adapter
+        .connect_unless(&id, async move { abort.wait().await })
+        .await
+        .map_err(|e| e.plain())?;
     if let Some(reason) = &connection.mtu_refused {
         eprintln!(
             "fennecpace: {id} refused a larger MTU ({reason}); using the default of {} bytes",

@@ -40,6 +40,11 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Updates (Settings, About): the app asks the project's release feed and downloads a
+         newer APK; the system installer installs it after the user confirms. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- Voice cues: Android 11+ only lets the app see the text-to-speech engines it asks for. -->
     <queries>
         <intent>
@@ -74,7 +79,8 @@
         </activity>
 
         <!-- Exported reports of "Check my treadmill": the share sheet's target reads the one
-             file it was handed, from files/reports/ only (res/xml/report_paths.xml). -->
+             file it was handed, from files/reports/ only (res/xml/report_paths.xml). The
+             system installer reads a checked update the same way, from files/updates/. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.reports"

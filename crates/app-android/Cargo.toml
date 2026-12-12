@@ -19,8 +19,10 @@ path = "src/lib.rs"
 # `sound`: cue tones through AAudio (Android 8.0, API 26, the app's minimum).
 fennecpace = { workspace = true, features = ["sound"] }
 fennecpace-ble.workspace = true
-slint = { workspace = true, features = ["backend-android-activity-06"] }
+# Skia draws the window here too, as on the desktop.
+slint = { workspace = true, features = ["backend-android-activity-06", "renderer-skia"] }
 jni.workspace = true
+fennecpace-update.workspace = true
 
 [lints]
 workspace = true

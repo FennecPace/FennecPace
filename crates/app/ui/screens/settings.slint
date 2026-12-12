@@ -1,37 +1,109 @@
-// Settings: titled panels of `ListRow`s (title and helper on the left, the control on the
-// right: steppers and segmented controls in a fixed-width trailing slot so they line up,
-// switches flush right). The panels flow into one,
-// two or three columns by the available width, each panel in a fixed column per layout so
-// nothing jumps when a value changes.
+// Settings: one centred column of reading width, split into tabs, with a search over every
+// setting.
 //
-// One switch per thing, where the thing lives, and every panel always there in its fixed spot:
-// a switch never adds, removes or reorders a panel. Rule for what a switch governs: a body
-// (an editor, a section's rows) folds away inside its own panel, under the switch or the
-// header; a list of sub-switches stays in place, disabled (voice cue kinds). Folding changes
-// only the height of that panel, so only panels below it in the same column move.
+// Tabs, in order: Run (everyday choices), Sound, Heart rate, Treadmill (set once: caps, ramp,
+// stop, the treadmill check), Data (export, import, debug info) and About (version, updates,
+// and the collapsible Experimental and Developer sections at the bottom). The tab bar sits
+// under the page header: six equal cells in one row on a desktop, two rows of three on a
+// phone. The open tab is kept for the session (`Settings.page-tab`).
 //
-// "Keep the screen on" sits in Display. The quick speed and incline buttons are listed under
-// Belt and limits; their editor is a sheet with the buttons in a fixed 2 x 4 grid, a stepper
-// for the chosen one, Add, Remove and Reset to defaults. "Check my treadmill" (preview feature
-// `machine-check`) is switched under Belt and limits. "Voice cues" sits in Cues, disabled
-// where the platform cannot speak, with one switch per kind of sentence under it (connection
-// lost first). Heart rate: "Heart-rate sensors", then "Heart-rate zones" (disabled while
-// sensors are off), then the zone editor while zones are in use. Sync is not listed. "Your
-// data" exports the user's data as one file and imports one, each behind a sheet that says
-// what happens first. "Experimental" (real experiments, off by default) and "Developer" (the
-// simulated treadmill) are collapsible and start closed.
+// Search: the field in the header. While it holds text, the tab bar gives way to the results:
+// every row of every tab whose title or sub text holds every typed word (any order, any case;
+// the host matches, see `Settings.search-matches`), grouped under its tab's name, each the
+// real row with its working control. Rows of the closed Developer and Experimental sections
+// are found too. "No setting matches." when nothing does. Clearing the search shows the tab
+// that was open. Tab and search are kept for the session (`Settings.search`).
 //
-// Cues: the switches here govern the optional sounds only. The countdown before a faster step,
-// the tone when the belt speeds up early and the warnings always sound (the system volume still
-// applies); the panel says so.
+// Every row is declared once, here, with its tab: `rows[i]` holds its tab, title and sub
+// text, and `shown(i)` decides where it appears: in its tab while there is no search, among
+// the results while the search finds it. Nothing is copied between the tab and the results.
+//
+// Inside a tab nothing moves when a switch is switched: rows are always there (a sub-switch
+// that cannot act stays, disabled: the voice cue kinds, "Heart-rate zones" without sensors),
+// texts are fixed. Only these fold, and only what is below them moves: the zone editor under
+// "Heart-rate zones" while zones are not in use, and the collapsible Experimental and
+// Developer sections (closed at start). A build without experimental features has no
+// Experimental section at all. About keeps its size whatever the updater says. Steppers and
+// segmented controls sit in a fixed-width trailing slot so they line up; switches flush right;
+// on a narrow column (phone) wide controls go under their text.
+//
+// Sound: the switches govern the optional sounds only. The countdown before a faster step,
+// the tone when the belt speeds up early and the warnings always sound (the system volume
+// still applies); the tab says so.
 
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
-import { AutoLap, Density, FeatureFlag, HrZone, QuickAxis, QuickButton, QuickEdit, SettingOption, UnitSystem, VoiceMessage, Volume } from "../types.slint";
-import { Banner, Button, ButtonKind, ButtonMetrics, ButtonSize, ButtonTint, Chip, IconName, ListRow, PageHeader, Panel, Scrim, ScrollThumb, Segmented, Sheet, Small, Stepper, Switch, Tone, ToneStyle, Caption } from "../components/kit.slint";
+import { AutoLap, Density, FeatureFlag, HrZone, MuteConfirm, QuickAxis, QuickButton, QuickEdit, SettingOption, SteppedValue, UnitSystem, VoiceMessage, Volume } from "../types.slint";
+import { Banner, Body, Button, ButtonKind, ButtonMetrics, ButtonSize, ButtonTint, Chip, IconName, ListRow, PageHeader, Panel, Scrim, ScrollThumb, SearchField, Segmented, Sheet, Small, Stepper, Switch, Tabs, Tone, ToneStyle, Caption } from "../components/kit.slint";
+
+// What the search reads of a row, and the tab it lives in.
+struct SettingText {
+    tab: int,
+    title: string,
+    sub: string,
+}
+
+// A quick button list (speed or incline) as a row: its chips, read-only, and Edit.
+component QuickListRow inherits ListRow {
+    in property <bool> incline;
+    in property <[QuickButton]> buttons;
+    in property <int> chips-per-row;
+    callback edit();
+
+    stacked: true;
+    subtitle-lines: 0;
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+
+        HorizontalLayout {
+            alignment: start;
+            horizontal-stretch: 1;
+
+            VerticalLayout {
+                alignment: center;
+
+                GridLayout {
+                    spacing: Theme.space-xs;
+
+                    for b[i] in root.buttons: Chip {
+                        row: floor(i / root.chips-per-row);
+                        col: mod(i, root.chips-per-row);
+                        text: root.incline ? Format.incline-short(b.value) : Format.speed-short(b.value);
+                        icon: b.locked ? IconName.lock : IconName.none;
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            Button {
+                text: "Edit";
+                size: ButtonSize.small;
+                label: "Edit " + root.title;
+                clicked => {
+                    root.edit();
+                }
+            }
+        }
+    }
+}
 
 export component SettingsPage inherits Rectangle {
     in property <bool> compact;
+
+    // The open tab (0 Run, 1 Sound, 2 Heart rate, 3 Treadmill, 4 Data, 5 About) and the search.
+    in-out property <int> tab;
+    in-out property <string> query;
+    // Whether `text` holds every word of `query` (see `Settings.search-matches`). Without a
+    // host (previews) one word is matched as a whole.
+    pure callback text-matches(/* query */ string, /* text */ string) -> bool;
+    text-matches(q, t) => {
+        q != "" && t.to-lowercase().replace-all(q.to-lowercase(), "") != t.to-lowercase()
+    }
 
     in property <UnitSystem> units;
     in property <AutoLap> auto-lap;
@@ -51,10 +123,15 @@ export component SettingsPage inherits Rectangle {
     in property <[VoiceMessage]> voice-messages;
     property <bool> voice-on: root.voice-available && root.voice-cues;
     callback set-voice-message(int, bool);
+    // Asks before a safety cue goes off (see `Settings.mute-confirm`).
+    in property <MuteConfirm> mute-confirm;
+    callback confirm-mute();
+    callback keep-cue();
     in property <bool> keep-screen-on;
     // Whether this platform can keep the screen on.
     in property <bool> keep-screen-on-supported: true;
     in property <bool> gentle-stop;
+    in property <bool> ramp-lead;
     in property <bool> export-fit-on-finish;
     in property <Density> density;
     in property <int> cap-speed;
@@ -62,6 +139,8 @@ export component SettingsPage inherits Rectangle {
     in property <int> ramp-rate;
     in property <int> ramp-preset;
     in property <string> ramp-rate-text;
+    // Its number alone, for typing over it.
+    in property <string> ramp-rate-number;
     in property <bool> ramp-can-lower: true;
     in property <bool> ramp-can-raise: true;
     // "Custom" is picked: the stepper shows. Starts from the stored rate each time the page
@@ -107,7 +186,7 @@ export component SettingsPage inherits Rectangle {
     in property <bool> hr-zones-enabled;
     in property <int> hr-max;
     in property <[HrZone]> hr-zones;
-    // Troubleshooting: debug export; `log-recording` is the "Session log" experiment.
+    // Debug export; `log-recording` is the "Session log" switch (Developer).
     in property <bool> log-recording;
     in property <bool> log-exporting;
     in property <bool> log-export-ok;
@@ -126,6 +205,8 @@ export component SettingsPage inherits Rectangle {
     callback set-feature(string, bool);
     callback change-hr-max(int);
     callback change-hr-zone-upper(int, int);
+    // A value typed into a stepper (see `Settings.type-value`).
+    callback type-value(SteppedValue, int, string);
     callback reset-hr-zones();
     callback export-debug();
     // Your data: export and import of the user's data file (see `YourData`).
@@ -144,72 +225,190 @@ export component SettingsPage inherits Rectangle {
     callback import-data();
     callback confirm-import();
     callback cancel-import();
+    // About: the running version and the update checker (see `Updates`).
+    in property <string> app-version;
+    in property <bool> update-enabled: true;
+    in property <string> update-line;
+    in property <string> update-note;
+    in property <bool> update-can-check;
+    in property <bool> update-has-page;
+    in property <bool> update-can-update;
+    in property <bool> update-restart;
+    callback set-update-checks(bool);
+    callback check-updates();
+    callback open-release-page();
+    callback update-now();
 
     // ------------------------------------------------------------------ geometry
     //
     // From the window width, not from this element (that would loop through the layout).
     property <length> page-width: root.compact ? Theme.window-width
         : Theme.window-width - (Theme.window-width < Theme.rail-breakpoint ? Theme.rail-width : Theme.sidebar-width);
-    property <length> avail: root.page-width - 2 * Theme.space-page;
-    property <int> cols: root.compact ? 1 : root.avail / Theme.zoom >= 2000px ? 3 : root.avail / Theme.zoom >= 1200px ? 2 : 1;
-    property <length> col-gap: Theme.space-lg;
-    // A column never gets wider than a comfortable reading width; extra room becomes margin.
-    property <length> col-w: min(Theme.reading-width, (root.avail - (root.cols - 1) * root.col-gap) / root.cols);
-    property <length> content-w: root.cols * root.col-w + (root.cols - 1) * root.col-gap;
-    property <length> margin: (root.page-width - root.content-w) / 2;
+    // One column, never wider than a comfortable reading width; extra room becomes margin.
+    property <length> col-w: min(Theme.reading-width, root.page-width - 2 * Theme.space-page);
+    property <length> margin: (root.page-width - root.col-w) / 2;
     // Trailing control slot: fits a small stepper and a four-option segmented control.
     property <length> control-width: Theme.dense ? 260px * Theme.zoom : 300px;
     // Narrow column (phone): wide controls go under their text.
     property <bool> stack: root.col-w - 2 * Theme.inset < 1.8 * root.control-width;
     property <length> slot: root.stack ? 0 : root.control-width;
+    // Height of the search field and the tab bar's cells: a small button's on touch (44 px),
+    // a regular one's when dense (small would be 28 px there).
+    property <ButtonSize> control-size: Theme.dense ? ButtonSize.regular : ButtonSize.small;
+    // Width of a wide control: the slot, or the row when stacked.
+    property <length> wide: root.stack ? root.col-w - 2 * Theme.inset : root.control-width;
     // Value slot of a small stepper so the stepper fills the control slot (or the row, stacked).
-    property <length> stepper-value: (root.stack ? root.col-w - 2 * Theme.inset : root.control-width) - 2 * Theme.height-sm - 2 * Theme.gap;
+    property <length> stepper-value: root.wide - 2 * Theme.height-sm - 2 * Theme.gap;
 
-    // Panels in reading order; each always sits in the same column per layout, whatever is
-    // switched on or off:
-    //   0 Belt and limits, 1 Display, 2 Laps, 3 Cues, 4 Heart rate, 5 Your data,
-    //   6 Troubleshooting, 7 Experimental, 8 Developer.
-    // Heart rate, whose zone editor folds with its switch, is the last panel of its column in
-    // two and three columns, so folding moves nothing else there. Experimental and Developer
-    // (collapsible) close their column; Developer is last. In one column (phone, narrow
-    // windows) the panels below Heart rate move with it.
+    // ------------------------------------------------------------------ rows and search
+    property <[string]> tab-names: ["Run", "Sound", "Heart rate", "Treadmill", "Data", "About"];
+    property <bool> searching: root.query != "";
     property <bool> hr: root.hr-zones-enabled;
-    pure function col-of(i: int) -> int {
-        root.cols == 3 ? [0, 0, 1, 1, 1, 2, 2, 2, 2][i]
-            : root.cols == 2 ? [0, 0, 0, 1, 0, 1, 1, 1, 1][i]
-            : 0
-    }
-    // Height a panel takes in its column, gap included.
-    property <[length]> spans: [
-        belt.preferred-height + root.col-gap,
-        display.preferred-height + root.col-gap,
-        laps.preferred-height + root.col-gap,
-        cues.preferred-height + root.col-gap,
-        heart.preferred-height + root.col-gap,
-        your-data.preferred-height + root.col-gap,
-        troubleshooting.preferred-height + root.col-gap,
-        experimental.preferred-height + root.col-gap,
-        developer.preferred-height + root.col-gap,
+    property <bool> has-experimental: root.features.length > 0;
+
+    // Every row once, by tab; the index is the row's number in `shown`. Titles and sub texts
+    // are the ones the rows show.
+    //   Run        0 Units, 1 Quick speed buttons, 2 Quick incline buttons, 3 Auto lap,
+    //              4 Auto lap in workouts, 5 Keep the screen on, 6 Export FIT on Finish,
+    //              7 Density (desktop only)
+    //   Sound      8 Sounds, 9 Volume, 10 Countdown beeps, 11 Sound on lap, 12 Voice cues
+    //              (its kinds: `voice-messages`), 13 the always-on note with Test
+    //   Heart rate 14 Heart-rate sensors, 15 Heart-rate zones, 16 Max heart rate and
+    //              17 the zone limits (both while zones are in use)
+    //   Treadmill  18 Max speed, 19 Max incline, 20 Ramp rate, 21 Ramp lead, 22 Gentle stop,
+    //              23 Check my treadmill
+    //   Data       24 Export my data, 25 Import data (where the platform can), 26 Export debug info
+    //   About      27 Version with the update lines and buttons, 28 Check for updates
+    //              (then Experimental: `features`, Developer: `developer-features`)
+    property <[SettingText]> rows: [
+        { tab: 0, title: "Units", sub: "Display only. The treadmill always gets km/h." },
+        { tab: 0, title: "Quick speed buttons", sub: "Speed in " + Format.speed-unit() + ". A lock marks a value above your cap." },
+        { tab: 0, title: "Quick incline buttons", sub: "Incline in %. A lock marks a value above your cap." },
+        {
+            tab: 0,
+            title: "Auto lap",
+            sub: root.auto-lap == AutoLap.custom ? "Custom distance: " + Format.length(root.auto-lap-custom-m) + "." : "Marks a lap every this distance.",
+        },
+        { tab: 0, title: "Auto lap in workouts", sub: "Every step is a lap already. Manual Lap (L) always works." },
+        {
+            tab: 0,
+            title: "Keep the screen on",
+            sub: root.keep-screen-on-supported ? "While a run is open, also when paused or reconnecting." : "Not supported on this system: the screen follows the system settings.",
+        },
+        { tab: 0, title: "Export FIT on Finish", sub: "Finish also exports the run as a FIT file." },
+        { tab: 0, title: "Density", sub: "Auto: compact on wide windows. Runs keep large controls." },
+        {
+            tab: 1,
+            title: "Sounds",
+            sub: root.sound-available ? "Beeps at step changes, laps and when the belt reaches its speed." : "This build has no sound output. The countdown and speed states show on screen.",
+        },
+        { tab: 1, title: "Volume", sub: "Every level is audible. The system volume applies on top." },
+        { tab: 1, title: "Countdown beeps", sub: "3-2-1 and a tone at every step change." },
+        { tab: 1, title: "Sound on lap", sub: "Manual and auto laps. The lap flash always shows." },
+        {
+            tab: 1,
+            title: "Voice cues",
+            sub: root.voice-available ? "Says what you choose below. Replaces the step tones; the always-on tones stay." : root.voice-unavailable,
+        },
+        { tab: 1, title: "Test", sub: "Always on: warnings, the countdown to a faster step, the early speed-up tone." },
+        { tab: 2, title: "Heart-rate sensors", sub: "Chest straps and watches on the Devices page. The treadmill's own reading shows anyway." },
+        {
+            tab: 2,
+            title: "Heart-rate zones",
+            sub: root.heart-rate-sensors ? "Five zones from your maximum heart rate, in runs and history." : "Needs heart-rate sensors on.",
+        },
+        { tab: 2, title: "Max heart rate", sub: "The zones follow it until you move a boundary." },
+        { tab: 2, title: "Zone limits", sub: "Reset zones " + root.zone-names },
+        {
+            tab: 3,
+            title: "Max speed",
+            sub: root.speed-cap-above-machine ? "This treadmill goes up to " + Format.speed(root.machine-max-speed) + " " + Format.speed-unit() + "; your cap of " + Format.speed(root.cap-speed) + " " + Format.speed-unit() + " applies on faster ones."
+                : "Never sent above this." + (root.machine-max-speed > 0 ? (root.machine-max-last ? " Last known machine max " : " Machine max ") + Format.speed(root.machine-max-speed) + " " + Format.speed-unit() + "." : ""),
+        },
+        {
+            tab: 3,
+            title: "Max incline",
+            sub: root.incline-cap-above-machine ? "This treadmill goes up to " + Format.incline-short(root.machine-max-incline) + " %; your cap of " + Format.incline-short(root.cap-incline) + " % applies on steeper ones."
+                : "Never sent above this." + (root.machine-max-incline > 0 ? (root.machine-max-last ? " Last known machine max " : " Machine max ") + Format.incline-short(root.machine-max-incline) + " %." : ""),
+        },
+        { tab: 3, title: "Ramp rate", sub: (root.ramp-custom ? "Custom: " : "") + root.ramp-rate-text + ". How fast the belt changes speed." },
+        { tab: 3, title: "Ramp lead", sub: "Reaches the pace as a faster step starts." },
+        { tab: 3, title: "Gentle stop", sub: "Stop ramps the belt down to a walk first." },
+        { tab: 3, title: "Check my treadmill", sub: "Offers a check of a treadmill on the Devices page." },
+        { tab: 4, title: "Export my data", sub: "Settings, workouts, saved devices and every run in one file." },
+        { tab: 4, title: "Import data", sub: root.data-import-hint },
+        { tab: 4, title: "Export debug info", sub: "One zip file to send to us." },
+        { tab: 5, title: "Version", sub: root.app-version + " Release page Update now" },
+        { tab: 5, title: "Check for updates", sub: "Asks GitHub for the newest release every two hours." },
     ];
-    // Sum of the spans of the panels before `i` in its column.
-    pure function top-of(i: int) -> length {
-        (i > 0 && root.col-of(0) == root.col-of(i) ? root.spans[0] : 0)
-            + (i > 1 && root.col-of(1) == root.col-of(i) ? root.spans[1] : 0)
-            + (i > 2 && root.col-of(2) == root.col-of(i) ? root.spans[2] : 0)
-            + (i > 3 && root.col-of(3) == root.col-of(i) ? root.spans[3] : 0)
-            + (i > 4 && root.col-of(4) == root.col-of(i) ? root.spans[4] : 0)
-            + (i > 5 && root.col-of(5) == root.col-of(i) ? root.spans[5] : 0)
-            + (i > 6 && root.col-of(6) == root.col-of(i) ? root.spans[6] : 0)
-            + (i > 7 && root.col-of(7) == root.col-of(i) ? root.spans[7] : 0)
+    // The first row of each tab, and one past the last row.
+    property <[int]> tab-start: [0, 8, 14, 18, 24, 27, 29];
+    // The zone names, for the search of the zone limits.
+    property <string> zone-names: root.zone-name(0) + " " + root.zone-name(1) + " " + root.zone-name(2) + " " + root.zone-name(3) + " " + root.zone-name(4);
+    pure function zone-name(i: int) -> string {
+        i < root.hr-zones.length ? "Z\{root.hr-zones[i].number} \{root.hr-zones[i].name}" : ""
     }
-    pure function x-of(i: int) -> length {
-        root.margin + root.col-of(i) * (root.col-w + root.col-gap)
+
+    pure function hit(text: string) -> bool {
+        root.text-matches(root.query, text)
     }
-    pure function bottom-of(i: int) -> length {
-        root.top-of(i) + root.spans[i]
+    // Whether row `i` exists on this platform and in this state.
+    pure function present(i: int) -> bool {
+        i == 7 ? !root.compact : i == 16 || i == 17 ? root.hr : i == 25 ? root.data-import-available : true
     }
-    property <length> content-h: max(max(root.bottom-of(0), root.bottom-of(1), root.bottom-of(2), root.bottom-of(3), root.bottom-of(4)),
-        max(root.bottom-of(5), root.bottom-of(6), root.bottom-of(7), root.bottom-of(8)));
+    // Row `i` is on screen: in its open tab, or found by the search.
+    pure function shown(i: int) -> bool {
+        root.present(i) && (root.searching ? root.hit(root.rows[i].title + " " + root.rows[i].sub) : root.rows[i].tab == root.tab)
+    }
+    // Some row of tab `t` (fixed rows only) is found: up to eight rows per tab.
+    pure function found-in(t: int) -> bool {
+        root.found-between(root.tab-start[t], root.tab-start[t + 1])
+    }
+    pure function found-between(from: int, to: int) -> bool {
+        (from < to && root.shown(from)) || (from + 1 < to && root.shown(from + 1))
+            || (from + 2 < to && root.shown(from + 2)) || (from + 3 < to && root.shown(from + 3))
+            || (from + 4 < to && root.shown(from + 4)) || (from + 5 < to && root.shown(from + 5))
+            || (from + 6 < to && root.shown(from + 6)) || (from + 7 < to && root.shown(from + 7))
+    }
+
+    // Rows of the lists (voice cue kinds, feature switches): in their tab always, among the
+    // results when found. Up to eight per list count for the result groups.
+    pure function voice-shown(i: int) -> bool {
+        !root.searching || (i < root.voice-messages.length && root.hit(root.voice-messages[i].title + " " + root.voice-messages[i].description))
+    }
+    pure function feature-shown(f: FeatureFlag) -> bool {
+        !root.searching || root.hit(f.name + " " + f.description)
+    }
+    pure function experimental-shown(i: int) -> bool {
+        i < root.features.length && root.feature-shown(root.features[i])
+    }
+    pure function developer-shown(i: int) -> bool {
+        i < root.developer-features.length && root.feature-shown(root.developer-features[i])
+    }
+    property <bool> voice-found: root.voice-shown(0) || root.voice-shown(1) || root.voice-shown(2) || root.voice-shown(3)
+        || root.voice-shown(4) || root.voice-shown(5) || root.voice-shown(6) || root.voice-shown(7);
+    property <bool> experimental-found: root.experimental-shown(0) || root.experimental-shown(1) || root.experimental-shown(2)
+        || root.experimental-shown(3) || root.experimental-shown(4) || root.experimental-shown(5) || root.experimental-shown(6)
+        || root.experimental-shown(7);
+    property <bool> developer-found: root.developer-shown(0) || root.developer-shown(1) || root.developer-shown(2)
+        || root.developer-shown(3) || root.developer-shown(4) || root.developer-shown(5) || root.developer-shown(6)
+        || root.developer-shown(7);
+
+    // A tab's panel: the open tab, or a group of results.
+    pure function group(t: int) -> bool {
+        root.searching ? root.found-in(t) || (t == 1 && root.voice-found) : root.tab == t
+    }
+    property <bool> experimental-group: root.has-experimental && (root.searching ? root.experimental-found : root.tab == 5);
+    property <bool> developer-group: root.searching ? root.developer-found : root.tab == 5;
+    property <bool> nothing-found: root.searching && !root.group(0) && !root.group(1) && !root.group(2) && !root.group(3)
+        && !root.group(4) && !root.group(5) && !root.experimental-group && !root.developer-group;
+
+    changed tab => {
+        flick.content-y = 0;
+    }
+    changed query => {
+        flick.content-y = 0;
+    }
 
     accessible-role: main;
     accessible-label: "Settings";
@@ -220,410 +419,278 @@ export component SettingsPage inherits Rectangle {
         HorizontalLayout {
             padding-left: root.margin;
             padding-right: root.margin;
-            padding-bottom: Theme.space-lg;
+            padding-bottom: root.compact ? Theme.space-sm : Theme.space-lg;
 
             PageHeader {
                 title: "Settings";
                 subtitle: root.compact ? "" : "Saved on this device. Changes apply at once.";
+
+                if !root.compact: VerticalLayout {
+                    alignment: center;
+
+                    search-wide := SearchField {
+                        width: 280px * Theme.zoom;
+                        size: root.control-size;
+                        label: "Search settings";
+                        placeholder: "Search settings";
+                        text <=> root.query;
+                    }
+                }
+            }
+        }
+
+        if root.compact: HorizontalLayout {
+            padding-left: root.margin;
+            padding-right: root.margin;
+            padding-bottom: Theme.space-md;
+
+            search-narrow := SearchField {
+                size: root.control-size;
+                label: "Search settings";
+                placeholder: "Search settings";
+                text <=> root.query;
+            }
+        }
+
+        // The tab bar; while searching, the results take its place.
+        if !root.searching: HorizontalLayout {
+            padding-left: root.margin;
+            padding-right: root.margin;
+            padding-bottom: Theme.space-lg;
+
+            tabs := Tabs {
+                label: "Settings sections";
+                options: root.tab-names;
+                columns: 6;
+                scrolling: root.compact;
+                size: root.control-size;
+                selected: root.tab;
+                activated(i) => {
+                    root.tab = i;
+                }
             }
         }
 
         flick := Flickable {
             vertical-stretch: 1;
             content-width: self.width;
-            content-height: root.content-h + Theme.space-xl;
+            content-height: column.preferred-height + Theme.space-xl;
 
-            // In the right margin, clear of the panels.
-            ScrollThumb {
-                view-width: flick.width - (root.margin - Theme.space-xs) / 2;
-                view-height: flick.height;
-                content-height: flick.content-height;
-                content-y: flick.content-y;
-            }
-
-            // ---------------------------------------------------- 0 Belt and limits
-            belt := Panel {
-                x: root.x-of(0);
-                y: root.top-of(0);
+            column := VerticalLayout {
+                x: root.margin;
+                y: 0;
                 width: root.col-w;
-                height: self.preferred-height;
-                title: "Belt and limits";
-                inner-spacing: Theme.space-xs;
+                spacing: Theme.space-lg;
+                alignment: start;
 
-                ListRow {
-                    title: "Max speed";
-                    subtitle: root.speed-cap-above-machine ? "This treadmill goes up to " + Format.speed(root.machine-max-speed) + " " + Format.speed-unit() + "; your cap of " + Format.speed(root.cap-speed) + " " + Format.speed-unit() + " applies on faster ones."
-                        : "Never sent above this." + (root.machine-max-speed > 0 ? (root.machine-max-last ? " Last known machine max " : " Machine max ") + Format.speed(root.machine-max-speed) + " " + Format.speed-unit() + "." : "");
-                    subtitle-lines: 0;
-                    trailing-width: root.slot;
-                    stacked: root.stack;
-
-                    Stepper {
-                        size: ButtonSize.small;
-                        label: "Max speed";
-                        value: Format.speed(root.cap-speed) + " " + Format.speed-unit();
-                        value-color: Theme.speed-text;
-                        value-width: root.stepper-value;
-                        decrement => {
-                            root.change-cap-speed(-50);
-                        }
-                        increment => {
-                            root.change-cap-speed(50);
-                        }
+                if root.nothing-found: no-match := Panel {
+                    Body {
+                        text: "No setting matches.";
+                        color: Theme.text-secondary;
                     }
                 }
 
-                ListRow {
-                    title: "Max incline";
-                    subtitle: root.incline-cap-above-machine ? "This treadmill goes up to " + Format.incline-short(root.machine-max-incline) + " %; your cap of " + Format.incline-short(root.cap-incline) + " % applies on steeper ones."
-                        : "Never sent above this." + (root.machine-max-incline > 0 ? (root.machine-max-last ? " Last known machine max " : " Machine max ") + Format.incline-short(root.machine-max-incline) + " %." : "");
-                    subtitle-lines: 0;
-                    trailing-width: root.slot;
-                    stacked: root.stack;
+                // ---------------------------------------------------- Run
+                if root.group(0): run-panel := Panel {
+                    title: root.searching ? root.tab-names[0] : "";
+                    inner-spacing: Theme.space-xs;
 
-                    Stepper {
-                        size: ButtonSize.small;
-                        label: "Max incline";
-                        value: Format.incline-short(root.cap-incline) + " %";
-                        value-color: Theme.incline-text;
-                        value-width: root.stepper-value;
-                        decrement => {
-                            root.change-cap-incline(-5);
-                        }
-                        increment => {
-                            root.change-cap-incline(5);
-                        }
-                    }
-                }
-
-                ListRow {
-                    title: "Ramp rate";
-                    subtitle: (root.ramp-custom ? "Custom: " : "") + root.ramp-rate-text
-                        + ". How fast the belt changes speed. Applies immediately, also during a run.";
-                    subtitle-lines: 0;
-                    trailing-width: root.slot;
-                    stacked: root.stack;
-
-                    VerticalLayout {
-                        spacing: Theme.space-xs;
+                    if root.shown(0): units := ListRow {
+                        title: root.rows[0].title;
+                        subtitle: root.rows[0].sub;
+                        subtitle-lines: 0;
+                        trailing-width: root.slot;
+                        stacked: root.stack;
 
                         Segmented {
-                            width: root.stack ? root.col-w - 2 * Theme.inset : root.control-width;
+                            width: root.wide;
                             size: ButtonSize.small;
-                            label: "Ramp rate";
-                            options: ["Slow", "Normal", "Fast", "Custom"];
-                            selected: root.ramp-custom ? 3 : root.ramp-preset;
+                            label: "Units";
+                            options: ["Metric", "Imperial"];
+                            selected: root.units == UnitSystem.imperial ? 1 : 0;
                             activated(i) => {
-                                if i == 3 {
-                                    // Starts from the rate in force; nothing changes yet.
-                                    root.ramp-custom = true;
-                                } else {
-                                    root.ramp-custom = false;
-                                    root.set-ramp-preset(i);
-                                }
+                                root.set-units(i == 1 ? UnitSystem.imperial : UnitSystem.metric);
                             }
                         }
+                    }
 
-                        // Its slot is always there, so nothing moves when Custom is picked.
-                        Stepper {
-                            visible: root.ramp-custom;
-                            enabled: root.ramp-custom;
+                    // The quick tiles of the run screen, read-only here; Edit opens the editor.
+                    if root.shown(1): quick-speeds := QuickListRow {
+                        title: root.rows[1].title;
+                        subtitle: root.rows[1].sub;
+                        incline: false;
+                        buttons: root.quick-speeds;
+                        chips-per-row: root.chips-per-row;
+                        edit => {
+                            root.quick-sheet-axis = QuickAxis.speed;
+                            root.quick-sheet-open = true;
+                        }
+                    }
+
+                    if root.shown(2): quick-inclines := QuickListRow {
+                        title: root.rows[2].title;
+                        subtitle: root.rows[2].sub;
+                        incline: true;
+                        buttons: root.quick-inclines;
+                        chips-per-row: root.chips-per-row;
+                        edit => {
+                            root.quick-sheet-axis = QuickAxis.incline;
+                            root.quick-sheet-open = true;
+                        }
+                    }
+
+                    if root.shown(3): auto-lap := ListRow {
+                        title: root.rows[3].title;
+                        subtitle: root.rows[3].sub;
+                        subtitle-lines: 0;
+                        trailing-width: root.slot;
+                        stacked: root.stack;
+
+                        Segmented {
+                            width: root.wide;
                             size: ButtonSize.small;
-                            label: "Custom ramp rate";
-                            value: root.ramp-rate-text;
-                            value-color: Theme.speed-text;
-                            value-width: root.stepper-value;
-                            can-decrease: root.ramp-can-lower;
-                            can-increase: root.ramp-can-raise;
-                            decrement => {
-                                root.change-ramp-rate(-10);
-                            }
-                            increment => {
-                                root.change-ramp-rate(10);
+                            label: "Auto lap";
+                            options: ["Off", "1 km", "1 mi", "Custom"];
+                            selected: root.auto-lap == AutoLap.one-km ? 1 : root.auto-lap == AutoLap.one-mile ? 2 : root.auto-lap == AutoLap.custom ? 3 : 0;
+                            activated(i) => {
+                                root.set-auto-lap(i == 1 ? AutoLap.one-km : i == 2 ? AutoLap.one-mile : i == 3 ? AutoLap.custom : AutoLap.off);
                             }
                         }
                     }
-                }
 
-                ListRow {
-                    title: "Gentle stop";
-                    subtitle: "Stop ramps the belt down to a walk first.";
-                    subtitle-lines: 0;
+                    if root.shown(4): auto-lap-in-workouts := ListRow {
+                        title: root.rows[4].title;
+                        subtitle: root.rows[4].sub;
+                        subtitle-lines: 0;
 
-                    Switch {
-                        label: "Gentle stop";
-                        checked: root.gentle-stop;
-                        toggled(on) => {
-                            root.set-option(SettingOption.gentle-stop, on);
-                        }
-                    }
-                }
-
-                // The quick tiles of the run screen, read-only here; Edit opens the editor.
-                for q in [
-                    { title: "Quick speed buttons", incline: false },
-                    { title: "Quick incline buttons", incline: true },
-                ]: ListRow {
-                    title: q.title;
-                    subtitle: (q.incline ? "Incline in %" : "Speed in " + Format.speed-unit()) + ". A lock marks a value above your cap.";
-                    subtitle-lines: 0;
-                    stacked: true;
-
-                    HorizontalLayout {
-                        spacing: Theme.space-sm;
-
-                        HorizontalLayout {
-                            alignment: start;
-                            horizontal-stretch: 1;
-
-                            VerticalLayout {
-                                alignment: center;
-
-                                GridLayout {
-                                    spacing: Theme.space-xs;
-
-                                    for b[i] in (q.incline ? root.quick-inclines : root.quick-speeds): Chip {
-                                        row: floor(i / root.chips-per-row);
-                                        col: mod(i, root.chips-per-row);
-                                        text: q.incline ? Format.incline-short(b.value) : Format.speed-short(b.value);
-                                        icon: b.locked ? IconName.lock : IconName.none;
-                                    }
-                                }
+                        Switch {
+                            label: "Auto lap in workouts";
+                            checked: root.auto-lap-in-workouts;
+                            toggled(on) => {
+                                root.set-option(SettingOption.auto-lap-in-workouts, on);
                             }
                         }
+                    }
 
-                        VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 0;
+                    if root.shown(5): keep-screen-on := ListRow {
+                        title: root.rows[5].title;
+                        subtitle: root.rows[5].sub;
+                        subtitle-lines: 0;
 
-                            Button {
-                                text: "Edit";
-                                size: ButtonSize.small;
-                                label: "Edit " + q.title;
-                                clicked => {
-                                    root.quick-sheet-axis = q.incline ? QuickAxis.incline : QuickAxis.speed;
-                                    root.quick-sheet-open = true;
-                                }
+                        Switch {
+                            label: "Keep the screen on";
+                            checked: root.keep-screen-on;
+                            enabled: root.keep-screen-on-supported;
+                            toggled(on) => {
+                                root.set-option(SettingOption.keep-screen-on, on);
+                            }
+                        }
+                    }
+
+                    if root.shown(6): export-fit := ListRow {
+                        title: root.rows[6].title;
+                        subtitle: root.rows[6].sub;
+                        subtitle-lines: 0;
+
+                        Switch {
+                            label: "Export a FIT file when a run is finished";
+                            checked: root.export-fit-on-finish;
+                            toggled(on) => {
+                                root.set-option(SettingOption.export-fit-on-finish, on);
+                            }
+                        }
+                    }
+
+                    if root.shown(7): density := ListRow {
+                        title: root.rows[7].title;
+                        subtitle: root.rows[7].sub;
+                        subtitle-lines: 0;
+                        trailing-width: root.slot;
+                        stacked: root.stack;
+
+                        Segmented {
+                            width: root.wide;
+                            size: ButtonSize.small;
+                            label: "Density";
+                            options: ["Auto", "Touch", "Compact"];
+                            selected: root.density == Density.touch ? 1 : root.density == Density.compact ? 2 : 0;
+                            activated(i) => {
+                                root.set-density(i == 1 ? Density.touch : i == 2 ? Density.compact : Density.auto);
                             }
                         }
                     }
                 }
 
-                ListRow {
-                    title: "Export FIT on Finish";
-                    subtitle: "Finish on the run summary also exports the run as a FIT file. On a phone this opens the share sheet.";
-                    subtitle-lines: 0;
+                // ---------------------------------------------------- Sound
+                if root.group(1): sound-panel := Panel {
+                    title: root.searching ? root.tab-names[1] : "";
+                    note: root.sound-available ? "" : "On screen only";
+                    inner-spacing: Theme.space-xs;
 
-                    Switch {
-                        label: "Export a FIT file when a run is finished";
-                        checked: root.export-fit-on-finish;
-                        toggled(on) => {
-                            root.set-option(SettingOption.export-fit-on-finish, on);
+                    if root.shown(8): sounds := ListRow {
+                        title: root.rows[8].title;
+                        subtitle: root.rows[8].sub;
+                        subtitle-lines: 0;
+
+                        Switch {
+                            label: "Sounds";
+                            checked: root.sounds;
+                            toggled(on) => {
+                                root.set-option(SettingOption.sounds, on);
+                            }
                         }
                     }
-                }
 
-                ListRow {
-                    title: "Check my treadmill";
-                    subtitle: "Offers a check of a treadmill on the Devices page.";
-                    subtitle-lines: 0;
+                    if root.shown(9): volume := ListRow {
+                        title: root.rows[9].title;
+                        subtitle: root.rows[9].sub;
+                        subtitle-lines: 0;
+                        trailing-width: root.slot;
+                        stacked: root.stack;
 
-                    Switch {
-                        label: "Check my treadmill";
-                        checked: root.machine-check;
-                        toggled(on) => {
-                            root.set-feature("machine-check", on);
+                        Segmented {
+                            width: root.wide;
+                            size: ButtonSize.small;
+                            label: "Volume";
+                            options: ["Quiet", "Normal", "Loud"];
+                            selected: root.volume == Volume.quiet ? 0 : root.volume == Volume.loud ? 2 : 1;
+                            activated(i) => {
+                                root.set-volume(i == 0 ? Volume.quiet : i == 2 ? Volume.loud : Volume.normal);
+                            }
                         }
                     }
-                }
-            }
 
-            // ---------------------------------------------------- 1 Display
-            display := Panel {
-                x: root.x-of(1);
-                y: root.top-of(1);
-                width: root.col-w;
-                height: self.preferred-height;
-                title: "Display";
-                inner-spacing: Theme.space-xs;
+                    if root.shown(10): countdown-beeps := ListRow {
+                        title: root.rows[10].title;
+                        subtitle: root.rows[10].sub;
+                        subtitle-lines: 0;
 
-                ListRow {
-                    title: "Units";
-                    subtitle: "Display only. The treadmill always gets km/h.";
-                    subtitle-lines: 0;
-                    trailing-width: root.slot;
-                    stacked: root.stack;
-
-                    Segmented {
-                        width: root.stack ? root.col-w - 2 * Theme.inset : root.control-width;
-                        size: ButtonSize.small;
-                        label: "Units";
-                        options: ["Metric", "Imperial"];
-                        selected: root.units == UnitSystem.imperial ? 1 : 0;
-                        activated(i) => {
-                            root.set-units(i == 1 ? UnitSystem.imperial : UnitSystem.metric);
+                        Switch {
+                            label: "Countdown beeps";
+                            checked: root.countdown-beeps;
+                            toggled(on) => {
+                                root.set-option(SettingOption.countdown-beeps, on);
+                            }
                         }
                     }
-                }
 
-                ListRow {
-                    title: "Keep the screen on";
-                    subtitle: root.keep-screen-on-supported ? "While a run is open, also when paused or reconnecting."
-                        : "Not supported on this system: the screen follows the system settings.";
-                    subtitle-lines: 0;
+                    if root.shown(11): lap-sound := ListRow {
+                        title: root.rows[11].title;
+                        subtitle: root.rows[11].sub;
+                        subtitle-lines: 0;
 
-                    Switch {
-                        label: "Keep the screen on";
-                        checked: root.keep-screen-on;
-                        enabled: root.keep-screen-on-supported;
-                        toggled(on) => {
-                            root.set-option(SettingOption.keep-screen-on, on);
+                        Switch {
+                            label: "Sound on lap";
+                            checked: root.lap-sound;
+                            toggled(on) => {
+                                root.set-option(SettingOption.lap-sound, on);
+                            }
                         }
                     }
-                }
 
-                if !root.compact: ListRow {
-                    title: "Density";
-                    subtitle: "Auto: compact on wide windows. Runs keep large controls.";
-                    subtitle-lines: 0;
-                    trailing-width: root.slot;
-                    stacked: root.stack;
-
-                    Segmented {
-                        width: root.control-width;
-                        size: ButtonSize.small;
-                        label: "Density";
-                        options: ["Auto", "Touch", "Compact"];
-                        selected: root.density == Density.touch ? 1 : root.density == Density.compact ? 2 : 0;
-                        activated(i) => {
-                            root.set-density(i == 1 ? Density.touch : i == 2 ? Density.compact : Density.auto);
-                        }
-                    }
-                }
-            }
-
-            // ---------------------------------------------------- 2 Laps
-            laps := Panel {
-                x: root.x-of(2);
-                y: root.top-of(2);
-                width: root.col-w;
-                height: self.preferred-height;
-                title: "Laps";
-                inner-spacing: Theme.space-xs;
-
-                ListRow {
-                    title: "Auto lap";
-                    subtitle: root.auto-lap == AutoLap.custom ? "Custom distance: " + Format.length(root.auto-lap-custom-m) + "." : "Marks a lap every this distance.";
-                    subtitle-lines: 0;
-                    trailing-width: root.slot;
-                    stacked: root.stack;
-
-                    Segmented {
-                        width: root.stack ? root.col-w - 2 * Theme.inset : root.control-width;
-                        size: ButtonSize.small;
-                        label: "Auto lap";
-                        options: ["Off", "1 km", "1 mi", "Custom"];
-                        selected: root.auto-lap == AutoLap.one-km ? 1 : root.auto-lap == AutoLap.one-mile ? 2 : root.auto-lap == AutoLap.custom ? 3 : 0;
-                        activated(i) => {
-                            root.set-auto-lap(i == 1 ? AutoLap.one-km : i == 2 ? AutoLap.one-mile : i == 3 ? AutoLap.custom : AutoLap.off);
-                        }
-                    }
-                }
-
-                ListRow {
-                    title: "Auto lap in workouts";
-                    subtitle: "Every step is a lap already. Manual Lap (L) always works.";
-                    subtitle-lines: 0;
-
-                    Switch {
-                        label: "Auto lap in workouts";
-                        checked: root.auto-lap-in-workouts;
-                        toggled(on) => {
-                            root.set-option(SettingOption.auto-lap-in-workouts, on);
-                        }
-                    }
-                }
-            }
-
-            // ---------------------------------------------------- 3 Cues
-            cues := Panel {
-                x: root.x-of(3);
-                y: root.top-of(3);
-                width: root.col-w;
-                height: self.preferred-height;
-                title: "Cues";
-                note: root.sound-available ? "" : "On screen only";
-                inner-spacing: Theme.space-xs;
-
-                ListRow {
-                    title: "Sounds";
-                    subtitle: root.sound-available ? "Beeps at step changes, laps and when the belt reaches its speed."
-                        : "This build has no sound output. The countdown and speed states show on screen.";
-                    subtitle-lines: 0;
-
-                    Switch {
-                        label: "Sounds";
-                        checked: root.sounds;
-                        toggled(on) => {
-                            root.set-option(SettingOption.sounds, on);
-                        }
-                    }
-                }
-
-                ListRow {
-                    title: "Volume";
-                    subtitle: "Every level is audible. The system volume applies on top.";
-                    subtitle-lines: 0;
-                    trailing-width: root.slot;
-                    stacked: root.stack;
-
-                    Segmented {
-                        width: root.stack ? root.col-w - 2 * Theme.inset : root.control-width;
-                        size: ButtonSize.small;
-                        label: "Volume";
-                        options: ["Quiet", "Normal", "Loud"];
-                        selected: root.volume == Volume.quiet ? 0 : root.volume == Volume.loud ? 2 : 1;
-                        activated(i) => {
-                            root.set-volume(i == 0 ? Volume.quiet : i == 2 ? Volume.loud : Volume.normal);
-                        }
-                    }
-                }
-
-                ListRow {
-                    title: "Countdown beeps";
-                    subtitle: "3-2-1 and a tone at every step change.";
-                    subtitle-lines: 0;
-
-                    Switch {
-                        label: "Countdown beeps";
-                        checked: root.countdown-beeps;
-                        toggled(on) => {
-                            root.set-option(SettingOption.countdown-beeps, on);
-                        }
-                    }
-                }
-
-                ListRow {
-                    title: "Sound on lap";
-                    subtitle: "Manual and auto laps. The lap flash always shows.";
-                    subtitle-lines: 0;
-
-                    Switch {
-                        label: "Sound on lap";
-                        checked: root.lap-sound;
-                        toggled(on) => {
-                            root.set-option(SettingOption.lap-sound, on);
-                        }
-                    }
-                }
-
-                VerticalLayout {
-                    spacing: Theme.space-xs;
-
-                    ListRow {
-                        title: "Voice cues";
-                        subtitle: root.voice-available ? "Says what you choose below. Replaces the step tones; the always-on tones stay."
-                            : root.voice-unavailable;
+                    if root.shown(12): voice-cues := ListRow {
+                        title: root.rows[12].title;
+                        subtitle: root.rows[12].sub;
                         subtitle-lines: 0;
 
                         Switch {
@@ -636,100 +703,100 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    // One row per category, always listed so nothing moves; disabled while the
-                    // master switch is off or the platform cannot speak.
-                    for message[i] in root.voice-messages: ListRow {
-                        title: message.title;
-                        subtitle: message.description;
+                    // One row per kind, always listed so nothing moves; disabled while the
+                    // master switch is off or the platform cannot speak. The gap above each
+                    // row goes with it, so a row the search leaves out takes no room.
+                    if root.voice-found: VerticalLayout {
+                        for message[i] in root.voice-messages: VerticalLayout {
+                            padding-top: i > 0 && root.voice-shown(i) ? Theme.space-xs : 0;
+
+                            if root.voice-shown(i): voice-kind := ListRow {
+                                title: message.title;
+                                subtitle: message.description;
+                                subtitle-lines: 0;
+                                enabled: root.voice-on;
+
+                                Switch {
+                                    label: message.title;
+                                    enabled: root.voice-on;
+                                    checked: message.on;
+                                    toggled(on) => {
+                                        root.set-voice-message(i, on);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.shown(13): HorizontalLayout {
+                        padding-top: Theme.space-sm;
+                        spacing: Theme.space-md;
+
+                        always-on := Small {
+                            text: root.rows[13].sub;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+
+                            Button {
+                                text: "Test";
+                                icon: IconName.play;
+                                size: ButtonSize.small;
+                                enabled: root.sound-available;
+                                clicked => {
+                                    root.test-sound();
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---------------------------------------------------- Heart rate
+                if root.group(2): heart-panel := Panel {
+                    title: root.searching ? root.tab-names[2] : "";
+                    inner-spacing: Theme.space-xs;
+
+                    if root.shown(14): heart-rate-sensors := ListRow {
+                        title: root.rows[14].title;
+                        subtitle: root.rows[14].sub;
                         subtitle-lines: 0;
-                        enabled: root.voice-on;
 
                         Switch {
-                            label: message.title;
-                            enabled: root.voice-on;
-                            checked: message.on;
+                            label: "Heart-rate sensors";
+                            checked: root.heart-rate-sensors;
                             toggled(on) => {
-                                root.set-voice-message(i, on);
+                                root.set-option(SettingOption.heart-rate-sensors, on);
                             }
                         }
                     }
-                }
 
-                HorizontalLayout {
-                    padding-top: Theme.space-sm;
-                    spacing: Theme.space-md;
-
-                    Small {
-                        text: "Always on: the countdown before a faster step, the tone when the belt speeds up early, and warnings (link lost, console change).";
-                        color: Theme.text-muted;
-                        wrap: word-wrap;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-
-                        Button {
-                            text: "Test";
-                            icon: IconName.play;
-                            size: ButtonSize.small;
-                            enabled: root.sound-available;
-                            clicked => {
-                                root.test-sound();
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ---------------------------------------------------- 4 Heart rate
-            heart := Panel {
-                x: root.x-of(4);
-                y: root.top-of(4);
-                width: root.col-w;
-                height: self.preferred-height;
-                title: "Heart rate";
-                inner-spacing: Theme.space-xs;
-
-                ListRow {
-                    title: "Heart-rate sensors";
-                    subtitle: "Lists chest straps and watches on the Devices page. The treadmill's own reading shows either way.";
-                    subtitle-lines: 0;
-
-                    Switch {
-                        label: "Heart-rate sensors";
-                        checked: root.heart-rate-sensors;
-                        toggled(on) => {
-                            root.set-option(SettingOption.heart-rate-sensors, on);
-                        }
-                    }
-                }
-
-                ListRow {
-                    title: "Heart-rate zones";
-                    subtitle: root.heart-rate-sensors ? "Five zones from your maximum heart rate, in runs and history."
-                        : "Needs heart-rate sensors on.";
-                    subtitle-lines: 0;
-                    enabled: root.heart-rate-sensors;
-
-                    Switch {
-                        label: "Heart-rate zones";
+                    if root.shown(15): heart-rate-zones := ListRow {
+                        title: root.rows[15].title;
+                        subtitle: root.rows[15].sub;
+                        // Keeps the height of the longer text, so switching sensors moves nothing.
+                        subtitle-reserve: "Five zones from your maximum heart rate, in runs and history.";
+                        subtitle-lines: 0;
                         enabled: root.heart-rate-sensors;
-                        checked: root.hr;
-                        toggled(on) => {
-                            root.set-option(SettingOption.heart-rate-zones, on);
+
+                        Switch {
+                            label: "Heart-rate zones";
+                            enabled: root.heart-rate-sensors;
+                            checked: root.hr;
+                            toggled(on) => {
+                                root.set-option(SettingOption.heart-rate-zones, on);
+                            }
                         }
                     }
-                }
 
-                // The zone editor, folded away while zones are not in use.
-                if root.hr: VerticalLayout {
-                    spacing: Theme.space-xs;
-
-                    ListRow {
-                        title: "Max heart rate";
-                        subtitle: "The zones follow it until you move a boundary.";
+                    // The zone editor, folded away while zones are not in use.
+                    if root.shown(16): hr-max := ListRow {
+                        title: root.rows[16].title;
+                        subtitle: root.rows[16].sub;
                         subtitle-lines: 0;
                         trailing-width: root.slot;
                         stacked: root.stack;
@@ -737,7 +804,11 @@ export component SettingsPage inherits Rectangle {
                         Stepper {
                             size: ButtonSize.small;
                             label: "Max heart rate";
+                            editable: true;
                             value: "\{root.hr-max} bpm";
+                            edit-text: "\{root.hr-max}";
+                            unit: "bpm";
+                            whole: true;
                             value-color: Theme.heart-rate;
                             value-width: root.stepper-value;
                             decrement => {
@@ -746,256 +817,492 @@ export component SettingsPage inherits Rectangle {
                             increment => {
                                 root.change-hr-max(1);
                             }
+                            typed(t) => {
+                                root.type-value(SteppedValue.hr-max, 0, t);
+                            }
                         }
                     }
 
-                    // The five ranges side by side, widths by their bpm span.
-                    VerticalLayout {
-                        padding-top: Theme.space-sm;
-                        padding-bottom: Theme.space-sm;
+                    if root.shown(17): zone-limits := VerticalLayout {
                         spacing: Theme.space-xs;
-                        accessible-role: AccessibleRole.text;
-                        accessible-label: "Zone ranges";
 
-                        HorizontalLayout {
+                        // The five ranges side by side, widths by their bpm span.
+                        VerticalLayout {
+                            padding-top: Theme.space-sm;
+                            padding-bottom: Theme.space-sm;
                             spacing: Theme.space-xs;
-                            height: Theme.space-2xl;
+                            accessible-role: AccessibleRole.text;
+                            accessible-label: "Zone ranges";
 
-                            for z in root.hr-zones: Rectangle {
-                                horizontal-stretch: max(1, z.high - z.low + 1);
-                                min-width: 0;
-                                preferred-width: 0;
-                                border-radius: Theme.radius-sm;
-                                background: ToneStyle.solid(root.zone-tone(z.number));
+                            HorizontalLayout {
+                                spacing: Theme.space-xs;
+                                height: Theme.space-2xl;
+
+                                for z in root.hr-zones: Rectangle {
+                                    horizontal-stretch: max(1, z.high - z.low + 1);
+                                    min-width: 0;
+                                    preferred-width: 0;
+                                    border-radius: Theme.radius-sm;
+                                    background: ToneStyle.solid(root.zone-tone(z.number));
+
+                                    Caption {
+                                        text: "Z\{z.number}";
+                                        strong: true;
+                                        color: Theme.on-primary;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                Caption {
+                                    text: root.hr-zones.length > 0 ? "\{root.hr-zones[0].low} bpm" : "";
+                                    color: Theme.text-muted;
+                                }
 
                                 Caption {
-                                    text: "Z\{z.number}";
-                                    strong: true;
-                                    color: Theme.on-primary;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
+                                    text: "\{root.hr-max} bpm";
+                                    color: Theme.text-muted;
+                                    horizontal-alignment: right;
                                 }
                             }
                         }
 
-                        HorizontalLayout {
-                            Caption {
-                                text: root.hr-zones.length > 0 ? "\{root.hr-zones[0].low} bpm" : "";
-                                color: Theme.text-muted;
+                        for z in root.hr-zones: ListRow {
+                            icon: IconName.heart;
+                            icon-tone: root.zone-tone(z.number);
+                            title: "Z\{z.number} \{z.name}";
+                            subtitle: "\{z.low}–\{z.high} bpm";
+                            subtitle-lines: 0;
+                            trailing-width: root.stack ? 0 : root.slot;
+
+                            if z.number < 5: Stepper {
+                                size: ButtonSize.small;
+                                label: "Upper limit of zone \{z.number}";
+                                editable: true;
+                                value: "\{z.high}";
+                                whole: true;
+                                value-width: root.stack ? Theme.height-md : root.stepper-value;
+                                decrement => {
+                                    root.change-hr-zone-upper(z.number, -1);
+                                }
+                                increment => {
+                                    root.change-hr-zone-upper(z.number, 1);
+                                }
+                                typed(t) => {
+                                    root.type-value(SteppedValue.hr-zone-upper, z.number, t);
+                                }
                             }
 
-                            Caption {
-                                text: "\{root.hr-max} bpm";
+                            if z.number >= 5: Small {
+                                text: "up to max";
                                 color: Theme.text-muted;
-                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-top: Theme.space-sm;
+                            alignment: end;
+
+                            Button {
+                                text: "Reset zones";
+                                kind: ButtonKind.ghost;
+                                size: ButtonSize.small;
+                                clicked => {
+                                    root.reset-hr-zones();
+                                }
                             }
                         }
                     }
+                }
 
-                    for z in root.hr-zones: ListRow {
-                        icon: IconName.heart;
-                        icon-tone: root.zone-tone(z.number);
-                        title: "Z\{z.number} \{z.name}";
-                        subtitle: "\{z.low}–\{z.high} bpm";
+                // ---------------------------------------------------- Treadmill
+                if root.group(3): treadmill-panel := Panel {
+                    title: root.searching ? root.tab-names[3] : "";
+                    inner-spacing: Theme.space-xs;
+
+                    if root.shown(18): max-speed := ListRow {
+                        title: root.rows[18].title;
+                        subtitle: root.rows[18].sub;
                         subtitle-lines: 0;
-                        trailing-width: root.stack ? 0 : root.slot;
+                        trailing-width: root.slot;
+                        stacked: root.stack;
 
-                        if z.number < 5: Stepper {
+                        Stepper {
                             size: ButtonSize.small;
-                            label: "Upper limit of zone \{z.number}";
-                            value: "\{z.high}";
-                            value-width: root.stack ? Theme.height-md : root.stepper-value;
+                            label: "Max speed";
+                            editable: true;
+                            value: Format.speed(root.cap-speed) + " " + Format.speed-unit();
+                            edit-text: Format.speed(root.cap-speed);
+                            unit: Format.speed-unit();
+                            value-color: Theme.speed-text;
+                            value-width: root.stepper-value;
                             decrement => {
-                                root.change-hr-zone-upper(z.number, -1);
+                                root.change-cap-speed(-50);
                             }
                             increment => {
-                                root.change-hr-zone-upper(z.number, 1);
+                                root.change-cap-speed(50);
                             }
-                        }
-
-                        if z.number >= 5: Small {
-                            text: "up to max";
-                            color: Theme.text-muted;
-                            vertical-alignment: center;
+                            typed(t) => {
+                                root.type-value(SteppedValue.cap-speed, 0, t);
+                            }
                         }
                     }
 
-                    HorizontalLayout {
-                        padding-top: Theme.space-sm;
-                        alignment: end;
+                    if root.shown(19): max-incline := ListRow {
+                        title: root.rows[19].title;
+                        subtitle: root.rows[19].sub;
+                        subtitle-lines: 0;
+                        trailing-width: root.slot;
+                        stacked: root.stack;
+
+                        Stepper {
+                            size: ButtonSize.small;
+                            label: "Max incline";
+                            editable: true;
+                            value: Format.incline-short(root.cap-incline) + " %";
+                            edit-text: Format.incline-short(root.cap-incline);
+                            unit: "%";
+                            value-color: Theme.incline-text;
+                            value-width: root.stepper-value;
+                            decrement => {
+                                root.change-cap-incline(-5);
+                            }
+                            increment => {
+                                root.change-cap-incline(5);
+                            }
+                            typed(t) => {
+                                root.type-value(SteppedValue.cap-incline, 0, t);
+                            }
+                        }
+                    }
+
+                    if root.shown(20): ramp-rate := ListRow {
+                        title: root.rows[20].title;
+                        subtitle: root.rows[20].sub;
+                        subtitle-lines: 0;
+                        trailing-width: root.slot;
+                        stacked: root.stack;
+
+                        VerticalLayout {
+                            spacing: Theme.space-xs;
+
+                            Segmented {
+                                width: root.wide;
+                                size: ButtonSize.small;
+                                label: "Ramp rate";
+                                options: ["Slow", "Normal", "Fast", "Custom"];
+                                selected: root.ramp-custom ? 3 : root.ramp-preset;
+                                activated(i) => {
+                                    if i == 3 {
+                                        // Starts from the rate in force; nothing changes yet.
+                                        root.ramp-custom = true;
+                                    } else {
+                                        root.ramp-custom = false;
+                                        root.set-ramp-preset(i);
+                                    }
+                                }
+                            }
+
+                            // Its slot is always there, so nothing moves when Custom is picked.
+                            Stepper {
+                                visible: root.ramp-custom;
+                                enabled: root.ramp-custom;
+                                size: ButtonSize.small;
+                                label: "Custom ramp rate";
+                                editable: true;
+                                value: root.ramp-rate-text;
+                                edit-text: root.ramp-rate-number;
+                                unit: Format.speed-unit() + "/s";
+                                value-color: Theme.speed-text;
+                                value-width: root.stepper-value;
+                                can-decrease: root.ramp-can-lower;
+                                can-increase: root.ramp-can-raise;
+                                decrement => {
+                                    root.change-ramp-rate(-10);
+                                }
+                                increment => {
+                                    root.change-ramp-rate(10);
+                                }
+                                typed(t) => {
+                                    root.type-value(SteppedValue.ramp-rate, 0, t);
+                                }
+                            }
+                        }
+                    }
+
+                    if root.shown(21): ramp-lead := ListRow {
+                        title: root.rows[21].title;
+                        subtitle: root.rows[21].sub;
+                        subtitle-lines: 0;
+
+                        Switch {
+                            label: "Ramp lead";
+                            checked: root.ramp-lead;
+                            toggled(on) => {
+                                root.set-option(SettingOption.ramp-lead, on);
+                            }
+                        }
+                    }
+
+                    if root.shown(22): gentle-stop := ListRow {
+                        title: root.rows[22].title;
+                        subtitle: root.rows[22].sub;
+                        subtitle-lines: 0;
+
+                        Switch {
+                            label: "Gentle stop";
+                            checked: root.gentle-stop;
+                            toggled(on) => {
+                                root.set-option(SettingOption.gentle-stop, on);
+                            }
+                        }
+                    }
+
+                    if root.shown(23): machine-check := ListRow {
+                        title: root.rows[23].title;
+                        subtitle: root.rows[23].sub;
+                        subtitle-lines: 0;
+
+                        Switch {
+                            label: "Check my treadmill";
+                            checked: root.machine-check;
+                            toggled(on) => {
+                                root.set-feature("machine-check", on);
+                            }
+                        }
+                    }
+                }
+
+                // ---------------------------------------------------- Data
+                if root.group(4): data-panel := Panel {
+                    title: root.searching ? root.tab-names[4] : "";
+                    inner-spacing: Theme.space-xs;
+
+                    if root.shown(24): export-data := ListRow {
+                        title: root.rows[24].title;
+                        subtitle: root.rows[24].sub;
+                        subtitle-lines: 0;
 
                         Button {
-                            text: "Reset zones";
-                            kind: ButtonKind.ghost;
+                            text: "Export";
                             size: ButtonSize.small;
+                            enabled: !root.data-busy;
                             clicked => {
-                                root.reset-hr-zones();
+                                root.data-export-open = true;
                             }
                         }
                     }
-                }
-            }
 
-            // ---------------------------------------------------- 5 Your data
-            your-data := Panel {
-                x: root.x-of(5);
-                y: root.top-of(5);
-                width: root.col-w;
-                height: self.preferred-height;
-                title: "Your data";
-                inner-spacing: Theme.space-xs;
+                    if root.shown(25): import-data := ListRow {
+                        title: root.rows[25].title;
+                        subtitle: root.rows[25].sub;
+                        subtitle-lines: 0;
 
-                ListRow {
-                    title: "Export my data";
-                    subtitle: "Settings, workouts, saved devices and every run in one file.";
-                    subtitle-lines: 0;
-
-                    Button {
-                        text: "Export";
-                        size: ButtonSize.small;
-                        enabled: !root.data-busy;
-                        clicked => {
-                            root.data-export-open = true;
+                        Button {
+                            text: "Import";
+                            size: ButtonSize.small;
+                            enabled: !root.data-busy;
+                            clicked => {
+                                root.import-data();
+                            }
                         }
                     }
-                }
 
-                if root.data-import-available: ListRow {
-                    title: "Import data";
-                    subtitle: root.data-import-hint + " You see what it holds before anything changes.";
-                    subtitle-lines: 0;
+                    if root.shown(26): export-debug := ListRow {
+                        title: root.rows[26].title;
+                        // One text whatever is switched.
+                        subtitle: root.rows[26].sub;
+                        subtitle-lines: 0;
+                        trailing-width: root.slot;
+                        stacked: root.stack;
 
-                    Button {
-                        text: "Import";
-                        size: ButtonSize.small;
-                        enabled: !root.data-busy;
-                        clicked => {
-                            root.import-data();
+                        Button {
+                            // The same slot as the other controls, whichever text it shows.
+                            width: root.wide;
+                            size: ButtonSize.small;
+                            fill: true;
+                            text: root.log-exporting ? "Exporting…" : "Export debug info";
+                            enabled: !root.log-exporting;
+                            clicked => {
+                                root.export-debug();
+                            }
                         }
                     }
+
+                    // The results, under all rows of the tab, so a result moves no row.
+                    if (root.shown(24) || root.shown(25)) && (root.data-busy || root.data-message != ""): Banner {
+                        tone: root.data-busy ? Tone.neutral : root.data-ok ? Tone.ok : Tone.danger;
+                        title: root.data-busy ? root.data-busy-text : root.data-ok ? "Done" : "Not done";
+                        text: root.data-busy ? "" : root.data-message;
+                    }
+
+                    if root.shown(26) && root.log-export-message != "": Banner {
+                        tone: root.log-export-ok ? Tone.ok : Tone.danger;
+                        title: root.log-export-ok ? "Debug info exported" : "Not exported";
+                        text: root.log-export-message;
+                    }
                 }
 
-                // One status in a fixed place under the rows.
-                if root.data-busy || root.data-message != "": Banner {
-                    tone: root.data-busy ? Tone.neutral : root.data-ok ? Tone.ok : Tone.danger;
-                    title: root.data-busy ? root.data-busy-text : root.data-ok ? "Done" : "Not done";
-                    text: root.data-busy ? "" : root.data-message;
-                }
-            }
+                // ---------------------------------------------------- About
+                // Every line and button keeps its place and size whatever the updater says:
+                // texts are one line each, buttons are disabled rather than hidden.
+                if root.group(5): about-panel := Panel {
+                    title: root.searching ? root.tab-names[5] : "";
+                    inner-spacing: Theme.space-xs;
 
-            // ---------------------------------------------------- 6 Troubleshooting
-            troubleshooting := Panel {
-                x: root.x-of(6);
-                y: root.top-of(6);
-                width: root.col-w;
-                height: self.preferred-height;
-                title: "Troubleshooting";
-                inner-spacing: Theme.space-xs;
+                    if root.shown(27): VerticalLayout {
+                        spacing: Theme.space-xs;
 
-                ListRow {
-                    title: "Export debug info";
-                    subtitle: root.log-recording
-                        ? "One zip file to send to us: the session logs, the last treadmill check and the app's settings."
-                        : "One zip file to send to us: the app's settings, older logs and the last treadmill check. Switch on Session log under Experimental to include your next session.";
-                    subtitle-lines: 0;
-                    trailing-width: root.slot;
-                    stacked: root.stack;
+                        version := ListRow {
+                            title: root.rows[27].title;
+                            subtitle: root.app-version;
+                            subtitle-lines: 1;
 
-                    Button {
-                        // The same slot as the other controls, whichever text it shows.
-                        width: root.stack ? root.col-w - 2 * Theme.inset : root.control-width;
-                        size: ButtonSize.small;
-                        fill: true;
-                        text: root.log-exporting ? "Exporting…" : "Export debug info";
-                        enabled: !root.log-exporting;
-                        clicked => {
-                            root.export-debug();
+                            Button {
+                                text: "Check now";
+                                size: ButtonSize.small;
+                                enabled: root.update-can-check;
+                                clicked => {
+                                    root.check-updates();
+                                }
+                            }
+                        }
+
+                        // Two fixed lines: the state, and what stands in the way or comes next.
+                        update-line := Small {
+                            text: root.update-line;
+                            overflow: elide;
+                            wrap: no-wrap;
+                            accessible-role: text;
+                        }
+
+                        update-note := Small {
+                            text: root.update-note;
+                            color: Theme.text-muted;
+                            overflow: elide;
+                            wrap: no-wrap;
+                        }
+
+                        HorizontalLayout {
+                            spacing: Theme.gap;
+
+                            Button {
+                                text: "Release page";
+                                size: ButtonSize.small;
+                                fill: true;
+                                enabled: root.update-has-page;
+                                clicked => {
+                                    root.open-release-page();
+                                }
+                            }
+
+                            Button {
+                                text: root.update-restart ? "Restart" : "Update now";
+                                kind: ButtonKind.primary;
+                                size: ButtonSize.small;
+                                fill: true;
+                                enabled: root.update-can-update;
+                                clicked => {
+                                    root.update-now();
+                                }
+                            }
                         }
                     }
-                }
 
-                if root.log-export-message != "": Banner {
-                    tone: root.log-export-ok ? Tone.ok : Tone.danger;
-                    title: root.log-export-ok ? "Debug info exported" : "Not exported";
-                    text: root.log-export-message;
-                }
-            }
-
-            // ---------------------------------------------------- 7 Experimental
-            experimental := Panel {
-                x: root.x-of(7);
-                y: root.top-of(7);
-                width: root.col-w;
-                height: self.preferred-height;
-                title: "Experimental";
-                collapsible: true;
-                collapsed: !root.experimental-open;
-                inner-spacing: Theme.space-xs;
-                toggled => {
-                    root.experimental-open = !root.experimental-open;
-                }
-
-                if root.experimental-open: VerticalLayout {
-                    spacing: Theme.space-xs;
-
-                    Small {
-                        text: "Not yet proven, off until you switch them on. The safety rules always apply.";
-                        color: Theme.text-muted;
-                        wrap: word-wrap;
-                    }
-
-                    for f in root.features: ListRow {
-                        title: f.name;
-                        subtitle: f.description;
+                    if root.shown(28): update-checks := ListRow {
+                        title: root.rows[28].title;
+                        subtitle: root.rows[28].sub;
                         subtitle-lines: 0;
 
                         Switch {
-                            label: f.name;
-                            checked: f.enabled;
+                            label: "Check for updates";
+                            checked: root.update-enabled;
                             toggled(on) => {
-                                root.set-feature(f.key, on);
+                                root.set-update-checks(on);
                             }
                         }
                     }
+                }
 
-                    if root.features.length == 0: Small {
-                        text: "No experimental features in this version.";
-                        color: Theme.text-muted;
+                // Experimental (real experiments, off by default) and Developer (the simulated
+                // treadmill, the session log): collapsible, closed at start, at the bottom of
+                // About. Among the results they show their found rows, open.
+                if root.experimental-group: experimental := Panel {
+                    title: root.searching ? root.tab-names[5] + " · Experimental" : "Experimental";
+                    collapsible: !root.searching;
+                    collapsed: !root.searching && !root.experimental-open;
+                    inner-spacing: Theme.space-xs;
+                    toggled => {
+                        root.experimental-open = !root.experimental-open;
+                    }
+
+                    if root.searching || root.experimental-open: VerticalLayout {
+                        if !root.searching: Small {
+                            text: "Unproven, off until switched on; safety rules apply.";
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+
+                        for f[i] in root.features: VerticalLayout {
+                            padding-top: root.feature-shown(f) ? Theme.space-xs : 0;
+
+                            if root.feature-shown(f): experimental-row := ListRow {
+                                title: f.name;
+                                subtitle: f.description;
+                                subtitle-lines: 0;
+
+                                Switch {
+                                    label: f.name;
+                                    checked: f.enabled;
+                                    toggled(on) => {
+                                        root.set-feature(f.key, on);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.developer-group: developer := Panel {
+                    title: root.searching ? root.tab-names[5] + " · Developer" : "Developer";
+                    collapsible: !root.searching;
+                    collapsed: !root.searching && !root.developer-open;
+                    inner-spacing: Theme.space-xs;
+                    toggled => {
+                        root.developer-open = !root.developer-open;
+                    }
+
+                    if root.searching || root.developer-open: VerticalLayout {
+                        for f[i] in root.developer-features: VerticalLayout {
+                            padding-top: i > 0 && root.feature-shown(f) ? Theme.space-xs : 0;
+
+                            if root.feature-shown(f): developer-row := ListRow {
+                                title: f.name;
+                                subtitle: f.description;
+                                subtitle-lines: 0;
+
+                                Switch {
+                                    label: f.name;
+                                    checked: f.enabled;
+                                    toggled(on) => {
+                                        root.set-feature(f.key, on);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            // ---------------------------------------------------- 8 Developer
-            developer := Panel {
-                x: root.x-of(8);
-                y: root.top-of(8);
-                width: root.col-w;
-                height: self.preferred-height;
-                title: "Developer";
-                collapsible: true;
-                collapsed: !root.developer-open;
-                inner-spacing: Theme.space-xs;
-                toggled => {
-                    root.developer-open = !root.developer-open;
-                }
-
-                if root.developer-open: VerticalLayout {
-                    spacing: Theme.space-xs;
-
-                    for f in root.developer-features: ListRow {
-                        title: f.name;
-                        subtitle: f.description;
-                        subtitle-lines: 0;
-
-                        Switch {
-                            label: f.name;
-                            checked: f.enabled;
-                            toggled(on) => {
-                                root.set-feature(f.key, on);
-                            }
-                        }
-                    }
-                }
+            // In the right margin, clear of the column.
+            ScrollThumb {
+                view-width: flick.width - (root.margin - Theme.space-xs) / 2;
+                view-height: flick.height;
+                content-height: flick.content-height;
+                content-y: flick.content-y;
             }
         }
     }
@@ -1003,7 +1310,7 @@ export component SettingsPage inherits Rectangle {
     // ---------------------------------------------------- sheets of "Your data"
     property <length> sheet-width: min(root.width - 2 * Theme.space-page, 520px * Theme.zoom);
 
-    if root.data-export-open || root.data-confirm-open || root.quick-sheet-open: Scrim {
+    if root.data-export-open || root.data-confirm-open || root.quick-sheet-open || root.mute-confirm.visible: Scrim {
         x: 0;
         y: 0;
         width: root.width;
@@ -1091,6 +1398,45 @@ export component SettingsPage inherits Rectangle {
         }
     }
 
+    // ---------------------------------------------------- before a safety cue goes off
+    if root.mute-confirm.visible: VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: root.compact ? end : center;
+        padding-left: (root.width - root.sheet-width) / 2;
+        padding-right: self.padding-left;
+        padding-bottom: root.compact ? Theme.space-page : 0;
+
+        Sheet {
+            title: root.mute-confirm.title;
+            text: root.mute-confirm.text;
+
+            HorizontalLayout {
+                spacing: Theme.gap;
+
+                Button {
+                    text: "Switch off";
+                    kind: ButtonKind.danger;
+                    fill: true;
+                    clicked => {
+                        root.confirm-mute();
+                    }
+                }
+
+                Button {
+                    text: "Keep on";
+                    kind: ButtonKind.primary;
+                    fill: true;
+                    clicked => {
+                        root.keep-cue();
+                    }
+                }
+            }
+        }
+    }
+
     // ---------------------------------------------------- quick button editor
     property <bool> quick-incline: root.quick-sheet-axis == QuickAxis.incline;
     property <[QuickButton]> quick-list: root.quick-incline ? root.quick-inclines : root.quick-speeds;
@@ -1142,7 +1488,11 @@ export component SettingsPage inherits Rectangle {
             Stepper {
                 size: ButtonSize.small;
                 label: root.quick-incline ? "Selected incline" : "Selected speed";
+                editable: true;
                 value: root.quick-incline ? Format.incline(root.quick-value) + " %" : Format.speed(root.quick-value) + " " + Format.speed-unit();
+                edit-text: root.quick-incline ? Format.incline(root.quick-value) : Format.speed(root.quick-value);
+                unit: root.quick-incline ? "%" : Format.speed-unit();
+                signed: root.quick-incline;
                 value-color: root.quick-incline ? Theme.incline-text : Theme.speed-text;
                 value-width: root.sheet-width - 2 * (Theme.small ? Theme.space-lg : Theme.space-2xl) - 2 * Theme.height-sm - 2 * Theme.gap;
                 can-decrease: root.quick-edit.can-lower;
@@ -1152,6 +1502,9 @@ export component SettingsPage inherits Rectangle {
                 }
                 increment => {
                     root.quick-step(root.quick-sheet-axis, 1);
+                }
+                typed(t) => {
+                    root.type-value(root.quick-incline ? SteppedValue.quick-incline : SteppedValue.quick-speed, 0, t);
                 }
             }
 

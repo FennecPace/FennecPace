@@ -162,7 +162,8 @@ fn full_export() -> (
         heart_rate_sensors: true,
         heart_rate_zones: false,
         record_logs: true,
-        features: vec!["ramp-lead".to_owned(), "run-log".to_owned()],
+        ramp_lead: true,
+        features: vec!["simulated-treadmill".to_owned(), "run-log".to_owned()],
         features_off: vec!["machine-check".to_owned()],
         ..Settings::default()
     };
@@ -712,7 +713,8 @@ fn the_exported_settings_carry_the_switches_and_their_version() {
     let (_, _, _, _, text) = full_export();
     let value: serde_json::Value = serde_json::from_str(&text).expect("JSON");
     let settings = &value["settings"];
-    assert_eq!(settings["version"], 1);
+    assert_eq!(settings["version"], 2);
+    assert_eq!(settings["ramp-lead"], true);
     assert_eq!(settings["heart-rate-sensors"], true);
     assert_eq!(settings["heart-rate-zones"], false);
     assert_eq!(settings["voice-cues"], true);
@@ -720,7 +722,7 @@ fn the_exported_settings_carry_the_switches_and_their_version() {
     assert_eq!(settings["foot-pod"], true);
     assert_eq!(
         settings["features"],
-        serde_json::json!(["ramp-lead", "run-log"])
+        serde_json::json!(["simulated-treadmill", "run-log"])
     );
     assert_eq!(
         settings["features-off"],
@@ -741,7 +743,7 @@ fn an_older_data_file_is_migrated_on_import() {
     });
     let file = parse(&value.to_string()).expect("parsed");
     let settings = file.settings;
-    assert_eq!(settings.version, 1);
+    assert_eq!(settings.version, 2);
     assert!(settings.voice_cues);
     assert!(!settings.keep_screen_on);
     assert!(settings.heart_rate_sensors);

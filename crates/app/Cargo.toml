@@ -30,6 +30,18 @@ serde_json = { workspace = true, features = ["raw_value"] }
 tokio = { workspace = true, features = ["rt", "time", "sync", "macros"] }
 cpal = { workspace = true, optional = true }
 zip.workspace = true
+# The update checker (Settings, "About"): its logic, HTTPS, and the Linux archive.
+fennecpace-update.workspace = true
+semver.workspace = true
+ureq.workspace = true
+rustls.workspace = true
+flate2.workspace = true
+tar.workspace = true
+
+# Desktop windows are drawn with Skia (Direct3D on Windows, OpenGL or Vulkan on Linux): smoother
+# than the default renderer, which stays compiled in as the fallback.
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+slint = { workspace = true, features = ["renderer-skia"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus.workspace = true

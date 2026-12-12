@@ -24,8 +24,8 @@ export global Theme {
     out property <bool> small: compact || phone-layout;
 
     // Density. Two token sets: "touch" (the sizes as drawn for the 1536x864 touch screen and
-    // phones) and "compact" (mouse and keyboard on a monitor: 32 px controls, 13 px body text,
-    // tight rows). Slint cannot tell whether a touch screen is present, so Auto picks compact
+    // phones) and "compact" (mouse and keyboard on a monitor: 36 px controls, 14 px body text,
+    // rows with room between them: a comfortable desktop, still denser than touch). Slint cannot tell whether a touch screen is present, so Auto picks compact
     // on a window at least `auto-compact-width` wide and touch otherwise; the user can force
     // either in Settings. Phones are always touch.
     //
@@ -134,10 +134,15 @@ export global Theme {
     out property <length> space-xl: 20px;
     out property <length> space-2xl: 24px;
     out property <length> space-3xl: 32px;
-    // Density-aware steps of the same scale.
-    out property <length> gap: dense ? space-sm * zoom : space-md;                        // between controls
-    out property <length> inset: small ? space-lg : dense ? space-md * zoom : space-xl;  // inside a panel
-    out property <length> space-page: small ? space-lg : dense ? space-xl * zoom : space-2xl;  // page sides
+    // Density-aware steps of the same scale. One rhythm on every page: section gap (`gap`
+    // between panels) > label-to-content gap (`gap` inside a panel) > row padding (`row-pad`).
+    out property <length> gap: space-md * (dense ? zoom : 1);                             // between controls
+    out property <length> inset: small ? space-lg : dense ? space-lg * zoom : space-xl;  // inside a panel
+    out property <length> space-page: small ? space-lg : dense ? space-2xl * zoom : space-2xl;  // page sides
+    // Between the panels and columns of a page.
+    out property <length> space-section: space-lg * (dense ? zoom : 1);
+    // Above and below the text of a plain list row (a card row adds `space-xs`).
+    out property <length> row-pad: dense ? space-sm * zoom : space-sm;
 
     // ------------------------------------------------------------------------- corners
 
@@ -157,12 +162,12 @@ export global Theme {
     // `sm`: tool buttons, inline fields, chip rows. `md`: the default button, stepper,
     // segmented choice. `lg`: run controls (Pause, Lap, fine +/-) and the main page action.
     // `tile`: quick speed and incline tiles. Touch density keeps 44 px or more everywhere.
-    out property <length> height-sm: dense ? 28px * zoom : 44px;
-    out property <length> height-md: dense ? 32px * zoom : small ? 48px : 60px;
-    out property <length> height-lg: dense ? 40px * zoom : small ? 64px : 78px;
-    out property <length> height-tile: dense ? 48px * zoom : small ? 52px : 86px;
+    out property <length> height-sm: dense ? 32px * zoom : 44px;
+    out property <length> height-md: dense ? 36px * zoom : small ? 48px : 60px;
+    out property <length> height-lg: dense ? 44px * zoom : small ? 64px : 78px;
+    out property <length> height-tile: dense ? 56px * zoom : small ? 52px : 86px;
     // List and editor rows.
-    out property <length> row-height: dense ? 36px * zoom : 56px;
+    out property <length> row-height: dense ? 44px * zoom : 56px;
 
     // ------------------------------------------------------------------------- fixed layout
 
@@ -185,15 +190,15 @@ export global Theme {
 
     // Text scale, read by the text components (`components/text.slint`). Screens do not set
     // font sizes; the run screen may multiply one of these by its window scale.
-    out property <length> font-caption: dense ? 11px * zoom : 12px;  // units, hints, timestamps
-    out property <length> font-label: dense ? 11px * zoom : 13px;    // uppercase section labels
-    out property <length> font-small: dense ? 12px * zoom : 14px;    // secondary lines
-    out property <length> font-body: dense ? 13px * zoom : 16px;
-    out property <length> font-lead: dense ? 14px * zoom : small ? 16px : 18px;  // button text, row titles
-    out property <length> font-title: dense ? 16px * zoom : small ? 20px : 22px; // panel and sheet titles
-    out property <length> font-heading: dense ? 20px * zoom : small ? 24px : 30px; // page heading
-    out property <length> font-stat: dense ? 22px * zoom : small ? 22px : 32px;   // stat tiles
-    out property <length> font-tile: dense ? 20px * zoom : small ? 18px : 36px;   // quick tiles
+    out property <length> font-caption: dense ? 12px * zoom : 12px;  // units, hints, timestamps
+    out property <length> font-label: dense ? 12px * zoom : 13px;    // uppercase section labels
+    out property <length> font-small: dense ? 13px * zoom : 14px;    // secondary lines
+    out property <length> font-body: dense ? 14px * zoom : 16px;
+    out property <length> font-lead: dense ? 15px * zoom : small ? 16px : 18px;  // button text, row titles
+    out property <length> font-title: dense ? 17px * zoom : small ? 20px : 22px; // panel and sheet titles
+    out property <length> font-heading: dense ? 22px * zoom : small ? 24px : 30px; // page heading
+    out property <length> font-stat: dense ? 24px * zoom : small ? 22px : 32px;   // stat tiles
+    out property <length> font-tile: dense ? 22px * zoom : small ? 18px : 36px;   // quick tiles
     // Figures of the run screen (`Numeral`).
     out property <length> font-target: small ? 20px : 34px;          // current-step target
     out property <length> font-flash: small ? 40px : 44px;           // lap flash time

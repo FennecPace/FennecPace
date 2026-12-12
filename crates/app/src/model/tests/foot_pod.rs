@@ -375,13 +375,13 @@ fn the_status_follows_what_the_platform_reports() {
         ),
         (
             PodState::Unavailable("Bluetooth is off".to_owned()),
-            "Not available: Bluetooth is off",
+            "Not available",
             WatchTone::Attention,
             "Try again",
         ),
         (
             PodState::Failed("advertising failed (code 3)".to_owned()),
-            "Failed: advertising failed (code 3)",
+            "Failed",
             WatchTone::Attention,
             "Try again",
         ),
@@ -390,6 +390,31 @@ fn the_status_follows_what_the_platform_reports() {
     for (state, text, tone, action) in cases {
         rig.input(Input::FootPod(state));
         assert_eq!(status(&rig), (text.to_owned(), tone, action.to_owned()));
+    }
+}
+
+#[test]
+fn the_platform_reason_comes_apart_from_the_status() {
+    let mut rig = pod_rig();
+    rig.connect();
+    let cases = [
+        (
+            PodState::Unavailable("Bluetooth is off".to_owned()),
+            "Bluetooth is off",
+        ),
+        (
+            PodState::Failed("advertising failed (code 3)".to_owned()),
+            "advertising failed (code 3)",
+        ),
+        // No reason given: none shown.
+        (PodState::Failed(String::new()), ""),
+        // Other states carry none.
+        (PodState::PermissionRefused, ""),
+        (PodState::Subscribed, ""),
+    ];
+    for (state, reason) in cases {
+        rig.input(Input::FootPod(state));
+        assert_eq!(rig.view().connection.watch.reason, reason);
     }
 }
 

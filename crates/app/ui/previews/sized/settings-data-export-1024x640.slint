@@ -1,7 +1,7 @@
-// Preview only: Settings at 1024 x 640, "Your data": what the export holds, asked before the
+// Preview only: Settings at 1024 x 640, the Data tab: what the export holds, asked before the
 // file is written.
 
-import { Nav, YourData } from "../../globals.slint";
+import { Nav, YourData, Settings } from "../../globals.slint";
 import { Page } from "../../types.slint";
 import { AppRoot } from "../../app-root.slint";
 
@@ -11,6 +11,7 @@ export component Preview inherits Window {
 
     init => {
         Nav.page = Page.settings;
+        Settings.page-tab = 4;
         YourData.import-available = true;
         YourData.export-open = true;
     }

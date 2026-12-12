@@ -1,18 +1,17 @@
-// Preview only: Settings at 1024 x 640 with the Experimental and Developer sections opened
-// (both start closed).
+// Preview only: Settings at 1536 x 864 with "lap" typed into the search: the rows of every tab
+// that hold the word, grouped under their tab's name, in place of the tab bar.
 
 import { Nav, Settings } from "../../globals.slint";
 import { Page } from "../../types.slint";
 import { AppRoot } from "../../app-root.slint";
 
 export component Preview inherits Window {
-    width: 1024px;
-    height: 640px;
+    width: 1536px;
+    height: 864px;
 
     init => {
         Nav.page = Page.settings;
-        Settings.experimental-open = true;
-        Settings.developer-open = true;
+        Settings.search = "lap";
     }
 
     AppRoot {

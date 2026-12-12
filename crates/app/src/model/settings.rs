@@ -30,6 +30,11 @@ pub const DEFAULT_CAP_INCLINE: i16 = 100;
 pub const CAP_SPEED_RANGE: (u16, u16) = (100, 2500);
 /// Lowest and highest incline cap, as [`CAP_SPEED_RANGE`].
 pub const CAP_INCLINE_RANGE: (i16, i16) = (0, 400);
+/// One step of the speed cap stepper, 0.01 km/h (its buttons send this; a typed cap is
+/// rounded to it).
+pub const CAP_SPEED_STEP: u16 = 50;
+/// One step of the incline cap stepper, 0.1 %, as [`CAP_SPEED_STEP`].
+pub const CAP_INCLINE_STEP: i16 = 5;
 /// Ramp rate range, 0.01 km/h per second: [`RampRate::MIN`] to [`RampRate::MAX`] (0.1 to
 /// 3.0 km/h per second). The same limits hold at load, at import and in the Settings stepper.
 pub const RAMP_RATE_RANGE: (u16, u16) = (
@@ -89,7 +94,9 @@ impl RampPreset {
 ///
 /// - 1: working features are switched by one setting each, no longer by a feature flag too
 ///   (see [`Settings::migrate_feature_switches`]).
-pub const SETTINGS_VERSION: u32 = 1;
+/// - 2: the ramp lead is switched by the setting [`Settings::ramp_lead`], no longer by the
+///   flag `ramp-lead` (see [`Settings::migrate_ramp_lead`]).
+pub const SETTINGS_VERSION: u32 = 2;
 
 /// Custom auto lap range, metres.
 pub const CUSTOM_LAP_RANGE: (u32, u32) = (100, 100_000);
@@ -139,6 +146,10 @@ pub struct Settings {
     pub cap_incline: i16,
     /// Ramp rate, 0.01 km/h per second.
     pub ramp_rate: u16,
+    /// "Ramp lead" on the Treadmill tab of Settings, the one switch of the ramp lead: a workout
+    /// speeds up before a faster step so the belt is at pace when it starts. Off unless the user
+    /// switches it on (never run on a real treadmill yet).
+    pub ramp_lead: bool,
     /// Experimental features switched on, by key (Experimental and Developer in Settings). Keys this version does not know are kept,
     /// so a newer version's flags survive a round trip.
     pub features: Vec<String>,
@@ -177,6 +188,9 @@ pub struct Settings {
     /// "Send speed to a watch" on the Devices page, the one switch of the foot pod: the phone
     /// acts as a foot pod while a treadmill is connected. Off unless the user switches it on.
     pub foot_pod: bool,
+    /// "Check for updates" (Settings, About): the release feed is asked at start and every two
+    /// hours. On unless the user switches it off.
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -200,6 +214,7 @@ impl Default for Settings {
             cap_speed: DEFAULT_CAP_SPEED,
             cap_incline: DEFAULT_CAP_INCLINE,
             ramp_rate: DEFAULT_RAMP_RATE,
+            ramp_lead: false,
             features: Vec::new(),
             features_off: Vec::new(),
             hr_sensor: None,
@@ -211,6 +226,7 @@ impl Default for Settings {
             quick_inclines: DEFAULT_QUICK_INCLINES.to_vec(),
             workout_profile_collapsed: false,
             foot_pod: false,
+            check_updates: true,
         }
     }
 }
@@ -223,6 +239,9 @@ impl Settings {
     pub fn sanitized(mut self) -> Self {
         if self.version < 1 {
             self.migrate_feature_switches();
+        }
+        if self.version < 2 {
+            self.migrate_ramp_lead();
         }
         // A newer version's number is kept, so it is not migrated again by an older build.
         self.version = self.version.max(SETTINGS_VERSION);
@@ -299,6 +318,15 @@ impl Settings {
         }
     }
 
+    /// Version 1 to 2: the experimental flag `ramp-lead` becomes the setting
+    /// [`Self::ramp_lead`]. On only if the flag was switched on; the key leaves the list of
+    /// features, other keys (unknown ones too) stay.
+    pub fn migrate_ramp_lead(&mut self) {
+        let key = Feature::RampLead.key();
+        self.ramp_lead = self.features.iter().any(|k| k == key);
+        self.features.retain(|k| k != key);
+    }
+
     /// The caps for the belt controller.
     #[must_use]
     pub const fn caps(&self) -> UserCaps {
@@ -369,6 +397,7 @@ impl Settings {
             SettingKey::HeartRateSensors => self.heart_rate_sensors = on,
             SettingKey::HeartRateZones => self.heart_rate_zones = on,
             SettingKey::GentleStop => self.gentle_stop = on,
+            SettingKey::RampLead => self.ramp_lead = on,
             SettingKey::ExportFitOnFinish => self.export_fit_on_finish = on,
         }
     }

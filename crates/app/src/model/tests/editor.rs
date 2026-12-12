@@ -459,21 +459,65 @@ fn edits_through_intents_reach_the_rows_in_display_units() {
     assert_eq!(row.note, "easy");
 }
 
+/// The repeat count's stepper, typed: the editor with one repeat group, and its count after
+/// `text` is typed.
+fn typed_count(text: &str) -> i32 {
+    let mut rig = rig_with(vec![saved(0x100, "A")]);
+    rig.ui(UiIntent::AddRepeat);
+    rig.ui(field(1, -1, EditorField::RepeatCount, text));
+    let rows = rig.view().workouts.editor_rows;
+    assert_eq!(rows[1].kind, EditorRowKind::Repeat);
+    assert_eq!(rows[1].error, "", "a typed count never shows an error");
+    rows[1].repeat_count
+}
+
+#[test]
+fn a_typed_repeat_count_is_taken() {
+    assert_eq!(typed_count("6"), 6);
+}
+
+#[test]
+fn a_typed_repeat_count_of_one_is_taken() {
+    assert_eq!(typed_count("1"), 1);
+}
+
+#[test]
+fn a_typed_repeat_count_of_zero_holds_at_one() {
+    assert_eq!(typed_count("0"), 1);
+}
+
+#[test]
+fn a_typed_repeat_count_of_65535_is_taken() {
+    assert_eq!(typed_count("65535"), 65535);
+}
+
+#[test]
+fn a_typed_repeat_count_one_past_65535_holds_at_it() {
+    assert_eq!(typed_count("65536"), 65535);
+}
+
+#[test]
+fn a_typed_repeat_count_too_long_for_any_number_holds_at_65535() {
+    assert_eq!(typed_count(&"9".repeat(40)), 65535);
+}
+
+#[test]
+fn a_typed_repeat_count_with_decimals_rounds_to_whole_rounds() {
+    assert_eq!(typed_count("2,5"), 3);
+    assert_eq!(typed_count("2.4"), 2);
+}
+
+#[test]
+fn a_typed_repeat_count_without_a_number_keeps_the_count() {
+    assert_eq!(typed_count(""), 4);
+    assert_eq!(typed_count("four"), 4);
+}
+
 #[test]
 fn repeat_groups_are_edited_from_their_header() {
     let mut rig = rig_with(vec![saved(0x100, "A")]);
     rig.ui(UiIntent::AddRepeat);
     rig.ui(UiIntent::AddStepToRepeat(1));
-    rig.ui(field(1, -1, EditorField::RepeatCount, "0"));
-    let rows = rig.view().workouts.editor_rows;
-    assert_eq!(rows[1].kind, EditorRowKind::Repeat);
-    assert_eq!(rows[1].repeat_count, 4);
-    assert_eq!(rows[1].error, "At least 1 round.");
-    rig.ui(field(1, -1, EditorField::RepeatCount, "65536"));
-    assert_eq!(
-        rig.view().workouts.editor_rows[1].error,
-        "At most 65535 rounds."
-    );
     rig.ui(field(1, -1, EditorField::RepeatCount, "6"));
     rig.ui(UiIntent::SetSkipLastRecovery(1, false));
     let rows = rig.view().workouts.editor_rows;

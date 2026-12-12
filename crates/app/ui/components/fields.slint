@@ -4,7 +4,7 @@
 import { Theme } from "../theme/tokens.slint";
 import { Icon, IconName } from "icon.slint";
 import { Pressable, FocusRing, InteractionStyle } from "pressable.slint";
-import { ButtonSize, ButtonMetrics } from "button.slint";
+import { Button, ButtonKind, ButtonSize, ButtonMetrics } from "button.slint";
 import { Body } from "text.slint";
 
 // One-line text field. Shows `value` until the user types; the typed text is handed over with
@@ -96,6 +96,123 @@ export component TextField inherits Rectangle {
             changed has-focus => {
                 if (!self.has-focus && self.text != root.value) {
                     root.committed(self.text);
+                }
+            }
+        }
+    }
+}
+
+// Search field: a magnifier, the text, and a clear button in a fixed slot on the right (shown
+// while there is text, so the text never moves). Escape clears the text; with no text it
+// passes on. The text is live (`text` is two-way): a page filters on every keystroke.
+//   text (in-out), placeholder, label (accessible name), size (ButtonSize.small or .regular)
+//
+//     SearchField { label: "Search settings"; placeholder: "Search settings"; text <=> query; }
+export component SearchField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <string> label;
+    in property <ButtonSize> size: ButtonSize.regular;
+    out property <bool> has-focus: input.has-focus;
+
+    property <length> font-size: root.size == ButtonSize.small ? Theme.font-small : Theme.font-body;
+    property <length> pad: Theme.space-sm;
+
+    // Empties the field and keeps the focus in it.
+    public function clear() {
+        root.text = "";
+        input.focus();
+    }
+
+    min-height: ButtonMetrics.height(root.size);
+    preferred-height: self.min-height;
+    vertical-stretch: 0;
+    min-width: 0;
+    preferred-width: 0;
+    horizontal-stretch: 1;
+    border-radius: ButtonMetrics.radius(root.size);
+    background: Theme.surface-sunken;
+    border-width: input.has-focus ? Theme.border-width-strong : Theme.border-width;
+    border-color: input.has-focus ? Theme.primary
+        : area.has-hover ? Theme.text-muted
+        : Theme.control-border;
+    clip: true;
+    accessible-role: none;
+
+    area := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => {
+            input.focus();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: root.pad;
+        padding-right: Theme.space-xs;
+        spacing: Theme.space-sm;
+
+        VerticalLayout {
+            alignment: center;
+
+            Icon {
+                name: IconName.search;
+                size: Theme.icon-size-small;
+                color: Theme.text-muted;
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0;
+
+            if input.text == "": Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.placeholder;
+                font-size: root.font-size;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            input := TextInput {
+                width: parent.width;
+                height: parent.height;
+                text <=> root.text;
+                single-line: true;
+                vertical-alignment: center;
+                font-size: root.font-size;
+                color: Theme.text;
+                selection-background-color: Theme.primary-tint;
+                selection-foreground-color: Theme.text;
+                accessible-role: AccessibleRole.text-input;
+                accessible-label: root.label;
+                key-pressed(event) => {
+                    if (event.text == Key.Escape && self.text != "") {
+                        root.text = "";
+                        return accept;
+                    }
+                    reject
+                }
+            }
+        }
+
+        // Fixed slot: the text keeps its width whether or not the button shows.
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            width: ButtonMetrics.height(ButtonSize.small);
+
+            Button {
+                visible: root.text != "";
+                enabled: root.text != "";
+                round: true;
+                kind: ButtonKind.ghost;
+                size: ButtonSize.small;
+                icon: IconName.cross;
+                label: "Clear search";
+                clicked => {
+                    root.clear();
                 }
             }
         }

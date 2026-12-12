@@ -22,6 +22,7 @@ fennecpace = { path = "crates/app" }
 # Test-only: replays a session log as the treadmill. Never a normal dependency of the app.
 fennecpace-replay = { path = "crates/replay" }
 fennecpace-fit = { path = "crates/fit" }
+fennecpace-update = { path = "crates/update" }
 slint = "1.19"
 slint-build = "1.19"
 # Puts the icon into the Windows program file.
@@ -50,6 +51,15 @@ windows-sys = "0.61"
 windows = "0.62"
 # The debug export of the app: one zip of session logs and app facts. Deflate only.
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# The update checker: versions of release tags, SHA-256 of downloads, HTTPS with bundled roots
+# (no system certificate store needed, also on Android), the Linux archive.
+semver = "1"
+sha2 = "0.11"
+# TLS through rustls with ring (no C build system needed) and the bundled web PKI roots.
+ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -39,6 +39,9 @@ pub enum DeviceStatus {
     InControl,
     /// The last attempt failed.
     Failed,
+    /// The treadmill of an active run is reconnecting: as `Connecting`, but the card offers no
+    /// Cancel (the run needs the link for Stop and its data).
+    Reconnecting,
 }
 
 /// `LinkState`.
@@ -673,6 +676,7 @@ pub struct WorkoutSummary {
     pub distance_m: i32,
     pub peak_speed: i32,
     pub peak_incline: i32,
+    pub low_incline: i32,
     pub over_cap: bool,
     pub profile: Vec<ProfileBar>,
 }
@@ -862,6 +866,8 @@ pub struct SettingsView {
     pub voice_cues: bool,
     pub keep_screen_on: bool,
     pub gentle_stop: bool,
+    /// "Ramp lead" on the Treadmill tab of Settings.
+    pub ramp_lead: bool,
     pub export_fit_on_finish: bool,
     pub density: Density,
     pub cap_speed: i32,
@@ -892,6 +898,8 @@ pub struct SettingsView {
     pub quick_incline_edit: QuickEditView,
     /// The ramp rate in the display units ("1.0 km/h/s", "0.62 mph/s").
     pub ramp_rate_text: String,
+    /// Its number alone ("1.0", "0.62"), put into the stepper's field for typing.
+    pub ramp_rate_number: String,
     /// The custom ramp rate stepper can go down / up (not at 0.1 / 3.0 km/h per second).
     pub ramp_can_lower: bool,
     pub ramp_can_raise: bool,
@@ -902,6 +910,17 @@ pub struct SettingsView {
     pub voice_unavailable: String,
     /// The voice cue categories, in `VoiceCategory::ALL` order.
     pub voice_messages: Vec<VoiceMessage>,
+    /// The sheet that asks before a safety cue is switched off.
+    pub mute_confirm: MuteConfirm,
+}
+
+/// `MuteConfirm`: the sheet shown before a safety cue is switched off.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `MuteConfirm` in ui/types.slint")]
+pub struct MuteConfirm {
+    pub visible: bool,
+    pub title: String,
+    pub text: String,
 }
 
 /// `QuickEdit`: the quick button editor for one list. Each `can_` says whether that edit
@@ -1091,6 +1110,7 @@ pub struct View {
     pub quit: bool,
     pub troubleshooting: TroubleshootingView,
     pub data: DataView,
+    pub update: UpdateView,
     /// The display should stay on now ([`super::App::screen_on_wanted`]). Read by the
     /// platform's screen keeper, not shown.
     pub screen_on: bool,
@@ -1124,6 +1144,27 @@ pub struct TroubleshootingView {
     pub export_ok: bool,
     /// Where the zip went, or why it could not be written. Empty: nothing to say.
     pub export_message: String,
+}
+
+/// The `Updates` global: Settings, "About".
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UpdateView {
+    /// The running version, `v0.7.0`.
+    pub version: String,
+    /// The switch "Check for updates".
+    pub enabled: bool,
+    /// The status line; empty: nothing to say.
+    pub line: String,
+    /// The line under it: what stands in the way or comes next; empty: nothing.
+    pub note: String,
+    /// "Check now" does something.
+    pub can_check: bool,
+    /// "Release page" has a page to open.
+    pub has_page: bool,
+    /// "Update now" (or "Restart") does something now.
+    pub can_update: bool,
+    /// The update is in place: the button says "Restart".
+    pub restart: bool,
 }
 
 /// `YourData`: export and import of the user's data (Settings, "Your data").

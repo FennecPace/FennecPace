@@ -18,6 +18,7 @@ import { SimConsolePanel, SimConsoleMetrics } from "screens/sim-console.slint";
 import { Sidebar } from "screens/desktop/sidebar.slint";
 import { BottomBar } from "screens/phone/bottom-bar.slint";
 import { YourData } from "globals.slint";
+import { Updates } from "globals.slint";
 
 // Phone layout when `phone` is set.
 export component AppRoot inherits Rectangle {
@@ -312,6 +313,9 @@ export component AppRoot inherits Rectangle {
                     change-cap-incline(d) => {
                         Settings.change-cap-incline(d);
                     }
+                    type-value(k, n, t) => {
+                        Settings.type-value(k, n, t);
+                    }
                     check-enabled: Check.enabled;
                     check-profile: Check.sim-profile;
                     check(id) => {
@@ -490,9 +494,11 @@ export component AppRoot inherits Rectangle {
                     voice-available: Settings.voice-available;
                     voice-unavailable: Settings.voice-unavailable;
                     voice-messages: Settings.voice-messages;
+                    mute-confirm: Settings.mute-confirm;
                     keep-screen-on: Settings.keep-screen-on;
                     keep-screen-on-supported: Settings.keep-screen-on-supported;
                     gentle-stop: Settings.gentle-stop;
+                    ramp-lead: Settings.ramp-lead;
                     export-fit-on-finish: Settings.export-fit-on-finish;
                     cap-speed: Settings.cap-speed;
                     cap-incline: Settings.cap-incline;
@@ -589,13 +595,23 @@ export component AppRoot inherits Rectangle {
                     change-cap-incline(d) => {
                         Settings.change-cap-incline(d);
                     }
+                    type-value(k, n, t) => {
+                        Settings.type-value(k, n, t);
+                    }
                     set-voice-message(i, on) => {
                         Settings.set-voice-message(i, on);
+                    }
+                    confirm-mute => {
+                        Settings.confirm-mute();
+                    }
+                    keep-cue => {
+                        Settings.keep-cue();
                     }
                     set-ramp-preset(i) => {
                         Settings.set-ramp-preset(i);
                     }
                     ramp-rate-text: Settings.ramp-rate-text;
+                    ramp-rate-number: Settings.ramp-rate-number;
                     ramp-can-lower: Settings.ramp-can-lower;
                     ramp-can-raise: Settings.ramp-can-raise;
                     change-ramp-rate(d) => {
@@ -610,6 +626,31 @@ export component AppRoot inherits Rectangle {
                     log-export-message: Troubleshooting.export-message;
                     export-debug => {
                         Troubleshooting.export-debug();
+                    }
+                    app-version: Updates.version;
+                    update-enabled: Updates.enabled;
+                    update-line: Updates.line;
+                    update-note: Updates.note;
+                    update-can-check: Updates.can-check;
+                    update-has-page: Updates.has-page;
+                    update-can-update: Updates.can-update;
+                    update-restart: Updates.restart;
+                    set-update-checks(on) => {
+                        Updates.set-enabled(on);
+                    }
+                    check-updates => {
+                        Updates.check-now();
+                    }
+                    open-release-page => {
+                        Updates.open-page();
+                    }
+                    update-now => {
+                        Updates.update-now();
+                    }
+                    tab <=> Settings.page-tab;
+                    query <=> Settings.search;
+                    text-matches(q, t) => {
+                        Settings.search-matches(q, t)
                     }
                 }
             }

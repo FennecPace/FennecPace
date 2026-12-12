@@ -1,12 +1,15 @@
-//! Settings keeps every panel in its place whatever is switched: the real `AppWindow`, binding
-//! and driver thread, headless. At desktop widths (two and three columns) switching the
-//! heart-rate zones off and on moves no panel: Heart rate is the last panel of its column and
-//! only its own body folds. Opening the Experimental section moves only Developer, under it. In
-//! one column (a phone, a narrow window) only the panels below Heart rate move. Every panel
-//! is there in every state.
+//! Settings keeps every row of a tab in its place whatever is switched: the real `AppWindow`,
+//! binding and driver thread, headless, at a phone width and three desktop widths. Per tab:
+//! every row of the tab is there, once, and no row of another tab; then each switch of the tab
+//! is switched one way and back, and no row moves or changes size. The documented folding is
+//! the one exception, and there only rows below the fold may move: the zone editor under
+//! "Heart-rate zones" (switched by the zones and by the sensors), and the Developer section at
+//! the bottom of About. Inside an open Developer section the "Session log" switch moves
+//! nothing, and neither does an update that is offered (About: status, note, enabled buttons).
 //!
 //! Elements are found by their ids, which debug builds carry (see `build.rs`). The Slint
-//! testing platform allows one event loop per process: one test in this file.
+//! testing platform allows one event loop per process: one test in this file (the search has
+//! its own file, `settings_search.rs`).
 
 #![expect(
     clippy::expect_used,
@@ -14,40 +17,73 @@
 )]
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use fennecpace::ui::{AppWindow, Nav, Page, SettingOption, Settings};
+use fennecpace::ui::{
+    AppWindow, Nav, Page, SettingOption, Settings, Troubleshooting, Updates, YourData,
+};
 use fennecpace::{Options, attach};
 use i_slint_backend_testing::ElementHandle;
-use slint::{ComponentHandle, LogicalSize};
+use slint::{ComponentHandle, LogicalSize, Model};
 
-const LIMIT: Duration = Duration::from_secs(60);
-/// Window sizes (logical px): a phone, and three desktop windows. Tall enough to hold the
-/// whole page unscrolled: only elements inside the window are found. The layout depends on
-/// the width only (columns, density zoom).
+const LIMIT: Duration = Duration::from_secs(180);
+/// Window sizes (logical px): a phone, and three desktop windows. Tall enough to hold a whole
+/// tab unscrolled: only elements inside the window are found.
 const SIZES: [(f32, f32); 4] = [
     (360.0, 9000.0),
     (1024.0, 9000.0),
     (1536.0, 9000.0),
     (2560.0, 9000.0),
 ];
-/// The panels in reading order, by id in `SettingsPage`.
-const PANELS: [&str; 9] = [
-    "belt",
-    "display",
-    "laps",
-    "cues",
-    "heart",
-    "your-data",
-    "troubleshooting",
-    "experimental",
-    "developer",
+/// Below this width the page is the phone layout (`Theme.phone-breakpoint`): no Density row.
+const PHONE_BELOW: f32 = 760.0;
+
+/// The rows of each tab, by id in `SettingsPage`, with how many of each the tab shows.
+/// "density" is on desktops only, "import-data" where the platform can import, "hr-max" while
+/// zones are in use (the test starts with them on).
+const TABS: [&[(&str, usize)]; 6] = [
+    &[
+        ("units", 1),
+        ("quick-speeds", 1),
+        ("quick-inclines", 1),
+        ("auto-lap", 1),
+        ("auto-lap-in-workouts", 1),
+        ("keep-screen-on", 1),
+        ("export-fit", 1),
+        ("density", 1),
+    ],
+    &[
+        ("sounds", 1),
+        ("volume", 1),
+        ("countdown-beeps", 1),
+        ("lap-sound", 1),
+        ("voice-cues", 1),
+        // One per voice cue kind (see `Settings.voice-messages`).
+        ("voice-kind", 5),
+        ("always-on", 1),
+    ],
+    &[
+        ("heart-rate-sensors", 1),
+        ("heart-rate-zones", 1),
+        ("hr-max", 1),
+    ],
+    &[
+        ("max-speed", 1),
+        ("max-incline", 1),
+        ("ramp-rate", 1),
+        ("ramp-lead", 1),
+        ("gentle-stop", 1),
+        ("machine-check", 1),
+    ],
+    &[("export-data", 1), ("import-data", 1), ("export-debug", 1)],
+    &[("version", 1), ("update-checks", 1), ("developer", 1)],
 ];
-const HEART: usize = 4;
-const EXPERIMENTAL: usize = 7;
+/// Ids measured besides the rows: the tab bar, and the rows inside Developer.
+const OTHERS: [&str; 2] = ["tabs", "developer-row"];
 /// Rounding of the layout.
 const SLACK: f32 = 0.5;
 
@@ -56,7 +92,7 @@ fn temp_dir() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let dir = std::env::temp_dir().join(format!(
-        "fennecpace-settings-panels-{}-{nanos}",
+        "fennecpace-settings-tabs-{}-{nanos}",
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -73,63 +109,307 @@ impl fennecpace::screen::ScreenKeeper for NoScreen {
     }
 }
 
-/// Top-left corner and height of each panel; `None` until all are laid out.
-type Layout = Vec<(f32, f32, f32)>;
+/// Place and size of an element: x, y, width, height.
+type Rect = (f32, f32, f32, f32);
+/// Every shown instance of every id, top to bottom.
+type Layout = BTreeMap<&'static str, Vec<Rect>>;
 
-fn measure(window: &AppWindow) -> Option<Layout> {
-    PANELS
-        .iter()
+fn all_ids() -> impl Iterator<Item = &'static str> {
+    TABS.iter()
+        .flat_map(|t| t.iter().map(|(id, _)| *id))
+        .chain(OTHERS)
+}
+
+fn measure(window: &AppWindow) -> Layout {
+    all_ids()
         .map(|id| {
-            let panel =
-                ElementHandle::find_by_element_id(window, &format!("SettingsPage::{id}")).next()?;
-            let at = panel.absolute_position();
-            let size = panel.size();
-            (size.width > 0.0 && size.height > 0.0).then_some((at.x, at.y, size.height))
+            let mut rects: Vec<Rect> =
+                ElementHandle::find_by_element_id(window, &format!("SettingsPage::{id}"))
+                    .filter_map(|e| {
+                        let at = e.absolute_position();
+                        let size = e.size();
+                        (size.width > 0.0 && size.height > 0.0).then_some((
+                            at.x,
+                            at.y,
+                            size.width,
+                            size.height,
+                        ))
+                    })
+                    .collect();
+            rects.sort_by(|a, b| a.1.total_cmp(&b.1));
+            (id, rects)
         })
         .collect()
 }
 
-/// The states measured per size, in order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum State {
-    ZonesOn,
-    ZonesOff,
-    ExperimentalOpen,
+fn unchanged(a: Rect, b: Rect) -> bool {
+    (a.0 - b.0).abs() <= SLACK
+        && (a.1 - b.1).abs() <= SLACK
+        && (a.2 - b.2).abs() <= SLACK
+        && (a.3 - b.3).abs() <= SLACK
 }
 
-const STATES: [State; 3] = [State::ZonesOn, State::ZonesOff, State::ExperimentalOpen];
+/// What may move when a switch is switched.
+#[derive(Debug, Clone, Copy)]
+enum Fold {
+    /// Nothing.
+    None,
+    /// Everything that starts below the bottom of this row (it folds a body under it).
+    Under(&'static str),
+    /// This element and everything below its top (it opens or closes itself).
+    From(&'static str),
+}
 
-fn enter(window: &AppWindow, state: State) {
-    let settings = window.global::<Settings>();
-    match state {
-        State::ZonesOn => {
-            settings.set_experimental_open(false);
-            settings.invoke_set_option(SettingOption::HeartRateZones, true);
+/// One switch of a tab: read it, switch it (through the same callbacks as the UI).
+struct Switch {
+    name: &'static str,
+    get: fn(&AppWindow) -> bool,
+    set: fn(&AppWindow, bool),
+    fold: Fold,
+}
+
+fn option(window: &AppWindow, option: SettingOption, on: bool) {
+    window.global::<Settings>().invoke_set_option(option, on);
+}
+
+fn feature(window: &AppWindow, key: &str, on: bool) {
+    window
+        .global::<Settings>()
+        .invoke_set_feature(key.into(), on);
+}
+
+fn developer_feature(window: &AppWindow, key: &str) -> bool {
+    window
+        .global::<Settings>()
+        .get_developer_features()
+        .iter()
+        .any(|f| f.key == key && f.enabled)
+}
+
+/// About offers an update: both lines filled, the buttons enabled. Set straight on the global:
+/// this test runs without an updater, so the model never writes these and they stay as set.
+fn offer_update(window: &AppWindow, on: bool) {
+    let updates = window.global::<Updates>();
+    updates.set_line(
+        if on {
+            "Version 0.7.2 is available."
+        } else {
+            ""
         }
-        State::ZonesOff => settings.invoke_set_option(SettingOption::HeartRateZones, false),
-        State::ExperimentalOpen => {
-            settings.invoke_set_option(SettingOption::HeartRateZones, true);
-            settings.set_experimental_open(true);
-        }
+        .into(),
+    );
+    updates.set_note(if on { "Finish the run first." } else { "" }.into());
+    updates.set_has_page(on);
+    updates.set_can_update(on);
+    updates.set_can_check(on);
+}
+
+/// The switches per tab, in the order they are switched.
+fn switches(tab: usize) -> Vec<Switch> {
+    match tab {
+        0 => vec![
+            Switch {
+                name: "Auto lap in workouts",
+                get: |w| w.global::<Settings>().get_auto_lap_in_workouts(),
+                set: |w, on| option(w, SettingOption::AutoLapInWorkouts, on),
+                fold: Fold::None,
+            },
+            Switch {
+                name: "Keep the screen on",
+                get: |w| w.global::<Settings>().get_keep_screen_on(),
+                set: |w, on| option(w, SettingOption::KeepScreenOn, on),
+                fold: Fold::None,
+            },
+            Switch {
+                name: "Export FIT on Finish",
+                get: |w| w.global::<Settings>().get_export_fit_on_finish(),
+                set: |w, on| option(w, SettingOption::ExportFitOnFinish, on),
+                fold: Fold::None,
+            },
+        ],
+        1 => vec![
+            Switch {
+                name: "Sounds",
+                get: |w| w.global::<Settings>().get_sounds(),
+                set: |w, on| option(w, SettingOption::Sounds, on),
+                fold: Fold::None,
+            },
+            Switch {
+                name: "Countdown beeps",
+                get: |w| w.global::<Settings>().get_countdown_beeps(),
+                set: |w, on| option(w, SettingOption::CountdownBeeps, on),
+                fold: Fold::None,
+            },
+            Switch {
+                name: "Sound on lap",
+                get: |w| w.global::<Settings>().get_lap_sound(),
+                set: |w, on| option(w, SettingOption::LapSound, on),
+                fold: Fold::None,
+            },
+            // A kind that asks nothing before it goes off ("Connection lost" would).
+            Switch {
+                name: "Next step (voice)",
+                get: |w| {
+                    w.global::<Settings>()
+                        .get_voice_messages()
+                        .row_data(1)
+                        .is_some_and(|m| m.on)
+                },
+                set: |w, on| w.global::<Settings>().invoke_set_voice_message(1, on),
+                fold: Fold::None,
+            },
+        ],
+        2 => vec![
+            Switch {
+                name: "Heart-rate zones",
+                get: |w| w.global::<Settings>().get_heart_rate_zones(),
+                set: |w, on| option(w, SettingOption::HeartRateZones, on),
+                fold: Fold::Under("heart-rate-zones"),
+            },
+            Switch {
+                name: "Heart-rate sensors",
+                get: |w| w.global::<Settings>().get_heart_rate_sensors(),
+                set: |w, on| option(w, SettingOption::HeartRateSensors, on),
+                fold: Fold::Under("heart-rate-zones"),
+            },
+        ],
+        3 => vec![
+            Switch {
+                name: "Ramp lead",
+                get: |w| w.global::<Settings>().get_ramp_lead(),
+                set: |w, on| option(w, SettingOption::RampLead, on),
+                fold: Fold::None,
+            },
+            Switch {
+                name: "Gentle stop",
+                get: |w| w.global::<Settings>().get_gentle_stop(),
+                set: |w, on| option(w, SettingOption::GentleStop, on),
+                fold: Fold::None,
+            },
+            Switch {
+                name: "Check my treadmill",
+                get: |w| w.global::<Settings>().get_machine_check(),
+                set: |w, on| feature(w, "machine-check", on),
+                fold: Fold::None,
+            },
+        ],
+        5 => vec![
+            Switch {
+                name: "Check for updates",
+                get: |w| w.global::<Updates>().get_enabled(),
+                set: |w, on| w.global::<Updates>().invoke_set_enabled(on),
+                fold: Fold::None,
+            },
+            Switch {
+                name: "Developer open",
+                get: |w| w.global::<Settings>().get_developer_open(),
+                set: |w, on| w.global::<Settings>().set_developer_open(on),
+                fold: Fold::From("developer"),
+            },
+            Switch {
+                name: "Session log",
+                get: |w| {
+                    developer_feature(w, "run-log") && w.global::<Troubleshooting>().get_recording()
+                },
+                set: |w, on| feature(w, "run-log", on),
+                fold: Fold::None,
+            },
+            Switch {
+                name: "Update offered",
+                get: |w| w.global::<Updates>().get_can_update(),
+                set: offer_update,
+                fold: Fold::None,
+            },
+        ],
+        _ => Vec::new(),
     }
 }
 
+/// One step of the walk: open a tab, or switch a switch to a value.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Open(usize),
+    /// Tab, switch index, the value it is switched to (`None`: the opposite of its value).
+    Flip(usize, usize, Option<bool>),
+}
+
+/// The steps for one size: per tab, open it, then switch each switch away and back. The
+/// Developer section is closed before "Developer open" and the Session log needs it open, so
+/// About switches Developer open first, then the rest, then closes it again.
+fn steps() -> Vec<Step> {
+    let mut steps = Vec::new();
+    for tab in 0..TABS.len() {
+        steps.push(Step::Open(tab));
+        if tab == 5 {
+            // Check for updates away and back; Developer open; Session log and an offered
+            // update away and back inside it; Developer closed.
+            steps.extend([
+                Step::Flip(5, 0, None),
+                Step::Flip(5, 0, None),
+                Step::Flip(5, 1, Some(true)),
+                Step::Flip(5, 2, Some(true)),
+                Step::Flip(5, 3, Some(true)),
+                Step::Flip(5, 3, Some(false)),
+                Step::Flip(5, 2, Some(false)),
+                Step::Flip(5, 1, Some(false)),
+            ]);
+        } else {
+            for i in 0..switches(tab).len() {
+                steps.push(Step::Flip(tab, i, None));
+                steps.push(Step::Flip(tab, i, None));
+            }
+        }
+    }
+    steps
+}
+
+/// The rows a tab must show at this width.
+fn expected(window: &AppWindow, tab: usize, width: f32) -> Vec<(&'static str, usize)> {
+    let import = window.global::<YourData>().get_import_available();
+    TABS[tab]
+        .iter()
+        .copied()
+        .filter(|(id, _)| match *id {
+            "density" => width >= PHONE_BELOW,
+            "import-data" => import,
+            _ => true,
+        })
+        .collect()
+}
+
+/// The start state: zones on (with sensors), Developer closed, Session log off, no update.
+fn reset(window: &AppWindow) {
+    option(window, SettingOption::HeartRateSensors, true);
+    option(window, SettingOption::HeartRateZones, true);
+    feature(window, "run-log", false);
+    window.global::<Settings>().set_developer_open(false);
+    offer_update(window, false);
+}
+
+fn at_start(window: &AppWindow) -> bool {
+    let settings = window.global::<Settings>();
+    settings.get_heart_rate_sensors()
+        && settings.get_hr_zones_enabled()
+        && !developer_feature(window, "run-log")
+        && !window.global::<Troubleshooting>().get_recording()
+        && !settings.get_developer_open()
+}
+
 struct Walk {
+    size: usize,
     step: usize,
-    /// Ticks waited since the step was entered; measured after a few, so the model's view
-    /// has come back through the driver.
+    /// Ticks waited since the step was applied; measured after a few and once the model's view
+    /// has come back through the driver, so the layout has settled.
     waited: u32,
+    /// The value the current switch is switched to.
+    target: bool,
     done: bool,
-    /// Per size, per state.
+    /// Per size, per step: the layout after it.
     layouts: Vec<Vec<Layout>>,
 }
 
-fn same(a: (f32, f32, f32), b: (f32, f32, f32)) -> bool {
-    (a.0 - b.0).abs() <= SLACK && (a.1 - b.1).abs() <= SLACK
-}
-
 #[test]
-fn settings_panels_stay_in_place_whatever_is_switched() {
+fn settings_rows_stay_in_place_whatever_is_switched() {
     let dir = temp_dir();
     i_slint_backend_testing::init_integration_test_with_system_time();
     let window = AppWindow::new().expect("window");
@@ -152,9 +432,12 @@ fn settings_panels_stay_in_place_whatever_is_switched() {
     window.show().expect("shown");
     window.global::<Nav>().set_page(Page::Settings);
 
+    let steps = steps();
     let walk = Rc::new(RefCell::new(Walk {
+        size: 0,
         step: 0,
         waited: 0,
+        target: false,
         done: false,
         layouts: vec![Vec::new(); SIZES.len()],
     }));
@@ -163,6 +446,7 @@ fn settings_panels_stay_in_place_whatever_is_switched() {
     {
         let weak = window.as_weak();
         let walk = Rc::clone(&walk);
+        let steps = steps.clone();
         timer.start(
             slint::TimerMode::Repeated,
             Duration::from_millis(30),
@@ -170,21 +454,39 @@ fn settings_panels_stay_in_place_whatever_is_switched() {
                 let Some(w) = weak.upgrade() else { return };
                 let mut walk = walk.borrow_mut();
                 if !walk.done {
-                    let size = walk.step / STATES.len();
-                    let state = STATES[walk.step % STATES.len()];
+                    let step = steps[walk.step];
                     if walk.waited == 0 {
-                        let (width, height) = SIZES[size];
-                        w.window().set_size(LogicalSize::new(width, height));
-                        enter(&w, state);
+                        match step {
+                            Step::Open(tab) => {
+                                let (width, height) = SIZES[walk.size];
+                                w.window().set_size(LogicalSize::new(width, height));
+                                reset(&w);
+                                w.global::<Settings>()
+                                    .set_page_tab(i32::try_from(tab).expect("tab"));
+                            }
+                            Step::Flip(tab, i, to) => {
+                                let switch = &switches(tab)[i];
+                                walk.target = to.unwrap_or(!(switch.get)(&w));
+                                (switch.set)(&w, walk.target);
+                            }
+                        }
                     }
                     walk.waited += 1;
-                    if walk.waited > 5
-                        && let Some(layout) = measure(&w)
-                    {
+                    let ready = match step {
+                        Step::Open(_) => at_start(&w),
+                        Step::Flip(tab, i, _) => (switches(tab)[i].get)(&w) == walk.target,
+                    };
+                    if walk.waited > 5 && ready {
+                        let layout = measure(&w);
+                        let size = walk.size;
                         walk.layouts[size].push(layout);
-                        walk.step += 1;
                         walk.waited = 0;
-                        walk.done = walk.step == SIZES.len() * STATES.len();
+                        walk.step += 1;
+                        if walk.step == steps.len() {
+                            walk.step = 0;
+                            walk.size += 1;
+                            walk.done = walk.size == SIZES.len();
+                        }
                     }
                 }
                 if walk.done || started.elapsed() > LIMIT {
@@ -194,51 +496,101 @@ fn settings_panels_stay_in_place_whatever_is_switched() {
         );
     }
     slint::run_event_loop_until_quit().expect("event loop");
+    let import = window.global::<YourData>().get_import_available();
+    let expected_rows: Vec<Vec<Vec<(&str, usize)>>> = SIZES
+        .iter()
+        .map(|(width, _)| {
+            (0..TABS.len())
+                .map(|t| expected(&window, t, *width))
+                .collect()
+        })
+        .collect();
     drop(timer);
     controller.shut_down();
     let _ = std::fs::remove_dir_all(&dir);
 
     let walk = walk.borrow();
-    assert!(walk.done, "stuck at step {}", walk.step);
+    assert!(
+        walk.done,
+        "stuck at size {} step {:?}",
+        walk.size,
+        steps.get(walk.step)
+    );
+    println!("import available: {import}");
     let mut failed = Vec::new();
     for (size, layouts) in walk.layouts.iter().enumerate() {
-        let (on, off, open) = (&layouts[0], &layouts[1], &layouts[2]);
         let width = SIZES[size].0;
-        let column = |i: usize| on[i].0;
-        let one_column = PANELS
-            .iter()
-            .enumerate()
-            .all(|(i, _)| column(i) == column(0));
-        assert!(
-            off[HEART].2 < on[HEART].2,
-            "{width}: the zone editor folds inside Heart rate"
-        );
-        for i in 0..PANELS.len() {
-            // Zones off: in one column the panels below Heart rate move up; nothing else moves.
-            let may_move = one_column && i > HEART;
-            if !may_move && !same(on[i], off[i]) {
-                failed.push(format!(
-                    "{width}: {} moved with the zones: {:?} -> {:?}",
-                    PANELS[i], on[i], off[i]
-                ));
-            }
-            // Experimental open: only what is below it in its column moves.
-            let below = i > EXPERIMENTAL && column(i) == column(EXPERIMENTAL);
-            if !below && !same(on[i], open[i]) {
-                failed.push(format!(
-                    "{width}: {} moved with Experimental: {:?} -> {:?}",
-                    PANELS[i], on[i], open[i]
-                ));
-            }
-            // The order in a column never changes.
-            for j in 0..i {
-                if column(j) == column(i) && on[j].1 >= on[i].1 {
-                    failed.push(format!("{width}: {} is not above {}", PANELS[j], PANELS[i]));
+        for (n, step) in steps.iter().enumerate() {
+            let now = &layouts[n];
+            match *step {
+                Step::Open(tab) => {
+                    // Every row of the tab, as often as listed; nothing of another tab.
+                    let want = &expected_rows[size][tab];
+                    for id in all_ids() {
+                        let count = want
+                            .iter()
+                            .find(|(w, _)| *w == id)
+                            .map_or(if id == "tabs" { 1 } else { 0 }, |(_, c)| *c);
+                        let got = now.get(id).map_or(0, Vec::len);
+                        if got != count {
+                            failed.push(format!(
+                                "{width}: tab {tab}: {id} shown {got} times, not {count}"
+                            ));
+                        }
+                    }
+                    println!("{width}: tab {tab}: {now:?}");
+                }
+                Step::Flip(tab, i, _) => {
+                    let switch = &switches(tab)[i];
+                    let before = &layouts[n - 1];
+                    // Where the fold starts: rows starting at or below it may move.
+                    let free_from = match switch.fold {
+                        Fold::None => f32::INFINITY,
+                        Fold::Under(id) => before
+                            .get(id)
+                            .and_then(|r| r.first())
+                            .map_or(f32::INFINITY, |r| r.1 + r.3 - SLACK),
+                        Fold::From(id) => before
+                            .get(id)
+                            .and_then(|r| r.first())
+                            .map_or(f32::INFINITY, |r| r.1 - SLACK),
+                    };
+                    for (id, rects) in before {
+                        let after = now.get(id).cloned().unwrap_or_default();
+                        let fixed: Vec<Rect> =
+                            rects.iter().copied().filter(|r| r.1 < free_from).collect();
+                        let fixed_after: Vec<Rect> =
+                            after.iter().copied().filter(|r| r.1 < free_from).collect();
+                        let same = fixed.len() == fixed_after.len()
+                            && fixed
+                                .iter()
+                                .zip(&fixed_after)
+                                .all(|(a, b)| unchanged(*a, *b));
+                        if !same {
+                            failed.push(format!(
+                                "{width}: {} moved {id}: {fixed:?} -> {fixed_after:?}",
+                                switch.name
+                            ));
+                        }
+                    }
                 }
             }
         }
-        println!("{width}: zones on {on:?}");
-        println!("{width}: zones off {off:?}");
+        // The folds fold: the zone editor goes with the zones, Developer opens.
+        for (n, step) in steps.iter().enumerate() {
+            if let Step::Flip(2, 0, _) = step {
+                let shown = |l: &Layout| l.get("hr-max").map_or(0, Vec::len);
+                let (before, after) = (shown(&layouts[n - 1]), shown(&layouts[n]));
+                assert_ne!(
+                    before, after,
+                    "{width}: the zone editor folds with the zones"
+                );
+            }
+            if let Step::Flip(5, 1, Some(true)) = step {
+                let rows = layouts[n].get("developer-row").map_or(0, Vec::len);
+                assert_eq!(rows, 2, "{width}: Developer opens with its two rows");
+            }
+        }
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }

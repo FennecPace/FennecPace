@@ -383,6 +383,36 @@ impl Journal {
         }));
     }
 
+    /// The user cancelled the connect of this treadmill; `attempt` 0 was the user's own
+    /// connect, above 0 a reconnect (outside a run).
+    pub fn cancelled(&mut self, device: &DeviceInfo, attempt: &u32) {
+        if !self.on {
+            return;
+        }
+        self.push(Record::Link(Link {
+            device: Some(clean(device)),
+            detail: Some(cancel_detail(*attempt)),
+            ..Link::event(LinkEvent::Cancelled)
+        }));
+    }
+
+    /// The user cancelled the connect of the heart-rate sensor.
+    pub fn sensor_cancelled(&mut self, attempt: &u32) {
+        if !self.on {
+            return;
+        }
+        let device = DeviceInfo {
+            kind: DeviceKind::HeartRateSensor,
+            name: self.sensor.clone(),
+            simulated: false,
+        };
+        self.push(Record::Link(Link {
+            device: Some(device),
+            detail: Some(cancel_detail(*attempt)),
+            ..Link::event(LinkEvent::Cancelled)
+        }));
+    }
+
     /// The app closes the treadmill link.
     pub fn closing(&mut self) {
         if self.on {
@@ -738,4 +768,13 @@ fn hex(bytes: &[u8]) -> String {
         let _ = write!(out, "{byte:02x}");
     }
     out
+}
+
+/// The log line of a cancelled connect (`attempt` 0) or reconnect.
+fn cancel_detail(attempt: u32) -> String {
+    if attempt > 0 {
+        format!("reconnect attempt {attempt} cancelled by the user")
+    } else {
+        "connect cancelled by the user".to_owned()
+    }
 }

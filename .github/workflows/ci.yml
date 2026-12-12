@@ -81,10 +81,20 @@ jobs:
           else
             bash packaging/version.sh | tee -a "$GITHUB_OUTPUT"
           fi
+      # The debug build of every test program links the whole UI and its renderer: together with
+      # the second pass for `sound` that fills the runner's disk. These preinstalled tool sets are
+      # not used here and give back about 20 GB.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - name: Install system packages
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LINUX_PACKAGES
       - name: Install Rust toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
+      # A new key number starts from an empty `target`: a restored one keeps every older build of
+      # each crate and only grows.
       - uses: actions/cache@v6
         with:
           path: |
@@ -92,8 +102,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: check-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: check-v2-${{ runner.os }}-
+          key: check-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: check-v3-${{ runner.os }}-
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked

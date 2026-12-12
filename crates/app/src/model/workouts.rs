@@ -14,6 +14,7 @@
 //! Methods that change the saved workouts themselves (delete, undo) return `true`; the caller
 //! then stores them. Closing or killing the app drops a draft: it is never written.
 
+use std::num::NonZeroU16;
 use std::time::Duration;
 
 use fennecpace_core::safety::caps::UserCaps;
@@ -30,6 +31,7 @@ use fennecpace_core::workout::templates::{
 
 use super::editor::{self, MAX_EDITOR_STEPS};
 use super::fields::{self, MAX_NAME_CHARS};
+use super::typed;
 use super::types::Units;
 use super::view::{self, EditorField, ProfileBar, TargetMode, WorkoutSummary, int};
 
@@ -776,7 +778,14 @@ impl Catalogue {
                 else {
                     return Ok(false);
                 };
-                let count = fields::parse_count(text)?;
+                // The count's stepper: typed or a button, 1 and up; no number keeps it.
+                let typed = typed::stepper_value(text, typed::Scale::ONE, 1, 1, u16::MAX.into());
+                let Some(count) = typed
+                    .and_then(|v| u16::try_from(v).ok())
+                    .and_then(NonZeroU16::new)
+                else {
+                    return Ok(false);
+                };
                 let changed = repeat.count != count;
                 repeat.count = count;
                 return Ok(changed);
@@ -938,8 +947,10 @@ pub struct Figures {
     pub distance_m: Option<u64>,
     /// Highest belt speed, 0.01 km/h.
     pub peak_speed: u16,
-    /// Highest incline, 0.1 %.
+    /// Highest incline, 0.1 %; 0 or more (a step that keeps the incline counts as 0).
     pub peak_incline: i16,
+    /// Lowest incline, 0.1 %; 0 or less (a step that keeps the incline counts as 0).
+    pub low_incline: i16,
 }
 
 impl Figures {
@@ -957,12 +968,15 @@ pub fn figures(plan: &Plan, offset: TodayOffset, increment: Speed) -> Figures {
     let mut duration = Some(Duration::ZERO);
     let mut distance = Some(0_u64);
     let mut peak_speed = 0;
-    let mut peak_incline = i16::MIN;
+    let mut peak_incline = 0_i16;
+    let mut low_incline = 0_i16;
     for planned in plan.steps().take(MAX_STEPS) {
         let step = planned.step;
         let speed = target_speed(step.target, offset, increment);
         peak_speed = peak_speed.max(speed);
-        peak_incline = peak_incline.max(step.incline.map_or(0, Incline::deci_percent));
+        let incline = step.incline.map_or(0, Incline::deci_percent);
+        peak_incline = peak_incline.max(incline);
+        low_incline = low_incline.min(incline);
         // Metres per second times 100 * 3.6: speed in 0.01 km/h over 360 gives m/s.
         match step.end {
             StepEnd::Time(time) => {
@@ -990,7 +1004,8 @@ pub fn figures(plan: &Plan, offset: TodayOffset, increment: Speed) -> Figures {
         duration,
         distance_m: distance,
         peak_speed,
-        peak_incline: peak_incline.max(0),
+        peak_incline,
+        low_incline,
     }
 }
 
@@ -1007,6 +1022,7 @@ pub fn summary(entry: Entry<'_>, caps: &UserCaps, increment: Speed) -> WorkoutSu
         distance_m: figures.distance_m.map_or(0, int),
         peak_speed: int(figures.peak_speed),
         peak_incline: int(figures.peak_incline),
+        low_incline: int(figures.low_incline),
         over_cap: figures.over(caps),
         profile: profile(entry.workout, increment),
     }
@@ -1036,6 +1052,8 @@ fn estimated_secs(end: StepEnd, speed: u16) -> u64 {
 /// repeat group carries the round count and the weight of the group's bars, for one "×N" bracket.
 /// The bars of a repeat group share `block` = the group's workout block index plus one (so
 /// `EditorRow.block + 1`); 0 marks a bar outside any repeat.
+/// A step that keeps the incline (`keeps_incline`) carries the incline of the step before it
+/// as `incline`, 0 at the start of the plan (the belt's own incline is not known ahead).
 #[must_use]
 pub fn profile(workout: &Workout, increment: Speed) -> Vec<ProfileBar> {
     let mut bars: Vec<ProfileBar> = Vec::new();
@@ -1043,17 +1061,22 @@ pub fn profile(workout: &Workout, increment: Speed) -> Vec<ProfileBar> {
     let mut row = 0_usize;
     // Speed the belt runs into a step that keeps the speed (for distance estimates only).
     let mut carried = 0_u16;
+    // Incline the belt is at when a step keeps the incline.
+    let mut carried_incline = 0_i16;
     let mut push = |bars: &mut Vec<ProfileBar>, step: &Step, row: usize, block: i32| {
         let speed = target_speed(step.target, TodayOffset::NONE, increment);
         if speed > 0 {
             carried = speed;
+        }
+        if let Some(incline) = step.incline {
+            carried_incline = incline.deci_percent();
         }
         let weight = estimated_secs(step.end, carried);
         bars.push(ProfileBar {
             weight: int(weight),
             start: int(start),
             speed: int(speed),
-            incline: step.incline.map_or(0, |i| i32::from(i.deci_percent())),
+            incline: i32::from(carried_incline),
             keeps_incline: step.incline.is_none(),
             kind: step_kind(step.kind),
             open: step.end == StepEnd::Open,
@@ -1127,8 +1150,6 @@ pub const fn core_step_kind(kind: view::StepKind) -> StepKind {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU16;
-
     use fennecpace_core::units::Distance;
     use fennecpace_core::workout::model::Repeat;
 
@@ -1219,6 +1240,134 @@ mod tests {
             None,
         ))]);
         assert_eq!((b[0].incline, b[0].keeps_incline), (0, true));
+    }
+
+    fn figures_of(blocks: Vec<Block>) -> Figures {
+        figures(
+            &Plan::new(&workout(blocks)),
+            TodayOffset::NONE,
+            PREVIEW_INCREMENT,
+        )
+    }
+
+    #[test]
+    fn step_that_keeps_the_incline_carries_the_one_before_it() {
+        let b = bars(vec![
+            Block::Step(step(StepKind::Work, secs(60), 1000, Some(80))),
+            Block::Step(step(StepKind::Recover, secs(60), 800, None)),
+            Block::Step(step(StepKind::Work, secs(60), 1000, Some(0))),
+            Block::Step(step(StepKind::Recover, secs(60), 800, None)),
+        ]);
+        let lane: Vec<_> = b.iter().map(|b| (b.incline, b.keeps_incline)).collect();
+        assert_eq!(lane, [(80, false), (80, true), (0, false), (0, true)]);
+    }
+
+    #[test]
+    fn carried_incline_runs_through_the_rounds_of_a_repeat() {
+        // Round 2's work keeps the incline the recovery of round 1 set.
+        let b = bars(vec![repeat(
+            2,
+            vec![
+                step(StepKind::Work, secs(60), 1500, None),
+                step(StepKind::Recover, secs(60), 1000, Some(150)),
+            ],
+            false,
+        )]);
+        let lane: Vec<_> = b.iter().map(|b| b.incline).collect();
+        assert_eq!(lane, [0, 150, 150, 150]);
+    }
+
+    #[test]
+    fn negative_incline_reaches_the_bars_and_the_low_figure() {
+        let blocks = || {
+            vec![
+                Block::Step(step(StepKind::Work, secs(60), 1000, Some(-50))),
+                Block::Step(step(StepKind::Work, secs(60), 1000, Some(-15))),
+            ]
+        };
+        let b = bars(blocks());
+        assert_eq!((b[0].incline, b[1].incline), (-50, -15));
+        let f = figures_of(blocks());
+        // Only descents: the scale still reaches 0 at the top.
+        assert_eq!((f.peak_incline, f.low_incline), (0, -50));
+    }
+
+    #[test]
+    fn incline_range_spans_the_climbs_and_the_descents() {
+        let f = figures_of(vec![
+            Block::Step(step(StepKind::Work, secs(60), 1000, Some(100))),
+            Block::Step(step(StepKind::Work, secs(60), 1000, None)),
+            Block::Step(step(StepKind::Recover, secs(60), 1000, Some(-30))),
+        ]);
+        assert_eq!((f.peak_incline, f.low_incline), (100, -30));
+    }
+
+    #[test]
+    fn workout_without_incline_has_an_empty_range() {
+        // Steps at 0 % and steps that keep the incline: no lane.
+        let f = figures_of(vec![
+            Block::Step(step(StepKind::Work, secs(60), 1000, Some(0))),
+            Block::Step(step(StepKind::Work, secs(60), 1000, None)),
+        ]);
+        assert_eq!((f.peak_incline, f.low_incline), (0, 0));
+        let empty = figures_of(Vec::new());
+        assert_eq!((empty.peak_incline, empty.low_incline), (0, 0));
+    }
+
+    #[test]
+    fn single_step_with_an_incline_is_both_ends_of_the_range_and_zero() {
+        let blocks = || vec![Block::Step(step(StepKind::Work, secs(600), 1000, Some(25)))];
+        let f = figures_of(blocks());
+        assert_eq!((f.peak_incline, f.low_incline), (25, 0));
+        let b = bars(blocks());
+        assert_eq!((b.len(), b[0].incline, b[0].weight), (1, 25, 600));
+    }
+
+    #[test]
+    fn zero_length_step_weighs_nothing_but_keeps_its_incline() {
+        // A 0:00 step: no width on the time axis, the next one starts where it does.
+        let b = bars(vec![
+            Block::Step(step(StepKind::Work, secs(0), 1000, Some(40))),
+            Block::Step(step(StepKind::Work, secs(60), 1000, None)),
+        ]);
+        assert_eq!((b[0].weight, b[0].incline), (0, 40));
+        assert_eq!((b[1].start, b[1].incline), (0, 40));
+        assert_eq!(
+            figures_of(vec![Block::Step(step(
+                StepKind::Work,
+                secs(0),
+                1000,
+                Some(40)
+            ))])
+            .peak_incline,
+            40
+        );
+    }
+
+    #[test]
+    fn extreme_inclines_saturate_nowhere() {
+        // The full i16 range passes through unchanged (the chart clamps to its scale).
+        let f = figures_of(vec![
+            Block::Step(step(StepKind::Work, secs(60), 1000, Some(i16::MAX))),
+            Block::Step(step(StepKind::Work, secs(60), 1000, Some(i16::MIN))),
+        ]);
+        assert_eq!((f.peak_incline, f.low_incline), (i16::MAX, i16::MIN));
+    }
+
+    #[test]
+    fn summary_carries_the_incline_range() {
+        let w = workout(vec![
+            Block::Step(step(StepKind::Work, secs(60), 1000, Some(60))),
+            Block::Step(step(StepKind::Recover, secs(60), 800, Some(-20))),
+        ]);
+        let entry = Entry {
+            key: "k",
+            workout: &w,
+            builtin: false,
+        };
+        let caps = UserCaps::new(Speed::from_centi_kmh(2000), Incline::from_deci_percent(100));
+        let s = summary(entry, &caps, PREVIEW_INCREMENT);
+        assert_eq!((s.peak_incline, s.low_incline), (60, -20));
     }
 
     #[test]

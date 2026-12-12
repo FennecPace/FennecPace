@@ -131,6 +131,22 @@ impl HrSensor {
         matches!(self.link, Link::Idle)
     }
 
+    /// A connect or reconnect is under way, or the next attempt is waiting: the card says
+    /// "Connecting" and its action cancels.
+    #[must_use]
+    pub const fn is_connecting(&self) -> bool {
+        matches!(self.link, Link::Connecting { .. } | Link::Lost { .. })
+    }
+
+    /// The attempt under way or due next: 0 for the user's connect, above 0 a reconnect.
+    #[must_use]
+    pub const fn attempt(&self) -> u32 {
+        match self.link {
+            Link::Connecting { attempt } | Link::Lost { attempt, .. } => attempt,
+            Link::Idle | Link::Up => 0,
+        }
+    }
+
     /// Connects `id` (named `name`), replacing any other sensor.
     pub fn connect(&mut self, id: SensorId, name: &str, out: &mut Vec<Command>) {
         if self.wanted.as_ref() == Some(&id) && !self.is_idle() {

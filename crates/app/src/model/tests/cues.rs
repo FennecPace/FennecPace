@@ -140,9 +140,10 @@ fn pausing_during_the_countdown_clears_it_and_resume_sounds_it_again() {
 fn speeding_up_ahead_of_the_step_with_the_ramp_lead() {
     let settings = Settings {
         sounds: false,
+        ramp_lead: true,
         ..Settings::default()
     };
-    let mut rig = workout_rig(settings, "simulated-treadmill,ramp-lead");
+    let mut rig = workout_rig(settings, "simulated-treadmill");
     rig.advance(secs(15));
     let from = rig.commands.len();
     let mut note_seen = false;

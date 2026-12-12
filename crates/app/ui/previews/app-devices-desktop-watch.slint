@@ -1,0 +1,31 @@
+// Preview only: Devices at 1536 x 864 with nothing found and the Watch card (feature
+// `foot-pod`) on and failed: chip, Try again, the platform's reason and the two how-to lines.
+
+import { Connection, Nav } from "../globals.slint";
+import { LinkState, Page, ScanState, WatchTone } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.devices;
+        Connection.scan-state = ScanState.idle;
+        Connection.devices = [];
+        Connection.link = LinkState.disconnected;
+        Connection.watch = {
+            enabled: true,
+            available: true,
+            on: true,
+            status: "Failed",
+            reason: "advertising failed (code 3)",
+            about: "Acts as a foot pod for a watch.",
+            tone: WatchTone.attention,
+            action: "Try again",
+        };
+    }
+
+    AppRoot {
+    }
+}

@@ -89,6 +89,8 @@ enum Event {
     FootPodNote(String),
     /// A hint of the platform's foot pod for the user, or `None`: cleared.
     FootPodHint(Option<crate::foot_pod::PodHint>),
+    /// A report of an updater thread.
+    Update(crate::update::Report),
 }
 
 struct LinkHandle {
@@ -103,11 +105,15 @@ struct Driver<P> {
     events: UnboundedSender<Event>,
     link: Option<LinkHandle>,
     generation: u64,
+    /// Raising it abandons the treadmill connect under way (search and connect).
+    connect_abort: Option<AbortHandle>,
     sim: Option<SimDevice>,
     /// The simulated heart-rate sensor; it follows the simulated belt.
     sim_sensor: SimulatedHeartRateSensor,
     /// Dropping it closes the current sensor link.
     sensor_close: Option<oneshot::Sender<()>>,
+    /// Raising it abandons the sensor connect under way (search and connect).
+    sensor_abort: Option<AbortHandle>,
     sensor_generation: u64,
     adapters: Vec<Adapter>,
     /// The advertisement of each device the last scan found, by id.
@@ -137,6 +143,8 @@ struct Driver<P> {
     clock: Instant,
     /// The platform's foot pod ("Send speed to a watch"); output only, never fails the caller.
     pod: crate::foot_pod::Pod,
+    /// The update checker's I/O.
+    updates: Option<crate::update::Updates>,
 }
 
 /// Wall clock in ms since the Unix epoch; 0 if the clock is before it.
@@ -176,6 +184,8 @@ pub struct Folders {
     /// How a data file to import is picked; `None`: no import (the model does not offer it
     /// either).
     pub import: Option<std::sync::Arc<dyn ImportPicker>>,
+    /// The update checker's I/O; `None`: nothing is asked (the model has no checker either).
+    pub updates: Option<crate::update::Updates>,
 }
 
 /// What the driver plays, says and sends out: the outputs that nothing comes back from into
@@ -214,7 +224,11 @@ pub fn run<P: FnMut(View)>(
     exporter: std::sync::Arc<dyn ReportExporter>,
     folders: Folders,
 ) -> std::io::Result<()> {
-    let Folders { logs, import } = folders;
+    let Folders {
+        logs,
+        import,
+        updates,
+    } = folders;
     let Audio { player, voice, pod } = audio;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -227,9 +241,11 @@ pub fn run<P: FnMut(View)>(
         events,
         link: None,
         generation: 0,
+        connect_abort: None,
         sim: None,
         sim_sensor: SimulatedHeartRateSensor::new(),
         sensor_close: None,
+        sensor_abort: None,
         sensor_generation: 0,
         adapters: Vec::new(),
         seen: HashMap::new(),
@@ -247,6 +263,7 @@ pub fn run<P: FnMut(View)>(
         logs,
         clock: Instant::now(),
         pod,
+        updates,
     };
     runtime.block_on(driver.main(messages, event_rx));
     Ok(())
@@ -311,8 +328,8 @@ impl<P: FnMut(View)> Driver<P> {
         // Dropping the links' senders makes their tasks disconnect. The foot pod stops
         // advertising and lets its watches go.
         self.pod.stop();
-        self.link = None;
-        self.sensor_close = None;
+        self.end_link();
+        self.end_sensor_link();
         if let Some(check) = self.check_abort.take() {
             check.abort();
         }
@@ -377,8 +394,9 @@ impl<P: FnMut(View)> Driver<P> {
                     ));
                 } else {
                     // A saved treadmill no scan found: look for it first.
+                    let cancel = abort.clone();
                     tokio::spawn(async move {
-                        match ble::find(&id, FoundKind::Treadmill).await {
+                        match ble::find(&id, FoundKind::Treadmill, &cancel).await {
                             Ok(located) => {
                                 let adapter = located.adapter.clone();
                                 let advertisement = located.advertisement.clone();
@@ -414,10 +432,14 @@ impl<P: FnMut(View)> Driver<P> {
             }
             Event::BleConnected(generation, transport) => {
                 if generation == self.generation {
+                    self.connect_abort = None;
                     self.start_link(transport);
                     self.queue.push_back(Input::LinkUp);
+                } else {
+                    // Cancelled or replaced while it was being made: nobody wants it. Dropping
+                    // a Bluetooth link does not close it on every platform, so it is closed.
+                    close_unwanted(transport);
                 }
-                // An outdated connection is dropped here, which closes it.
             }
             Event::Sensor(generation, input) => {
                 if generation == self.sensor_generation {
@@ -467,6 +489,7 @@ impl<P: FnMut(View)> Driver<P> {
             Event::FootPod(state) => self.queue.push_back(Input::FootPod(state)),
             Event::FootPodNote(text) => self.queue.push_back(Input::FootPodNote(text)),
             Event::FootPodHint(hint) => self.queue.push_back(Input::FootPodHint(hint)),
+            Event::Update(report) => self.queue.push_back(Input::Update(report)),
         }
     }
 
@@ -484,6 +507,26 @@ impl<P: FnMut(View)> Driver<P> {
         self.link = Some(LinkHandle { operations });
     }
 
+    /// Ends the treadmill link and the connect under way, if any: what they still report is
+    /// outdated, the link task disconnects when its sender is dropped, a connect in progress
+    /// is abandoned.
+    fn end_link(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.link = None;
+        if let Some(connect) = self.connect_abort.take() {
+            connect.abort();
+        }
+    }
+
+    /// As [`Self::end_link`], for the heart-rate sensor.
+    fn end_sensor_link(&mut self) {
+        self.sensor_generation = self.sensor_generation.wrapping_add(1);
+        self.sensor_close = None;
+        if let Some(connect) = self.sensor_abort.take() {
+            connect.abort();
+        }
+    }
+
     fn perform(&mut self, command: Command) {
         match command {
             Command::Gatt(action) => self.gatt(action),
@@ -491,8 +534,7 @@ impl<P: FnMut(View)> Driver<P> {
             Command::Speak(text) => self.voice.speak(&text),
             Command::StopSpeech => self.voice.stop(),
             Command::Connect(DeviceId::Simulator) => {
-                self.generation = self.generation.wrapping_add(1);
-                self.link = None;
+                self.end_link();
                 let profile = self.sim_profile;
                 let device = self
                     .sim
@@ -508,14 +550,16 @@ impl<P: FnMut(View)> Driver<P> {
                 }
             }
             Command::Connect(DeviceId::Ble(id)) => {
-                self.generation = self.generation.wrapping_add(1);
-                self.link = None;
+                self.end_link();
+                let (handle, abort) = Abort::new();
+                self.connect_abort = Some(handle);
                 let known = self.adapter_of(&id);
                 let events = self.events.clone();
                 let generation = self.generation;
                 tokio::spawn(async move {
-                    let event = match locate(known, &id, FoundKind::Treadmill, &events).await {
-                        Ok(adapter) => ble::connect(adapter, id).await,
+                    let located = locate(known, &id, FoundKind::Treadmill, &events, &abort).await;
+                    let event = match located {
+                        Ok(adapter) => ble::connect(adapter, id, &abort).await,
                         Err(reason) => Err(reason),
                     };
                     let event = match event {
@@ -527,10 +571,9 @@ impl<P: FnMut(View)> Driver<P> {
                 });
             }
             Command::Disconnect => {
-                // The link task disconnects when its sender is dropped. The model already
-                // knows; later events of this link are outdated.
-                self.generation = self.generation.wrapping_add(1);
-                self.link = None;
+                // The model already knows; later events of this link are outdated. A connect
+                // in progress is abandoned (the user's Cancel).
+                self.end_link();
             }
             Command::StartScan => {
                 if self.scan.is_none() {
@@ -548,10 +591,10 @@ impl<P: FnMut(View)> Driver<P> {
             }
             Command::ConnectSensor(id) => self.connect_sensor(id),
             Command::DisconnectSensor => {
-                // The task disconnects when its close sender is dropped; later events of this
-                // link are outdated.
-                self.sensor_generation = self.sensor_generation.wrapping_add(1);
-                self.sensor_close = None;
+                // The task disconnects when its close sender is dropped (also a link that is
+                // made after this); later events of this link are outdated; a connect in
+                // progress is abandoned.
+                self.end_sensor_link();
             }
             Command::Sim(op @ (SimOp::SensorContact(_) | SimOp::SensorInRange(_))) => {
                 apply_sensor(&self.sim_sensor, op);
@@ -612,6 +655,24 @@ impl<P: FnMut(View)> Driver<P> {
                 // next connect builds the new machine.
                 self.sim_profile = profile;
                 self.sim = None;
+            }
+            // Requests, downloads and installs run on threads of their own: a slow network
+            // never holds this loop.
+            Command::Update(effect) => {
+                if let Some(updates) = &self.updates {
+                    let events = self.events.clone();
+                    updates.spawn(effect, move |report| {
+                        let _ = events.send(Event::Update(report));
+                    });
+                }
+            }
+            Command::OpenReleasePage(url) => {
+                if let Some(updates) = &self.updates {
+                    let events = self.events.clone();
+                    updates.open_page(url, move |report| {
+                        let _ = events.send(Event::Update(report));
+                    });
+                }
             }
             Command::ExportReport {
                 file_name,
@@ -748,7 +809,7 @@ impl<P: FnMut(View)> Driver<P> {
 
     /// Starts a sensor link next to the treadmill's. Never touches the treadmill link.
     fn connect_sensor(&mut self, id: SensorId) {
-        self.sensor_generation = self.sensor_generation.wrapping_add(1);
+        self.end_sensor_link();
         let generation = self.sensor_generation;
         let (close, close_rx) = oneshot::channel();
         self.sensor_close = Some(close);
@@ -764,12 +825,15 @@ impl<P: FnMut(View)> Driver<P> {
             },
             SensorId::Ble(id) => {
                 let known = self.adapter_of(&id);
+                let (handle, abort) = Abort::new();
+                self.sensor_abort = Some(handle);
                 tokio::spawn(async move {
-                    let connected =
-                        match locate(known, &id, FoundKind::HeartRateSensor, &events).await {
-                            Ok(adapter) => ble::connect(adapter, id).await,
-                            Err(reason) => Err(reason),
-                        };
+                    let located =
+                        locate(known, &id, FoundKind::HeartRateSensor, &events, &abort).await;
+                    let connected = match located {
+                        Ok(adapter) => ble::connect(adapter, id, &abort).await,
+                        Err(reason) => Err(reason),
+                    };
                     match connected {
                         Ok(transport) => sensor::run(transport, generation, close_rx, events).await,
                         Err(reason) => {
@@ -826,15 +890,28 @@ async fn locate(
     id: &str,
     kind: FoundKind,
     events: &UnboundedSender<Event>,
+    cancel: &Abort,
 ) -> Result<Adapter, String> {
     if let Some(adapter) = known {
         return Ok(adapter);
     }
-    let located = ble::find(id, kind).await?;
+    let located = ble::find(id, kind, cancel).await?;
     let adapter = located.adapter.clone();
     // A closed receiver means the driver is shutting down; nothing is left to tell.
     let _ = events.send(Event::Located(Box::new(located)));
     Ok(adapter)
+}
+
+/// Closes a link that was made after the model stopped wanting it (cancelled or replaced while
+/// connecting), on a task of its own so the driver loop never waits for it.
+fn close_unwanted<T>(mut transport: T)
+where
+    T: fennecpace_ftms::transport::Transport + Send + 'static,
+{
+    tokio::spawn(async move {
+        // Best effort: a link that is already gone changes nothing.
+        let _ = transport.disconnect().await;
+    });
 }
 
 /// Writes the user's data file and hands it to the exporter. Returns what to tell the user.

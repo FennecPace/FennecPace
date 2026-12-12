@@ -1,0 +1,290 @@
+//! The search of the Settings page finds exactly the rows whose title or sub text holds every
+//! typed word (any order, any case), each once, from every tab, the closed Developer section
+//! included; "No setting matches." when none does; clearing the search shows the tab that was
+//! open, with its tab bar. The real `AppWindow`, binding and driver thread, headless, at a
+//! phone width and a desktop width.
+//!
+//! Elements are found by their ids, which debug builds carry (see `build.rs`). The Slint
+//! testing platform allows one event loop per process: one test in this file.
+
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expectation is a failed test"
+)]
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use fennecpace::ui::{AppWindow, Nav, Page, Settings};
+use fennecpace::{Options, attach};
+use i_slint_backend_testing::ElementHandle;
+use slint::{ComponentHandle, LogicalSize};
+
+const LIMIT: Duration = Duration::from_secs(120);
+const SIZES: [(f32, f32); 2] = [(360.0, 9000.0), (1536.0, 9000.0)];
+/// The tab open before the search: Treadmill.
+const TAB: i32 = 3;
+
+/// Every row id of the page (see `SettingsPage`), and the page's other parts the search swaps.
+const IDS: [&str; 37] = [
+    "units",
+    "quick-speeds",
+    "quick-inclines",
+    "auto-lap",
+    "auto-lap-in-workouts",
+    "keep-screen-on",
+    "export-fit",
+    "density",
+    "sounds",
+    "volume",
+    "countdown-beeps",
+    "lap-sound",
+    "voice-cues",
+    "voice-kind",
+    "always-on",
+    "heart-rate-sensors",
+    "heart-rate-zones",
+    "hr-max",
+    "max-speed",
+    "max-incline",
+    "ramp-rate",
+    "ramp-lead",
+    "gentle-stop",
+    "machine-check",
+    "export-data",
+    "import-data",
+    "export-debug",
+    "version",
+    "update-checks",
+    "developer",
+    "developer-row",
+    "run-panel",
+    "sound-panel",
+    "treadmill-panel",
+    "about-panel",
+    "tabs",
+    "no-match",
+];
+
+/// A query and what it shows: ids with their counts (everything else: none).
+struct Case {
+    query: &'static str,
+    shows: &'static [(&'static str, usize)],
+}
+
+const CASES: [Case; 5] = [
+    // Two words, in titles and sub texts of two tabs ("Manual and auto laps." under Sound on
+    // lap); "Density" holds "auto" only, "Sounds" "laps" only.
+    Case {
+        query: "auto lap",
+        shows: &[
+            ("run-panel", 1),
+            ("auto-lap", 1),
+            ("auto-lap-in-workouts", 1),
+            ("sound-panel", 1),
+            ("lap-sound", 1),
+        ],
+    },
+    // Every word, any order, any case.
+    Case {
+        query: "SPEED max",
+        shows: &[("treadmill-panel", 1), ("max-speed", 1)],
+    },
+    // A row of the closed Developer section, open among the results.
+    Case {
+        query: "session log",
+        shows: &[("developer", 1), ("developer-row", 1)],
+    },
+    // A voice cue kind, by its sub text.
+    Case {
+        query: "workout complete",
+        shows: &[("sound-panel", 1), ("voice-kind", 1)],
+    },
+    Case {
+        query: "xyzzy",
+        shows: &[("no-match", 1)],
+    },
+];
+
+fn temp_dir() -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "fennecpace-settings-search-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+/// No display to keep on in this test.
+#[derive(Debug)]
+struct NoScreen;
+
+impl fennecpace::screen::ScreenKeeper for NoScreen {
+    fn keep_on(&self, _on: bool) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// How many of each id are shown.
+fn count(window: &AppWindow) -> BTreeMap<&'static str, usize> {
+    IDS.iter()
+        .map(|id| {
+            let n = ElementHandle::find_by_element_id(window, &format!("SettingsPage::{id}"))
+                .filter(|e| {
+                    let size = e.size();
+                    size.width > 0.0 && size.height > 0.0
+                })
+                .count();
+            (*id, n)
+        })
+        .collect()
+}
+
+/// One step: a query ("" clears), at a size.
+struct Walk {
+    size: usize,
+    /// Index into the queries: the cases, then "" (cleared).
+    step: usize,
+    waited: u32,
+    done: bool,
+    /// Per size, per step.
+    counts: Vec<Vec<BTreeMap<&'static str, usize>>>,
+}
+
+#[test]
+fn settings_search_finds_exactly_the_matching_rows() {
+    let dir = temp_dir();
+    i_slint_backend_testing::init_integration_test_with_system_time();
+    let window = AppWindow::new().expect("window");
+    let controller = attach(
+        &window,
+        Options {
+            settings_path: Some(dir.join("settings.json")),
+            features: None,
+            exporter: None,
+            import_from: None,
+            screen: Some(Arc::new(NoScreen)),
+            speaker: None,
+            foot_pod: None,
+        },
+    )
+    .expect("controller");
+    window
+        .window()
+        .set_size(LogicalSize::new(SIZES[0].0, SIZES[0].1));
+    window.show().expect("shown");
+    window.global::<Nav>().set_page(Page::Settings);
+
+    let queries: Vec<&str> = CASES.iter().map(|c| c.query).chain([""]).collect();
+    let walk = Rc::new(RefCell::new(Walk {
+        size: 0,
+        step: 0,
+        waited: 0,
+        done: false,
+        counts: vec![Vec::new(); SIZES.len()],
+    }));
+    let started = Instant::now();
+    let timer = slint::Timer::default();
+    {
+        let weak = window.as_weak();
+        let walk = Rc::clone(&walk);
+        let queries = queries.clone();
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(30),
+            move || {
+                let Some(w) = weak.upgrade() else { return };
+                let mut walk = walk.borrow_mut();
+                if !walk.done {
+                    let settings = w.global::<Settings>();
+                    // At a new size the page is laid out first, then the query is typed.
+                    if walk.waited == 0 && walk.step == 0 {
+                        let (width, height) = SIZES[walk.size];
+                        w.window().set_size(LogicalSize::new(width, height));
+                        settings.set_developer_open(false);
+                        settings.set_page_tab(TAB);
+                    }
+                    if walk.waited == 3 {
+                        settings.set_search(queries[walk.step].into());
+                    }
+                    walk.waited += 1;
+                    if walk.waited > 8 {
+                        let counts = count(&w);
+                        let size = walk.size;
+                        walk.counts[size].push(counts);
+                        walk.waited = 0;
+                        walk.step += 1;
+                        if walk.step == queries.len() {
+                            walk.step = 0;
+                            walk.size += 1;
+                            walk.done = walk.size == SIZES.len();
+                        }
+                    }
+                }
+                if walk.done || started.elapsed() > LIMIT {
+                    let _ = slint::quit_event_loop();
+                }
+            },
+        );
+    }
+    slint::run_event_loop_until_quit().expect("event loop");
+    let tab = window.global::<Settings>().get_page_tab();
+    let developer_open = window.global::<Settings>().get_developer_open();
+    drop(timer);
+    controller.shut_down();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let walk = walk.borrow();
+    assert!(walk.done, "stuck at size {} step {}", walk.size, walk.step);
+    // The search neither changes the open tab nor opens Developer.
+    assert_eq!(tab, TAB);
+    assert!(!developer_open);
+    let mut failed = Vec::new();
+    for (size, counts) in walk.counts.iter().enumerate() {
+        let width = SIZES[size].0;
+        for (case, got) in CASES.iter().zip(counts) {
+            for id in IDS {
+                let want = case
+                    .shows
+                    .iter()
+                    .find(|(w, _)| *w == id)
+                    .map_or(0, |(_, n)| *n);
+                if got[id] != want {
+                    failed.push(format!(
+                        "{width}: \"{}\": {id} shown {} times, not {want}",
+                        case.query, got[id]
+                    ));
+                }
+            }
+        }
+        // Cleared: the tab bar and the Treadmill tab again, nothing else.
+        let cleared = &counts[CASES.len()];
+        for id in IDS {
+            let want = usize::from(matches!(
+                id,
+                "tabs"
+                    | "treadmill-panel"
+                    | "max-speed"
+                    | "max-incline"
+                    | "ramp-rate"
+                    | "ramp-lead"
+                    | "gentle-stop"
+                    | "machine-check"
+            ));
+            if cleared[id] != want {
+                failed.push(format!(
+                    "{width}: cleared: {id} shown {} times, not {want}",
+                    cleared[id]
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}

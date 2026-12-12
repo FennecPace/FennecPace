@@ -69,6 +69,8 @@ pub enum ToastKey {
     SensorConnectFailed,
     /// The FIT export of a finished run (setting "Export a FIT file when a run is finished").
     RunExport,
+    /// The update checker could not open the release page or restart the app.
+    Update,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -50,6 +50,8 @@ export component RunList inherits ScrollColumn {
         subtitle: r.date + " · " + Format.duration(r.duration-s) + (r.simulated && r.note != "" ? " · " + r.note : "");
         tag: r.simulated ? "Simulated" : r.note;
         tag-tone: r.simulated ? Tone.info : Tone.warning;
+        // The name keeps the width; the chip follows the date.
+        tag-under: true;
         clickable: true;
         style: root.cards ? ListRowStyle.card : ListRowStyle.plain;
         selected: root.show-selection && i == root.selected-index;
@@ -148,9 +150,11 @@ export component RunTimes inherits Small {
     wrap: word-wrap;
 }
 
-// Column shares of the lap table: lap, time, distance, pace, heart rate.
+// Column shares of the lap table: lap, time, distance, pace, heart rate. `row`: the line height
+// of the lap table and of the zone lines.
 global LapColumns {
     out property <[float]> stretch: [0.7, 1.3, 1, 1, 0.8];
+    out property <length> row: Theme.height-sm + Theme.space-sm;
 }
 
 // Lap table: header and one line per lap. Rows have a fixed height, so adding laps only adds
@@ -163,8 +167,8 @@ export component LapTable {
 
     VerticalLayout {
         HorizontalLayout {
-            spacing: Theme.space-sm;
-            padding-bottom: Theme.space-xs;
+            spacing: Theme.gap;
+            padding-bottom: Theme.space-sm;
 
             for h[i] in ["Lap", "Time", Format.distance-unit(), "Pace", "BPM"]: Overline {
                 text: h.to-uppercase();
@@ -181,7 +185,7 @@ export component LapTable {
         }
 
         for lap in root.laps: Rectangle {
-            height: Theme.height-sm;
+            height: LapColumns.row;
             accessible-role: AccessibleRole.list-item;
             accessible-label: "Lap \{lap.number}: \{Format.lap-main(lap.time-ms)}\{Format.lap-fraction(lap.time-ms)}";
 
@@ -192,7 +196,7 @@ export component LapTable {
             }
 
             HorizontalLayout {
-                spacing: Theme.space-sm;
+                spacing: Theme.gap;
 
                 for c[i] in [
                     (lap.auto ? "" : "M ") + lap.number,
@@ -248,13 +252,13 @@ export component ZoneSummary {
 
         VerticalLayout {
             for z in root.zones: Rectangle {
-                height: Theme.height-sm;
+                height: LapColumns.row;
                 accessible-role: AccessibleRole.list-item;
                 accessible-label: "Zone \{z.number} \{z.name}, \{z.low} to \{z.high} bpm";
                 accessible-value: Format.duration(z.time-s) + ", " + HistoryFormat.share(z.share);
 
                 HorizontalLayout {
-                    spacing: Theme.space-sm;
+                    spacing: Theme.gap;
 
                     VerticalLayout {
                         alignment: center;
@@ -357,37 +361,53 @@ export component HistoryEmpty {
     }
 }
 
-// The Delete button of a run's detail.
+// The Delete button of a run's detail: destructive (red outline), small, beside Export.
 export component DeleteRunButton inherits Button {
     text: "Delete";
     label: "Delete this run";
-    kind: ButtonKind.ghost;
+    kind: ButtonKind.danger;
     size: ButtonSize.small;
+    min-width: 6 * Theme.font-small;
 }
 
 // The Export button of a run's detail: opens the sheet that offers FIT and TCX.
 export component ExportRunButton inherits Button {
     text: "Export";
     label: "Export this run as a file";
-    kind: ButtonKind.ghost;
+    kind: ButtonKind.secondary;
     size: ButtonSize.small;
+    min-width: 6 * Theme.font-small;
 }
 
-// The run's title with its Export and Delete buttons on the right.
+// The run's title with its Export and Delete buttons on the right; under the title the run's
+// times (`RunTimes`), when given a detail.
 export component DetailTitle {
     in property <string> title;
+    in property <RunDetail> detail;
+    in property <bool> times;
     callback delete();
     callback export();
 
     HorizontalLayout {
         spacing: Theme.gap;
 
-        Title {
-            text: root.title;
-            overflow: elide;
+        VerticalLayout {
             horizontal-stretch: 1;
             min-width: 0;
-            vertical-alignment: center;
+            alignment: center;
+            spacing: Theme.space-xs;
+
+            Title {
+                text: root.title;
+                overflow: elide;
+                min-width: 0;
+            }
+
+            if root.times: RunTimes {
+                detail: root.detail;
+                overflow: elide;
+                wrap: no-wrap;
+            }
         }
 
         ExportRunButton {
@@ -440,6 +460,8 @@ export component DetailColumn inherits ScrollColumn {
 
     if root.show-title: DetailTitle {
         title: root.detail.title;
+        detail: root.detail;
+        times: true;
         delete => {
             root.delete();
         }
@@ -453,7 +475,8 @@ export component DetailColumn inherits ScrollColumn {
         columns: root.columns;
     }
 
-    RunTimes {
+    // Without the title row (phone), the times stand alone.
+    if !root.show-title: RunTimes {
         detail: root.detail;
     }
 
@@ -530,6 +553,8 @@ export component DetailWide {
 
         DetailTitle {
             title: root.detail.title;
+            detail: root.detail;
+            times: true;
             delete => {
                 root.delete();
             }
@@ -564,7 +589,7 @@ export component DetailWide {
                 ScrollColumn {
                     inner-spacing: 0;
                     // Header and up to `lap-rows` laps; more laps scroll.
-                    height: (min(root.lap-rows, max(1, root.detail.laps.length)) + 1) * Theme.height-sm;
+                    height: (min(root.lap-rows, max(1, root.detail.laps.length)) + 1) * LapColumns.row;
 
                     LapTable {
                         laps: root.detail.laps;

@@ -22,14 +22,19 @@ export global Columns {
     out property <length> target-value: Theme.dense ? 70px * Theme.zoom : 90px;
     out property <length> belt: Theme.dense ? 140px * Theme.zoom : 170px;
     out property <length> incline: Theme.dense ? 80px * Theme.zoom : 100px;
-    out property <length> note: Theme.dense ? 240px * Theme.zoom : 300px;  // at least; it takes the spare width
+    out property <length> note: Theme.dense ? 240px * Theme.zoom : 300px;  // at least
+    // At most: a note is a few words; the spare width of a wide table goes after it, before the
+    // row tools, which keep their place at the right end.
+    out property <length> note-max: Theme.dense ? 400px * Theme.zoom : 440px;
     out property <length> tools: 3 * Theme.height-sm + 2 * Theme.space-xs;
     out property <length> stripe: Theme.space-xs;
     out property <length> indent: Theme.space-xl;
+    // Above and below the fields of a table line.
+    out property <length> line-pad: Theme.gap / 2;
     // The whole one-line table, and the table width from which a step takes two lines (below:
     // three).
     out property <length> wide-min: kind + end-mode + end-value + target-mode + target-value + belt + incline
-        + note + tools + stripe + indent + 11 * Theme.space-sm;
+        + note + tools + stripe + indent + 12 * Theme.space-sm;
     out property <length> two-line-min: Theme.dense ? 560px * Theme.zoom : 640px;
 }
 
@@ -228,6 +233,10 @@ export component EditorLine inherits VerticalLayout {
             col: root.at(6, 4, 4, 0);
             min-width: root.fixed(Columns.belt);
             max-width: root.cap(Columns.belt);
+            // An equal share like the fields, whatever the text: the columns line up from step
+            // to step.
+            preferred-width: root.fixed(Columns.belt);
+            horizontal-stretch: 1;
             text: EditorText.belt(root.data);
             color: root.data.over-cap ? Theme.warning : Theme.text-muted;
             vertical-alignment: center;
@@ -241,6 +250,8 @@ export component EditorLine inherits VerticalLayout {
             colspan: root.at(1, 1, 1, 2);
             min-width: root.fixed(Columns.incline);
             max-width: root.cap(Columns.incline);
+            preferred-width: root.fixed(Columns.incline);
+            horizontal-stretch: 1;
             spacing: Theme.space-xs;
 
             TextField {
@@ -274,6 +285,7 @@ export component EditorLine inherits VerticalLayout {
             col: root.at(8, 4, 1, 1);
             colspan: root.at(1, 2, 4, 2);
             min-width: root.fixed(Columns.note);
+            max-width: root.wide ? Columns.note-max : 100000px;
             label: "Note";
             value: root.data.note;
             placeholder: "note";
@@ -291,9 +303,16 @@ export component EditorLine inherits VerticalLayout {
             }
         }
 
+        // Wide: the spare width, so the tools stay at the right end.
+        if root.wide: Rectangle {
+            row: 0;
+            col: 9;
+            horizontal-stretch: 1;
+        }
+
         if !root.read-only: RowTools {
             row: root.at(0, 0, 0, 5);
-            col: root.at(9, 5, 4, 1);
+            col: root.at(10, 5, 4, 1);
             colspan: root.at(1, 1, 1, 2);
             what: "step";
             can-up: root.data.can-move-up;
@@ -338,7 +357,10 @@ export component EditorLine inherits VerticalLayout {
             col: root.stacked ? 0 : 1;
             size: ButtonSize.small;
             label: "Repeat count";
+            editable: true;
             value: "\{root.data.repeat-count} ×";
+            edit-text: "\{root.data.repeat-count}";
+            whole: true;
             value-width: 3 * Theme.font-body;
             enabled: !root.read-only;
             can-decrease: root.data.repeat-count > 1;
@@ -347,6 +369,9 @@ export component EditorLine inherits VerticalLayout {
             }
             increment => {
                 root.set-field(EditorField.repeat-count, "\{root.data.repeat-count + 1}");
+            }
+            typed(t) => {
+                root.set-field(EditorField.repeat-count, t);
             }
         }
 
@@ -490,16 +515,25 @@ export component StepRows inherits VerticalLayout {
         border-width: !root.compact && (r.error != "" || r.over-cap) ? Theme.border-width : 0;
         border-color: r.error != "" ? Theme.stop : Theme.warning-border;
 
+        // Multi-line table: a hairline between lines, so the lines of one step read as one.
+        if !root.compact && root.mode != RowMode.wide && i > 0: Rectangle {
+            y: 0;
+            height: Theme.border-width;
+            background: Theme.border;
+        }
+
         if r.in-repeat && !root.compact: Rectangle {
             x: Columns.indent / 2;
             width: Theme.border-width-strong;
             background: Theme.primary.with-alpha(0.6);
         }
 
+        // Table: every step sits at the same indent, in a repeat or not, so the columns line up
+        // from line to line; a repeat header starts further left, its steps hang off the rail.
         VerticalLayout {
-            padding: root.compact ? 0 : Theme.space-xs;
-            padding-left: root.compact ? 0 : Theme.space-sm + (r.in-repeat ? Columns.indent : 0);
-            padding-right: root.compact ? 0 : Theme.space-sm + (r.in-repeat ? 0 : Columns.indent);
+            padding: root.compact ? 0 : Columns.line-pad;
+            padding-left: root.compact ? 0 : Theme.space-sm + (r.kind == EditorRowKind.step ? Columns.indent : 0);
+            padding-right: root.compact ? 0 : Theme.space-sm;
 
             if root.compact: ListRow {
                 style: ListRowStyle.card;

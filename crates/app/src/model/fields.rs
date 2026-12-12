@@ -7,7 +7,6 @@
 //! ([`fennecpace_core::units::MILE_MM`]) and rounded once to the stored unit (whole s/km,
 //! 0.01 km/h).
 
-use std::num::NonZeroU16;
 use std::time::Duration;
 
 use fennecpace_core::units::{Distance, Incline, Pace, Speed, div_km_per_mile, times_km_per_mile};
@@ -71,7 +70,7 @@ pub fn distance_text(distance: Distance) -> String {
     }
 }
 
-/// Pace "m:ss" per km (metric) or per mile (imperial).
+/// Pace "m:ss" or whole minutes, per km (metric) or per mile (imperial).
 #[must_use]
 pub fn pace_text(pace: Pace, units: Units) -> String {
     let per_km = u64::from(pace.secs_per_km());
@@ -126,13 +125,20 @@ pub fn speed_label(speed: Speed, units: Units) -> String {
 /// 0.1 km/h per second steps stay apart: 0.06, 0.12, 0.19 mph/s).
 #[must_use]
 pub fn ramp_rate_label(centi_kmh_per_s: u16, units: Units) -> String {
+    let unit = match units {
+        Units::Metric => "km/h/s",
+        Units::Imperial => "mph/s",
+    };
+    format!("{} {unit}", ramp_rate_number(centi_kmh_per_s, units))
+}
+
+/// The number of [`ramp_rate_label`] alone ("1.0", "0.15", "0.62"), for typing over it.
+#[must_use]
+pub fn ramp_rate_number(centi_kmh_per_s: u16, units: Units) -> String {
     let centi = display_centi(Speed::from_centi_kmh(centi_kmh_per_s), units);
     match units {
-        Units::Metric if centi.is_multiple_of(10) => {
-            format!("{}.{} km/h/s", centi / 100, centi / 10 % 10)
-        }
-        Units::Metric => format!("{}.{:02} km/h/s", centi / 100, centi % 100),
-        Units::Imperial => format!("{}.{:02} mph/s", centi / 100, centi % 100),
+        Units::Metric if centi.is_multiple_of(10) => format!("{}.{}", centi / 100, centi / 10 % 10),
+        Units::Metric | Units::Imperial => format!("{}.{:02}", centi / 100, centi % 100),
     }
 }
 
@@ -256,26 +262,27 @@ pub fn parse_distance(text: &str) -> Result<Distance, String> {
     ))
 }
 
-/// Pace "m:ss" per km (metric) or per mile (imperial).
+/// Pace "m:ss" or whole minutes, per km (metric) or per mile (imperial).
 ///
 /// # Errors
 ///
 /// A message for junk, 0:00, a pace too fast for any belt speed, or one too slow to store.
 pub fn parse_pace(text: &str, units: Units) -> Result<Pace, String> {
-    const JUNK: &str = "Pace: type m:ss, for example 5:30.";
+    const JUNK: &str = "Pace: type m:ss or minutes, for example 5:30.";
     let mut text = text.trim();
     for suffix in ["/km", "/mi"] {
         if let Some(head) = strip_suffix_ci(text, suffix) {
             text = head.trim_end();
         }
     }
-    let Some((minutes, secs)) = text.split_once(':') else {
-        return Err(JUNK.to_owned());
-    };
-    let total = integer(minutes)
-        .zip(sixty(secs))
-        .and_then(|(m, s)| m.checked_mul(60)?.checked_add(s))
-        .ok_or_else(|| JUNK.to_owned())?;
+    // Whole minutes alone are a full-minute pace: "4" is 4:00.
+    let total = match text.split_once(':') {
+        Some((minutes, secs)) => integer(minutes)
+            .zip(sixty(secs))
+            .and_then(|(m, s)| m.checked_mul(60)?.checked_add(s)),
+        None => integer(text).and_then(|m| m.checked_mul(60)),
+    }
+    .ok_or_else(|| JUNK.to_owned())?;
     if total == 0 {
         return Err("Pace: 0:00 has no belt speed.".to_owned());
     }
@@ -348,29 +355,6 @@ pub fn parse_incline(text: &str) -> Result<Option<Incline>, String> {
 pub fn parse_note(text: &str) -> Option<String> {
     let text = text.trim();
     (!text.is_empty()).then(|| cut(text, MAX_NOTE_CHARS))
-}
-
-/// Repeat count, 1 to 65535.
-///
-/// # Errors
-///
-/// A message for junk, 0 or more than 65535.
-pub fn parse_count(text: &str) -> Result<NonZeroU16, String> {
-    let text = text.trim();
-    let text = strip_suffix_ci(text, "x").map_or(text, str::trim_end);
-    let Some(count) = integer(text).or_else(|| {
-        // Digits too long for u64 are still "too many rounds", not junk.
-        (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())).then_some(u64::MAX)
-    }) else {
-        return Err("Rounds: type a whole number.".to_owned());
-    };
-    if count == 0 {
-        return Err("At least 1 round.".to_owned());
-    }
-    u16::try_from(count)
-        .ok()
-        .and_then(NonZeroU16::new)
-        .ok_or_else(|| "At most 65535 rounds.".to_owned())
 }
 
 #[cfg(test)]
@@ -526,6 +510,24 @@ mod tests {
     }
 
     #[test]
+    fn pace_of_whole_minutes_is_a_full_minute_pace() {
+        assert_eq!(
+            parse_pace("4", Units::Metric),
+            parse_pace("4:00", Units::Metric)
+        );
+        assert_eq!(
+            parse_pace(" 6 /km", Units::Metric),
+            parse_pace("6:00", Units::Metric)
+        );
+        // Zero, a fraction and junk stay errors; 1092 minutes is the slowest that fits.
+        assert!(parse_pace("0", Units::Metric).is_err());
+        assert!(parse_pace("4.5", Units::Metric).is_err());
+        assert!(parse_pace("", Units::Metric).is_err());
+        assert!(parse_pace("1092", Units::Metric).is_ok());
+        assert!(parse_pace("1093", Units::Metric).is_err());
+    }
+
+    #[test]
     fn pace_parses_in_the_display_unit() {
         assert_eq!(
             parse_pace("5:30", Units::Metric),
@@ -640,22 +642,5 @@ mod tests {
             parse_note(&long).map(|n| n.chars().count()),
             Some(MAX_NOTE_CHARS)
         );
-    }
-
-    #[test]
-    fn count_limits() {
-        assert_eq!(parse_count("0"), Err("At least 1 round.".to_owned()));
-        assert_eq!(parse_count("1").map(NonZeroU16::get), Ok(1));
-        assert_eq!(parse_count("65535").map(NonZeroU16::get), Ok(65535));
-        assert_eq!(
-            parse_count("65536"),
-            Err("At most 65535 rounds.".to_owned())
-        );
-        assert_eq!(
-            parse_count("999999999999999999999999"),
-            Err("At most 65535 rounds.".to_owned())
-        );
-        assert!(parse_count("four").is_err());
-        assert!(parse_count("").is_err());
     }
 }

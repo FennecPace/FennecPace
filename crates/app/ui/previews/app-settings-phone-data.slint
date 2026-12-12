@@ -1,18 +1,19 @@
-// Preview only: Settings on the phone with the Troubleshooting section (feature `run-log`),
-// recording on, after a failed export. Taller than a phone so the whole page is in the frame.
+// Preview only: Settings on the phone, the Data tab with the session log recording (feature
+// `run-log`), after a failed debug export.
 
 import { Theme } from "../theme/tokens.slint";
-import { Nav, Troubleshooting } from "../globals.slint";
+import { Nav, Troubleshooting, Settings } from "../globals.slint";
 import { LogStatus, Page } from "../types.slint";
 import { AppRoot } from "../app-root.slint";
 
 export component Preview inherits Window {
     width: 412px;
-    height: 3000px;
+    height: 915px;
 
     init => {
         Theme.phone-layout = true;
         Nav.page = Page.settings;
+        Settings.page-tab = 4;
         Troubleshooting.enabled = true;
         Troubleshooting.recording = true;
         Troubleshooting.status = LogStatus.recording;

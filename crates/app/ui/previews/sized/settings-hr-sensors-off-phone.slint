@@ -1,5 +1,5 @@
 // Preview only: Settings on a 360 px phone with heart-rate sensors off: the zones switch is
-// disabled with one line why, and the zone editor is folded away inside the panel.
+// disabled with one line why, and the zone editor is folded away.
 
 import { Theme } from "../../theme/tokens.slint";
 import { Nav, Settings } from "../../globals.slint";
@@ -13,6 +13,7 @@ export component Preview inherits Window {
     init => {
         Theme.phone-layout = true;
         Nav.page = Page.settings;
+        Settings.page-tab = 2;
         Settings.heart-rate-sensors = false;
         Settings.hr-zones-enabled = false;
     }

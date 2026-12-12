@@ -1,5 +1,5 @@
-//! The ramp lead behind the `ramp-lead` feature flag: speed rises begin before the step boundary
-//! so the belt is at pace when the step starts.
+//! The ramp lead behind the "Ramp lead" setting (Settings, Treadmill tab): speed rises begin
+//! before the step boundary so the belt is at pace when the step starts.
 
 use std::time::Duration;
 
@@ -15,12 +15,15 @@ const WORKOUT: &str = "2:00@8kmh + 2:00@12kmh";
 
 /// Connected, belt running, the workout confirmed and running its first step at 8 km/h.
 fn running(lead: bool) -> Rig {
-    let env = if lead {
-        "simulated-treadmill,ramp-lead"
-    } else {
-        "simulated-treadmill"
+    let settings = Settings {
+        ramp_lead: lead,
+        ..Settings::default()
     };
-    let mut rig = Rig::with(Settings::default(), Some(env), SimConfig::full_control());
+    let mut rig = Rig::with(
+        settings,
+        Some("simulated-treadmill"),
+        SimConfig::full_control(),
+    );
     rig.connect();
     rig.start_belt();
     rig.ui(UiIntent::PasteApply(WORKOUT.to_owned()));
@@ -120,12 +123,15 @@ fn link_loss_during_a_lead_proposes_the_step_speed_after_reconnect() {
 #[test]
 fn flag_changes_neither_the_cap_nor_the_start_confirmation() {
     for lead in [false, true] {
-        let env = if lead {
-            "simulated-treadmill,ramp-lead"
-        } else {
-            "simulated-treadmill"
+        let settings = Settings {
+            ramp_lead: lead,
+            ..Settings::default()
         };
-        let mut rig = Rig::with(Settings::default(), Some(env), SimConfig::full_control());
+        let mut rig = Rig::with(
+            settings,
+            Some("simulated-treadmill"),
+            SimConfig::full_control(),
+        );
         rig.connect();
         rig.start_belt();
         rig.ui(UiIntent::PasteApply(WORKOUT.to_owned()));

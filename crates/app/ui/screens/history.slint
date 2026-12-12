@@ -47,7 +47,7 @@ component UndoBanner inherits Banner {
 component DeleteAllButton inherits Button {
     text: "Delete all";
     label: "Delete all runs";
-    kind: ButtonKind.ghost;
+    kind: ButtonKind.danger;
     size: ButtonSize.small;
 }
 
@@ -85,7 +85,7 @@ export component HistoryPage inherits Rectangle {
     property <length> content-width: root.page-width - 2 * Theme.space-page;
     property <bool> wide: root.content-width / Theme.zoom >= 1600px;
     property <length> list-width: (root.wide ? 440px : root.content-width / Theme.zoom >= 1100px ? 360px : 300px) * Theme.zoom;
-    property <length> detail-width: root.content-width - root.list-width - Theme.space-lg;
+    property <length> detail-width: root.content-width - root.list-width - Theme.space-section;
     property <bool> empty: root.runs.length == 0;
     property <string> note: "Saved on this device";
     property <length> sheet-width: min(root.width - 2 * Theme.space-page, 480px * Theme.zoom);
@@ -109,11 +109,8 @@ export component HistoryPage inherits Rectangle {
     accessible-label: "History";
 
     if !root.compact: VerticalLayout {
-        padding-left: Theme.space-page;
-        padding-right: Theme.space-page;
-        padding-top: Theme.space-xl;
-        padding-bottom: Theme.space-xl;
-        spacing: Theme.space-lg;
+        padding: Theme.space-page;
+        spacing: Theme.space-section;
 
         PageHeader {
             title: "History";
@@ -145,14 +142,14 @@ export component HistoryPage inherits Rectangle {
         }
 
         if !root.empty: HorizontalLayout {
-            spacing: Theme.space-lg;
+            spacing: Theme.space-section;
             vertical-stretch: 1;
 
             Panel {
                 width: root.list-width;
                 title: "Runs";
                 note: "\{root.runs.length}";
-                inner-padding: Theme.space-sm;
+                inner-padding: Theme.gap;
 
                 RunList {
                     vertical-stretch: 1;

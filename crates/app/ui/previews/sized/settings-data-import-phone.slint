@@ -1,8 +1,8 @@
-// Preview only: Settings on the phone (412 x 915), "Your data": the import question with the
+// Preview only: Settings on the phone (412 x 915), the Data tab: the import question with the
 // file's counts and name, before anything is written.
 
 import { Theme } from "../../theme/tokens.slint";
-import { Nav, YourData } from "../../globals.slint";
+import { Nav, YourData, Settings } from "../../globals.slint";
 import { Page } from "../../types.slint";
 import { AppRoot } from "../../app-root.slint";
 
@@ -13,6 +13,7 @@ export component Preview inherits Window {
     init => {
         Theme.phone-layout = true;
         Nav.page = Page.settings;
+        Settings.page-tab = 4;
         YourData.import-available = true;
         YourData.confirm-open = true;
         YourData.confirm-counts = "12 workouts, 3 devices, 48 runs";

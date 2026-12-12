@@ -39,7 +39,7 @@
 //! # Ramp lead
 //!
 //! With a [`RampLead`] configured ([`EngineConfig::ramp_lead`], [`Engine::set_ramp_lead`]; off by
-//! default, the app sets it from the `ramp-lead` feature flag), the engine asks for the next
+//! default, the app sets it from its "Ramp lead" setting), the engine asks for the next
 //! step's speed before the step begins when that speed is higher, so that the belt is at pace when
 //! the step starts: going from 9.1 to 16.7 km/h takes a belt several seconds, a big share of a
 //! 0:40 rep. Step times do not

@@ -8,6 +8,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::driver::Message;
 use crate::model::quick::{Edit as QuickEdit, QuickAxis};
+use crate::model::typed;
 use crate::model::view::{self, View};
 use crate::model::{AutoLapChoice, Density, SettingKey, SimOp, UiIntent, Units, Volume};
 use crate::run_export::RunFormat;
@@ -100,7 +101,7 @@ macro_rules! bridge {
 bridge!(one view::ScanState, ui::ScanState { Idle, Scanning });
 bridge!(one crate::model::foot_pod::WatchTone, ui::WatchTone { Off, Waiting, Connected, Sending, Attention });
 bridge!(one view::DeviceKind, ui::DeviceKind { Treadmill, HeartRate });
-bridge!(one view::DeviceStatus, ui::DeviceStatus { Available, Connecting, Connected, InControl, Failed });
+bridge!(one view::DeviceStatus, ui::DeviceStatus { Available, Connecting, Connected, InControl, Failed, Reconnecting });
 bridge!(one view::LinkState, ui::LinkState { Disconnected, Connecting, Connected, InControl, Lost });
 bridge!(one view::Support, ui::Support { Unknown, Yes, No });
 bridge!(one view::ControlResult, ui::ControlResult { NotRequested, Pending, Granted, Refused, TimedOut });
@@ -131,9 +132,22 @@ bridge!(one view::CheckVerdict, ui::CheckVerdict { Unknown, Works, ShouldWork, W
 bridge!(one view::StepMark, ui::StepMark { Pending, Current, Ok, Warning, Skipped, Failed });
 bridge!(one view::LogStatus, ui::LogStatus { Off, Recording, Full, Stopped });
 bridge!(one ui::QuickAxis, QuickAxis { Speed, Incline });
+
+/// The model's name of a typed stepper value; `zone` is the zone number of `HrZoneUpper`.
+const fn typed_target(kind: ui::SteppedValue, zone: i32) -> typed::Target {
+    match kind {
+        ui::SteppedValue::CapSpeed => typed::Target::CapSpeed,
+        ui::SteppedValue::CapIncline => typed::Target::CapIncline,
+        ui::SteppedValue::RampRate => typed::Target::RampRate,
+        ui::SteppedValue::HrMax => typed::Target::HrMax,
+        ui::SteppedValue::HrZoneUpper => typed::Target::HrZoneUpper(zone),
+        ui::SteppedValue::QuickSpeed => typed::Target::Quick(QuickAxis::Speed),
+        ui::SteppedValue::QuickIncline => typed::Target::Quick(QuickAxis::Incline),
+    }
+}
 bridge!(one ui::SettingOption, SettingKey {
     LapSound, AutoLapInWorkouts, CountdownBeeps, Sounds, VoiceCues, KeepScreenOn,
-    HeartRateSensors, HeartRateZones, GentleStop, ExportFitOnFinish,
+    HeartRateSensors, HeartRateZones, GentleStop, RampLead, ExportFitOnFinish,
 });
 
 /// Copies `next` into the globals, skipping what did not change since `previous`.
@@ -152,6 +166,7 @@ fn apply(window: &ui::AppWindow, next: &View, previous: Option<&View>) {
         previous.map(|p| &p.troubleshooting),
     );
     data(window, &next.data, previous.map(|p| &p.data));
+    updates(window, &next.update, previous.map(|p| &p.update));
     if previous.is_none_or(|p| p.nav.serial != next.nav.serial) && next.nav.serial != 0 {
         window.global::<ui::Nav>().set_page(next.nav.page.into());
     }
@@ -220,6 +235,7 @@ fn watch(w: &crate::model::foot_pod::WatchView) -> ui::Watch {
         available: w.available,
         on: w.on,
         status: s(&w.status),
+        reason: s(&w.reason),
         tone: w.tone.into(),
         action: s(&w.action),
         about: s(&w.about),
@@ -404,6 +420,7 @@ fn workouts(w: &ui::AppWindow, n: &view::WorkoutsView, p: Option<&view::Workouts
                 distance_m: w.distance_m,
                 peak_speed: w.peak_speed,
                 peak_incline: w.peak_incline,
+                low_incline: w.low_incline,
                 over_cap: w.over_cap,
                 profile: model(&w.profile, profile_bar),
             }
@@ -536,6 +553,7 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
         voice_cues => set_voice_cues,
         keep_screen_on => set_keep_screen_on,
         gentle_stop => set_gentle_stop,
+        ramp_lead => set_ramp_lead,
         export_fit_on_finish => set_export_fit_on_finish,
         density => set_density,
         cap_speed => set_cap_speed,
@@ -559,6 +577,7 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
         quick_speed_edit => set_quick_speed_edit via quick_edit,
         quick_incline_edit => set_quick_incline_edit via quick_edit,
         ramp_rate_text => set_ramp_rate_text,
+        ramp_rate_number => set_ramp_rate_number,
         ramp_can_lower => set_ramp_can_lower,
         ramp_can_raise => set_ramp_can_raise,
         voice_available => set_voice_available,
@@ -568,6 +587,11 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
             description: s(&m.description),
             on: m.on,
         }),
+        mute_confirm => set_mute_confirm via |m: &view::MuteConfirm| ui::MuteConfirm {
+            visible: m.visible,
+            title: s(&m.title),
+            text: s(&m.text),
+        },
     });
 }
 
@@ -604,6 +628,20 @@ fn troubleshooting(
         exporting => set_exporting,
         export_ok => set_export_ok,
         export_message => set_export_message,
+    });
+}
+
+fn updates(w: &ui::AppWindow, n: &view::UpdateView, p: Option<&view::UpdateView>) {
+    let g = w.global::<ui::Updates>();
+    sync!(p, n, g {
+        version => set_version,
+        enabled => set_enabled,
+        line => set_line,
+        note => set_note,
+        can_check => set_can_check,
+        has_page => set_has_page,
+        can_update => set_can_update,
+        restart => set_restart,
     });
 }
 
@@ -902,6 +940,10 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(YourData, on_confirm_import, || UiIntent::ConfirmImport);
     on!(YourData, on_cancel_import, || UiIntent::CancelImport);
 
+    // The page's search runs in the UI thread; nothing goes to the model.
+    window
+        .global::<ui::Settings>()
+        .on_search_matches(|query, text| crate::search::matches(&query, &text));
     on!(Settings, on_set_units, |u| UiIntent::SetUnits(u.into()));
     on!(Settings, on_set_auto_lap, |a| UiIntent::SetAutoLap(
         a.into()
@@ -920,6 +962,8 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(Settings, on_set_voice_message, |i, on| {
         UiIntent::SetVoiceMessage(i, on)
     });
+    on!(Settings, on_confirm_mute, || UiIntent::ConfirmMute);
+    on!(Settings, on_keep_cue, || UiIntent::KeepCue);
     on!(Settings, on_change_ramp_rate, |d| UiIntent::ChangeRampRate(
         d
     ));
@@ -931,6 +975,9 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
         UiIntent::ChangeHrZoneUpper(zone, d)
     });
     on!(Settings, on_reset_hr_zones, || UiIntent::ResetHrZones);
+    on!(Settings, on_type_value, |kind, zone, text| {
+        UiIntent::TypeValue(typed_target(kind, zone), text.to_string())
+    });
     on!(Settings, on_set_feature, |k, on| UiIntent::SetFeature(
         k.to_string(),
         on
@@ -978,6 +1025,11 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
         UiIntent::SetRecordLogs(on)
     });
     on!(Troubleshooting, on_export_debug, || UiIntent::ExportDebug);
+
+    on!(Updates, on_set_enabled, |on| UiIntent::SetCheckUpdates(on));
+    on!(Updates, on_check_now, || UiIntent::CheckForUpdates);
+    on!(Updates, on_open_page, || UiIntent::OpenReleasePage);
+    on!(Updates, on_update_now, || UiIntent::UpdateNow);
 
     on!(SimConsole, on_start_belt, || UiIntent::Sim(
         SimOp::StartBelt

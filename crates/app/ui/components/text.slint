@@ -98,7 +98,8 @@ export component Mono inherits Text {
     color: Theme.text-secondary;
 }
 
-// Uppercase section label with an optional note on the right.
+// Uppercase section label with an optional note on the right. Same height with or without
+// the note.
 export component SectionLabel {
     in property <string> text;
     in property <string> note;
@@ -121,7 +122,8 @@ export component SectionLabel {
             horizontal-stretch: 1;
         }
 
-        if root.note != "": Small {
+        // Always there, empty or not: the label keeps one height whether a note shows.
+        Small {
             text: root.note;
             font-size: Theme.font-small * root.scale;
             color: Theme.text-muted;

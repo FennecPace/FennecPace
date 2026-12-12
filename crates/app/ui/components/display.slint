@@ -6,6 +6,7 @@ import { StepKind, StepState } from "../types.slint";
 import { Icon, IconName } from "icon.slint";
 import { Pressable, FocusRing, InteractionStyle } from "pressable.slint";
 import { Caption, Small, Body, Numeral, SectionLabel } from "text.slint";
+import { Button, ButtonKind, ButtonSize } from "button.slint";
 
 // Meaning of a status colour. `info` is blue (incline, the treadmill), `accent` the brand lime.
 export enum Tone { neutral, info, ok, warning, danger, accent }
@@ -72,6 +73,26 @@ export component Panel inherits Rectangle {
     border-color: root.outline == Tone.neutral ? Theme.border : ToneStyle.solid(root.outline);
     border-radius: Theme.radius-lg;
 
+    // Collapsible: pointer state of the header row, for the fill behind it.
+    property <bool> head-hovered;
+    property <bool> head-pressed;
+    property <length> head-radius: Theme.radius-lg - root.border-width;
+
+    // The header's hover fill follows the panel's own shape: edge to edge, rounded like the
+    // panel at the top, and at the bottom too while the panel is closed.
+    if root.collapsible: Rectangle {
+        x: root.border-width;
+        y: root.border-width;
+        width: root.width - 2 * root.border-width;
+        height: root.collapsed ? root.height - 2 * root.border-width
+            : root.inner-padding / 2 + Theme.height-sm + root.inner-spacing / 2 - root.border-width;
+        border-top-left-radius: root.head-radius;
+        border-top-right-radius: root.head-radius;
+        border-bottom-left-radius: root.collapsed ? root.head-radius : 0;
+        border-bottom-right-radius: root.collapsed ? root.head-radius : 0;
+        background: InteractionStyle.fill(transparent, root.head-hovered, root.head-pressed);
+    }
+
     VerticalLayout {
         padding: root.inner-padding;
         // Collapsible: the header row brings its own height, the padding around it shrinks.
@@ -86,8 +107,6 @@ export component Panel inherits Rectangle {
 
         if root.collapsible: Rectangle {
             min-height: Theme.height-sm;
-            border-radius: Theme.radius-sm;
-            background: InteractionStyle.fill(transparent, press.hovered, press.pressed);
             accessible-role: AccessibleRole.button;
             accessible-label: root.title;
             accessible-description: root.note;
@@ -124,6 +143,12 @@ export component Panel inherits Rectangle {
                 activated => {
                     root.toggled();
                 }
+                changed hovered => {
+                    root.head-hovered = self.hovered;
+                }
+                changed pressed => {
+                    root.head-pressed = self.pressed;
+                }
             }
 
             FocusRing {
@@ -139,15 +164,20 @@ export component Panel inherits Rectangle {
 // Small rounded status label: "In control", "Scanning", "SAMPLE", "NOT BUILT YET".
 // Read-only (clickable things are `Button`s). One size: caption text, pill shape.
 //   text, tone (default neutral), icon (optional)
+//   outlined   a hairline in the tone's colour, so the pill still shows on a tinted surface
+//              (a selected card).
 //
 //     Chip { text: "Scanning"; tone: Tone.warning; }
 export component Chip inherits Rectangle {
     in property <string> text;
     in property <Tone> tone: Tone.neutral;
     in property <IconName> icon: IconName.none;
+    in property <bool> outlined;
 
     border-radius: self.height / 2;
     background: ToneStyle.tint(root.tone);
+    border-width: root.outlined ? Theme.border-width : 0;
+    border-color: ToneStyle.solid(root.tone);
     // Its own size only, even in a stretching layout.
     horizontal-stretch: 0;
     vertical-stretch: 0;
@@ -181,6 +211,47 @@ export component Chip inherits Rectangle {
     }
 }
 
+// A status `Chip` in a slot of fixed width: as wide as the chip for `widest`, the chip at its
+// end and centred in height, the slot empty while `text` is empty. A status that changes
+// ("Connecting", "Connected", "In control") moves nothing beside it. Outlined chip.
+//   text, tone, widest (the longest text the slot must hold)
+//
+//     ChipSlot { text: status; tone: t; widest: "Reconnecting"; }
+export component ChipSlot {
+    in property <string> text;
+    in property <Tone> tone: Tone.neutral;
+    in property <string> widest;
+
+    min-width: probe.preferred-width;
+    max-width: probe.preferred-width;
+    horizontal-stretch: 0;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+
+    // Measures the slot only; never drawn.
+    probe := Chip {
+        x: 0;
+        y: 0;
+        visible: false;
+        text: root.widest;
+        outlined: true;
+    }
+
+    HorizontalLayout {
+        alignment: end;
+
+        VerticalLayout {
+            alignment: center;
+
+            if root.text != "": Chip {
+                text: root.text;
+                tone: root.tone;
+                outlined: true;
+            }
+        }
+    }
+}
+
 export enum ListRowStyle {
     plain,  // a line in a list or a settings group (transparent, divider optional)
     card,   // a stand-alone tile in a list (control fill and border): devices, workouts
@@ -193,12 +264,29 @@ export enum ListRowStyle {
 //   subtitle-color    default `text-muted`.
 //   subtitle-lines    most subtitle lines before it elides (default 2; 0: no limit, for
 //                     descriptions that must be read in full).
+//   subtitle-reserve  a text whose height the subtitle box keeps at least (the longest
+//                     subtitle the row can show), so the row does not change height when its
+//                     subtitle changes.
 //   tag, tag-tone     optional `Chip` after the title ("NOT BUILT YET", "over cap").
+//   footer-chip, footer-tone, footer-action, footer-action-label, footer-enabled,
+//   footer-clicked()
+//                     optional line under the row: a status `Chip` at the start of the text
+//                     column and a small ghost button at the end (one line high whether or not
+//                     either shows), for a row whose own control sits in the trailing slot.
+//   detail            optional muted lines under that (and under the whole row), so what is
+//                     above them stays put when they come and go; `\n` breaks lines.
+//   tag-under         the chip on a line of its own under the subtitle instead, so the title
+//                     and the subtitle keep the whole width (run names in History).
 //   style             ListRowStyle.plain (default) or .card.
 //   divider           plain rows: a hairline under the row.
 //   stacked           trailing slot under the text (phones) instead of on the right.
+//   stacked-span      stacked: the trailing slot spans the whole row, under the icon too,
+//                     for controls that need the room.
 //   trailing-width    minimum width of the trailing slot (0: its own width); keeps the
 //                     controls of a list in one aligned column.
+//   one-line-width    (out) the width the row needs to show its title uncut with the
+//                     trailing slot (at `trailing-width`) beside it: compare it with the width
+//                     the row gets to decide `stacked` from what fits.
 //   clickable         the whole row is pressable (hover, press, focus, Enter/Space) and
 //                     emits `clicked`; controls in the trailing slot keep their own clicks.
 //   selected, enabled
@@ -215,11 +303,21 @@ export component ListRow {
     in property <string> subtitle;
     in property <color> subtitle-color: Theme.text-muted;
     in property <int> subtitle-lines: 2;
+    in property <string> subtitle-reserve;
+    in property <string> footer-chip;
+    in property <Tone> footer-tone: Tone.neutral;
+    in property <string> footer-action;
+    in property <string> footer-action-label;
+    in property <bool> footer-enabled: true;
+    callback footer-clicked();
+    in property <string> detail;
     in property <string> tag;
     in property <Tone> tag-tone: Tone.warning;
+    in property <bool> tag-under;
     in property <ListRowStyle> style: ListRowStyle.plain;
     in property <bool> divider;
     in property <bool> stacked;
+    in property <bool> stacked-span;
     in property <length> trailing-width: 0;
     in property <bool> clickable;
     in property <bool> selected;
@@ -227,6 +325,12 @@ export component ListRow {
     callback clicked();
 
     property <bool> card: root.style == ListRowStyle.card;
+    property <length> pad: root.card ? Theme.space-lg : root.clickable ? Theme.space-md : 0;
+    property <length> icon-size: Theme.dense ? 32px * Theme.zoom : Theme.small ? 36px : 40px;
+    out property <length> one-line-width: 2 * root.pad
+        + (root.icon != IconName.none ? root.icon-size + Theme.gap : 0)
+        + title-probe.preferred-width + Theme.gap + root.trailing-width;
+    property <bool> footer: root.footer-chip != "" || root.footer-action != "";
     property <int> text-col: root.icon != IconName.none ? 1 : 0;
     property <length> radius: Theme.radius-md;
     property <color> base: root.selected ? (root.card ? Theme.primary-tint : Theme.control-selected)
@@ -258,6 +362,15 @@ export component ListRow {
         background: Theme.border;
     }
 
+    // Measures the title's own width only; never drawn.
+    title-probe := Body {
+        x: 0;
+        y: 0;
+        visible: false;
+        text: root.title;
+        strong: true;
+    }
+
     // Under the content, so controls in the trailing slot keep their own clicks.
     press := Pressable {
         enabled: root.clickable && root.enabled;
@@ -268,9 +381,10 @@ export component ListRow {
     }
 
     GridLayout {
-        padding-left: root.card || root.clickable ? Theme.space-md : 0;
+        padding-left: root.pad;
         padding-right: self.padding-left;
-        padding-top: Theme.dense ? Theme.space-xs : Theme.space-sm;
+        // A card has an edge, so its content keeps more room to it than a plain row needs.
+        padding-top: root.card ? Theme.row-pad + Theme.space-xs : Theme.row-pad;
         padding-bottom: self.padding-top;
         spacing-horizontal: Theme.gap;
         spacing-vertical: Theme.space-sm;
@@ -282,7 +396,7 @@ export component ListRow {
             alignment: center;
 
             Rectangle {
-                width: Theme.dense ? 28px : Theme.small ? 36px : 40px;
+                width: root.icon-size;
                 height: self.width;
                 border-radius: Theme.radius-sm;
                 background: ToneStyle.tint(root.icon-tone);
@@ -315,7 +429,7 @@ export component ListRow {
                     horizontal-stretch: 1;
                 }
 
-                if root.tag != "": VerticalLayout {
+                if root.tag != "" && !root.tag-under: VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 0;
 
@@ -331,11 +445,20 @@ export component ListRow {
             // width (icon and trailing columns included) whenever the row sits in an `if` or
             // `for`, so a wrapped subtitle would get fewer lines than it shows and hang out of
             // the row (Slint 1.19 `GridLayout` height-for-width).
-            if root.subtitle != "": Rectangle {
+            if root.subtitle != "" || root.subtitle-reserve != "": Rectangle {
                 min-width: subtitle.min-width;
                 preferred-width: subtitle.preferred-width;
-                min-height: subtitle.preferred-height;
-                preferred-height: subtitle.preferred-height;
+                min-height: max(subtitle.preferred-height, reserve.preferred-height);
+                preferred-height: self.min-height;
+
+                // Measures the reserved height only; never drawn.
+                reserve := Small {
+                    width: parent.width;
+                    visible: false;
+                    text: root.subtitle-reserve;
+                    wrap: word-wrap;
+                    max-lines: root.subtitle-lines;
+                }
 
                 subtitle := Small {
                     width: parent.width;
@@ -347,11 +470,22 @@ export component ListRow {
                     overflow: elide;
                 }
             }
+
+            if root.tag != "" && root.tag-under: HorizontalLayout {
+                padding-top: Theme.space-xs;
+                alignment: start;
+
+                Chip {
+                    text: root.tag;
+                    tone: root.tag-tone;
+                }
+            }
         }
 
         VerticalLayout {
             row: root.stacked ? 1 : 0;
-            col: root.stacked ? root.text-col : root.text-col + 1;
+            col: root.stacked ? (root.stacked-span ? 0 : root.text-col) : root.text-col + 1;
+            colspan: root.stacked && root.stacked-span ? root.text-col + 1 : 1;
             alignment: center;
             horizontal-stretch: root.stacked ? 1 : 0;
 
@@ -369,6 +503,60 @@ export component ListRow {
                 max-width: 100000px;
 
                 @children
+            }
+        }
+
+        // Under the text and the trailing slot (under the slot too when it is stacked).
+        if root.footer || root.detail != "": VerticalLayout {
+            row: root.stacked ? 2 : 1;
+            col: root.text-col;
+            colspan: root.stacked ? 1 : 2;
+            spacing: Theme.space-xs;
+
+            if root.footer: HorizontalLayout {
+                spacing: Theme.gap;
+                min-height: Theme.height-sm;
+
+                VerticalLayout {
+                    alignment: center;
+
+                    if root.footer-chip != "": Chip {
+                        text: root.footer-chip;
+                        tone: root.footer-tone;
+                        outlined: true;
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+
+                if root.footer-action != "": Button {
+                    size: ButtonSize.small;
+                    kind: ButtonKind.ghost;
+                    text: root.footer-action;
+                    label: root.footer-action-label != "" ? root.footer-action-label : root.footer-action;
+                    enabled: root.footer-enabled;
+                    clicked => {
+                        root.footer-clicked();
+                    }
+                }
+            }
+
+            // Sized from the text at its real width, like the subtitle above.
+            if root.detail != "": Rectangle {
+                min-width: detail.min-width;
+                preferred-width: detail.preferred-width;
+                min-height: detail.preferred-height;
+                preferred-height: self.min-height;
+
+                detail := Small {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.detail;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
             }
         }
     }
@@ -404,11 +592,11 @@ export component StatTile inherits Rectangle {
     accessible-value: root.value;
 
     VerticalLayout {
-        padding-top: Theme.small || Theme.dense ? Theme.space-sm : Theme.space-md;
+        padding-top: Theme.small ? Theme.space-sm : Theme.dense ? Theme.space-sm * Theme.zoom : Theme.space-md;
         padding-bottom: self.padding-top;
         padding-left: Theme.space-sm;
         padding-right: Theme.space-sm;
-        spacing: 2px;
+        spacing: Theme.space-xs;
         alignment: center;
 
         Numeral {
@@ -563,6 +751,8 @@ export component StepBar {
             text: root.duration;
             font-size: Theme.font-small * root.scale;
             width: (Theme.small ? 40px : 48px) * root.scale;
+            // Right-aligned against its bar, so "15'" and "0:40" end on one line.
+            horizontal-alignment: right;
             vertical-alignment: center;
             color: Theme.text-muted;
             opacity: root.state == StepState.done ? Theme.faded : 1;

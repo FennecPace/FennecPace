@@ -68,6 +68,8 @@
 //!   [`speech::Speaker`]; on the desktop a speech program (Linux) or SAPI (Windows).
 //! - [`foot_pod`]: where the foot pod runs (feature `foot-pod`, "Send speed to a watch"):
 //!   the platform's [`foot_pod::FootPodLink`]: BlueZ on Linux, WinRT on Windows.
+//! - [`update`]: the update checker's I/O (release feed, download, install); the platform's
+//!   [`update::Installer`]. Its logic is the crate `fennecpace-update`.
 
 // Generated code from `build.rs`, public so tests can build the window. The generator emits
 // `todo!` in code paths for Rust-implemented components, which this UI does not use.
@@ -85,6 +87,8 @@ pub mod ui {
 
 pub mod backup;
 mod bind;
+#[cfg(target_os = "linux")]
+pub mod desktop_entry;
 mod driver;
 pub mod export;
 pub mod foot_pod;
@@ -93,9 +97,11 @@ pub mod persist;
 pub mod run_export;
 pub mod runlog;
 pub mod screen;
+mod search;
 pub mod simulator;
 pub mod sound;
 pub mod speech;
+pub mod update;
 
 use std::thread::JoinHandle;
 
@@ -179,12 +185,27 @@ impl Options {
 }
 
 /// Loads the settings and saved workouts, builds the model and starts the driver thread for
-/// `window`.
+/// `window`. No update checks: see [`attach_with_updates`].
 ///
 /// # Errors
 ///
 /// The driver thread could not be spawned.
 pub fn attach(window: &ui::AppWindow, options: Options) -> std::io::Result<Controller> {
+    attach_with_updates(window, options, None)
+}
+
+/// As [`attach`], with update checks through the platform's `installer` (Settings, "About").
+/// `None`: the version is shown and nothing is asked.
+///
+/// # Errors
+///
+/// The driver thread could not be spawned.
+pub fn attach_with_updates(
+    window: &ui::AppWindow,
+    options: Options,
+    installer: Option<std::sync::Arc<dyn update::Installer>>,
+) -> std::io::Result<Controller> {
+    let updates = installer.map(update::Updates::new);
     // The last resort is the folder of the settings file.
     let fallback = options
         .settings_path
@@ -243,7 +264,7 @@ pub fn attach(window: &ui::AppWindow, options: Options) -> std::io::Result<Contr
     let foot_pod = options
         .foot_pod
         .unwrap_or_else(|| std::sync::Arc::new(foot_pod::NoFootPod));
-    let app = App::new(settings, options.features.as_deref())
+    let mut app = App::new(settings, options.features.as_deref())
         .with_workouts(saved)
         .with_saved_devices(devices)
         .with_data_import(import.as_ref().map(|p| p.hint()))
@@ -251,6 +272,9 @@ pub fn attach(window: &ui::AppWindow, options: Options) -> std::io::Result<Contr
         .with_voice(speaker.available())
         .with_voice_hint(speaker.install_hint())
         .with_foot_pod(foot_pod.available());
+    if let Some(updates) = &updates {
+        app = app.with_updates(updates.kind(), updates.policy().clone());
+    }
 
     let (messages, rx) = tokio::sync::mpsc::unbounded_channel();
     bind::wire(window, &messages);
@@ -278,7 +302,11 @@ pub fn attach(window: &ui::AppWindow, options: Options) -> std::io::Result<Contr
     let thread = std::thread::Builder::new()
         .name("fennecpace-controller".to_owned())
         .spawn(move || {
-            let folders = driver::Folders { logs, import };
+            let folders = driver::Folders {
+                logs,
+                import,
+                updates,
+            };
             if let Err(error) = driver::run(app, store, rx, push, audio, exporter, folders) {
                 eprintln!("fennecpace: controller stopped: {error}");
             }
@@ -387,7 +415,21 @@ pub fn run() -> Result<(), slint::PlatformError> {
     // the window is created (that selects the platform; before it this call fails) and before it
     // is shown.
     slint::set_xdg_app_id("fennecpace")?;
-    let controller = attach(&window, Options::from_env())
+    // Unpacked from an archive there is no desktop entry: write the user's own, so the window
+    // gets its icon and the launcher lists the program.
+    #[cfg(target_os = "linux")]
+    if let Some(places) = desktop_entry::Places::from_env() {
+        let _ = desktop_entry::ensure(&places);
+    }
+    let options = Options::from_env();
+    // Downloads go next to the settings file, in a folder of their own.
+    let staging = options
+        .settings_path
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .map(|dir| dir.join(update::STAGING_DIR));
+    let installer = update::desktop::platform(staging);
+    let controller = attach_with_updates(&window, options, installer)
         .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
     let result = window.run();
     controller.shut_down();

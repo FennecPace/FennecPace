@@ -21,9 +21,9 @@ import {
     StartConfirm, StepEnd, StepKind, StepState, Support, Targets, TargetKind, Telemetry, UnitSystem,
     WorkoutProgress, WorkoutSummary, EditorRow, EditorRowKind, EditorField, TargetMode, Density, ChartPoint,
     ChartMarker, ChartMarkerKind, Toast, HrZone, SpeedNote, Volume, CheckStage, CheckVerdict, Fact,
-    StepMark, TestRow, LogStatus, QuickAxis, QuickEdit, EditorDraft, LeavePrompt,
+    StepMark, TestRow, LogStatus, QuickAxis, QuickEdit, SteppedValue, EditorDraft, LeavePrompt,
 } from "types.slint";
-import { Watch, WatchTone, VoiceMessage } from "types.slint";
+import { Watch, WatchTone, VoiceMessage, MuteConfirm } from "types.slint";
 
 // Navigation outside a run. Run screens replace the whole window while `Run.mode` is not
 // `none`; there is no navigation during a run.
@@ -718,6 +718,11 @@ export global Settings {
     ];
     // One category on or off, by its place in `voice-messages`.
     callback set-voice-message(/* index */ int, bool);
+    // Switching off a safety cue (the spoken "connection lost", or all voice cues while it is
+    // on) asks first: the host fills this; Switch off or Keep on answers.
+    in property <MuteConfirm> mute-confirm;
+    callback confirm-mute();
+    callback keep-cue();
     in property <bool> keep-screen-on: true;
     // This platform can keep the screen on.
     in property <bool> keep-screen-on-supported: true;
@@ -732,6 +737,8 @@ export global Settings {
     callback quick-remove(QuickAxis);
     callback quick-reset(QuickAxis);
     in property <bool> gentle-stop: true;
+    // "Ramp lead": a workout speeds up before a faster step. Off unless switched on.
+    in property <bool> ramp-lead: false;
     // Finishing a run on its summary also exports its FIT file.
     in property <bool> export-fit-on-finish: false;
     // Display density outside a run (see `Theme.dense`).
@@ -747,19 +754,30 @@ export global Settings {
     in property <int> ramp-preset: 1;
 
     // Experimental features ("Experimental", collapsed by default), from the core's list.
-    in property <[FeatureFlag]> features: [
-        { key: "ramp-lead", name: "Ramp lead", description: "Speeds up before a faster workout step, so the belt is at pace.", enabled: false },
-        { key: "run-log", name: "Session log", description: "Records each session on this device, for troubleshooting.", enabled: false },
-    ];
+    // None in this version: Settings then shows no Experimental section.
+    in property <[FeatureFlag]> features: [];
     // Developer-only experiments ("Developer", collapsed by default, at the very bottom).
     in property <[FeatureFlag]> developer-features: [
         { key: "simulated-treadmill", name: "Simulated treadmill", description: "Adds a simulated treadmill to the device list.", enabled: false },
+        { key: "run-log", name: "Session log", description: "Records each session, for troubleshooting.", enabled: false },
     ];
     // "Check my treadmill" on the Devices page (preview feature `machine-check`).
     in property <bool> machine-check: true;
     // Whether the Experimental and Developer sections are open. Kept for the session only.
     in-out property <bool> experimental-open: false;
     in-out property <bool> developer-open: false;
+    // The Settings page: its open tab (0 Run, 1 Sound, 2 Heart rate, 3 Treadmill, 4 Data,
+    // 5 About; kept for the session) and the search text ("": the tabs show, else every
+    // matching row of every tab). UI writes.
+    in-out property <int> page-tab: 0;
+    in-out property <string> search: "";
+    // Whether `text` holds every word of `query`, in any order, ignoring case (the host splits
+    // the words; Slint cannot). A query without words finds nothing. Without a host
+    // (previews) the query is matched as one piece.
+    pure callback search-matches(/* query */ string, /* text */ string) -> bool;
+    search-matches(q, t) => {
+        q != "" && t.to-lowercase().replace-all(q.to-lowercase(), "") != t.to-lowercase()
+    }
 
     callback set-units(UnitSystem);
     callback set-auto-lap(AutoLap);
@@ -773,6 +791,8 @@ export global Settings {
     // way; the host holds it within 0.1 to 3.0 km/h per second.
     callback change-ramp-rate(/* 0.01 km/h per second */ int);
     in property <string> ramp-rate-text: "1.0 km/h/s";
+    // Its number alone, put into the stepper's field for typing.
+    in property <string> ramp-rate-number: "1.0";
     in property <bool> ramp-can-lower: true;
     in property <bool> ramp-can-raise: true;
     callback set-feature(/* key */ string, bool);
@@ -801,6 +821,11 @@ export global Settings {
     // Moves the upper boundary of zone `number` (1 to 4) by a step in bpm.
     callback change-hr-zone-upper(/* number */ int, /* bpm step */ int);
     callback reset-hr-zones();
+
+    // A value typed into one of the Settings steppers (also the caps on the Devices page), as
+    // typed: the host reads it, puts it on the stepper's step grid and into its range, and
+    // applies it as the buttons would. `zone`: the zone number for `hr-zone-upper`, else 0.
+    callback type-value(SteppedValue, /* zone */ int, /* text */ string);
 }
 
 // Settings, "Your data": the user's data as one file (settings, workouts, saved devices, every
@@ -930,7 +955,7 @@ export global Check {
 }
 
 // Troubleshooting: the session log (experimental feature `run-log`, switched under
-// Experimental) and the debug export (always offered).
+// Developer) and the debug export (always offered).
 // The log only observes; nothing here reaches the treadmill.
 export global Troubleshooting {
     // The feature is on: Settings shows the section.
@@ -948,4 +973,25 @@ export global Troubleshooting {
     // Builds the debug zip and hands it to the platform (a file on the desktop, the share
     // sheet on a phone).
     callback export-debug();
+}
+
+// Settings, "About": the running version and the update checker. The host checks the
+// project's releases at start and every two hours while `enabled`; "Check now" checks at once.
+// "Update now" downloads, checks and installs only on the user's tap, and only while
+// `can-update` (never during a run or with a moving belt). Once installed it says "Restart"
+// (`restart`). `line` and `note` are one line each, "" when there is nothing to say.
+export global Updates {
+    in property <string> version: "";
+    in property <bool> enabled: true;
+    in property <string> line: "";
+    in property <string> note: "";
+    in property <bool> can-check: false;
+    in property <bool> has-page: false;
+    in property <bool> can-update: false;
+    in property <bool> restart: false;
+
+    callback set-enabled(bool);
+    callback check-now();
+    callback open-page();
+    callback update-now();
 }

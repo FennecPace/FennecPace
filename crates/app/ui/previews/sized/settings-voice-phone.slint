@@ -1,4 +1,4 @@
-// Preview only: Settings at 412 x 2600, the Cues panel with "Voice cues" and one switch per
+// Preview only: Settings at 412 x 2600, the Sound tab with "Voice cues" and one switch per
 // voice cue category under it. Voice cues on.
 
 import { Theme } from "../../theme/tokens.slint";
@@ -16,6 +16,7 @@ export component Preview inherits Window {
     }
 
     SettingsPage {
+        tab: 1;
         compact: true;
         cap-speed: Settings.cap-speed;
         cap-incline: Settings.cap-incline;

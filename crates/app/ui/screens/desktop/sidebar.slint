@@ -46,7 +46,7 @@ export component Sidebar inherits Rectangle {
         padding-bottom: self.padding-top;
         padding-left: root.rail ? Theme.space-sm : Theme.space-md;
         padding-right: self.padding-left;
-        spacing: Theme.space-xs;
+        spacing: Theme.space-sm;
 
         HorizontalLayout {
             vertical-stretch: 0;
@@ -80,7 +80,7 @@ export component Sidebar inherits Rectangle {
             { page: Page.settings, text: "Settings", icon: IconName.settings },
         ]: Button {
             kind: ButtonKind.ghost;
-            size: Theme.dense ? ButtonSize.regular : ButtonSize.small;
+            size: Theme.dense ? ButtonSize.large : ButtonSize.small;
             align: root.rail ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
             text: root.rail ? "" : item.text;
             label: item.text;
@@ -104,35 +104,83 @@ export component Sidebar inherits Rectangle {
             }
         }
 
+        // Two facts, each on one line with its mark in the same column: the treadmill and its
+        // link, the heart rate and where it comes from. Both lines are always there: no shift.
         if !root.rail: Panel {
-            inner-padding: Theme.space-md;
-            inner-spacing: Theme.space-xs;
+            inner-padding: Theme.space-lg;
+            inner-spacing: Theme.space-md;
+            vertical-stretch: 0;
 
-            Body {
-                text: root.treadmill-name != "" ? root.treadmill-name : "No treadmill";
-                strong: true;
-                overflow: elide;
-            }
-
-            StatusLine {
-                text: root.link-text;
-                tone: root.link-tone;
-            }
-
-            StatusLine {
-                text: root.heart-rate > 0 ? "Heart rate \{root.heart-rate} bpm" : "No heart rate";
-                tone: root.heart-rate > 0 ? Tone.ok : Tone.neutral;
-            }
-
-            // The source on a line of its own, under the text of the line above (dot and gap
-            // are two `space-sm`), so a long word is never cut. Always there: no shift.
             HorizontalLayout {
-                padding-left: Theme.space-sm * 2;
+                spacing: Theme.space-md;
 
-                Small {
-                    text: root.heart-rate > 0 && root.heart-rate-source != "" ? "from the \{root.heart-rate-source}" : " ";
-                    color: Theme.text-muted;
-                    overflow: elide;
+                VerticalLayout {
+                    alignment: center;
+                    width: Theme.icon-size-small;
+
+                    HorizontalLayout {
+                        alignment: center;
+
+                        Rectangle {
+                            width: Theme.space-sm;
+                            height: self.width;
+                            border-radius: self.width / 2;
+                            background: ToneStyle.solid(root.link-tone);
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+
+                    Body {
+                        text: root.treadmill-name != "" ? root.treadmill-name : "No treadmill";
+                        strong: true;
+                        overflow: elide;
+                    }
+
+                    Small {
+                        text: root.link-text;
+                        color: Theme.text-muted;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: Theme.border-width;
+                background: Theme.border;
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-md;
+
+                VerticalLayout {
+                    alignment: center;
+
+                    Icon {
+                        name: IconName.heart;
+                        size: Theme.icon-size-small;
+                        color: root.heart-rate > 0 ? ToneStyle.solid(Tone.danger) : Theme.text-muted;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+
+                    Body {
+                        text: root.heart-rate > 0 ? "\{root.heart-rate} bpm" : "No heart rate";
+                        strong: root.heart-rate > 0;
+                        overflow: elide;
+                    }
+
+                    Small {
+                        text: root.heart-rate > 0 && root.heart-rate-source != "" ? "From the \{root.heart-rate-source}" : " ";
+                        color: Theme.text-muted;
+                        overflow: elide;
+                    }
                 }
             }
         }

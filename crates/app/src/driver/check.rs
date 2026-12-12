@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use fennecpace_ble::{Adapter, Advertisement, GattTable};
+use fennecpace_ble::{Adapter, Advertisement, BleError, GattTable};
 use fennecpace_ftms::transport::Transport;
 use fennecpace_scan::abort::Abort;
 use fennecpace_scan::inspect::{
@@ -137,21 +137,32 @@ pub(super) async fn run_bluetooth(
         index: adapter.index(),
         info: adapter.info().await.ok(),
     });
+    // Cancelled while connecting: the platform is asked to drop the attempt or the half-made
+    // link (dropping the future alone would not end it on every platform).
+    let cancelled = |abort: &Abort| {
+        let mut abort = abort.clone();
+        async move { abort.wait().await }
+    };
     let connect = async {
-        match adapter.connect(&device.id).await {
-            Ok(connection) => Ok(connection),
-            Err(_) => {
-                tokio::time::sleep(RETRY_AFTER).await;
-                adapter.connect(&device.id).await
+        match adapter.connect_unless(&device.id, cancelled(&abort)).await {
+            Err(error) if !matches!(error, BleError::Cancelled) => {
+                tokio::select! {
+                    () = tokio::time::sleep(RETRY_AFTER) => {}
+                    () = cancelled(&abort) => return Err(BleError::Cancelled),
+                }
+                adapter.connect_unless(&device.id, cancelled(&abort)).await
             }
+            done => done,
         }
     };
-    let connected = tokio::select! {
-        connected = connect => connected,
-        // Cancelled while connecting: a connection that is being made is dropped with the
-        // future, which closes it.
-        () = abort.wait() => return,
-    };
+    let connected = connect.await;
+    if abort.is_set() {
+        if let Ok(mut connection) = connected {
+            // Made just as the check was cancelled: closed again.
+            let _ = connection.transport.disconnect().await;
+        }
+        return;
+    }
     let mut connection = match connected {
         Ok(connection) => connection,
         Err(error) => return send(Input::CheckFailed(error.plain())),

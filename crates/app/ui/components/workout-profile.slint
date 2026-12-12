@@ -4,16 +4,28 @@
 // nominal width and a lighter fill.
 //
 // Mini (default): the bars only, for list cards. `detailed`: the editor chart, with
-//   - the user's speed cap as a dashed amber line (value in the axis row); a block above it keeps
-//     its fill and gets an amber band on its top edge; the scale always reaches the highest block,
+//   - the speed scale fitted to the workout (its fastest block plus headroom for the labels), so
+//     the blocks use the height whatever the cap is,
+//   - the user's speed cap as its value in the axis row, and as a dashed amber line when it lies
+//     within the scale (a cap far above the workout is the value alone); a block above the cap
+//     keeps its fill and gets an amber band on its top edge,
 //   - a time axis (minute ticks) when every step is timed (`duration-s` > 0),
-//   - a bracket "×10" over each repeat group, the incline of each step as a thin blue line,
+//   - a bracket "×10" over each repeat group,
+//   - an incline lane under the speed blocks when some step has an incline other than 0
+//     (`peak-incline` > 0 or `low-incline` < 0): same time axis and step boundaries, captioned
+//     "Incline", one blue block per step from a zero baseline (up for a climb, down for a
+//     descent; the baseline sits at the bottom when nothing goes down), its value above it in a
+//     label row ("10 %") where the step is as wide as for a speed label. A step that keeps the
+//     incline draws the carried incline lighter and without a value. Without any incline the
+//     lane is left out and the speed blocks take the whole height,
 //   - the editor row `highlight` (or the repeat group `highlight-block`, `EditorRow.block + 1`)
 //     outlined, and `hover-row` (out) for the editor row under the pointer.
+// The mini form has no incline lane.
 //
 //     WorkoutProfile { bars: w.profile; peak: w.peak-speed; }
 //     WorkoutProfile { detailed: true; bars: w.profile; peak: w.peak-speed; peak-incline: w.peak-incline;
-//                      cap-speed: caps; duration-s: w.duration-s; highlight: active; }
+//                      low-incline: w.low-incline; cap-speed: caps; duration-s: w.duration-s;
+//                      highlight: active; }
 
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
@@ -24,8 +36,10 @@ import { Caption } from "text.slint";
 export component WorkoutProfile inherits Rectangle {
     in property <[ProfileBar]> bars;
     in property <int> peak: 1;
-    // Steepest incline of the workout (0.1 %): the scale of the incline lines.
+    // Steepest climb (0 or more) and descent (0 or less) of the workout, 0.1 %: the scale of the
+    // incline lane; both 0 = no lane.
     in property <int> peak-incline;
+    in property <int> low-incline;
     in property <int> cap-speed;
     in property <int> duration-s;
     // Editor row to outline, -1 = none; a repeat group (`EditorRow.block + 1`), 0 = none.
@@ -33,18 +47,50 @@ export component WorkoutProfile inherits Rectangle {
     in property <int> highlight-block;
     in property <bool> detailed;
     out property <int> hover-row: -1;
+    // The block under the pointer right now. `hover-row` follows only once the pointer has
+    // rested on it: a pointer crossing the chart would otherwise light every block it passes
+    // (and that block's editor row) for a frame each, which flickers.
+    property <int> pointed-row: -1;
 
-    // Speed scale: the higher of the peak and the cap, plus headroom for the labels.
-    property <float> top: max(100, max(root.peak, root.cap-speed) * (root.detailed ? 1.15 : 1.05));
+    Timer {
+        interval: 90ms;
+        running: root.pointed-row != root.hover-row;
+        triggered => {
+            root.hover-row = root.pointed-row;
+        }
+    }
+
+    // Speed scale: the fastest block plus headroom for the labels, never the cap (a cap far
+    // above the workout would squash every block into the bottom of the plot).
+    property <float> top: max(100, root.peak * (root.detailed ? 1.15 : 1.05));
+    // The cap's dashed line only where it lies on the plot.
+    property <bool> cap-on-plot: root.cap-speed > 0 && root.cap-speed <= root.top;
     property <length> label-h: Theme.font-caption + Theme.space-sm;
     property <length> plot-x: root.detailed ? Theme.space-sm : 0;
     property <length> plot-y: root.detailed ? root.label-h + Theme.space-xs : 0;
     property <length> plot-w: max(0px, root.width - 2 * root.plot-x);
-    property <length> plot-h: max(0px, root.height - root.plot-y - (root.detailed ? root.label-h : 0));
+    // Speed blocks, incline lane and axis row share the height under the bracket row.
+    property <length> inner-h: max(0px, root.height - root.plot-y - (root.detailed ? root.label-h : 0));
+    property <bool> lane: root.detailed && (root.peak-incline > 0 || root.low-incline < 0);
+    // Incline lane: a gap, the row with the caption and the values, then the blocks.
+    property <length> lane-gap: Theme.space-sm;
+    property <length> lane-blocks-h: max(Theme.space-md, min(3 * Theme.space-lg, root.inner-h * 0.16));
+    property <length> lane-h: root.lane ? root.lane-gap + root.label-h + root.lane-blocks-h : 0;
+    property <length> plot-h: max(0px, root.inner-h - root.lane-h);
+    // Top of the lane's blocks and the bottom of everything plotted (where the time axis runs).
+    property <length> lane-y: root.plot-y + root.plot-h + root.lane-gap + root.label-h;
+    property <length> axis-y: root.plot-y + root.plot-h + root.lane-h;
+    // Incline scale: from the lowest descent (0 or less) to the steepest climb (0 or more), at
+    // least 5 % so a gentle slope stays low; the spare room goes above a climb, below a descent.
+    property <float> incline-high: max(0, root.peak-incline);
+    property <float> incline-low: min(0, root.low-incline);
+    property <float> incline-span: max(50, root.incline-high - root.incline-low);
+    property <length> zero-y: root.incline-high > 0
+        ? root.lane-y + root.lane-blocks-h * (1 + root.incline-low / root.incline-span)
+        : root.lane-y;
     // Estimated seconds of the whole plan.
     property <float> total: root.bars.length == 0 ? 1
         : max(1, root.bars[root.bars.length - 1].start + root.bars[root.bars.length - 1].weight);
-    property <float> incline-top: max(50, root.peak-incline * 1.25);
     property <bool> dimmed: root.detailed && (root.highlight >= 0 || root.highlight-block > 0);
     // Minute ticks: about eight over the plan.
     property <int> tick-s: root.duration-s <= 600 ? 60 : root.duration-s <= 1500 ? 180
@@ -58,13 +104,18 @@ export component WorkoutProfile inherits Rectangle {
         root.plot-y + root.plot-h * (1 - min(1, max(0.06, speed / root.top)))
     }
 
+    // Lane height of an incline, measured from the zero baseline (up positive).
+    pure function lane-dy(incline: int) -> length {
+        root.lane-blocks-h * max(root.incline-low, min(root.incline-high, incline)) / root.incline-span
+    }
+
     accessible-role: AccessibleRole.image;
     accessible-label: "Workout profile";
 
     // Time axis.
     if root.detailed && root.duration-s > 0: Rectangle {
         x: root.plot-x;
-        y: root.plot-y + root.plot-h;
+        y: root.axis-y;
         width: root.plot-w;
         height: 1px;
         background: Theme.border;
@@ -74,7 +125,7 @@ export component WorkoutProfile inherits Rectangle {
             x: root.px((k + 1) * root.tick-s);
             width: 1px;
             height: Theme.space-xs;
-            y: root.plot-y + root.plot-h;
+            y: root.axis-y;
             background: Theme.text-muted;
 
             // Labels clear of the plan's end and of the cap value.
@@ -103,6 +154,10 @@ export component WorkoutProfile inherits Rectangle {
             border-radius: min(Theme.radius-sm / 2, parent.width / 2);
             background: StepColors.of(b.kind).with-alpha(b.open ? 0.5 : 1);
             opacity: root.dimmed && !bar.lit ? 0.55 : 1;
+            animate opacity {
+                duration: 120ms;
+                easing: ease-out;
+            }
         }
 
         // Above the cap: an amber band on the top edge, the fill stays.
@@ -126,8 +181,9 @@ export component WorkoutProfile inherits Rectangle {
             border-radius: Theme.radius-sm / 2;
         }
 
-        // Target speed on blocks wide enough to carry it.
-        if root.detailed && b.speed > 0 && bar.width >= 4 * Theme.font-caption: Caption {
+        // Target speed on blocks wide and tall enough to carry it.
+        if root.detailed && b.speed > 0 && bar.width >= 4 * Theme.font-caption
+            && bar.height >= root.label-h + Theme.space-xs: Caption {
             y: Theme.space-xs + (bar.over ? 2px : 0);
             width: bar.width;
             horizontal-alignment: center;
@@ -138,20 +194,72 @@ export component WorkoutProfile inherits Rectangle {
 
         if root.detailed: TouchArea {
             changed has-hover => {
-                root.hover-row = self.has-hover ? b.row : (root.hover-row == b.row ? -1 : root.hover-row);
+                root.pointed-row = self.has-hover ? b.row : (root.pointed-row == b.row ? -1 : root.pointed-row);
             }
         }
     }
 
-    // Incline of each step as a thin blue line (steps that keep the incline draw none).
-    for b in root.detailed ? root.bars : []: Rectangle {
-        visible: !b.keeps-incline;
+    // Incline lane: caption, zero baseline, one block per step and its value.
+    lane-caption := Caption {
+        visible: root.lane;
+        x: root.plot-x;
+        y: root.lane-y - root.label-h;
+        height: root.label-h;
+        vertical-alignment: center;
+        text: "Incline";
+        color: Theme.text-muted;
+    }
+    if root.lane: Rectangle {
+        x: root.plot-x;
+        y: root.zero-y - 0.5px;
+        width: root.plot-w;
+        height: 1px;
+        background: Theme.border;
+    }
+    for b in root.lane ? root.bars : []: step := Rectangle {
+        property <length> slot: root.plot-w * b.weight / root.total;
+        property <length> dy: root.lane-dy(b.incline);
+        property <bool> lit: b.row == root.highlight || b.row == root.hover-row
+            || (b.block > 0 && b.block == root.highlight-block);
+
         x: root.px(b.start);
-        y: root.plot-y + root.plot-h * (1 - min(1, max(0, b.incline / root.incline-top))) - 1px;
-        width: max(1px, root.plot-w * b.weight / root.total);
-        height: 3px;
-        border-radius: 1px;
-        background: Theme.incline-text;
+        y: root.lane-y - root.label-h;
+        width: self.slot >= 4px ? self.slot - 2px : max(1px, self.slot * 0.75);
+        height: root.label-h + root.lane-blocks-h;
+
+        // The block: from the baseline up (climb) or down (descent), a solid edge at its far end.
+        if b.incline != 0: Rectangle {
+            y: root.zero-y - root.lane-y + root.label-h - max(0px, step.dy);
+            height: abs(step.dy);
+            opacity: root.dimmed && !step.lit ? 0.55 : 1;
+            background: Theme.incline.with-alpha(b.keeps-incline ? 0.18 : 0.4);
+
+            Rectangle {
+                y: step.dy > 0 ? 0 : parent.height - self.height;
+                height: min(parent.height, Theme.border-width-strong);
+                background: Theme.incline-text.with-alpha(b.keeps-incline ? 0.5 : 1);
+            }
+        }
+
+        // The value where the step is as wide as for a speed label, clear of the caption.
+        if !b.keeps-incline && b.incline != 0 && step.width >= 4 * Theme.font-caption: Caption {
+            visible: step.x + (step.width - self.preferred-width) / 2
+                >= lane-caption.x + lane-caption.preferred-width + Theme.space-sm;
+            y: 0;
+            width: step.width;
+            height: root.label-h;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            text: Format.incline-short(b.incline) + " %";
+            strong: true;
+            color: Theme.incline-text;
+        }
+
+        TouchArea {
+            changed has-hover => {
+                root.pointed-row = self.has-hover ? b.row : (root.pointed-row == b.row ? -1 : root.pointed-row);
+            }
+        }
     }
 
     // One bracket with the round count over each repeat group (on its first bar).
@@ -192,9 +300,9 @@ export component WorkoutProfile inherits Rectangle {
         }
     }
 
-    // The user's speed cap: a dashed amber line across the plot, its value in the axis row (right),
-    // where it never covers a block.
-    if root.detailed && root.cap-speed > 0: Rectangle {
+    // The user's speed cap: a dashed amber line across the plot while it lies within the scale,
+    // its value in the axis row (right), where it never covers a block.
+    if root.detailed && root.cap-on-plot: Rectangle {
         x: root.plot-x;
         y: root.y-of(root.cap-speed) - 1px;
         width: root.plot-w;
@@ -208,7 +316,7 @@ export component WorkoutProfile inherits Rectangle {
     }
     if root.detailed && root.cap-speed > 0: Rectangle {
         x: root.plot-x + root.plot-w - self.width;
-        y: root.plot-y + root.plot-h + Theme.space-xs;
+        y: root.axis-y + Theme.space-xs;
         width: cap-label.preferred-width + Theme.space-sm;
         height: cap-label.preferred-height;
         background: Theme.surface;

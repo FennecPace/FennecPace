@@ -65,7 +65,7 @@ impl App {
         self.journal.take()
     }
 
-    /// The one switch "Session log" (under Experimental): the stored flag and the recording
+    /// The one switch "Session log" (under Developer): the stored flag and the recording
     /// choice move together, so one switch shows and sets both. With the environment
     /// override `run-log` the flag stays on for the session; the choice still governs.
     pub(super) fn set_record_logs(&mut self, on: bool) {

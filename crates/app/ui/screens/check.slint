@@ -177,6 +177,8 @@ export component CheckScreen inherits Rectangle {
 
     property <bool> checking: root.stage == CheckStage.connecting || root.stage == CheckStage.reading || root.stage == CheckStage.listening;
     property <bool> testing: root.stage == CheckStage.testing;
+    // Checking or failed, on a window (not a phone): little content, see the layout.
+    property <bool> short: !root.compact && (root.checking || root.stage == CheckStage.failed);
     property <bool> has-result: root.stage == CheckStage.result || root.stage == CheckStage.test-connecting || root.stage == CheckStage.test-confirm;
     // From the window width, not from this element (that would loop through the layout).
     property <length> column-w: min(Theme.window-width - 2 * Theme.space-page, Theme.reading-width);
@@ -200,14 +202,21 @@ export component CheckScreen inherits Rectangle {
         padding-bottom: Theme.space-md;
         spacing: Theme.space-md;
 
+        // A short stage in a tall window: the group sits in the middle, its button under it.
+        if root.short: Rectangle {
+            vertical-stretch: 1;
+        }
+
         PageHeader {
             title: root.testing ? "Control test" : "Check my treadmill";
             subtitle: root.device-name;
         }
 
         ScrollColumn {
-            vertical-stretch: 1;
+            vertical-stretch: root.short ? 0 : 1;
             inner-spacing: Theme.space-lg;
+            // The panels end where the buttons under them end; the thumb lies over the edge.
+            thumb-gutter: 0;
 
             // ------------------------------------------------------ read-only check running
             if root.checking: Panel {
@@ -466,6 +475,11 @@ export component CheckScreen inherits Rectangle {
             stop-requested => {
                 root.stop();
             }
+        }
+
+        // A little above the middle reads as centred.
+        if root.short: Rectangle {
+            vertical-stretch: 1.5;
         }
     }
 

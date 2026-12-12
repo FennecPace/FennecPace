@@ -104,7 +104,9 @@ pub mod settings;
 pub mod text;
 pub mod toasts;
 pub mod troubleshoot;
+pub mod typed;
 pub mod types;
+mod update;
 pub mod view;
 pub mod voice;
 pub mod workouts;
@@ -147,8 +149,8 @@ use self::journal::Journal;
 use self::saved::{SavedDevice, SavedDevices};
 use self::sensor::{HrSensor, SensorId};
 use self::settings::{
-    CAP_INCLINE_RANGE, CAP_SPEED_RANGE, RAMP_RATE_RANGE, RAMP_RATE_STEP, RampPreset, Settings,
-    step_i16, step_u16,
+    CAP_INCLINE_RANGE, CAP_INCLINE_STEP, CAP_SPEED_RANGE, CAP_SPEED_STEP, RAMP_RATE_RANGE,
+    RAMP_RATE_STEP, RampPreset, Settings, step_i16, step_u16,
 };
 use self::text::Notice;
 use self::toasts::{Axis, ToastKey, Toasts};
@@ -330,6 +332,8 @@ pub struct App {
     /// The last connect of this device failed.
     failed: Option<DeviceId>,
     backoff: ReconnectBackoff,
+    /// A safety cue the user switched off: the sheet asks before it goes off.
+    mute_pending: Option<voice::SafetyMute>,
     scanning: bool,
     scan_message: String,
     found: Vec<Found>,
@@ -390,6 +394,10 @@ pub struct App {
     voice_hint: Option<String>,
     /// "Send speed to a watch": the platform's foot pod. Data out only: see [`foot_pod`].
     foot_pod: foot_pod::FootPod,
+    /// The update checker (Settings, "About"); `None`: this platform has none.
+    updates: Option<fennecpace_update::Checker>,
+    /// Time since the model started, for the update checker's schedule.
+    uptime: Duration,
 }
 
 impl App {
@@ -412,6 +420,7 @@ impl App {
             link: Link::Idle,
             failed: None,
             backoff: ReconnectBackoff::default(),
+            mute_pending: None,
             scanning: false,
             scan_message: String::new(),
             found: Vec::new(),
@@ -450,6 +459,8 @@ impl App {
             voice_available: false,
             voice_hint: None,
             foot_pod: foot_pod::FootPod::default(),
+            updates: None,
+            uptime: Duration::ZERO,
         }
     }
 
@@ -697,6 +708,7 @@ impl App {
             Input::FootPod(state) => self.foot_pod_report(state),
             Input::FootPodNote(text) => self.foot_pod_note(&text),
             Input::FootPodHint(hint) => self.foot_pod_hint(hint),
+            Input::Update(report) => self.update_report(report),
         }
         self.settle();
         std::mem::take(&mut self.out)
@@ -1195,6 +1207,63 @@ impl App {
         self.feed(BeltInput::Session(Event::LinkDown));
     }
 
+    /// Whether the treadmill card with this key says "Connecting" and offers Cancel: a connect
+    /// or reconnect is under way, the session is still being set up, or the link waits for its
+    /// next attempt; and no run is active (see [`Self::cancel_connect`]).
+    fn treadmill_cancellable(&self, key: &str) -> bool {
+        self.run.is_none()
+            && self.device.as_ref().is_some_and(|d| d.key() == key)
+            && matches!(
+                self.link_state(),
+                view::LinkState::Connecting | view::LinkState::Lost
+            )
+    }
+
+    /// Whether the sensor card with this key says "Connecting" (and offers Cancel).
+    fn sensor_cancellable(&self, key: &str) -> bool {
+        self.sensor.is_connecting() && self.sensor.wanted().is_some_and(|w| w.key() == key)
+    }
+
+    /// The user's Cancel on a card that says "Connecting".
+    ///
+    /// The attempt ends and the device goes back to idle: no toast, the saved entry stays, a
+    /// link that is still made afterwards is closed again (the driver's generation, and
+    /// [`Self::link_up`] / the sensor's own check for a link nobody wants). Nothing is sent to
+    /// the belt; the other link is not touched.
+    ///
+    /// During a run the treadmill is never let go: a reconnect then is what brings back Stop
+    /// and the live data, so its card offers no Cancel (the run screen has "End run and save")
+    /// and a Cancel that arrives anyway changes nothing. A sensor connect can be cancelled
+    /// at any time: it never reaches the belt.
+    fn cancel_connect(&mut self, key: &str) {
+        if self.sensor_cancellable(key) {
+            let attempt = self.sensor.attempt();
+            self.journal.sensor_cancelled(&attempt);
+            self.sensor.disconnect(key, &mut self.out);
+            // As for a disconnect: no longer the stored sensor; its saved entry stays.
+            if self.settings.hr_sensor.take().is_some() {
+                self.save();
+            }
+            return;
+        }
+        if !self.treadmill_cancellable(key) {
+            return;
+        }
+        let Some(device) = self.device.clone() else {
+            return;
+        };
+        let attempt = match self.link {
+            Link::Connecting { attempt } | Link::Lost { attempt, .. } => attempt,
+            Link::Idle | Link::Up => 0,
+        };
+        self.journal.cancelled(&self.device_note(&device), &attempt);
+        self.out.push(Command::Disconnect);
+        self.link = Link::Idle;
+        self.device = None;
+        self.failed = None;
+        self.feed(BeltInput::Session(Event::LinkDown));
+    }
+
     fn link_up(&mut self) {
         match self.link {
             Link::Connecting { .. } => {
@@ -1366,6 +1435,7 @@ impl App {
         self.reconnect_due(elapsed);
         self.sensor.tick(elapsed, &mut self.out);
         self.check.tick(elapsed);
+        self.update_tick(elapsed);
         if let Closing::Stopping { waited, limit } = self.closing {
             self.closing = Closing::Stopping {
                 waited: waited.saturating_add(elapsed),
@@ -2422,6 +2492,12 @@ impl App {
                     self.connect(DeviceId::Simulator);
                 }
             }
+            // The card's action slot says "Cancel" while it connects.
+            UiIntent::Disconnect(key)
+                if self.treadmill_cancellable(&key) || self.sensor_cancellable(&key) =>
+            {
+                self.cancel_connect(&key);
+            }
             UiIntent::Disconnect(key) => {
                 if self.sensor.disconnect(&key, &mut self.out) {
                     // The user let it go: it is no longer the stored sensor. Its saved
@@ -2617,9 +2693,40 @@ impl App {
             // zones' choice; they are out of use until sensors are back on.
             UiIntent::SetOption(SettingKey::HeartRateZones, true)
                 if !self.settings.heart_rate_sensors => {}
+            // Switching off a cue that warns of a lost link asks first (see `SafetyMute`).
+            UiIntent::SetOption(SettingKey::VoiceCues, false)
+                if self.voice_on() && self.settings.voice_messages.connection_lost =>
+            {
+                self.mute_pending = Some(voice::SafetyMute::VoiceCues);
+            }
+            UiIntent::SetVoiceMessage(index, false)
+                if voice::VoiceCategory::from_index(index)
+                    == Some(voice::VoiceCategory::ConnectionLost)
+                    && self.settings.voice_messages.connection_lost =>
+            {
+                self.mute_pending = Some(voice::SafetyMute::ConnectionLost);
+            }
+            UiIntent::ConfirmMute => match self.mute_pending.take() {
+                Some(voice::SafetyMute::VoiceCues) => {
+                    let voice_was_on = self.voice_on();
+                    self.settings.set_option(SettingKey::VoiceCues, false);
+                    self.rebuild_belt_if_idle();
+                    self.save();
+                    self.silence_if_voice_off(voice_was_on);
+                }
+                Some(voice::SafetyMute::ConnectionLost) => {
+                    self.settings
+                        .voice_messages
+                        .set(voice::VoiceCategory::ConnectionLost, false);
+                    self.save();
+                }
+                None => {}
+            },
+            UiIntent::KeepCue => self.mute_pending = None,
             UiIntent::SetOption(key, on) => {
                 let voice_was_on = self.voice_on();
                 self.settings.set_option(key, on);
+                self.update_ramp_lead();
                 self.rebuild_belt_if_idle();
                 self.save();
                 self.silence_if_voice_off(voice_was_on);
@@ -2644,6 +2751,7 @@ impl App {
                 self.change_hr_zones(|z| z.change_upper(number, delta));
             }
             UiIntent::ResetHrZones => self.change_hr_zones(zones::HrZones::reset),
+            UiIntent::TypeValue(target, text) => self.type_value(target, &text),
             UiIntent::SetDensity(density) => {
                 if self.settings.density != density {
                     self.settings.density = density;
@@ -2667,7 +2775,6 @@ impl App {
             }
             UiIntent::SetFeature(key, on) => {
                 if self.settings.set_feature(&key, on) {
-                    self.update_ramp_lead();
                     self.save();
                 }
             }
@@ -2710,6 +2817,10 @@ impl App {
             UiIntent::CancelClose => self.cancel_close(),
             UiIntent::SetRecordLogs(on) => self.set_record_logs(on),
             UiIntent::ExportDebug => self.export_debug(),
+            UiIntent::SetCheckUpdates(on) => self.set_check_updates(on),
+            UiIntent::CheckForUpdates => self.check_for_updates(),
+            UiIntent::UpdateNow => self.update_now(),
+            UiIntent::OpenReleasePage => self.open_release_page(),
             UiIntent::FinishRun => self.finish_summary(),
             UiIntent::DiscardRun => self.discard_summary(),
             UiIntent::ExportRun(format) => {
@@ -3096,10 +3207,10 @@ impl App {
         self.save();
     }
 
-    /// The ramp lead for a workout, from the `ramp-lead` feature, the ramp rate and the highest
-    /// speed the belt controller would write; `None` while the feature is off.
+    /// The ramp lead for a workout, from the "Ramp lead" setting, the ramp rate and the highest
+    /// speed the belt controller would write; `None` while the setting is off.
     fn ramp_lead(&self) -> Option<RampLead> {
-        self.feature(Feature::RampLead).then(|| RampLead {
+        self.settings.ramp_lead.then(|| RampLead {
             speed_limit: self.belt.speed_bounds().ok().map(|b| b.highest().speed()),
             ..RampLead::new(RampRate::from_centi_kmh_per_s(self.settings.ramp_rate))
         })
@@ -3189,6 +3300,82 @@ impl App {
         let (low, high) = CAP_SPEED_RANGE;
         self.settings.cap_speed = step_u16(self.settings.cap_speed, delta, low, high);
         self.apply_caps();
+    }
+
+    /// A value typed into a stepper. It is put on the stepper's step grid and into its range
+    /// ([`typed`]), then handed to the handler of the stepper's buttons as the change from the
+    /// value in force, so a typed value meets every limit a button press meets. Text without a
+    /// number changes nothing.
+    fn type_value(&mut self, target: typed::Target, text: &str) {
+        use typed::{Scale, Target, stepper_value};
+        let units = self.settings.units;
+        match target {
+            Target::CapSpeed => {
+                let (low, high) = CAP_SPEED_RANGE;
+                let step = i32::from(CAP_SPEED_STEP);
+                let scale = Scale::speed(units);
+                if let Some(v) = stepper_value(text, scale, step, low.into(), high.into()) {
+                    self.change_cap_speed(v - i32::from(self.settings.cap_speed));
+                }
+            }
+            Target::CapIncline => {
+                let (low, high) = CAP_INCLINE_RANGE;
+                let step = i32::from(CAP_INCLINE_STEP);
+                if let Some(v) = stepper_value(text, Scale::TENTHS, step, low.into(), high.into()) {
+                    self.change_cap_incline(v - i32::from(self.settings.cap_incline));
+                }
+            }
+            Target::RampRate => {
+                let (low, high) = RAMP_RATE_RANGE;
+                let step = i32::from(RAMP_RATE_STEP);
+                let scale = Scale::speed(units);
+                if let Some(rate) = stepper_value(text, scale, step, low.into(), high.into())
+                    .and_then(|v| u16::try_from(v).ok())
+                {
+                    self.set_ramp_rate(rate);
+                }
+            }
+            Target::HrMax => {
+                let (low, high) = zones::HR_MAX_RANGE;
+                if let Some(v) = stepper_value(text, Scale::ONE, 1, low.into(), high.into()) {
+                    self.change_hr_zones(|z| z.change_max(v - i32::from(z.max)));
+                }
+            }
+            Target::HrZoneUpper(number) => {
+                let bounds = self.settings.hr_zones.bounds();
+                let Some(&(_, upper)) = usize::try_from(number)
+                    .ok()
+                    .filter(|n| (1..=4).contains(n))
+                    .and_then(|n| bounds.get(n - 1))
+                else {
+                    return;
+                };
+                // The zone limits themselves are kept by `change_upper`, as for the buttons.
+                let high = zones::HR_MAX_RANGE.1.into();
+                if let Some(v) = stepper_value(text, Scale::ONE, 1, 0, high) {
+                    self.change_hr_zones(|z| z.change_upper(number, v - i32::from(upper)));
+                }
+            }
+            Target::Quick(axis) => {
+                let list = self.quick_list(axis);
+                let Some(&current) = list.get(self.quick_selected(axis)) else {
+                    return;
+                };
+                let scale = match axis {
+                    quick::QuickAxis::Speed => Scale::speed(units),
+                    quick::QuickAxis::Incline => Scale::TENTHS,
+                };
+                let (low, high) = axis.range();
+                // A value another button already has is refused: the buttons would step past
+                // it, but a typed value is taken as typed or not at all.
+                if let Some(v) = stepper_value(text, scale, axis.step(), low, high)
+                    .filter(|v| *v == current || !list.contains(v))
+                {
+                    let steps = (v - current) / axis.step();
+                    self.quick_intent(UiIntent::QuickEdit(axis, quick::Edit::Step(steps)));
+                }
+            }
+        }
     }
 
     /// As [`Self::change_cap_speed`], over [`CAP_INCLINE_RANGE`].

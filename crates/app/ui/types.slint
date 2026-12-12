@@ -21,7 +21,7 @@ export enum ScanState { idle, scanning }
 
 export enum DeviceKind { treadmill, heart-rate }
 
-export enum DeviceStatus { available, connecting, connected, in-control, failed }
+export enum DeviceStatus { available, connecting, connected, in-control, failed, reconnecting }
 
 export struct Device {
     // Host key, passed back in `Connection.connect(id)`.
@@ -125,6 +125,9 @@ export struct QuickButton {
 
 // Which quick list the editor works on.
 export enum QuickAxis { speed, incline }
+
+// Which Settings stepper a typed value is for (`Settings.type-value`).
+export enum SteppedValue { cap-speed, cap-incline, ramp-rate, hr-max, hr-zone-upper, quick-speed, quick-incline }
 
 // The quick button editor for one list (host decides every limit). `selected`: place of the
 // chosen button; each `can-` says whether that edit would change the list.
@@ -308,7 +311,8 @@ export struct ProfileBar {
                               // target speed, open steps a nominal width (`open`)
     start: int,               // sum of the weights of the bars before this one
     speed: int,               // target belt speed, 0.01 km/h; 0 = keep
-    incline: int,             // 0.1 %; meaningless when `keeps-incline`
+    incline: int,             // 0.1 %; a step that keeps the incline carries the one before it
+                              // (0 at the start)
     keeps-incline: bool,      // the step keeps the incline it finds
     kind: StepKind,
     open: bool,               // open step: no planned length, nominal width
@@ -325,7 +329,8 @@ export struct WorkoutSummary {
     duration-s: int,          // 0 = unknown (distance or open steps)
     distance-m: int,          // 0 = unknown
     peak-speed: int,
-    peak-incline: int,        // 0.1 %
+    peak-incline: int,        // 0.1 %, 0 or more
+    low-incline: int,         // 0.1 %, 0 or less
     over-cap: bool,
     profile: [ProfileBar],
 }
@@ -478,6 +483,7 @@ export enum SettingOption {
     heart-rate-sensors,
     heart-rate-zones,
     gentle-stop,
+    ramp-lead,
     export-fit-on-finish,
 }
 
@@ -487,6 +493,13 @@ export struct VoiceMessage {
     title: string,
     description: string,
     on: bool,
+}
+
+// The sheet shown before a safety cue is switched off: what the user will no longer be told.
+export struct MuteConfirm {
+    visible: bool,
+    title: string,
+    text: string,
 }
 
 export struct FeatureFlag {
@@ -554,7 +567,8 @@ export struct Watch {
     enabled: bool,            // the feature is on: the Devices page shows the Watch section
     available: bool,          // this device can act as a foot pod: the switch can be used
     on: bool,                 // the setting
-    status: string,           // status line, plain words
+    status: string,           // status, a few words (a chip on the Devices page)
+    reason: string,           // the platform's reason for "Not available" or "Failed"; "": none
     tone: WatchTone,
     action: string,           // button beside the status ("Allow", "Try again"); "": none
     about: string,            // what the switch does, worded for a phone or a computer

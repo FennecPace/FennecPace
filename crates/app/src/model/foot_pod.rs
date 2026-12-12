@@ -155,8 +155,10 @@ pub struct WatchView {
     pub available: bool,
     /// The setting "Send speed to a watch".
     pub on: bool,
-    /// The status line.
+    /// The status, a few words (the Devices page shows it as a chip).
     pub status: String,
+    /// The platform's reason for a "not available" or "failed" status; empty: none.
+    pub reason: String,
     /// Its tone.
     pub tone: WatchTone,
     /// Text of the button beside the status ("Allow", "Try again"); empty: no button.
@@ -404,6 +406,7 @@ impl FootPod {
             available: self.available,
             on: on && self.available,
             status: status.to_owned(),
+            reason: String::new(),
             tone,
             action: action.to_owned(),
             about: TEXT_ABOUT.to_owned(),
@@ -450,12 +453,12 @@ impl FootPod {
 }
 
 impl WatchView {
-    /// Adds the platform's reason to a "not available" or "failed" status.
+    /// Adds the platform's reason for a "not available" or "failed" status.
     fn with_reason(mut self, state: &PodState, started: bool) -> Self {
         if started && self.tone == WatchTone::Attention {
             match state {
                 PodState::Unavailable(reason) | PodState::Failed(reason) if !reason.is_empty() => {
-                    self.status = format!("{}: {reason}", self.status);
+                    reason.clone_into(&mut self.reason);
                 }
                 _ => {}
             }
@@ -473,14 +476,9 @@ impl WatchView {
     }
 }
 
-/// What the switch does: the phone acts as the foot pod on Android, the computer elsewhere.
-#[cfg(target_os = "android")]
-pub const TEXT_ABOUT: &str = "The phone acts as a foot pod while a treadmill is connected. While \
-                              this is on, nearby devices can see your speed and distance.";
-/// What the switch does: the phone acts as the foot pod on Android, the computer elsewhere.
-#[cfg(not(target_os = "android"))]
-pub const TEXT_ABOUT: &str = "This computer acts as a foot pod while a treadmill is connected. \
-                              While this is on, nearby devices can see your speed and distance.";
+/// What the switch does, one short line. Where to set up the watch and who can see the data
+/// are shown under it while the switch is on.
+pub const TEXT_ABOUT: &str = "Acts as a foot pod for a watch.";
 
 /// What does not work when the phone is the foot pod: its own watch cannot use it (tried with
 /// a watch and a phone: the watch reports its connection limit and never reaches the pod).

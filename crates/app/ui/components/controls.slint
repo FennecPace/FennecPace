@@ -109,8 +109,8 @@ export component Switch {
     in property <string> label;
     callback toggled(bool);
 
-    property <length> track-w: Theme.dense ? 36px : 48px;
-    property <length> track-h: Theme.dense ? 20px : 28px;
+    property <length> track-w: Theme.dense ? 36px * Theme.zoom : 48px;
+    property <length> track-h: Theme.dense ? 20px * Theme.zoom : 28px;
     property <length> knob-gap: 3px;
 
     min-width: root.track-w;
@@ -164,18 +164,44 @@ export component Switch {
 
 // A value between a round - and + button. The buttons only request a change; the host decides
 // the new value. The value sits in a fixed slot, so a changing value never moves the buttons.
+//
+// Typing: a click or tap on the value (or Enter / Space on it after Tab) opens a text field in
+// the slot holding `edit-text` (the number alone, selected, so typing replaces it), with `unit`
+// beside it. The number and unit stay where the value was drawn (centred, same font, size and
+// colour); only the border and the caret show the edit. Enter or leaving the field hands the
+// text to `typed`; Escape drops it. + or − while the field is open drops the typed text too
+// (as Escape) and then steps from the value shown before: one press, one step, whatever the
+// host does with a typed text. The host reads the text, puts it on the step grid and into the
+// range of the buttons and shows the result through `value`; the field never decides
+// anything. Arrow up / down on the focused value press + / −. The field covers the value's
+// slot exactly: nothing moves and the row keeps its height.
 //   value        shown text, for example "12.0 km/h".
+//   edit-text    the number put into the field ("12.0"); default `value`.
+//   unit         shown beside the field while typing ("km/h"); may be empty.
+//   whole        whole numbers only: the phone's keyboard shows digits without a decimal key.
+//   signed       the range has negative values: the phone gets its full keyboard, which has a
+//                minus key (the number pads may lack one).
+//   editable     true: the value can be typed (a `typed` handler is then required). Default
+//                false, so a new stepper is buttons only until it is wired for typing; live belt
+//                targets never are.
 //   label        what is changed, for the buttons' accessible names ("Decrease Max speed").
 //   value-color  a Theme colour (speed-text, incline-text, text).
 //   value-width  width of the value slot (default fits "24.0 km/h").
 //   size         ButtonSize.small or .regular.
 //   can-decrease, can-increase, enabled
-//   decrement(), increment()
+//   editing (out) the field is open.
+//   decrement(), increment(), typed(text)
 //
-//     Stepper { label: "Max speed"; value: "12.0 km/h"; value-color: Theme.speed-text;
-//               decrement => { ... } increment => { ... } }
+//     Stepper { label: "Max speed"; value: "12.0 km/h"; edit-text: "12.0"; unit: "km/h";
+//               editable: true; value-color: Theme.speed-text;
+//               decrement => { ... } increment => { ... } typed(t) => { ... } }
 export component Stepper {
     in property <string> value;
+    in property <string> edit-text: root.value;
+    in property <string> unit;
+    in property <bool> whole;
+    in property <bool> signed;
+    in property <bool> editable: false;
     in property <string> label;
     in property <color> value-color: Theme.text;
     in property <length> value-width: Theme.dense ? 96px * Theme.zoom : 140px;
@@ -183,8 +209,58 @@ export component Stepper {
     in property <bool> enabled: true;
     in property <bool> can-decrease: true;
     in property <bool> can-increase: true;
+    out property <bool> editing;
     callback decrement();
     callback increment();
+    callback typed(string);
+
+    property <bool> can-edit: root.enabled && root.editable;
+    property <length> font-size: root.size == ButtonSize.small ? Theme.font-body : Theme.font-lead;
+    property <color> text-color: root.enabled ? root.value-color : Theme.control-disabled-text;
+
+    function start-edit() {
+        if (!root.can-edit || root.editing) {
+            return;
+        }
+        root.editing = true;
+        input.text = root.edit-text;
+        input.focus();
+        input.select-all();
+    }
+
+    // Ends the edit; `keep` hands the text over. `refocus`: back to the value (Enter, Escape),
+    // not when the focus went elsewhere.
+    function end-edit(keep: bool, refocus: bool) {
+        if (!root.editing) {
+            return;
+        }
+        root.editing = false;
+        if (refocus) {
+            input.clear-focus();
+            value-press.take-focus();
+        }
+        if (keep) {
+            root.typed(input.text);
+        }
+    }
+
+    // A + / − press while the field is open: the typed text is dropped first (see above).
+    function step(up: bool) {
+        root.end-edit(false, true);
+        if (up) {
+            root.increment();
+        } else {
+            root.decrement();
+        }
+    }
+
+    // A disabled stepper (or one that becomes so) is never left with an open field.
+    changed can-edit => {
+        if (!root.can-edit && root.editing) {
+            root.end-edit(false, false);
+            input.clear-focus();
+        }
+    }
 
     horizontal-stretch: 0;
     accessible-role: AccessibleRole.groupbox;
@@ -200,19 +276,33 @@ export component Stepper {
             label: "Decrease " + root.label;
             enabled: root.enabled && root.can-decrease;
             clicked => {
-                root.decrement();
+                root.step(false);
             }
         }
 
-        Numeral {
+        // The slot. An editable value under the pointer gets a thin outline (a press: a light
+        // tint); both lie under the number, which stays fully visible.
+        num := Rectangle {
             width: root.value-width;
-            text: root.value;
-            font-size: root.size == ButtonSize.small ? Theme.font-body : Theme.font-lead;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            color: root.enabled ? root.value-color : Theme.control-disabled-text;
-            accessible-label: root.label;
-            accessible-value: root.value;
+            border-radius: ButtonMetrics.radius(root.size);
+            border-width: root.can-edit && !root.editing && (value-press.hovered || value-press.pressed) ? Theme.border-width : 0;
+            border-color: Theme.control-border;
+            background: root.can-edit && !root.editing && value-press.pressed ? Theme.control : transparent;
+
+            shown := Numeral {
+                // The whole slot, not the text's own width: a text exactly as wide as itself
+                // is cut to "15…" where the renderer rounds its width down (seen on a phone).
+                width: 100%;
+                height: 100%;
+                text: root.value;
+                font-size: root.font-size;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                color: root.text-color;
+                // Hidden, not removed, while typing: the slot keeps its place in the layout.
+                visible: !root.editing;
+                accessible-role: AccessibleRole.none;
+            }
         }
 
         Button {
@@ -222,7 +312,127 @@ export component Stepper {
             label: "Increase " + root.label;
             enabled: root.enabled && root.can-increase;
             clicked => {
+                root.step(true);
+            }
+        }
+    }
+
+    // Laid over the value's slot, outside the layout, so it cannot change any size.
+    FocusScope {
+        x: num.x;
+        y: num.y;
+        width: num.width;
+        height: num.height;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        accessible-role: AccessibleRole.spinbox;
+        accessible-label: root.label;
+        accessible-value: root.editing ? input.text : root.value;
+        accessible-enabled: root.enabled;
+        accessible-action-default => {
+            root.start-edit();
+        }
+        accessible-action-increment => {
+            if (root.enabled && root.can-increase) {
                 root.increment();
+            }
+        }
+        accessible-action-decrement => {
+            if (root.enabled && root.can-decrease) {
+                root.decrement();
+            }
+        }
+        // Arrow keys reach here from the focused value (the field keeps them for its cursor).
+        key-pressed(event) => {
+            if (root.editing || !root.enabled) {
+                return reject;
+            }
+            if (event.text == Key.UpArrow) {
+                if (root.can-increase) {
+                    root.increment();
+                }
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                if (root.can-decrease) {
+                    root.decrement();
+                }
+                return accept;
+            }
+            reject
+        }
+
+        FocusRing {
+            radius: ButtonMetrics.radius(root.size);
+            shown: value-press.focus-visible && !root.editing;
+        }
+
+        field := Rectangle {
+            visible: root.editing;
+            border-radius: ButtonMetrics.radius(root.size);
+            // Only the border (and the caret) shows the edit: the slot keeps its look.
+            background: transparent;
+            border-width: Theme.border-width-strong;
+            border-color: Theme.primary;
+            clip: true;
+
+            // Number and unit as one centred line, as `value` is drawn ("12.0 km/h"): the
+            // field grows from the middle while typing, like the value would.
+            HorizontalLayout {
+                alignment: center;
+
+                input := TextInput {
+                    // Room for the caret when the field is emptied.
+                    min-width: 1px;
+                    horizontal-stretch: 0;
+                    single-line: true;
+                    // A numeric soft keyboard on a phone. On a desktop the field takes any
+                    // text, so "12,5" or "12.5 km/h" can be typed or pasted; the host reads it.
+                    input-type: !Theme.phone-layout || root.signed ? InputType.text
+                        : root.whole ? InputType.number : InputType.decimal;
+                    vertical-alignment: center;
+                    font-size: root.font-size;
+                    font-weight: Theme.weight-heavy;
+                    color: root.text-color;
+                    // Lime with dark text: the selected number reads as selected on the dark field.
+                    selection-background-color: Theme.primary;
+                    selection-foreground-color: Theme.on-primary;
+                    // The spin box around it speaks for it, with the typed text as its value.
+                    accessible-role: AccessibleRole.none;
+                    accepted => {
+                        root.end-edit(true, true);
+                    }
+                    key-pressed(event) => {
+                        if (event.text == Key.Escape) {
+                            root.end-edit(false, true);
+                            return accept;
+                        }
+                        reject
+                    }
+                    changed has-focus => {
+                        if (!self.has-focus) {
+                            root.end-edit(true, false);
+                        }
+                    }
+                }
+
+                // With its space, so it stands where it stood in `value`.
+                if root.unit != "": Text {
+                    text: " " + root.unit;
+                    font-size: root.font-size;
+                    font-weight: Theme.weight-heavy;
+                    color: root.text-color;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        value-press := Pressable {
+            enabled: root.can-edit && !root.editing;
+            cursor: MouseCursor.text;
+            visible: !root.editing;
+            activated => {
+                root.start-edit();
             }
         }
     }

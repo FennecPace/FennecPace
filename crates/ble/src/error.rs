@@ -24,6 +24,10 @@ pub enum BleError {
         /// How long it was given.
         after: Duration,
     },
+    /// The caller cancelled the connect (or the search before it). A link that was being made
+    /// has been asked to close.
+    #[error("cancelled")]
+    Cancelled,
     /// Bluetooth cannot be used on this platform right now; the text says why (Android: not
     /// started, or the permission is missing).
     #[error("{0}")]
@@ -65,6 +69,7 @@ impl BleError {
             Self::TimedOut { .. } => {
                 "the device connected but did not list its services in time; try again".to_owned()
             }
+            Self::Cancelled => "the connect was cancelled".to_owned(),
             Self::Platform(reason) => format!("Bluetooth is not available: {reason}"),
             Self::Backend { what, source } => match source {
                 btleplug::Error::PermissionDenied => PERMISSION.to_owned(),

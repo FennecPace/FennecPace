@@ -56,10 +56,10 @@ fn environment_override_still_switches_the_flags_that_remain() {
     let on = |list: &[crate::model::view::FeatureFlag], key: &str| {
         list.iter().any(|f| f.key == key && f.enabled)
     };
-    assert!(on(&view.features, "ramp-lead"));
     assert!(on(&view.developer_features, "simulated-treadmill"));
     // Keys of features that became settings are accepted and change no setting.
     assert!(!view.voice_cues);
+    assert!(!view.ramp_lead);
     assert!(view.heart_rate_sensors);
     assert!(rig.app.settings().features.is_empty(), "nothing stored");
 }
@@ -70,9 +70,21 @@ fn the_switch_lists_hold_only_experiments() {
     let keys = |list: &[crate::model::view::FeatureFlag]| {
         list.iter().map(|f| f.key.clone()).collect::<Vec<_>>()
     };
-    assert_eq!(keys(&view.features), ["ramp-lead", "run-log"]);
-    assert_eq!(keys(&view.developer_features), ["simulated-treadmill"]);
-    assert!(view.features.iter().all(|f| !f.enabled), "off by default");
+    assert!(
+        keys(&view.features).is_empty(),
+        "no experiment in Experimental"
+    );
+    assert_eq!(
+        keys(&view.developer_features),
+        ["simulated-treadmill", "run-log"]
+    );
+    assert!(
+        view.developer_features
+            .iter()
+            .any(|f| f.key == "run-log" && !f.enabled),
+        "session log: off by default"
+    );
+    assert!(!view.ramp_lead, "ramp lead: off by default");
     assert!(view.machine_check, "preview: on by default");
     assert!(view.heart_rate_sensors && view.heart_rate_zones && view.hr_zones_enabled);
 }

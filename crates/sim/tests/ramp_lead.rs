@@ -75,7 +75,7 @@ struct Bench {
 
 impl Bench {
     /// A bench with the belt settled at the recovery speed and the workout started.
-    /// `lead` says whether the ramp lead is on, as the `ramp-lead` flag would.
+    /// `lead` says whether the ramp lead is on, as the app's "Ramp lead" setting would.
     fn started(lead: bool, cap: u16) -> Self {
         let workout = Workout {
             id: WorkoutId::from_u128(1),
