@@ -93,6 +93,7 @@ fn check_export_and_control_test_with_the_simulator_in_the_real_window() {
             screen: Some(Arc::new(NoScreen)),
             speaker: None,
             foot_pod: None,
+            zone: None,
         },
     )
     .expect("controller");

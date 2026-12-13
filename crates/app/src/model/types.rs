@@ -417,6 +417,11 @@ pub enum UiIntent {
     ConfirmImport,
     /// Your data: do not import it.
     CancelImport,
+    /// Your data, the desktop's chooser: import the file at this index of the list as shown
+    /// (it is read and checked; the confirmation follows).
+    ChooseImport(i32),
+    /// Your data, the desktop's chooser: close it without choosing.
+    CancelImportChoice,
     /// A quick speed button was tapped, 0.01 km/h: requested like any speed, unless the
     /// button is locked or not in the list.
     QuickSpeed(i32),
@@ -568,6 +573,11 @@ pub enum Input {
     Exported(Result<String, String>),
     /// The stored runs, read at start: totals and laps, without their series.
     RunsLoaded(Vec<RunInfo>),
+    /// The offset of local time from UTC now, as the platform tells it; `None`: it cannot.
+    /// Sent at start and whenever it changes (a time zone or daylight saving change). Only
+    /// for what the user reads: a new run keeps the offset of its start (see
+    /// [`local_time`](super::local_time)).
+    UtcOffset(Option<super::local_time::UtcOffset>),
     /// The answer to [`Command::LoadRunSeries`]: the run's samples, or `None` if its file
     /// could not be read.
     RunSeries(RunId, Option<Vec<Sample>>),
@@ -579,6 +589,9 @@ pub enum Input {
     RunExported(Result<String, String>),
     /// The result of [`Command::ExportData`].
     DataExported(Result<String, String>),
+    /// The user closed the "Save as" dialog of an export of this kind without choosing:
+    /// nothing was written, nothing is shown.
+    ExportCancelled(crate::export::FileKind),
     /// The store's answer to each [`Command::SaveWorkouts`], in order: done, or why not.
     WorkoutsSaved(Result<(), String>),
     /// The answer to [`Command::FindImport`]: what the checked file holds, or why there is
@@ -587,6 +600,9 @@ pub enum Input {
     /// The answer to [`Command::FindImport`] when the user closed the picker without choosing
     /// a file: nothing happens.
     ImportCancelled,
+    /// The answer to [`Command::FindImport`] on a platform where the user chooses in the app
+    /// (the desktop): the data files found, for the chooser.
+    ImportChoices(super::data::ImportChoices),
     /// The answer to [`Command::ApplyImport`]: the runs are stored; the rest is for the model.
     Imported(Result<Box<crate::backup::Imported>, String>),
     /// The platform's foot pod reached this state (after [`Command::FootPodStart`]).
@@ -710,6 +726,10 @@ pub enum Command {
         samples: Option<Vec<Sample>>,
         /// FIT or TCX.
         format: RunFormat,
+        /// The user asked for this file, so he is asked where to save it where the platform
+        /// can ask. `false`: the export at the end of a run, which goes to the usual folder
+        /// without a question.
+        ask: bool,
     },
     /// Write the user's data file (these and every stored run) where the user finds it and
     /// report [`Input::DataExported`].
@@ -721,11 +741,19 @@ pub enum Command {
         /// The saved devices.
         devices: Vec<SavedDevice>,
     },
-    /// Have the platform pick the data file to import (the desktop: the newest in the export
-    /// folders; Android: the system's picker), check all of it, keep it, and report
-    /// [`Input::ImportReady`], or [`Input::ImportCancelled`] if none was chosen. Nothing is
-    /// written.
+    /// Have the platform pick the data file to import (Android: the system's picker), check
+    /// all of it, keep it, and report [`Input::ImportReady`], or [`Input::ImportCancelled`] if
+    /// none was chosen; or (the desktop) list the data files found for the app's own chooser
+    /// with [`Input::ImportChoices`]. Nothing is written.
     FindImport,
+    /// Read and check the data file the user chose in the app's chooser, keep it, and report
+    /// [`Input::ImportReady`]: the same check as a picked file. Nothing is written.
+    OpenImport {
+        /// Where it is.
+        path: std::path::PathBuf,
+        /// How it is shown.
+        name: String,
+    },
     /// Apply the kept file: back up the settings file, add its runs, report [`Input::Imported`]
     /// and then the new run list ([`Input::RunsLoaded`]).
     ApplyImport,

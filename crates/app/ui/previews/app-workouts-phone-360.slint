@@ -1,0 +1,22 @@
+// Preview only: Workouts list page on a small phone, 360 x 780: the bottom bar's tiles keep
+// their whole names. A tap opens the editor (`app-workouts-phone-editor-360.slint`).
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, Workouts } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 780px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.workouts;
+        Workouts.paste-error = "Missing \")\" to close the repeat that starts at 10x(.";
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

@@ -1,0 +1,18 @@
+// Preview only: the Workouts editor page on a small phone, 360 x 780, with a long workout (12
+// lines with a repeat), scrolled down: the repeat card keeps "Step in repeat" whole and its
+// row tools inside the card. No bottom bar: the page alone.
+
+import { WorkoutsHost } from "workouts-page.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 780px;
+
+    WorkoutsHost {
+        window: 360px;
+        phone: true;
+        editor: true;
+        long: true;
+        scroll: 1400px;
+    }
+}

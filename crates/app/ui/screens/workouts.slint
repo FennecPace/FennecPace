@@ -845,7 +845,7 @@ export component WorkoutsPage inherits Rectangle {
                 // Tap the header to fold the chart to its one-line summary (stored).
                 Panel {
                     title: "Profile";
-                    note: EditorText.totals(root.selected-duration-s, root.selected-distance-m, root.selected-peak-speed);
+                    note: EditorText.totals-short(root.selected-duration-s, root.selected-peak-speed);
                     inner-spacing: Theme.space-sm;
                     collapsible: true;
                     collapsed: root.profile-collapsed;

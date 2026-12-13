@@ -373,6 +373,7 @@ fn a_stepper_value_is_typed_with_the_keyboard() {
             screen: Some(Arc::new(NoScreen)),
             speaker: None,
             foot_pod: None,
+            zone: None,
         },
     )
     .expect("controller");

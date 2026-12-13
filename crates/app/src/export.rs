@@ -1,8 +1,10 @@
 //! Where an exported report goes. The model hands over a file name and the text; the platform
 //! decides what "where the user finds it" means.
 //!
-//! - Desktop ([`FileExporter`]): the file is written into the user's documents folder, or the
-//!   downloads folder, or as a last resort next to the settings file, and the path is shown.
+//! - Desktop ([`DialogExporter`]): the system's "Save as" dialog asks where, with the name the
+//!   app would use; the file is written there and the path is shown. Where no dialog can be
+//!   opened, [`FileExporter`] writes it into the user's documents folder, or the downloads
+//!   folder, or as a last resort next to the settings file, and the path is shown.
 //! - Android: the platform crate implements [`ReportExporter`] itself: it writes the file into
 //!   the app's storage and opens the system share sheet.
 
@@ -36,6 +38,95 @@ pub trait ReportExporter: Debug + Send + Sync {
             Ok(text) => self.export(file_name, text),
             Err(_) => Err("this build cannot export this kind of file".to_owned()),
         }
+    }
+
+    /// Saves `contents` as `file_name`, first asking the user where if this platform does (the
+    /// desktop's "Save as" dialog). `done` is called exactly once, now or later, on any thread:
+    /// where the file went or why not (as [`Self::export`]), or `None` if the user cancelled
+    /// (nothing is written, nothing is to be shown). The driver exports through here only.
+    ///
+    /// The default writes at once: text through [`Self::export`], the rest through
+    /// [`Self::export_bytes`].
+    fn save(&self, file_name: &str, contents: Contents, done: SaveDone) {
+        done(Some(match &contents {
+            Contents::Text(text) => self.export(file_name, text),
+            Contents::Bytes { bytes, mime } => self.export_bytes(file_name, bytes, mime),
+        }));
+    }
+}
+
+/// What is saved: a check report's text, or any other file with its type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Contents {
+    /// A check report.
+    Text(String),
+    /// Any other file.
+    Bytes {
+        /// The file.
+        bytes: Vec<u8>,
+        /// Its type, for platforms that share the file.
+        mime: String,
+    },
+}
+
+impl Contents {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(text) => text.as_bytes(),
+            Self::Bytes { bytes, .. } => bytes,
+        }
+    }
+
+    fn mime(&self) -> &str {
+        match self {
+            Self::Text(_) => "text/plain",
+            Self::Bytes { mime, .. } => mime,
+        }
+    }
+}
+
+/// Called exactly once with how a [`ReportExporter::save`] ended; `None`: cancelled.
+pub type SaveDone = Box<dyn FnOnce(Option<Result<String, String>>) + Send>;
+
+/// What a file dialog answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DialogAnswer {
+    /// The file the user chose.
+    Path(PathBuf),
+    /// The user closed the dialog without choosing.
+    Cancelled,
+    /// No dialog could be opened, or it ended in an error (why, for the log).
+    Unavailable(String),
+}
+
+/// How [`DialogExporter`] asks where to save the file of a kind the app would call `name`.
+/// Blocks until the user answers; called on a thread of its own.
+pub type SaveDialog = fn(kind: Option<FileKind>, name: &str) -> DialogAnswer;
+
+/// Runs `work` on a thread of its own named `name` and hands what it gives to `done`, so
+/// neither the window nor the driver waits for a dialog. If no thread can be started, `done`
+/// gets `failed` with the reason.
+pub(crate) fn on_own_thread<T: Send + 'static>(
+    name: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+    done: Box<dyn FnOnce(T) + Send>,
+    failed: impl FnOnce(String) -> T,
+) {
+    // Kept here too, so a thread that cannot be started still answers.
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
+    let answer = std::sync::Arc::clone(&slot);
+    let started = std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || {
+            let result = work();
+            if let Some(done) = answer.lock().ok().and_then(|mut d| d.take()) {
+                done(result);
+            }
+        });
+    if let Err(error) = started
+        && let Some(done) = slot.lock().ok().and_then(|mut d| d.take())
+    {
+        done(failed(format!("no thread for the dialog: {error}")));
     }
 }
 
@@ -265,6 +356,75 @@ impl ReportExporter for FileExporter {
     }
 }
 
+/// The desktop's exporter: the system's "Save as" dialog asks where, the name the app would
+/// use suggested; the file is written there (the dialog asked before replacing one). Where no
+/// dialog can be opened, [`FileExporter`] writes it into the usual folder. Cancelled: nothing
+/// is written.
+#[derive(Debug, Clone)]
+pub struct DialogExporter {
+    dialog: SaveDialog,
+    fallback: FileExporter,
+}
+
+impl DialogExporter {
+    /// The system's dialog ([`crate::file_dialog::save_file`]), `fallback` where there is none.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[must_use]
+    pub const fn new(fallback: FileExporter) -> Self {
+        Self::with_dialog(fallback, crate::file_dialog::save_file)
+    }
+
+    /// The same with `dialog` as the dialog (tests).
+    #[must_use]
+    pub const fn with_dialog(fallback: FileExporter, dialog: SaveDialog) -> Self {
+        Self { dialog, fallback }
+    }
+
+    /// Asks where and writes the file there, or into the fallback's folder without a dialog.
+    /// Blocks until the user answers.
+    #[must_use]
+    pub fn save_now(&self, file_name: &str, contents: &Contents) -> Option<Result<String, String>> {
+        match (self.dialog)(FileKind::of(file_name), &plain_name(file_name)) {
+            DialogAnswer::Path(path) => Some(
+                std::fs::write(&path, contents.bytes())
+                    .map(|()| format!("Saved as {}", path.display()))
+                    .map_err(|error| format!("{}: {error}", path.display())),
+            ),
+            DialogAnswer::Cancelled => None,
+            DialogAnswer::Unavailable(why) => {
+                eprintln!("fennecpace: no file dialog ({why}); saving into the usual folder");
+                Some(
+                    self.fallback
+                        .export_bytes(file_name, contents.bytes(), contents.mime()),
+                )
+            }
+        }
+    }
+}
+
+impl ReportExporter for DialogExporter {
+    /// Without asking: into the fallback's folder.
+    fn export(&self, file_name: &str, contents: &str) -> Result<String, String> {
+        self.fallback.export(file_name, contents)
+    }
+
+    /// Without asking: into the fallback's folder.
+    fn export_bytes(&self, file_name: &str, contents: &[u8], mime: &str) -> Result<String, String> {
+        self.fallback.export_bytes(file_name, contents, mime)
+    }
+
+    fn save(&self, file_name: &str, contents: Contents, done: SaveDone) {
+        let this = self.clone();
+        let name = file_name.to_owned();
+        on_own_thread(
+            "fennecpace-save-dialog",
+            move || this.save_now(&name, &contents),
+            done,
+            |why| Some(Err(why)),
+        );
+    }
+}
+
 #[cfg(test)]
 #[expect(
     clippy::expect_used,
@@ -380,9 +540,9 @@ mod tests {
                 FileKind::CheckReport,
             ),
             ("fennecpace-debug-20261209-073015.zip", FileKind::DebugInfo),
-            (&file_name(at, RunFormat::Fit), FileKind::Run),
-            (&file_name(at, RunFormat::Tcx), FileKind::Run),
-            (&crate::backup::file_name(at), FileKind::Data),
+            (&file_name(at, None, RunFormat::Fit), FileKind::Run),
+            (&file_name(at, None, RunFormat::Tcx), FileKind::Run),
+            (&crate::backup::file_name(at, None), FileKind::Data),
         ] {
             assert_eq!(FileKind::of(name), Some(kind), "{name}");
         }
@@ -423,5 +583,85 @@ mod tests {
         assert_eq!(user_dir(text, "XDG_VIDEOS_DIR", home), None, "not absolute");
         assert_eq!(user_dir(text, "XDG_PICTURES_DIR", home), None, "missing");
         assert_eq!(user_dir("", "XDG_DOCUMENTS_DIR", home), None);
+    }
+
+    /// Where the test dialogs choose: a file of the given name in the temp folder.
+    fn chosen(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "fennecpace-save-dialog-{}-{name}",
+            std::process::id()
+        ))
+    }
+
+    fn choose(_: Option<FileKind>, name: &str) -> DialogAnswer {
+        DialogAnswer::Path(chosen(name))
+    }
+
+    fn cancel(_: Option<FileKind>, _: &str) -> DialogAnswer {
+        DialogAnswer::Cancelled
+    }
+
+    fn unavailable(_: Option<FileKind>, _: &str) -> DialogAnswer {
+        DialogAnswer::Unavailable("no portal".to_owned())
+    }
+
+    fn fit(bytes: &[u8]) -> Contents {
+        Contents::Bytes {
+            bytes: bytes.to_vec(),
+            mime: "application/vnd.ant.fit".to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_file_goes_where_the_dialog_says_and_replaces_what_the_user_agreed_to() {
+        let folder = scratch("dialog-chosen");
+        let exporter = DialogExporter::with_dialog(FileExporter::new(vec![folder.clone()]), choose);
+        let name = "fennecpace-run-20261209-0730.fit";
+        let path = chosen(name);
+        std::fs::write(&path, b"older").expect("written");
+        let said = exporter.save_now(name, &fit(b"FIT"));
+        assert_eq!(said, Some(Ok(format!("Saved as {}", path.display()))));
+        assert_eq!(std::fs::read(&path).expect("read"), b"FIT");
+        // Nothing in the usual folder.
+        assert_eq!(std::fs::read_dir(&folder).expect("folder").count(), 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_cancelled_dialog_writes_nothing_and_says_nothing() {
+        let folder = scratch("dialog-cancel");
+        let exporter = DialogExporter::with_dialog(FileExporter::new(vec![folder.clone()]), cancel);
+        assert_eq!(
+            exporter.save_now("fennecpace-data-1.json", &Contents::Text("{}".to_owned())),
+            None
+        );
+        assert_eq!(std::fs::read_dir(&folder).expect("folder").count(), 0);
+    }
+
+    #[test]
+    fn without_a_dialog_the_usual_folder_takes_the_file_and_says_where() {
+        let folder = scratch("dialog-none");
+        let exporter =
+            DialogExporter::with_dialog(FileExporter::new(vec![folder.clone()]), unavailable);
+        let said = exporter.save_now("fennecpace-check-1.json", &Contents::Text("{}".to_owned()));
+        let path = folder.join("fennecpace-check-1.json");
+        assert_eq!(said, Some(Ok(format!("Saved as {}", path.display()))));
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "{}");
+    }
+
+    #[test]
+    fn save_answers_from_a_thread_of_its_own() {
+        let folder = scratch("dialog-thread");
+        let exporter = DialogExporter::with_dialog(FileExporter::new(vec![folder]), cancel);
+        let (tx, rx) = std::sync::mpsc::channel();
+        exporter.save(
+            "fennecpace-debug-1.zip",
+            fit(b"zip"),
+            Box::new(move |saved| tx.send(saved).expect("listening")),
+        );
+        let answer = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("answered");
+        assert_eq!(answer, None);
     }
 }

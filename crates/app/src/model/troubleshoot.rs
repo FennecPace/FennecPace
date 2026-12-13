@@ -48,6 +48,13 @@ impl DebugExport {
             };
         }
     }
+
+    /// The user cancelled the "Save as" dialog: nothing was written, nothing to show.
+    pub fn cancelled(&mut self) {
+        if *self == Self::Writing {
+            *self = Self::No;
+        }
+    }
 }
 
 impl App {

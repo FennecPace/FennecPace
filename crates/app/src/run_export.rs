@@ -29,6 +29,7 @@ use fennecpace_fit as fit;
 
 use crate::export::ReportExporter;
 use crate::model::history::{Pause, RunInfo, average_hr};
+use crate::model::local_time::UtcOffset;
 
 /// The product name written into the files.
 pub const PRODUCT_NAME: &str = "FennecPace";
@@ -72,13 +73,14 @@ impl RunFormat {
     }
 }
 
-/// `fennecpace-run-YYYYMMDD-HHMMSS.fit` (or `.tcx`) after the run's start, in UTC like the
-/// app's dates.
+/// `fennecpace-run-YYYYMMDD-HHMMSS.fit` (or `.tcx`) after the run's start in its local time,
+/// like the app's dates (`...-HHMMSSZ` in UTC when the offset is not known). The file's
+/// contents keep UTC as their formats want.
 #[must_use]
-pub fn file_name(start: UnixMillis, format: RunFormat) -> String {
+pub fn file_name(start: UnixMillis, offset: Option<UtcOffset>, format: RunFormat) -> String {
     format!(
         "fennecpace-{}.{}",
-        crate::persist::runs::base_name(start),
+        crate::persist::runs::base_name(start, offset),
         format.extension()
     )
 }
@@ -206,7 +208,8 @@ pub fn activity(info: &RunInfo, samples: &[Sample]) -> fit::Activity {
         .collect();
     fit::Activity {
         start_unix_s: i64::try_from(info.start.0 / 1000).unwrap_or(i64::MAX),
-        utc_offset_s: None,
+        // FIT's local_timestamp of the activity (its UTC times are unchanged); TCX has none.
+        utc_offset_s: info.utc_offset.map(UtcOffset::seconds),
         sport: fit::Sport::TreadmillRun,
         total_elapsed_ms,
         total_timer_ms: moving_ms,
@@ -252,9 +255,23 @@ pub fn export(
     format: RunFormat,
     exporter: &dyn ReportExporter,
 ) -> Result<String, String> {
+    let (name, bytes) = prepare(info, samples, format)?;
+    exporter.export_bytes(&name, &bytes, format.mime())
+}
+
+/// The file of [`export`] before it is handed over: its name and its bytes.
+///
+/// # Errors
+///
+/// The series is missing or the run cannot be encoded; in plain words.
+pub fn prepare(
+    info: &RunInfo,
+    samples: Option<&[Sample]>,
+    format: RunFormat,
+) -> Result<(String, Vec<u8>), String> {
     let samples = samples.ok_or("the run's measurements could not be read")?;
     let bytes = encode(info, samples, format)?;
-    exporter.export_bytes(&file_name(info.start, format), &bytes, format.mime())
+    Ok((file_name(info.start, info.utc_offset, format), bytes))
 }
 
 #[cfg(test)]

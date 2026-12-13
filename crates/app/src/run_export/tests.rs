@@ -12,6 +12,7 @@ use fennecpace_core::units::Distance;
 use fennecpace_fit::decode::{Msg, decode, of, texts, well_formed};
 
 use super::*;
+use crate::model::local_time::UtcOffset;
 
 /// Time, distance, speed, incline and heart rate of a record.
 type Row = (u64, f64, f64, Option<f64>, Option<u8>);
@@ -42,6 +43,7 @@ fn info(moving_s: u64) -> RunInfo {
     RunInfo {
         id: RunId::from_u128(7),
         start: UnixMillis(START),
+        utc_offset: Some(UtcOffset::UTC),
         end: UnixMillis(START + moving_s * 1000),
         name: "Free run".to_owned(),
         workout: None,
@@ -118,21 +120,55 @@ fn timer_events(msgs: &[Msg]) -> Vec<(u32, u8)> {
 }
 
 #[test]
-fn file_names_follow_the_start_in_utc() {
+fn file_names_follow_the_start_in_local_time() {
+    let utc = Some(UtcOffset::UTC);
     assert_eq!(
-        file_name(UnixMillis(START), RunFormat::Fit),
+        file_name(UnixMillis(START), utc, RunFormat::Fit),
         "fennecpace-run-20261209-073015.fit"
     );
     assert_eq!(
-        file_name(UnixMillis(START + 999), RunFormat::Tcx),
+        file_name(UnixMillis(START + 999), utc, RunFormat::Tcx),
         "fennecpace-run-20261209-073015.tcx"
     );
     assert_eq!(
-        file_name(UnixMillis(0), RunFormat::Fit),
+        file_name(UnixMillis(0), utc, RunFormat::Fit),
         "fennecpace-run-19700101-000000.fit"
+    );
+    // 07:30:15 UTC is 21:30:15 the day before at -10:00.
+    assert_eq!(
+        file_name(
+            UnixMillis(START),
+            UtcOffset::from_seconds(-10 * 3600),
+            RunFormat::Fit
+        ),
+        "fennecpace-run-20261208-213015.fit"
+    );
+    // Unknown offset: UTC, marked.
+    assert_eq!(
+        file_name(UnixMillis(START), None, RunFormat::Tcx),
+        "fennecpace-run-20261209-073015Z.tcx"
     );
     assert_eq!(RunFormat::Fit.mime(), "application/octet-stream");
     assert_eq!(RunFormat::Tcx.mime(), "application/xml");
+}
+
+#[test]
+fn the_local_offset_changes_names_not_the_utc_times_inside() {
+    let samples: Vec<Sample> = (1..=5).map(|t| sample(t, Some(120), None)).collect();
+    let mut local = info(5);
+    local.utc_offset = UtcOffset::from_seconds(5 * 3600 + 30 * 60);
+    let mut unknown = info(5);
+    unknown.utc_offset = None;
+    // TCX: UTC times only; the offset changes nothing in the file.
+    assert_eq!(
+        encode(&local, &samples, RunFormat::Tcx),
+        encode(&unknown, &samples, RunFormat::Tcx)
+    );
+    // FIT: the start stays UTC; only the activity's local_timestamp carries the offset.
+    let a = activity(&local, &samples);
+    assert_eq!(a.start_unix_s, i64::try_from(START / 1000).expect("fits"));
+    assert_eq!(a.utc_offset_s, Some(5 * 3600 + 30 * 60));
+    assert_eq!(activity(&unknown, &samples).utc_offset_s, None);
 }
 
 #[test]

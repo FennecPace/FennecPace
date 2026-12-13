@@ -29,12 +29,17 @@ pub enum Record {
     Refused(Refused),
     /// A target the belt controller set (one ramp step or a final target).
     Target(Target),
+    /// One speed target of a ramp as it was handed to the link, with the goal of the ramp.
+    RampStep(RampStep),
     /// A command that failed or timed out, as the controller saw it.
     CommandFailed(CommandFailed),
     /// Scanning, connecting and link changes.
     Link(Link),
     /// A change of the reconnect gate.
     Gate(Gate),
+    /// What the write gate answered to a write after a reconnect: refused, or let through by
+    /// the confirmation or by the reduce-only path of a latched Stop.
+    GateAnswer(GateAnswer),
     /// A stop, with its cause.
     Stop(Stop),
     /// A workout step began.
@@ -65,9 +70,11 @@ impl Record {
         "resolved",
         "refused",
         "target",
+        "ramp_step",
         "command_failed",
         "link",
         "gate",
+        "gate_answer",
         "stop",
         "step",
         "run",
@@ -91,9 +98,11 @@ impl Record {
             Self::Resolved(_) => "resolved",
             Self::Refused(_) => "refused",
             Self::Target(_) => "target",
+            Self::RampStep(_) => "ramp_step",
             Self::CommandFailed(_) => "command_failed",
             Self::Link(_) => "link",
             Self::Gate(_) => "gate",
+            Self::GateAnswer(_) => "gate_answer",
             Self::Stop(_) => "stop",
             Self::Step(_) => "step",
             Self::Run(_) => "run",
@@ -448,6 +457,22 @@ pub struct Target {
     pub goal_raw: Option<i32>,
 }
 
+/// `ramp_step`: one speed target the belt controller handed to the link, as a step towards
+/// `goal_raw`. Its answer is the `tx_result` of the write; the machine's acceptance shows in the
+/// next `target`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RampStep {
+    /// The speed target written, raw.
+    pub written_raw: i32,
+    /// Where the ramp is heading, raw, as the controller shows it after the write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_raw: Option<i32>,
+    /// Written while a Stop is being carried out (a gentle stop, or the ramp down of a machine
+    /// without its own Stop).
+    #[serde(default)]
+    pub stopping: bool,
+}
+
 /// `command_failed`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandFailed {
@@ -546,13 +571,42 @@ pub struct Gate {
     pub detail: Option<String>,
 }
 
-/// `stop`.
+/// `gate_answer`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GateAnswer {
+    /// `refused` or `permitted`.
+    pub answer: String,
+    /// Which way: `confirmation` (the user confirmed the reconnect), `reduction` (the
+    /// reduce-only path of a latched Stop), `awaiting_confirmation` or `link_down` (why a
+    /// write was refused).
+    pub path: String,
+    /// The request or intent, e.g. `set_target_speed`, `set_speed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    /// Its value, raw.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_raw: Option<i32>,
+    /// More, e.g. what the writer could not see.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// `stop`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Stop {
     /// What caused it, e.g. `user`, `console`, `safety_key`, `link_lost`, `workout_end`.
     pub cause: String,
     /// How, e.g. `stop`, `pause`, `gentle`, `latched`.
     pub kind: String,
+    /// `latched`: how long the Stop stays valid while it waits, ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in_ms: Option<u64>,
+    /// The first record after `latched`: how long the Stop waited latched, ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_ms: Option<u64>,
+    /// `in_progress` right after `latched` (the Stop is carried out): the time it had left, ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_ms: Option<u64>,
 }
 
 /// `step`.

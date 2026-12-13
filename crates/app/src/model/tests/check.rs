@@ -1164,3 +1164,33 @@ fn the_app_never_runs_the_scanners_control_test() {
         .expect("the app's dependency");
     assert!(!line.contains("features"), "{line}");
 }
+
+#[test]
+fn the_report_is_saved_where_the_dialog_says_and_a_cancel_says_nothing() {
+    use crate::export::FileKind;
+    let mut rig = checked(Profile::DataOnly);
+    rig.export_later = true;
+    // Saved where the user chose.
+    rig.ui(UiIntent::ExportCheck);
+    rig.input(Input::Exported(Ok(
+        "Saved as /chosen/report.json".to_owned()
+    )));
+    let view = rig.view().check;
+    assert!(view.export_ok && !view.exporting);
+    assert_eq!(view.export_message, "Saved as /chosen/report.json");
+    // Cancelled: nothing shown, the button works again.
+    rig.ui(UiIntent::ExportCheck);
+    assert!(rig.view().check.exporting);
+    rig.input(Input::ExportCancelled(FileKind::CheckReport));
+    let view = rig.view().check;
+    assert!(!view.exporting && view.export_message.is_empty());
+    // No dialog: the usual folder, said as before.
+    rig.ui(UiIntent::ExportCheck);
+    rig.input(Input::Exported(Ok(
+        "Saved as /home/me/Documents/r.json".to_owned()
+    )));
+    assert_eq!(
+        rig.view().check.export_message,
+        "Saved as /home/me/Documents/r.json"
+    );
+}

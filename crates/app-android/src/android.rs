@@ -22,6 +22,9 @@
 //! that comes down on the Stop button the screen to itself. The backend's way in for that is
 //! the one addition of the copy in `vendor/i-slint-backend-android-activity`.
 //!
+//! The phone's time zone (dates and file names of runs in local time) comes from Java:
+//! `java.util.TimeZone` through JNI ([`JavaZone`]).
+//!
 //! Neither link sends anything to a treadmill: belt commands only ever come from the
 //! controller's belt controller, exactly as on the desktop.
 
@@ -32,6 +35,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fennecpace::export::{FileKind, ReportExporter, write_new_bytes};
+use fennecpace::local_time::{UnixMillis, UtcOffset};
 use fennecpace::speech::Speaker;
 use fennecpace::stop_touch::{Phase, StopArea, StopTouchFilter, Touch};
 use fennecpace::{Options, persist, ui};
@@ -147,6 +151,8 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
         )),
         // The app's own GATT server and advertiser (see `foot_pod`).
         foot_pod: Some(Arc::new(crate::foot_pod::ServerPod::new(app.clone()))),
+        // The phone's time zone from Java (see `JavaZone`).
+        zone: Some(Arc::new(JavaZone)),
     };
     // Updates: the APK goes to the system installer (see `update`).
     let installer = crate::update::ApkInstaller::new(app.clone());
@@ -523,5 +529,42 @@ fn stop_speaking(app: &AndroidApp) -> jni::errors::Result<()> {
         let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
         env.call_method(&*activity, jni_str!("stopSpeaking"), jni_sig!("()V"), &[])?;
         Ok(())
+    })
+}
+
+/// The offset of local time from the phone's time zone: `java.util.TimeZone.getDefault()`
+/// and its `getOffset(long)`, the offset in force at that instant, daylight saving included.
+/// Asked on the controller's thread (attached to the VM once, then cheap), about once a
+/// second and once per stored run at start. Java keeps the default zone up to date when the
+/// user changes it. Any failure is an unknown offset: the app then shows UTC, marked.
+#[derive(Debug)]
+struct JavaZone;
+
+impl fennecpace::local_time::Zone for JavaZone {
+    fn offset_at(&self, at: UnixMillis) -> Option<UtcOffset> {
+        let ms = i64::try_from(at.0).ok()?;
+        let offset_ms = java_offset_ms(ms).ok()?;
+        UtcOffset::from_seconds(offset_ms / 1000)
+    }
+}
+
+/// `TimeZone.getDefault().getOffset(ms)`: milliseconds to add to UTC for local time.
+fn java_offset_ms(ms: i64) -> jni::errors::Result<i32> {
+    jni::JavaVM::singleton()?.attach_current_thread(|env| {
+        let zone = env
+            .call_static_method(
+                jni_str!("java/util/TimeZone"),
+                jni_str!("getDefault"),
+                jni_sig!("()Ljava/util/TimeZone;"),
+                &[],
+            )?
+            .l()?;
+        env.call_method(
+            &zone,
+            jni_str!("getOffset"),
+            jni_sig!("(J)I"),
+            &[JValue::Long(ms)],
+        )?
+        .i()
     })
 }

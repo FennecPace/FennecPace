@@ -58,6 +58,8 @@ export global RunText {
 export struct RunStat {
     value: string,
     unit: string,
+    // Shown where `unit` does not fit its tile (see `StatTile.short-unit`).
+    short-unit: string,
     heart: bool,
 }
 
@@ -312,6 +314,7 @@ export component StatGrid {
             scale: root.scale;
             value: s.value;
             unit: s.unit;
+            short-unit: s.short-unit;
             value-color: s.heart ? Theme.heart-rate : root.stale ? Theme.text-stale : Theme.text;
         }
     }
@@ -702,7 +705,9 @@ export component RunButtons inherits HorizontalLayout {
     Button {
         fill: true;
         text: root.paused ? "Resume" : "Pause";
-        icon: root.paused ? IconName.play : IconName.pause;
+        // On a phone the row is shared with Stop: the word alone, whole, not an icon and
+        // "Resu…".
+        icon: Theme.small ? IconName.none : root.paused ? IconName.play : IconName.pause;
         size: ButtonSize.large;
         scale: root.scale;
         enabled: root.enabled;
@@ -742,6 +747,8 @@ export component StepAdjust inherits HorizontalLayout {
         fill: true;
         size: Theme.small ? ButtonSize.regular : ButtonSize.small;
         scale: root.scale;
+        // Four in a row on a phone: smaller text, so that each word stays whole at 360 px.
+        max-text-size: Theme.small ? Theme.font-small : 1000px;
         text: b.text;
         caption: Theme.small ? "" : b.caption;
         description: i == 2 ? "Every pace 5 s per km slower" : i == 3 ? "Every pace 5 s per km faster" : "";

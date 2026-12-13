@@ -1,0 +1,58 @@
+// Settings, "Your data", Import on the desktop: the data files the app found in the documents
+// and downloads folders, newest first, for the user to choose one (see `model::data`). A row
+// shows the file name and its date (local time) and size. Choosing one reads and checks it;
+// the confirmation with what it holds follows. With no file found the sheet says where the
+// app looked. Cancel closes it and nothing happens.
+//
+// The list keeps one height for up to four rows and scrolls beyond, so the sheet does not
+// grow with the folder.
+
+import { Theme } from "../theme/tokens.slint";
+import { ImportFileRow } from "../globals.slint";
+import { Button, ListRow, ListView, Sheet, Small } from "../components/kit.slint";
+
+export component ImportChooserSheet {
+    in property <[ImportFileRow]> files;
+    // Shown instead of the list when `files` is empty: where the app looked.
+    in property <string> empty-text;
+    callback chosen(/* index */ int);
+    callback cancel();
+
+    property <length> row-h: Theme.row-height + Theme.space-md;
+
+    Sheet {
+        title: "Choose a data file";
+        text: root.files.length > 0 ? "Newest first. Nothing is changed before you confirm." : "";
+
+        if root.files.length == 0: Small {
+            text: root.empty-text;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+
+        if root.files.length > 0: ListView {
+            height: min(root.files.length, 4) * root.row-h;
+            accessible-label: "Data files";
+
+            for file[i] in root.files: ListRow {
+                height: root.row-h;
+                title: file.name;
+                subtitle: file.detail;
+                subtitle-lines: 1;
+                clickable: true;
+                divider: i < root.files.length - 1;
+                clicked => {
+                    root.chosen(i);
+                }
+            }
+        }
+
+        Button {
+            text: "Cancel";
+            fill: true;
+            clicked => {
+                root.cancel();
+            }
+        }
+    }
+}

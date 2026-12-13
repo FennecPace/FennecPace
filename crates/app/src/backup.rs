@@ -3,7 +3,8 @@
 //!
 //! # Format
 //!
-//! `fennecpace-data-YYYYMMDD-HHMMSS.json` (UTC), one JSON object:
+//! `fennecpace-data-YYYYMMDD-HHMMSS.json` (local time; `...Z` in UTC when the offset is not
+//! known), one JSON object:
 //!
 //! ```json
 //! {"format":"fennecpace-data","version":1,"exported-ms":1796801415000,"app-version":"0.1.0",
@@ -37,10 +38,12 @@
 //! [`MAX_RUNS`](crate::model::history::MAX_RUNS) bound drops the oldest beyond it. The model
 //! refuses an import while a treadmill is connected or a run is open.
 //!
-//! How the file is picked is the platform's ([`pick::ImportPicker`]): on the desktop the newest
-//! `fennecpace-data-*.json` in the folders exports go to ([`find_newest`]), on Android the
-//! document the user chooses in the system's picker. Either way it is read and checked by
-//! [`pick::open`], and its name is shown before anything is written.
+//! How the file is picked is the platform's ([`pick::ImportPicker`]): on the desktop the
+//! system's file dialog, anywhere on the computer ([`crate::file_dialog`]); where none can be opened the user
+//! chooses in the app from the `fennecpace-data-*.json` files in the folders exports go to
+//! ([`list_data_files`]); on Android the document the user chooses in the system's picker.
+//! Either way it is read and checked by [`pick::open`], and its name is shown before anything
+//! is written.
 
 use std::collections::HashSet;
 use std::fs;
@@ -52,6 +55,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::model::history::StoredRun;
+use crate::model::local_time::{self, UtcOffset};
 use crate::model::saved::{SavedDevice, SavedDevices};
 use crate::model::settings::Settings;
 use crate::persist::{self, Store, devices, runs, workouts};
@@ -75,15 +79,11 @@ const MB: u64 = 1024 * 1024;
 /// Suffix of the copy of the settings file kept by an import.
 pub const BEFORE_IMPORT: &str = ".before-import";
 
-/// `fennecpace-data-YYYYMMDD-HHMMSS.json` for an export at `at`, in UTC.
+/// `fennecpace-data-YYYYMMDD-HHMMSS.json` for an export at `at`, in local time with `offset`
+/// (`...Z` in UTC when it is not known).
 #[must_use]
-pub fn file_name(at: UnixMillis) -> String {
-    // `run-YYYYMMDD-HHMMSS` from the run files, without its prefix.
-    let stamp = runs::base_name(at);
-    format!(
-        "{FORMAT}-{}.json",
-        stamp.strip_prefix("run-").unwrap_or(&stamp)
-    )
+pub fn file_name(at: UnixMillis, offset: Option<UtcOffset>) -> String {
+    format!("{FORMAT}-{}.json", local_time::stamp(at, offset))
 }
 
 #[derive(Serialize)]
@@ -272,9 +272,22 @@ pub fn read_at_most(path: &Path, max_bytes: u64) -> Result<DataFile, String> {
     parse(&text)
 }
 
-/// The newest `fennecpace-data-*.json` in `folders` (by modification time, then name).
+/// A `fennecpace-data-*.json` file found in a folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    /// Where it is.
+    pub path: PathBuf,
+    /// When it was last written, if the system tells.
+    pub modified: Option<std::time::SystemTime>,
+    /// Its size.
+    pub bytes: u64,
+}
+
+/// Every `fennecpace-data-*.json` file in `folders` (not their subfolders), in no particular
+/// order. A folder that cannot be read is skipped. Nothing is opened: the files are read only
+/// once one is chosen.
 #[must_use]
-pub fn find_newest(folders: &[PathBuf]) -> Option<PathBuf> {
+pub fn list_data_files(folders: &[PathBuf]) -> Vec<Found> {
     let prefix = format!("{FORMAT}-");
     folders
         .iter()
@@ -286,11 +299,13 @@ pub fn find_newest(folders: &[PathBuf]) -> Option<PathBuf> {
         })
         .filter_map(|entry| {
             let meta = entry.metadata().ok()?;
-            meta.is_file()
-                .then(|| (meta.modified().ok(), entry.file_name(), entry.path()))
+            meta.is_file().then(|| Found {
+                path: entry.path(),
+                modified: meta.modified().ok(),
+                bytes: meta.len(),
+            })
         })
-        .max_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)))
-        .map(|(_, _, path)| path)
+        .collect()
 }
 
 /// Saved devices after an import: the file's entries replace those with the same id, the

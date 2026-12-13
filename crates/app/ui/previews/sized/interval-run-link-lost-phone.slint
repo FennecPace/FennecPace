@@ -1,0 +1,35 @@
+// Preview only: interval run, link lost, phone 412 x 915 (density Auto).
+
+import { Theme } from "../../theme/tokens.slint";
+import { Run, Notices, Connection } from "../../globals.slint";
+import { LinkState, RunMode, RunPhase } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Run.mode = RunMode.workout;
+        Run.telemetry.speed = 1100;
+        Run.telemetry.incline = 50;
+        Run.targets.speed = 1100;
+        Run.targets.incline = 50;
+        Run.telemetry.distance-m = 1870;
+        Run.telemetry.elapsed-s = 619;
+        Run.telemetry.heart-rate = 151;
+        Run.lap-flash.serial = 0;
+        Run.phase = RunPhase.paused;
+        Run.telemetry.live = false;
+        Run.telemetry.data-age-s = 12;
+        Connection.link = LinkState.lost;
+        Notices.link-lost.visible = true;
+        Notices.link-lost.attempt = 3;
+        Notices.link-lost.data-age-s = 12;
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

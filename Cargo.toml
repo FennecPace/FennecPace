@@ -59,6 +59,9 @@ dbus = "0.9"
 dbus-tokio = "0.7"
 dbus-crossroads = "0.5"
 windows-sys = "0.61"
+# The local time zone on the desktop (dates and file names of runs): the system's zone through
+# `Local`. Already in the build through the UI toolkit, so it adds no crate.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # The foot pod on Windows (WinRT GATT server). The version and features btleplug already uses.
 windows = "0.62"
 # The debug export of the app: one zip of session logs and app facts. Deflate only.
@@ -74,6 +77,11 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 ring = "0.17"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
+# The system's "Open" and "Save as" dialogs on Windows (the common item dialog). Windows only:
+# on Linux the app asks the XDG desktop portal over the session bus itself (through `dbus`),
+# as this crate's portal backend reports a failed dialog the same as a cancel. No default
+# features: those are the Linux backends.
+rfd = { version = "0.18", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

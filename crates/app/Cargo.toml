@@ -43,6 +43,8 @@ tar.workspace = true
 # than the default renderer, which stays compiled in as the fallback.
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 slint = { workspace = true, features = ["renderer-skia"] }
+# The system's time zone for dates and file names (`local_time`); Android asks Java instead.
+chrono.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus.workspace = true
@@ -51,6 +53,8 @@ dbus.workspace = true
 windows-sys = { workspace = true, features = ["Win32_System_Power"] }
 # Voice cues through SAPI (`ISpVoice`) on a COM thread of their own.
 windows = { workspace = true, features = ["Win32_Media_Speech", "Win32_System_Com"] }
+# The system's "Open" and "Save as" dialogs (import and exports).
+rfd.workspace = true
 
 [features]
 # Cue sounds through the system's default audio output. Off by default: it needs the ALSA

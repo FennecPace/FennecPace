@@ -78,6 +78,7 @@ fn free_run_with_the_simulator_in_the_real_window() {
             screen: Some(Arc::clone(&screen) as Arc<dyn ScreenKeeper>),
             speaker: None,
             foot_pod: None,
+            zone: None,
         },
     )
     .expect("controller");

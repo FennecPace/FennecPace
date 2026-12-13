@@ -1,12 +1,15 @@
 //! Finished runs on disk: one file per run in `runs/` next to the settings file, named
-//! `run-YYYYMMDD-HHMMSS.json` after the run's start in UTC (`-2`, `-3`, ... when that name is
-//! taken). One damaged file costs one run; deleting a run is deleting one file.
+//! `run-YYYYMMDD-HHMMSS.json` after the run's start in local time (`-2`, `-3`, ... when that
+//! name is taken; `run-YYYYMMDD-HHMMSSZ.json` in UTC when the local offset was not known). Files
+//! written before names were local are named in UTC without the `Z`; they keep their names.
+//! Nothing reads a name: every `.json` file in the folder is a run. One damaged file costs one
+//! run; deleting a run is deleting one file.
 //!
 //! Format, version 1 (compact JSON, one line; shown wrapped):
 //!
 //! ```json
 //! {"version":1,"id":"0000018c2b3a40000000000000000001","start-ms":1796774400000,
-//!  "end-ms":1796776300000,"kind":"workout","name":"Hill pyramid",
+//!  "utc-offset-s":3600,"end-ms":1796776300000,"kind":"workout","name":"Hill pyramid",
 //!  "workout-id":"00000000000000000000000000000100","simulated":false,
 //!  "totals":{"elapsed-ms":1900000,"moving-ms":1800000,"paused-ms":60000,"distance-m":5620,
 //!            "ascent-m":96,"avg-speed-centi-kmh":1124,"max-speed-centi-kmh":1250,
@@ -19,7 +22,10 @@
 //!  "series":[[1000,600,null,1,92],[2000,600,null,3,null]]}
 //! ```
 //!
-//! `kind` is `free-run` or `workout`; `workout-id`, `ascent-m`, `max-incline-deci-percent`,
+//! `utc-offset-s` is the offset of local time from UTC at the start where the run was
+//! recorded, in seconds east (added later: files without it load, and the app takes the
+//! offset from the platform for them; a value beyond ±18 h is ignored the same way). `start-ms`
+//! stays the unambiguous instant. `kind` is `free-run` or `workout`; `workout-id`, `ascent-m`, `max-incline-deci-percent`,
 //! `avg-hr-bpm`, `max-hr-bpm` and `energy-kcal` are left out when unknown. `pauses` lists when
 //! the run's timers stood still, in order, as `[moving time when it began, length]` in ms; it
 //! was added after the first files were written, which have no `pauses` key (only the total
@@ -55,6 +61,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Unread, read_text};
 use crate::model::history::{MAX_RUNS, Pause, RunInfo, StoredRun};
+use crate::model::local_time::{self, UtcOffset};
 
 /// Directory name inside the settings directory.
 pub const DIR_NAME: &str = "runs";
@@ -90,6 +97,10 @@ struct FileDto<S> {
     version: u32,
     id: String,
     start_ms: u64,
+    /// Offset of local time from UTC at the start, seconds east; `None` in files written
+    /// before it was kept, or when it was not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    utc_offset_s: Option<i32>,
     end_ms: u64,
     kind: KindDto,
     name: String,
@@ -189,6 +200,7 @@ pub fn to_text(run: &StoredRun) -> Result<String, serde_json::Error> {
         version: FORMAT_VERSION,
         id: hex(info.id.as_u128()),
         start_ms: info.start.0,
+        utc_offset_s: info.utc_offset.map(UtcOffset::seconds),
         end_ms: info.end.0,
         kind: if info.workout.is_some() {
             KindDto::Workout
@@ -285,6 +297,7 @@ fn info<S>(file: &FileDto<S>) -> Result<RunInfo, String> {
     Ok(RunInfo {
         id,
         start: UnixMillis(file.start_ms),
+        utc_offset: file.utc_offset_s.and_then(UtcOffset::from_seconds),
         end: UnixMillis(file.end_ms.max(file.start_ms)),
         name: file.name.clone(),
         workout,
@@ -356,19 +369,11 @@ pub(crate) fn from_text(text: &str) -> Result<Result<StoredRun, u64>, String> {
     Ok(Ok(StoredRun { info, samples }))
 }
 
-/// `run-YYYYMMDD-HHMMSS` for a start time, in UTC.
+/// `run-YYYYMMDD-HHMMSS` for a start time, in local time with the run's offset;
+/// `run-YYYYMMDD-HHMMSSZ` in UTC when the offset is not known.
 #[must_use]
-pub fn base_name(start: UnixMillis) -> String {
-    let secs = start.0 / 1000;
-    let days = secs / 86_400;
-    let rest = secs % 86_400;
-    let (year, month, day) = crate::model::history::civil_from_days(days);
-    format!(
-        "run-{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
-        rest / 3600,
-        rest % 3600 / 60,
-        rest % 60
-    )
+pub fn base_name(start: UnixMillis, offset: Option<UtcOffset>) -> String {
+    format!("run-{}", local_time::stamp(start, offset))
 }
 
 /// What went wrong with one file while loading the list.
@@ -537,9 +542,8 @@ impl Runs {
         self.files.contains_key(&id)
     }
 
-    /// A free file name for a run starting at `start`.
-    fn free_path(dir: &Path, start: UnixMillis) -> io::Result<PathBuf> {
-        let base = base_name(start);
+    /// A free file name starting with `base`.
+    fn free_path(dir: &Path, base: &str) -> io::Result<PathBuf> {
         (1..=1000)
             .map(|n| {
                 if n == 1 {
@@ -575,7 +579,7 @@ impl Runs {
         }
         let text = to_text(run).map_err(io::Error::other)?;
         fs::create_dir_all(&dir)?;
-        let path = Self::free_path(&dir, run.info.start)?;
+        let path = Self::free_path(&dir, &base_name(run.info.start, run.info.utc_offset))?;
         let temp = path.with_file_name(format!("{}{TEMP}", file_name(&path)));
         if let Err(e) = fs::write(&temp, &text).and_then(|()| fs::rename(&temp, &path)) {
             let _ = fs::remove_file(&temp);
@@ -651,8 +655,15 @@ impl Runs {
                 "not the deleted run",
             ));
         }
+        // Its old name was taken meanwhile: a free one after the old name.
         let target = match (path.exists(), self.dir.clone()) {
-            (true, Some(dir)) => Self::free_path(&dir, start)?,
+            (true, Some(dir)) => {
+                let stem = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                Self::free_path(&dir, &stem)?
+            }
             _ => path,
         };
         fs::rename(&deleted, &target)?;
@@ -733,6 +744,7 @@ mod tests {
             info: RunInfo {
                 id: RunId::from_u128(n),
                 start,
+                utc_offset: Some(UtcOffset::UTC),
                 end: UnixMillis(start.0 + secs * 1000 + 5000),
                 name: "Hill «pyramid»".to_owned(),
                 workout: Some(WorkoutId::from_u128(0x100)),
@@ -953,7 +965,9 @@ mod tests {
         runs.save(&run(9999, 99_999, 1)).expect("saved");
         assert_eq!(files(&dir).len(), MAX_RUNS);
         assert_eq!(runs.len(), MAX_RUNS);
-        assert!(!files(&dir).contains(&base_name(UnixMillis(START)).add_json()));
+        assert!(
+            !files(&dir).contains(&base_name(UnixMillis(START), Some(UtcOffset::UTC)).add_json())
+        );
         let (list, _) = Runs::new(Some(dir)).load_index();
         assert!(list.iter().all(|r| r.id.as_u128() != 0));
         assert_eq!(list.first().map(|r| r.id.as_u128()), Some(9999));
@@ -1028,7 +1042,10 @@ mod tests {
     fn a_newer_file_is_left_alone_and_never_overwritten() {
         let (dir, mut runs) = store();
         fs::create_dir_all(&dir).expect("made");
-        let name = format!("{}.json", base_name(UnixMillis(START)));
+        let name = format!(
+            "{}.json",
+            base_name(UnixMillis(START), Some(UtcOffset::UTC))
+        );
         let text = r#"{"version":2,"anything":"new"}"#;
         fs::write(dir.join(&name), text).expect("written");
         let (list, report) = runs.load_index();
@@ -1258,11 +1275,75 @@ mod tests {
     }
 
     #[test]
-    fn file_names_follow_the_start_in_utc() {
-        assert_eq!(base_name(UnixMillis(0)), "run-19700101-000000");
-        assert_eq!(base_name(UnixMillis(START)), "run-20261209-073015");
-        assert_eq!(base_name(UnixMillis(START + 999)), "run-20261209-073015");
-        assert!(base_name(UnixMillis(u64::MAX)).starts_with("run-"));
+    fn file_names_follow_the_start_in_local_time() {
+        let utc = Some(UtcOffset::UTC);
+        assert_eq!(base_name(UnixMillis(0), utc), "run-19700101-000000");
+        assert_eq!(base_name(UnixMillis(START), utc), "run-20261209-073015");
+        assert_eq!(
+            base_name(UnixMillis(START + 999), utc),
+            "run-20261209-073015"
+        );
+        assert!(base_name(UnixMillis(u64::MAX), utc).starts_with("run-"));
+        assert_eq!(
+            base_name(UnixMillis(START), UtcOffset::from_seconds(-8 * 3600)),
+            "run-20261208-233015"
+        );
+        // Unknown: UTC, marked.
+        assert_eq!(base_name(UnixMillis(START), None), "run-20261209-073015Z");
+    }
+
+    #[test]
+    fn a_run_is_named_in_its_local_time_and_keeps_its_offset() {
+        let (dir, mut runs) = store();
+        let mut late = run(1, 0, 2);
+        late.info.utc_offset = UtcOffset::from_seconds(16 * 3600 + 30 * 60);
+        runs.save(&late).expect("saved");
+        let mut unknown = run(2, 60, 2);
+        unknown.info.utc_offset = None;
+        runs.save(&unknown).expect("saved");
+        assert_eq!(
+            files(&dir),
+            ["run-20261209-073115Z.json", "run-20261210-000015.json"]
+        );
+        let text = fs::read_to_string(dir.join("run-20261210-000015.json")).expect("read");
+        assert!(text.contains("\"start-ms\":1796801415000,\"utc-offset-s\":59400,"));
+        let (list, _) = Runs::new(Some(dir)).load_index();
+        assert_eq!(list.len(), 2);
+        let offset = |n: u128| {
+            list.iter()
+                .find(|r| r.id.as_u128() == n)
+                .map(|r| r.utc_offset)
+        };
+        assert_eq!(offset(1), Some(late.info.utc_offset));
+        assert_eq!(offset(2), Some(None));
+    }
+
+    #[test]
+    fn files_named_in_utc_before_and_without_an_offset_load_and_keep_their_names() {
+        let (dir, mut runs) = store();
+        fs::create_dir_all(&dir).expect("made");
+        let mut old = run(1, 0, 2);
+        old.info.utc_offset = None;
+        let text = to_text(&old).expect("text");
+        assert!(!text.contains("utc-offset-s"));
+        // As written before names were local: UTC, no `Z`.
+        fs::write(dir.join("run-20261209-073015.json"), &text).expect("written");
+        // An offset beyond what any zone has is ignored, not a damaged file.
+        let mut odd = run(2, 60, 2);
+        odd.info.utc_offset = Some(UtcOffset::UTC);
+        let odd_text = to_text(&odd)
+            .expect("text")
+            .replace("\"utc-offset-s\":0", "\"utc-offset-s\":99999");
+        fs::write(dir.join("run-20261209-073115.json"), &odd_text).expect("written");
+        let (list, report) = runs.load_index();
+        assert!(report.problems.is_empty());
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().all(|r| r.utc_offset.is_none()));
+        assert_eq!(
+            files(&dir),
+            ["run-20261209-073015.json", "run-20261209-073115.json"]
+        );
+        assert_eq!(runs.load_run(RunId::from_u128(1)), Some(old));
     }
 
     /// Not a check: prints how long the list takes for [`MAX_RUNS`] runs of 2 h at 1 Hz.

@@ -776,7 +776,7 @@ export global Settings {
     in-out property <bool> developer-open: false;
     // The Settings page: its open tab (0 Run, 1 Sound, 2 Heart rate, 3 Treadmill, 4 Data,
     // 5 About; kept for the session) and the search text ("": the tabs show, else every
-    // matching row of every tab). UI writes.
+    // matching row of every tab; emptied when the page is left). UI writes.
     in-out property <int> page-tab: 0;
     in-out property <string> search: "";
     // Whether `text` holds every word of `query`, in any order, ignoring case (the host splits
@@ -875,11 +875,18 @@ export global Settings {
 // run), out and back in. An import shows `confirm-file` and `confirm-counts` and waits for
 // `confirm-import` or `cancel-import`; nothing is written before. `message` is the last
 // result ("" before any), `ok` its tone.
+// One data file in the desktop's chooser of the file to import (`ImportChooserSheet`).
+export struct ImportFileRow {
+    name: string,
+    // "Wed 9 Dec 14:05 · 2.3 MB"
+    detail: string,
+}
+
 export global YourData {
     // The platform has a place to import from; without it the import is not offered.
     in property <bool> import-available: true;
     // Where the platform's picker takes the file from, one sentence.
-    in property <string> import-hint: "From the newest data file in your documents or downloads folder.";
+    in property <string> import-hint: "Choose a data file from your documents or downloads folder.";
     in property <bool> busy: false;
     in property <string> busy-text: "";
     in property <bool> ok: false;
@@ -887,6 +894,11 @@ export global YourData {
     in property <bool> confirm-open: false;
     in property <string> confirm-file: "";
     in property <string> confirm-counts: "";
+    // The desktop's chooser: the data files found, or where the app looked (see
+    // `ImportChooserSheet`).
+    in property <bool> choose-open: false;
+    in property <[ImportFileRow]> choose-files: [];
+    in property <string> choose-empty: "";
     // UI state: the export notice (what the file holds) is open.
     in-out property <bool> export-open: false;
 
@@ -894,6 +906,8 @@ export global YourData {
     callback import-data();
     callback confirm-import();
     callback cancel-import();
+    callback choose-import(/* index */ int);
+    callback cancel-import-choice();
 }
 
 // Console of the simulated treadmill: what a person standing at the machine would do. Shown

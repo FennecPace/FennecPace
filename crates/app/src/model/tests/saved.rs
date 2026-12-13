@@ -131,6 +131,7 @@ fn saved_devices_are_listed_without_a_scan_in_their_kinds_section() {
 #[test]
 fn a_saved_device_the_scan_found_appears_once_with_live_data() {
     let mut rig = rig_with_two();
+    rig.advance(secs(1));
     rig.input(Input::ScanResult(vec![
         found("other", FoundKind::Treadmill, "Gym", -70),
         found("tm", FoundKind::Treadmill, "Home treadmill", -54),

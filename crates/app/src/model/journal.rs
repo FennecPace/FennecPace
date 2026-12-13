@@ -13,29 +13,56 @@
 //! devices are named by kind and advertised name, and every free text goes through
 //! [`fennecpace_scan::runlog::scrub`].
 //!
-//! What cannot be seen from here, and is therefore not in the log as a note: the single ramp
-//! steps (they show as writes and as `target` records), what the write gate answered to each
-//! request (only its state and the refusals that surface), and which write a failed command
-//! belonged to (`command_failed` has no `id`; the write before it is the one).
+//! From the controller's effects and the facts after each input it also notes:
+//!
+//! - `ramp_step`: every speed target the controller hands to the link (its `Effect::Gatt`
+//!   writes, decoded), with the goal the controller shows after that input and whether a Stop
+//!   is being carried out.
+//! - `gate_answer` after a reconnect: a write refused by the gate (`Refusal::Gate`), and the
+//!   belt-moving writes the gate let through while or as it opened: `reduction` for a write
+//!   while the gate still waits for the confirmation (only the reduce-only path of a latched
+//!   Stop can write then), `confirmation` for the writes of the input that confirmed it or,
+//!   when they come out with the next tick, the first writes after it.
+//! - the latched Stop's timer on its `stop` records: `expires_in_ms` when it is latched
+//!   ([`LATCHED_STOP_EXPIRY`]), then `waited_ms` and, when it is carried out, `left_ms`.
+//!
+//! What cannot be seen from here, so those records are the journal's own reading, not the
+//! controller's words:
+//!
+//! - the gate's real answer: a refused reduction reaches the app as
+//!   `Refusal::Gate(GateClosed::AwaitingConfirmation)`, so why the reduce-only path refused
+//!   (link down, belt speed unknown, target above the belt speed) is lost; and a permitted
+//!   write is no effect at all, so `gate_answer` infers the path from the gate state around
+//!   it. Needed for the exact answer: the reduction's refusal in `Refusal` (e.g.
+//!   `Refusal::Reduction(ReductionRefused)`), and an effect naming the path a write took.
+//! - the latch timer itself: the gate's time left is private. The journal counts the ticks
+//!   while the Stop is shown as latched, as the controller does; it does not see the short
+//!   wait for the machine's first report after a reconnect (the timer still runs there, but
+//!   the Stop already shows as in progress). Needed: a getter such as
+//!   `BeltController::latched_stop_left() -> Option<Duration>`.
+//! - which write a failed command belonged to (`command_failed` has no `id`; the write before
+//!   it is the one).
 
 use std::time::Duration;
 
 use fennecpace_core::control::belt::{
-    BeltCommand, Effect, Intent, ProductMode, ReconnectOffer, StopState, TargetView,
+    BeltCommand, Effect, Intent, LATCHED_STOP_EXPIRY, ProductMode, ReconnectOffer, Refusal,
+    StopState, TargetView,
 };
 use fennecpace_core::features::Feature;
 use fennecpace_core::safety::caps::Adjustment;
-use fennecpace_core::safety::link::GateState;
+use fennecpace_core::safety::link::{GateClosed, GateState};
 use fennecpace_core::units::{Incline, Speed};
 use fennecpace_core::workout::engine::{Engine, StepInfo};
 use fennecpace_core::workout::model::StepEnd;
 use fennecpace_core::workout::target::TargetSpeed;
 use fennecpace_ftms::session::{Capabilities, CommandOutcome, ControlState, RangeReport};
+use fennecpace_scan::decode::{BeltWrite, belt_write};
 use fennecpace_scan::runlog::{
-    Axis, CommandFailed, Context, ControlSettings, DeviceInfo, DeviceKind, Gap, Gate, HrSource,
-    Intent as IntentRecord, IntentSource, Link, LinkEvent, MachineInfo, Note, RangeRaw, Record,
-    Refused, Resolved, Run, RunEvent, RunKind, RunSetup, Sample, Step, Stop, Target, WorkoutInfo,
-    WorkoutStep, scrub,
+    Axis, CommandFailed, Context, ControlSettings, DeviceInfo, DeviceKind, Gap, Gate, GateAnswer,
+    HrSource, Intent as IntentRecord, IntentSource, Link, LinkEvent, MachineInfo, Note, RampStep,
+    RangeRaw, Record, Refused, Resolved, Run, RunEvent, RunKind, RunSetup, Sample, Step, Stop,
+    Target, WorkoutInfo, WorkoutStep, scrub,
 };
 
 use super::types::{Input, ScanFailure};
@@ -165,6 +192,15 @@ pub struct Journal {
     since_sample: Duration,
     /// Name of the sensor being connected, for its link events.
     sensor: Option<String>,
+    /// Belt-moving writes handed to the link during the current input, in order.
+    writes: Vec<BeltWrite>,
+    /// A Stop was asked for during the current input (a new Stop restarts the latch timer).
+    stop_asked: bool,
+    /// While a Stop is latched: how long it has waited, counted from the ticks.
+    latch_waited: Option<Duration>,
+    /// The gate opened on the confirmation and nothing has been written since: the next
+    /// belt-moving writes are the ones it let through.
+    confirmed: bool,
 }
 
 impl Default for Journal {
@@ -185,6 +221,10 @@ impl Default for Journal {
             context: None,
             since_sample: Duration::ZERO,
             sensor: None,
+            writes: Vec::new(),
+            stop_asked: false,
+            latch_waited: None,
+            confirmed: false,
         }
     }
 }
@@ -226,6 +266,12 @@ impl Journal {
         match input {
             Input::Tick { elapsed, .. } => {
                 self.since_sample = self.since_sample.saturating_add(*elapsed);
+                // The latch timer runs while the Stop waits latched, as the controller's does.
+                if self.stop == Some((StopState::Latched, false))
+                    && let Some(waited) = &mut self.latch_waited
+                {
+                    *waited = waited.saturating_add(*elapsed);
+                }
             }
             Input::ConnectFailed(reason) => self.push(Record::Link(Link {
                 error: Some(scrub(reason)),
@@ -271,6 +317,11 @@ impl Journal {
         let (name, value_raw) = super::intent_note(intent);
         if name == "stop" || name == "stop_now" {
             self.stop_source = self.source;
+            self.stop_asked = true;
+        }
+        // A new request after the confirmation is the user's, not the confirmation's.
+        if name != "confirm_reconnect" {
+            self.confirmed = false;
         }
         self.push(Record::Intent(IntentRecord {
             source: self.source,
@@ -286,7 +337,14 @@ impl Journal {
             return;
         }
         match effect {
-            Effect::Gatt(_) | Effect::Data(_) => {}
+            Effect::Gatt(action) => {
+                // Raw traffic is the driver's to log; the belt-moving writes are kept for the
+                // ramp steps and the gate's answers, noted once the input is over.
+                if let Some(write) = belt_write(action) {
+                    self.writes.push(write);
+                }
+            }
+            Effect::Data(_) => {}
             Effect::Connected { control, mode, .. } => self.push(Record::Link(Link {
                 detail: Some(format!("mode {mode:?}, control {control:?}")),
                 ..Link::event(LinkEvent::Connected)
@@ -344,16 +402,21 @@ impl Journal {
                     intent: Some(name.to_owned()),
                     value_raw,
                 }));
+                if let Refusal::Gate(closed) = reason {
+                    self.gate_refused(*closed, name, value_raw);
+                }
             }
             Effect::CommandFailed { command, outcome } => self.command_failed(command, outcome),
             Effect::WaitingForBelt => self.note("a speed goal waits: the belt is not running"),
             Effect::Stopped => self.push(Record::Stop(Stop {
                 cause: "machine".to_owned(),
                 kind: "confirmed".to_owned(),
+                ..Stop::default()
             })),
             Effect::StopOnConsole => self.push(Record::Stop(Stop {
                 cause: source_name(self.stop_source).to_owned(),
                 kind: "on_console".to_owned(),
+                ..Stop::default()
             })),
             Effect::StartOnConsole => self.note("the user is asked to start on the console"),
             Effect::PauseHoldsTimerOnly => self.note("the pause holds the plan timer only"),
@@ -502,7 +565,11 @@ impl Journal {
             let context = self.context_record(facts);
             self.push(Record::Context(context));
         }
+        let wrote = self.flush_writes(facts);
         if self.gate != Some(facts.gate) {
+            self.confirmed = !wrote
+                && self.gate == Some(GateState::AwaitingConfirmation)
+                && facts.gate == GateState::Open;
             self.gate = Some(facts.gate);
             self.push(Record::Gate(Gate {
                 state: match facts.gate {
@@ -526,12 +593,17 @@ impl Journal {
             }
         }
         let stop = (facts.stop, facts.stop_expired);
-        if self.stop != Some(stop) {
+        let latched = (StopState::Latched, false);
+        // A new Stop while one is latched restarts its timer: noted as latched again.
+        let relatched =
+            std::mem::take(&mut self.stop_asked) && stop == latched && self.stop == Some(latched);
+        if self.stop != Some(stop) || relatched {
             let first = self.stop.is_none();
+            let was_latched = self.stop == Some(latched);
             self.stop = Some(stop);
             // The state the log starts in is no event.
             if !(first && stop == (StopState::Idle, false)) {
-                self.push(Record::Stop(Stop {
+                let mut record = Stop {
                     cause: source_name(self.stop_source).to_owned(),
                     kind: match stop {
                         (_, true) => "expired",
@@ -540,7 +612,19 @@ impl Journal {
                         (StopState::InProgress, false) => "in_progress",
                     }
                     .to_owned(),
-                }));
+                    ..Stop::default()
+                };
+                if stop == latched {
+                    self.latch_waited = Some(Duration::ZERO);
+                    record.expires_in_ms = Some(ms(LATCHED_STOP_EXPIRY));
+                } else if was_latched {
+                    let waited = self.latch_waited.take().unwrap_or_default();
+                    record.waited_ms = Some(ms(waited));
+                    if stop == (StopState::InProgress, false) {
+                        record.left_ms = Some(ms(LATCHED_STOP_EXPIRY.saturating_sub(waited)));
+                    }
+                }
+                self.push(Record::Stop(record));
             }
         }
         if self.since_sample >= SAMPLE_EVERY {
@@ -702,6 +786,78 @@ impl Journal {
         }));
     }
 
+    /// The write gate refused an intent's write after a reconnect.
+    fn gate_refused(&mut self, closed: GateClosed, intent: &str, value_raw: Option<i32>) {
+        // While a Stop is being carried out before the confirmation, a refused speed write
+        // came from the reduce-only path: the controller reports its refusal as
+        // `AwaitingConfirmation` whatever the reason was.
+        let reduction = closed == GateClosed::AwaitingConfirmation
+            && intent == "set_speed"
+            && matches!(
+                self.stop,
+                Some((StopState::Latched | StopState::InProgress, false))
+            );
+        self.push(Record::GateAnswer(GateAnswer {
+            answer: "refused".to_owned(),
+            path: if reduction {
+                "reduction"
+            } else {
+                match closed {
+                    GateClosed::LinkDown => "link_down",
+                    GateClosed::AwaitingConfirmation => "awaiting_confirmation",
+                }
+            }
+            .to_owned(),
+            request: Some(intent.to_owned()),
+            value_raw,
+            detail: reduction.then(|| {
+                "the reason of the reduce-only path is not reported by the controller".to_owned()
+            }),
+        }));
+    }
+
+    /// After an input: the belt-moving writes it handed to the link. Speed targets become
+    /// `ramp_step`s with the goal the controller shows now; writes the gate let through while
+    /// or as it opened after a reconnect become `gate_answer`s.
+    /// Returns whether there were any.
+    fn flush_writes(&mut self, facts: &Facts<'_>) -> bool {
+        let writes = std::mem::take(&mut self.writes);
+        if writes.is_empty() {
+            return false;
+        }
+        let before = self.gate;
+        let confirmed = std::mem::take(&mut self.confirmed);
+        let path = match (before, facts.gate) {
+            // Only the reduce-only path of a latched Stop writes before the confirmation.
+            (_, GateState::AwaitingConfirmation) => Some("reduction"),
+            // The confirmation's writes come out with it or with the next tick.
+            (Some(GateState::AwaitingConfirmation), GateState::Open) => Some("confirmation"),
+            (_, GateState::Open) if confirmed => Some("confirmation"),
+            _ => None,
+        };
+        let stopping = facts.stop != StopState::Idle;
+        let goal = self.targets.speed_goal.map(|g| i32::from(g.centi_kmh()));
+        for write in writes {
+            if let Some(path) = path {
+                self.push(Record::GateAnswer(GateAnswer {
+                    answer: "permitted".to_owned(),
+                    path: path.to_owned(),
+                    request: Some(write.name().to_owned()),
+                    value_raw: write.value_raw(),
+                    detail: None,
+                }));
+            }
+            if let BeltWrite::Speed(raw) = write {
+                self.push(Record::RampStep(RampStep {
+                    written_raw: i32::from(raw),
+                    goal_raw: goal,
+                    stopping,
+                }));
+            }
+        }
+        true
+    }
+
     fn sensor_link(&mut self, event: LinkEvent, error: Option<String>) {
         let device = DeviceInfo {
             kind: DeviceKind::HeartRateSensor,
@@ -779,6 +935,11 @@ fn workout_steps(engine: &Engine, increment: Speed) -> Vec<WorkoutStep> {
             incline_raw: planned.step.incline.map_or(0, |i| i.deci_percent()),
         })
         .collect()
+}
+
+/// Milliseconds of a duration, saturating.
+fn ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn hex(bytes: &[u8]) -> String {

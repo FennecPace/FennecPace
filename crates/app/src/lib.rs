@@ -55,8 +55,9 @@
 //! - `bind`: copies the view into the globals and turns callbacks into intents.
 //! - [`persist`]: the settings file and, next to it, the saved workouts (`workouts.json`).
 //!   [`simulator`]: the simulated treadmill device.
-//! - [`export`]: where an exported check report goes (a file on the desktop; the Android crate
-//!   brings its own).
+//! - [`export`]: where an exported file goes (on the desktop where the user says in the system's
+//!   "Save as" dialog; the Android crate brings its own).
+//! - `file_dialog`: the system's own "Open" and "Save as" dialogs on Linux and Windows.
 //! - [`runlog`]: the session log (feature `run-log`): the driver's tap, the writer thread and
 //!   the debug export. It only observes.
 //! - [`run_export`]: a stored run as a FIT or TCX file, through the same exporter.
@@ -99,8 +100,11 @@ mod bind;
 pub mod desktop_entry;
 mod driver;
 pub mod export;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod file_dialog;
 pub mod foot_pod;
 pub mod licences;
+pub mod local_time;
 pub mod model;
 pub mod persist;
 pub mod run_export;
@@ -162,12 +166,14 @@ pub struct Options {
     pub settings_path: Option<std::path::PathBuf>,
     /// Feature overrides as in `FENNECPACE_FEATURES` (`key1,key2`), not persisted.
     pub features: Option<String>,
-    /// Where an exported report goes; `None`: a file in the user's documents or downloads
-    /// folder ([`export::FileExporter`]).
+    /// Where an exported file goes; `None`: where the user says in the system's "Save as"
+    /// dialog ([`export::DialogExporter`]), without one a file in the user's documents or
+    /// downloads folder ([`export::FileExporter`]).
     pub exporter: Option<std::sync::Arc<dyn export::ReportExporter>>,
-    /// How a data file to import is picked ([`backup::pick`]). `None`: the newest
-    /// `fennecpace-data-*.json` in the folders of [`export::FileExporter`] when `exporter` is
-    /// `None` too (the desktop), otherwise no import is offered.
+    /// How a data file to import is picked ([`backup::pick`]). `None`: the system's file dialog
+    /// ([`backup::pick::SystemDialog`]), without one the app's own chooser of the
+    /// `fennecpace-data-*.json` files in the folders of [`export::FileExporter`], when
+    /// `exporter` is `None` too (the desktop); otherwise no import is offered.
     pub import_from: Option<std::sync::Arc<dyn backup::pick::ImportPicker>>,
     /// What keeps the display on during a run; `None`: the keeper of this platform
     /// ([`screen::platform`]), if it has one.
@@ -178,6 +184,9 @@ pub struct Options {
     /// The foot pod that sends speed to a watch; `None`: none ([`foot_pod::NoFootPod`]).
     /// [`Self::from_env`] takes the desktop's ([`foot_pod::platform`]).
     pub foot_pod: Option<std::sync::Arc<dyn foot_pod::FootPodLink>>,
+    /// Where the offset of local time comes from, for dates and file names; `None`: this
+    /// platform's ([`local_time::platform`]: the system's zone on the desktop).
+    pub zone: Option<std::sync::Arc<dyn local_time::Zone>>,
 }
 
 impl Options {
@@ -197,6 +206,7 @@ impl Options {
                     .map(|dir| dir.join(voices::DIR)),
             )),
             foot_pod: foot_pod::platform(),
+            zone: None,
         }
     }
 }
@@ -233,12 +243,17 @@ pub fn attach_with_updates(
         .exporter
         .is_none()
         .then(|| export::FileExporter::platform(fallback));
-    // On the desktop a data file to import is looked for where exports go.
+    // On the desktop the system's file dialog picks the data file to import; without one the
+    // app's own chooser lists the data files where exports go.
     let import = options.import_from.or_else(|| {
-        desktop
-            .as_ref()
-            .and_then(|d| backup::pick::NewestDataFile::new(d.folders().to_vec()))
-            .map(|p| std::sync::Arc::new(p) as std::sync::Arc<dyn backup::pick::ImportPicker>)
+        let folders = desktop.as_ref()?.folders().to_vec();
+        #[cfg(any(windows, target_os = "linux"))]
+        let picker = backup::pick::SystemDialog::new(folders)
+            .map(|p| std::sync::Arc::new(p) as std::sync::Arc<dyn backup::pick::ImportPicker>);
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let picker = backup::pick::DataFolders::new(folders)
+            .map(|p| std::sync::Arc::new(p) as std::sync::Arc<dyn backup::pick::ImportPicker>);
+        picker
     });
     // Session logs live next to the settings file; without one there is no place for them.
     let logs = options
@@ -254,6 +269,10 @@ pub fn attach_with_updates(
         .map(|dir| voices::Voices::new(dir.join(voices::DIR)));
     let exporter = match (options.exporter, desktop) {
         (Some(exporter), _) => exporter,
+        // The system's "Save as" dialog asks where; without one the usual folders take it.
+        #[cfg(any(windows, target_os = "linux"))]
+        (None, Some(desktop)) => std::sync::Arc::new(export::DialogExporter::new(desktop)),
+        #[cfg(not(any(windows, target_os = "linux")))]
         (None, Some(desktop)) => std::sync::Arc::new(desktop),
         (None, None) => std::sync::Arc::new(export::FileExporter::new(Vec::new())),
     };
@@ -287,6 +306,7 @@ pub fn attach_with_updates(
     let foot_pod = options
         .foot_pod
         .unwrap_or_else(|| std::sync::Arc::new(foot_pod::NoFootPod));
+    let zone = options.zone.unwrap_or_else(local_time::platform);
     let voice_cues = settings.voice_cues;
     // The voice choice is offered where the built-in voice speaks and voices can be kept.
     let downloads = downloads.filter(|_| speaker.voices());
@@ -349,6 +369,7 @@ pub fn attach_with_updates(
                 import,
                 updates,
                 voices: downloads,
+                zone: Some(zone),
             };
             if let Err(error) = driver::run(app, store, rx, push, audio, exporter, folders) {
                 eprintln!("fennecpace: controller stopped: {error}");

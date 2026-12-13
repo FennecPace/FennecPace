@@ -38,10 +38,10 @@ mod tests;
 pub use files::{FILE_PREFIX, FILE_SUFFIX, Retention, file_name, retain_newest};
 pub use reader::{Entry, ReadError, RunLogReader};
 pub use record::{
-    Axis, CommandFailed, Context, ControlSettings, DeviceInfo, DeviceKind, Gap, Gate, HrSource,
-    Intent, IntentSource, Limit, Link, LinkEvent, LogEnd, LogStart, MachineInfo, Note, RangeRaw,
-    Record, Refused, Resolved, Run, RunEvent, RunKind, RunSetup, Rx, RxSource, Sample, Step, Stop,
-    Target, Tx, TxOp, TxResult, WorkoutInfo, WorkoutStep,
+    Axis, CommandFailed, Context, ControlSettings, DeviceInfo, DeviceKind, Gap, Gate, GateAnswer,
+    HrSource, Intent, IntentSource, Limit, Link, LinkEvent, LogEnd, LogStart, MachineInfo, Note,
+    RampStep, RangeRaw, Record, Refused, Resolved, Run, RunEvent, RunKind, RunSetup, Rx, RxSource,
+    Sample, Step, Stop, Target, Tx, TxOp, TxResult, WorkoutInfo, WorkoutStep,
 };
 pub use writer::{DEFAULT_BOUND, DEFAULT_RESERVE, RunLogWriter, WriteOutcome};
 

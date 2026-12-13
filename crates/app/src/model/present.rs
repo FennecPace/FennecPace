@@ -248,7 +248,7 @@ impl App {
             _ => match (saved, live) {
                 (Some(_), Some(live)) => format!("Saved · {live}"),
                 (Some(d), None) => {
-                    let used = saved::last_used(d.last_used, self.now);
+                    let used = saved::last_used(d.last_used, self.now, self.utc_offset);
                     match d.learned.location {
                         Some(raw) if kind == FoundKind::HeartRateSensor => format!(
                             "Saved · {} · {used}",

@@ -11,6 +11,7 @@ use fennecpace_ftms::codec::feature::{
 use fennecpace_ftms::codec::range::{InclinationRange, SpeedRange};
 use fennecpace_ftms::codec::status::Status;
 use fennecpace_ftms::codec::treadmill_data::{SINT16_NOT_AVAILABLE, TreadmillData};
+use fennecpace_ftms::session::Action;
 use fennecpace_ftms::uuid::{self, expand};
 use serde_json::{Map, Value, json};
 
@@ -271,6 +272,66 @@ pub fn write(characteristic: u128, bytes: &[u8]) -> Decoded {
     }
 }
 
+/// A belt-moving control point write, read back from the GATT operation that carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeltWrite {
+    /// Set Target Speed, raw (0.01 km/h).
+    Speed(u16),
+    /// Set Target Inclination, raw (0.1 %).
+    Incline(i16),
+    /// Start or Resume.
+    StartOrResume,
+    /// Stop or Pause; `true` for a stop, `false` for a pause.
+    StopOrPause(bool),
+}
+
+impl BeltWrite {
+    /// The request's name as the report and the session log spell it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Speed(_) => "set_target_speed",
+            Self::Incline(_) => "set_target_inclination",
+            Self::StartOrResume => "start_or_resume",
+            Self::StopOrPause(true) => "stop",
+            Self::StopOrPause(false) => "pause",
+        }
+    }
+
+    /// The raw value it carries, if any.
+    #[must_use]
+    pub fn value_raw(self) -> Option<i32> {
+        match self {
+            Self::Speed(raw) => Some(i32::from(raw)),
+            Self::Incline(raw) => Some(i32::from(raw)),
+            Self::StartOrResume | Self::StopOrPause(_) => None,
+        }
+    }
+}
+
+/// Reads a GATT operation for an observer: `Some` when it writes a speed target, an
+/// inclination target, Start or Resume, or Stop or Pause to the control point. Only looks; the operation is
+/// borrowed and nothing is sent.
+#[must_use]
+pub fn belt_write(action: &Action) -> Option<BeltWrite> {
+    let Action::Write { value, .. } = action else {
+        return None;
+    };
+    belt_request(value)
+}
+
+/// The same for the octets of a control point write.
+#[must_use]
+pub fn belt_request(value: &[u8]) -> Option<BeltWrite> {
+    match Request::decode(value) {
+        Ok(Request::SetTargetSpeed(raw)) => Some(BeltWrite::Speed(raw)),
+        Ok(Request::SetTargetInclination(raw)) => Some(BeltWrite::Incline(raw)),
+        Ok(Request::StartOrResume) => Some(BeltWrite::StartOrResume),
+        Ok(Request::StopOrPause(kind)) => Some(BeltWrite::StopOrPause(kind == StopKind::Stop)),
+        _ => None,
+    }
+}
+
 fn request(r: &Request) -> Value {
     let op_code = format!("0x{:02x}", u8::from(r.op_code()));
     match r {
@@ -502,6 +563,26 @@ pub fn treadmill_length_check(bytes: &[u8]) -> LengthCheckEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn belt_writes_are_read_and_everything_else_is_not() {
+        use fennecpace_ftms::session::Characteristic;
+        let write = |value: Vec<u8>| belt_request(&value);
+        assert_eq!(write(vec![0x02, 0xe8, 0x03]), Some(BeltWrite::Speed(1000)));
+        assert_eq!(write(vec![0x03, 0xf6, 0xff]), Some(BeltWrite::Incline(-10)));
+        assert_eq!(write(vec![0x07]), Some(BeltWrite::StartOrResume));
+        assert_eq!(write(vec![0x08, 0x01]), Some(BeltWrite::StopOrPause(true)));
+        assert_eq!(write(vec![0x08, 0x02]), Some(BeltWrite::StopOrPause(false)));
+        assert_eq!(write(vec![0x00]), None, "request control moves nothing");
+        assert_eq!(write(vec![0x02]), None, "a short write is not decoded");
+        assert_eq!(
+            belt_write(&Action::Read(Characteristic::ControlPoint)),
+            None
+        );
+        assert_eq!(BeltWrite::Speed(1000).name(), "set_target_speed");
+        assert_eq!(BeltWrite::Incline(-10).value_raw(), Some(-10));
+        assert_eq!(BeltWrite::StopOrPause(true).value_raw(), None);
+    }
 
     #[test]
     fn length_check_speed_only() {

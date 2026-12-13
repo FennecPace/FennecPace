@@ -622,6 +622,7 @@ fn settings_rows_stay_in_place_whatever_is_switched() {
             screen: Some(Arc::new(NoScreen)),
             speaker: Some(Arc::new(Voices)),
             foot_pod: None,
+            zone: None,
         },
     )
     .expect("controller");

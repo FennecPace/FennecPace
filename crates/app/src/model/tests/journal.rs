@@ -434,6 +434,198 @@ fn a_simulator_session_gives_a_complete_log() {
     ));
 }
 
+/// Every speed target written to the link is a `ramp_step` with the goal, in the order of
+/// the writes; a Stop's ramp down is marked as stopping.
+#[test]
+fn every_written_speed_target_is_a_ramp_step_with_its_goal() {
+    let mut rig = Rig::with(recording(), Some(WITH_LOG), SimConfig::full_control());
+    let (tap, incoming) = capture();
+    rig.tap = tap;
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(1200));
+    rig.advance(secs(30));
+    let climbed = records(&incoming);
+    rig.ui(UiIntent::Stop);
+    rig.advance(secs(30));
+    let stopped: Vec<_> = records(&incoming)
+        .into_iter()
+        .filter_map(|(_, r)| match r {
+            Record::RampStep(step) => Some(step),
+            _ => None,
+        })
+        .collect();
+    // The Stop ramps down to the gentle stop speed, every step marked as stopping.
+    assert!(stopped.len() > 2, "{stopped:?}");
+    assert!(
+        stopped
+            .iter()
+            .all(|s| s.stopping && s.goal_raw == Some(400) && s.written_raw < 1200),
+        "{stopped:?}"
+    );
+    assert_eq!(stopped.last().map(|s| s.written_raw), Some(400));
+    let log = climbed;
+    let written: Vec<i32> = log
+        .iter()
+        .filter_map(|(_, r)| match r {
+            Record::Tx(tx) if tx.op == TxOp::Write => tx.decoded.as_ref().and_then(|d| {
+                (d["request"] == "set_target_speed")
+                    .then(|| i32::try_from(d["target_speed_raw"].as_i64()?).ok())
+                    .flatten()
+            }),
+            _ => None,
+        })
+        .collect();
+    let steps: Vec<_> = log
+        .iter()
+        .filter_map(|(_, r)| match r {
+            Record::RampStep(step) => Some(step.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(written.len() > 2, "a ramp, not one jump: {written:?}");
+    assert_eq!(
+        steps.iter().map(|s| s.written_raw).collect::<Vec<_>>(),
+        written
+    );
+    assert!(steps.iter().all(|s| !s.stopping));
+    let last = steps.last().expect("steps");
+    assert_eq!((last.written_raw, last.goal_raw), (1200, Some(1200)));
+    assert!(
+        steps
+            .iter()
+            .any(|s| s.goal_raw == Some(1200) && s.written_raw < 1200),
+        "the goal stands while the ramp climbs"
+    );
+}
+
+/// After a reconnect: a refused write is a `gate_answer` with the gate's reason, and the
+/// writes of the confirmation are noted as let through by it.
+#[test]
+fn the_gate_answers_after_a_reconnect_are_noted() {
+    let mut rig = Rig::with(recording(), Some(WITH_LOG), SimConfig::full_control());
+    let (tap, incoming) = capture();
+    rig.tap = tap;
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(1000));
+    rig.advance(secs(20));
+    rig.ui(UiIntent::Sim(SimOp::DropLink));
+    rig.advance(secs(3));
+    rig.ui(UiIntent::RequestSpeed(800));
+    rig.ui(UiIntent::Sim(SimOp::RestoreLink));
+    rig.advance(secs(2));
+    assert!(rig.view().notices.reconnect.visible);
+    rig.ui(UiIntent::RequestSpeed(900));
+    rig.ui(UiIntent::SendAndResume);
+    rig.advance(secs(10));
+    let answers: Vec<_> = records(&incoming)
+        .into_iter()
+        .filter_map(|(_, r)| match r {
+            Record::GateAnswer(answer) => Some(answer),
+            _ => None,
+        })
+        .collect();
+    let has =
+        |answer: &str, path: &str| answers.iter().any(|a| a.answer == answer && a.path == path);
+    assert!(has("refused", "link_down"), "{answers:?}");
+    assert!(has("refused", "awaiting_confirmation"), "{answers:?}");
+    assert!(
+        answers.iter().any(|a| a.answer == "permitted"
+            && a.path == "confirmation"
+            && a.value_raw == Some(900)),
+        "{answers:?}"
+    );
+    assert!(
+        !has("permitted", "reduction"),
+        "no Stop, no reduction: {answers:?}"
+    );
+}
+
+/// A Stop held during a link loss: latched with its expiry, carried out after the reconnect
+/// with the time waited and the time left, and its write before the confirmation noted as
+/// let through by the reduce-only path.
+#[test]
+fn the_latched_stop_timer_and_its_reduction_are_noted() {
+    let mut rig = Rig::with(recording(), Some(WITH_LOG), SimConfig::full_control());
+    let (tap, incoming) = capture();
+    rig.tap = tap;
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(1000));
+    rig.advance(secs(30));
+    rig.ui(UiIntent::Sim(SimOp::DropLink));
+    rig.advance(secs(3));
+    rig.ui(UiIntent::Stop);
+    rig.advance(secs(4));
+    rig.ui(UiIntent::Sim(SimOp::RestoreLink));
+    rig.advance(secs(20));
+    let log = records(&incoming);
+    let stops: Vec<_> = log
+        .iter()
+        .filter_map(|(_, r)| match r {
+            Record::Stop(stop) => Some(stop.clone()),
+            _ => None,
+        })
+        .collect();
+    let latched = stops
+        .iter()
+        .find(|s| s.kind == "latched")
+        .unwrap_or_else(|| panic!("{stops:?}"));
+    assert_eq!(latched.expires_in_ms, Some(60_000));
+    let carried = stops
+        .iter()
+        .find(|s| s.kind == "in_progress" && s.waited_ms.is_some())
+        .unwrap_or_else(|| panic!("{stops:?}"));
+    let waited = carried.waited_ms.expect("waited");
+    // Latched for the 4 s of the loss and part of the reconnect.
+    assert!((4_000..=8_000).contains(&waited), "{carried:?}");
+    assert_eq!(carried.left_ms, Some(60_000 - waited));
+    assert!(
+        log.iter().any(|(_, r)| matches!(r, Record::GateAnswer(a)
+            if a.answer == "permitted" && a.path == "reduction"
+                && a.request.as_deref() == Some("stop"))),
+        "{:?}",
+        log.iter()
+            .filter(|(_, r)| matches!(r, Record::GateAnswer(_)))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// A Stop that waits out its expiry is noted with the whole time waited and no time left.
+#[test]
+fn an_expired_latched_stop_notes_the_time_waited() {
+    let mut rig = Rig::with(recording(), Some(WITH_LOG), SimConfig::full_control());
+    let (tap, incoming) = capture();
+    rig.tap = tap;
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(1000));
+    rig.advance(secs(30));
+    rig.ui(UiIntent::Sim(SimOp::DropLink));
+    rig.advance(secs(1));
+    rig.ui(UiIntent::Stop);
+    rig.advance(secs(70));
+    let stops: Vec<_> = records(&incoming)
+        .into_iter()
+        .filter_map(|(_, r)| match r {
+            Record::Stop(stop) => Some(stop),
+            _ => None,
+        })
+        .collect();
+    let expired = stops
+        .iter()
+        .find(|s| s.kind == "expired")
+        .unwrap_or_else(|| panic!("{stops:?}"));
+    let waited = expired.waited_ms.expect("waited");
+    assert!((60_000..=61_000).contains(&waited), "{expired:?}");
+    assert_eq!(expired.left_ms, None);
+}
+
 #[test]
 fn a_deck_not_set_level_after_the_stop_is_noted() {
     let mut rig = Rig::with(recording(), Some(WITH_LOG), SimConfig::full_control());
@@ -855,4 +1047,34 @@ fn the_session_log_only_observes() {
         }
     }
     assert!(calls >= 14, "the journal's call sites were found: {calls}");
+}
+
+#[test]
+fn the_debug_info_is_saved_where_the_dialog_says_and_a_cancel_says_nothing() {
+    let mut rig = Rig::with(
+        Settings::default(),
+        Some(WITH_LOG),
+        SimConfig::full_control(),
+    );
+    rig.export_later = true;
+    rig.ui(UiIntent::ExportDebug);
+    rig.input(Input::DebugExported(Ok(
+        "Saved as /chosen/debug.zip".to_owned()
+    )));
+    let view = rig.view().troubleshooting;
+    assert!(view.export_ok && !view.exporting);
+    assert_eq!(view.export_message, "Saved as /chosen/debug.zip");
+    rig.ui(UiIntent::ExportDebug);
+    assert!(rig.view().troubleshooting.exporting);
+    rig.input(Input::ExportCancelled(crate::export::FileKind::DebugInfo));
+    let view = rig.view().troubleshooting;
+    assert!(!view.exporting && view.export_message.is_empty());
+    rig.ui(UiIntent::ExportDebug);
+    rig.input(Input::DebugExported(Ok(
+        "Saved as /home/me/Documents/d.zip".to_owned(),
+    )));
+    assert_eq!(
+        rig.view().troubleshooting.export_message,
+        "Saved as /home/me/Documents/d.zip"
+    );
 }

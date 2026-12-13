@@ -3,7 +3,9 @@
 // one; targets go in the detail lines.
 //   label, value, inline-unit (" %"), spoken-value (accessible value, default `value`)
 //   detail            first detail line.
-//   detail-strong     second line, drawn in `strong-color`, then `detail-after` (elides first).
+//   detail-strong     second line, drawn in `strong-color`, then `detail-after` (with
+//                     `fit-width` set: shown whole or left out where the line has no room for
+//                     it, never half cut; else it elides).
 //   figure            Figure.hero (speed) or .hero-secondary (incline).
 //   value-size        run screen window scaling: `Theme.font-hero * k`; default from `figure`.
 //   fit-sample, fit-width  the widest value the readout must show ("00.0") and the width
@@ -112,12 +114,18 @@ export component HeroValue {
                     font-size: root.probe-size * 0.43;
                     letter-spacing: 0;
                 }
+
+                probe-after := Body {
+                    text: root.detail-after;
+                    font-size: root.detail-size;
+                }
             }
         }
 
         // Two detail lines of fixed height, so a changing target never moves anything: the
         // first holds `detail`, the second `detail-strong` then `detail-after`. Only
-        // `detail-after` (the least important part) elides when room runs out.
+        // `detail-after` (the least important part) gives way when room runs out: it is left
+        // out whole.
         if root.detail != "": Body {
             height: self.font-size * 1.3;
             text: root.detail;
@@ -131,7 +139,7 @@ export component HeroValue {
             height: root.detail-size * 1.3;
             alignment: root.alignment == TextHorizontalAlignment.center ? center : start;
 
-            Body {
+            strong-line := Body {
                 text: root.detail-strong;
                 strong: true;
                 font-size: root.detail-size;
@@ -139,7 +147,9 @@ export component HeroValue {
             }
 
             if !root.detail-stacked: Body {
-                text: root.detail-after;
+                // Measured against the width the caller worked out (`fit-width`), not the
+                // layout's.
+                text: !root.fit || strong-line.preferred-width + probe-after.preferred-width <= root.fit-width ? root.detail-after : "";
                 font-size: root.detail-size;
                 color: Theme.text-muted;
                 overflow: elide;

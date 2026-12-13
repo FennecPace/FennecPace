@@ -46,6 +46,15 @@ export component AppRoot inherits Rectangle {
         Theme.window-height = self.height;
     }
 
+    // The Settings page is on screen (pages are not shown during a run or its summary). When
+    // it goes, its search is emptied: opened again, it shows its tabs (the open tab is kept).
+    property <bool> settings-shown: Nav.page == Page.settings && !root.in-run && !root.finished;
+    changed settings-shown => {
+        if (!root.settings-shown) {
+            Settings.search = "";
+        }
+    }
+
     // ------------------------------------------------ simulated console placement (session)
     //
     // Closed: a chip docked in the run top bar or the sidebar. Open: a floating panel dragged
@@ -610,6 +619,15 @@ export component AppRoot inherits Rectangle {
                     }
                     cancel-import => {
                         YourData.cancel-import();
+                    }
+                    data-choose-open: YourData.choose-open;
+                    data-choose-files: YourData.choose-files;
+                    data-choose-empty: YourData.choose-empty;
+                    choose-import(i) => {
+                        YourData.choose-import(i);
+                    }
+                    cancel-import-choice => {
+                        YourData.cancel-import-choice();
                     }
                     set-units(u) => {
                         Settings.set-units(u);

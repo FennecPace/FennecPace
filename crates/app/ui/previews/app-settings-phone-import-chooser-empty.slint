@@ -1,0 +1,24 @@
+// Preview only: Settings on a phone-sized window, the Data tab, Import: the chooser with no
+// data file found, saying where the app looked.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, Settings, YourData } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 800px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.settings;
+        Settings.page-tab = 4;
+        YourData.choose-open = true;
+        YourData.choose-empty = "No data file found. FennecPace looked for fennecpace-data-….json in /home/user/Documents and /home/user/Downloads.";
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

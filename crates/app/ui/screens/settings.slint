@@ -12,7 +12,8 @@
 // the host matches, see `Settings.search-matches`), grouped under its tab's name, each the
 // real row with its working control. Rows of the closed Developer and Experimental sections
 // are found too. "No setting matches." when nothing does. Clearing the search shows the tab
-// that was open. Tab and search are kept for the session (`Settings.search`).
+// that was open. The tab is kept for the session; the search (`Settings.search`) is emptied when
+// the page is left (see `AppRoot`), so the page opens with its tabs.
 //
 // Every row is declared once, here, with its tab: `rows[i]` holds its tab, title and sub
 // text, and `shown(i)` decides where it appears: in its tab while there is no search, among
@@ -36,6 +37,8 @@ import { Format } from "../format.slint";
 import { AutoLap, Density, FeatureFlag, HrZone, MuteConfirm, QuickAxis, QuickButton, QuickEdit, SettingOption, SteppedValue, UnitSystem, VoiceMessage, Volume } from "../types.slint";
 import { LicenceRow } from "../types.slint";
 import { LicencesSheet } from "licences.slint";
+import { ImportChooserSheet } from "import-chooser.slint";
+import { ImportFileRow } from "../globals.slint";
 import { Banner, Body, Button, ButtonKind, ButtonMetrics, ButtonSize, ButtonTint, Chip, Choice, IconName, ListRow, PageHeader, Panel, Scrim, ScrollThumb, SearchField, Segmented, Sheet, Small, Stepper, Switch, Tabs, Tone, ToneStyle, Caption } from "../components/kit.slint";
 
 // What the search reads of a row, and the tab it lives in.
@@ -241,6 +244,12 @@ export component SettingsPage inherits Rectangle {
     callback import-data();
     callback confirm-import();
     callback cancel-import();
+    // The desktop's chooser of the file to import (see `ImportChooserSheet`).
+    in property <bool> data-choose-open;
+    in property <[ImportFileRow]> data-choose-files;
+    in property <string> data-choose-empty;
+    callback choose-import(int);
+    callback cancel-import-choice();
     // About: the running version and the update checker (see `Updates`).
     in property <string> app-version;
     in property <bool> update-enabled: true;
@@ -1408,7 +1417,7 @@ export component SettingsPage inherits Rectangle {
     // ---------------------------------------------------- sheets of "Your data"
     property <length> sheet-width: min(root.width - 2 * Theme.space-page, 520px * Theme.zoom);
 
-    if root.data-export-open || root.data-confirm-open || root.quick-sheet-open || root.mute-confirm.visible || root.licences-open: Scrim {
+    if root.data-export-open || root.data-confirm-open || root.data-choose-open || root.quick-sheet-open || root.mute-confirm.visible || root.licences-open: Scrim {
         x: 0;
         y: 0;
         width: root.width;
@@ -1492,6 +1501,28 @@ export component SettingsPage inherits Rectangle {
                         root.cancel-import();
                     }
                 }
+            }
+        }
+    }
+
+    if root.data-choose-open: VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: root.compact ? end : center;
+        padding-left: (root.width - root.sheet-width) / 2;
+        padding-right: self.padding-left;
+        padding-bottom: root.compact ? Theme.space-page : 0;
+
+        ImportChooserSheet {
+            files: root.data-choose-files;
+            empty-text: root.data-choose-empty;
+            chosen(i) => {
+                root.choose-import(i);
+            }
+            cancel => {
+                root.cancel-import-choice();
             }
         }
     }

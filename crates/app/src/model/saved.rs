@@ -24,7 +24,7 @@
 
 use fennecpace_core::session::UnixMillis;
 
-use super::history::date;
+use super::local_time::{self, UtcOffset};
 use super::types::FoundKind;
 use super::view::Capabilities;
 
@@ -223,17 +223,20 @@ pub fn last_machine_note(device: &SavedDevice) -> String {
     )
 }
 
-/// "last used today", "last used yesterday" or "last used Wed 9 Dec" (UTC, as the history).
+/// "last used today", "last used yesterday" or "last used Wed 9 Dec", in local time with the
+/// offset in force now (`None`: UTC, the date marked as such).
 #[must_use]
-pub fn last_used(at: UnixMillis, now: UnixMillis) -> String {
-    const DAY_MS: u64 = 86_400_000;
-    let (day, today) = (at.0 / DAY_MS, now.0 / DAY_MS);
+pub fn last_used(at: UnixMillis, now: UnixMillis, offset: Option<UtcOffset>) -> String {
+    let (day, today) = (
+        local_time::day_number(at, offset),
+        local_time::day_number(now, offset),
+    );
     if day == today {
         "last used today".to_owned()
     } else if day.saturating_add(1) == today {
         "last used yesterday".to_owned()
     } else {
-        format!("last used {}", date(at))
+        format!("last used {}", local_time::date(at, offset))
     }
 }
 
@@ -424,21 +427,40 @@ mod tests {
 
     #[test]
     fn last_used_words() {
+        let utc = Some(UtcOffset::UTC);
         let now = UnixMillis(1_796_774_400_000 + 3_600_000);
-        assert_eq!(last_used(now, now), "last used today");
+        assert_eq!(last_used(now, now, utc), "last used today");
         assert_eq!(
-            last_used(UnixMillis(now.0 - DAY), now),
+            last_used(UnixMillis(now.0 - DAY), now, utc),
             "last used yesterday"
         );
         assert_eq!(
-            last_used(UnixMillis(now.0 - 2 * DAY), now),
+            last_used(UnixMillis(now.0 - 2 * DAY), now, utc),
             "last used Mon 7 Dec"
         );
         // A time after now (a clock set back) is a date, never a panic.
         assert_eq!(
-            last_used(UnixMillis(now.0 + 2 * DAY), now),
+            last_used(UnixMillis(now.0 + 2 * DAY), now, utc),
             "last used Fri 11 Dec"
         );
-        assert!(!last_used(UnixMillis(u64::MAX), UnixMillis(0)).is_empty());
+        assert!(!last_used(UnixMillis(u64::MAX), UnixMillis(0), utc).is_empty());
+        // Unknown offset: UTC, marked.
+        assert_eq!(
+            last_used(UnixMillis(now.0 - 2 * DAY), now, None),
+            "last used Mon 7 Dec (UTC)"
+        );
+    }
+
+    #[test]
+    fn last_used_counts_local_days() {
+        // 2026-12-09 23:30 UTC and 2026-12-10 00:30 UTC: two UTC days, one day in UTC-02:00.
+        let used = UnixMillis(1_796_774_400_000 + 23 * 3_600_000 + 1_800_000);
+        let now = UnixMillis(used.0 + 3_600_000);
+        let west = UtcOffset::from_seconds(-2 * 3600);
+        assert_eq!(last_used(used, now, west), "last used today");
+        assert_eq!(
+            last_used(used, now, Some(UtcOffset::UTC)),
+            "last used yesterday"
+        );
     }
 }

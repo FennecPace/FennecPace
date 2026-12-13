@@ -679,6 +679,13 @@ fn fact(f: &view::Fact) -> ui::Fact {
     }
 }
 
+fn import_row(r: &view::ImportFileRow) -> ui::ImportFileRow {
+    ui::ImportFileRow {
+        name: s(&r.name),
+        detail: s(&r.detail),
+    }
+}
+
 fn data(w: &ui::AppWindow, n: &view::DataView, p: Option<&view::DataView>) {
     let g = w.global::<ui::YourData>();
     sync!(p, n, g {
@@ -691,6 +698,9 @@ fn data(w: &ui::AppWindow, n: &view::DataView, p: Option<&view::DataView>) {
         confirm_open => set_confirm_open,
         confirm_file => set_confirm_file,
         confirm_counts => set_confirm_counts,
+        choose_open => set_choose_open,
+        choose_files => set_choose_files via |v: &Vec<view::ImportFileRow>| model(v, import_row),
+        choose_empty => set_choose_empty,
     });
 }
 
@@ -951,6 +961,10 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(YourData, on_import_data, || UiIntent::ImportData);
     on!(YourData, on_confirm_import, || UiIntent::ConfirmImport);
     on!(YourData, on_cancel_import, || UiIntent::CancelImport);
+    on!(YourData, on_choose_import, |i| UiIntent::ChooseImport(i));
+    on!(YourData, on_cancel_import_choice, || {
+        UiIntent::CancelImportChoice
+    });
 
     // The page's search runs in the UI thread; nothing goes to the model.
     window

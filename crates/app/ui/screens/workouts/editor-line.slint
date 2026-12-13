@@ -81,6 +81,11 @@ export global EditorText {
             + (distance-m > 0 ? " · ≈ " + Format.distance(distance-m) + " " + Format.distance-unit() : "")
             + " · peak " + Format.speed(peak) + " " + Format.speed-unit()
     }
+    // The same for the header line of a phone's profile, which has room for two of them
+    // beside its title at 360 px: the distance is on the list card.
+    public pure function totals-short(duration-s: int, peak: int) -> string {
+        (duration-s > 0 ? Format.duration(duration-s) : "open") + " · peak " + Format.speed(peak) + " " + Format.speed-unit()
+    }
 }
 
 // One line of the editor: a step, or the header of a repeat group. Wide: one line on the shared
@@ -399,20 +404,29 @@ export component EditorLine inherits VerticalLayout {
             }
         }
 
-        if !root.read-only: Button {
+        // Phone card: the whole line, at its own width (one column would cut the label).
+        if !root.read-only: HorizontalLayout {
             row: root.narrow ? 2 : 0;
             col: root.narrow ? 0 : 3;
-            size: ButtonSize.small;
-            icon: IconName.plus;
-            text: "Step in repeat";
-            clicked => {
-                root.add-to-repeat();
+            colspan: root.stacked ? 2 : 1;
+            alignment: start;
+
+            Button {
+                size: ButtonSize.small;
+                icon: IconName.plus;
+                text: "Step in repeat";
+                clicked => {
+                    root.add-to-repeat();
+                }
             }
         }
 
+        // Phone card: a line of their own at the right end, as on the step cards (beside the
+        // button they reach past a small phone's card).
         if !root.read-only: RowTools {
-            row: root.narrow ? 2 : 0;
-            col: root.narrow ? 1 : 4;
+            row: root.stacked ? 3 : root.narrow ? 2 : 0;
+            col: root.stacked ? 0 : root.narrow ? 1 : 4;
+            colspan: root.stacked ? 2 : 1;
             what: "repeat with its steps";
             can-up: root.data.can-move-up;
             can-down: root.data.can-move-down;

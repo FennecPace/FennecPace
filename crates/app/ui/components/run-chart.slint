@@ -157,6 +157,9 @@ export component RunChart inherits Rectangle {
     // The scale note gets a line of its own when the keys and it do not fit side by side.
     property <bool> narrow: root.width < 40 * root.label-size;
     property <length> legend-h: root.narrow ? 2 * root.legend-row : root.legend-row;
+    // Too narrow for the three keys in full (the chart beside the stats at 1024 x 768): the
+    // heart-rate key drops "· zones", the bands name themselves at the right.
+    property <bool> tight: root.width < 30 * root.label-size;
     property <string> scale-note: "max " + Format.speed-short(root.s-max) + " " + Format.speed-unit() + " · " + Format.incline-short(root.i-max) + " %";
     property <length> axis-h: root.show-time-axis ? root.label-size + Theme.space-sm : 0;
     // Height of one zone band (zone 3, the zones are about equal), and whether a label fits
@@ -284,7 +287,7 @@ export component RunChart inherits Rectangle {
         spacing: Theme.space-lg;
 
         if root.show-hr: LegendKey {
-            text: root.zones-on ? "Heart rate · zones" : "Heart rate";
+            text: root.zones-on && !root.tight ? "Heart rate · zones" : "Heart rate";
             ink: Theme.heart-rate;
             size: root.label-size;
             mark: LegendMark.curve;

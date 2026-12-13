@@ -67,9 +67,10 @@ export component Segmented {
                 }
             }
 
+            // Narrow side padding: four labels like "Normal" fit a small phone's row (360 px).
             HorizontalLayout {
-                padding-left: Theme.space-sm;
-                padding-right: Theme.space-sm;
+                padding-left: Theme.space-xs;
+                padding-right: Theme.space-xs;
 
                 Text {
                     text: option;

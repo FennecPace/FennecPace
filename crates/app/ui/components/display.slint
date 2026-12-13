@@ -577,6 +577,9 @@ export component ListRow {
 export component StatTile inherits Rectangle {
     in property <string> value;
     in property <string> unit;
+    // Shown instead of `unit` where that does not fit the tile ("Z3" for "Z3 Aerobic"): a
+    // caption is whole, never half cut. Empty: `unit` elides.
+    in property <string> short-unit;
     in property <color> value-color: Theme.text;
     in property <float> scale: 1;
 
@@ -606,12 +609,36 @@ export component StatTile inherits Rectangle {
             color: root.value-color;
         }
 
-        Caption {
+        // A slot of one caption line; the caption in it is placed, not laid out, so which text
+        // it shows may follow the tile's width.
+        Rectangle {
+            height: probe-unit.preferred-height;
+
+            Caption {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                text: root.short-unit != "" && probe-unit.preferred-width > parent.width
+                    ? root.short-unit.to-uppercase() : root.unit.to-uppercase();
+                font-size: Theme.font-caption * max(1, root.scale);
+                horizontal-alignment: center;
+                letter-spacing: 0.06 * Theme.font-caption;
+                overflow: elide;
+            }
+        }
+    }
+
+    // Hidden probe of the full caption, outside the flow.
+    Rectangle {
+        width: 0;
+        height: 0;
+        visible: false;
+
+        probe-unit := Caption {
             text: root.unit.to-uppercase();
             font-size: Theme.font-caption * max(1, root.scale);
-            horizontal-alignment: center;
             letter-spacing: 0.06 * Theme.font-caption;
-            overflow: elide;
         }
     }
 }

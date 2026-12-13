@@ -323,11 +323,14 @@ fn export_on_the_summary_writes_the_fit_file_of_this_run() {
         .iter()
         .rev()
         .find_map(|c| match c {
-            Command::ExportRun { info, format, .. } => Some((info.id, *format)),
+            Command::ExportRun {
+                info, format, ask, ..
+            } => Some((info.id, *format, *ask)),
             _ => None,
         })
         .expect("an export was asked for");
-    assert_eq!(exported, (id, RunFormat::Fit));
+    // The user asked for the file, so he is asked where it goes.
+    assert_eq!(exported, (id, RunFormat::Fit, true));
     assert_eq!(rig.run_files.len(), 1);
     let history = rig.view().history;
     assert!(history.export_ok);
@@ -352,6 +355,13 @@ fn finish_exports_a_fit_file_when_the_setting_is_on() {
     assert!(rig.run_files.is_empty(), "not before Finish");
     rig.ui(UiIntent::FinishRun);
     assert_eq!(rig.run_files.len(), 1);
+    // Nobody asked for this file at this moment: no question where to save it.
+    assert!(
+        rig.commands
+            .iter()
+            .any(|c| matches!(c, Command::ExportRun { ask: false, .. })),
+        "the export on Finish goes to the usual folder"
+    );
     assert!(
         rig.run_files[0].0.ends_with(".fit"),
         "{}",

@@ -1,0 +1,16 @@
+// Preview only: the Workouts editor page on a small phone, 360 x 780 (after a tap on a
+// workout), with the paste error of the sample data, the profile shown: its title is whole.
+// No bottom bar: the page alone.
+
+import { WorkoutsHost } from "workouts-page.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 780px;
+
+    WorkoutsHost {
+        window: 360px;
+        phone: true;
+        editor: true;
+    }
+}

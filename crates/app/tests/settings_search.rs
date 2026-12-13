@@ -78,7 +78,7 @@ struct Case {
     shows: &'static [(&'static str, usize)],
 }
 
-const CASES: [Case; 22] = [
+const CASES: [Case; 23] = [
     // Two words, in titles and sub texts of two tabs ("Manual and auto laps." under Sound on
     // lap); "Density" holds "auto" only, "Sounds" "laps" only.
     Case {
@@ -174,10 +174,14 @@ const CASES: [Case; 22] = [
         query: "open source",
         shows: &[("about-panel", 1), ("licences", 1)],
     },
-    // Also the import's hint, which names the downloads folder.
     Case {
         query: "download",
-        shows: &[("sound-panel", 1), ("voice", 1), ("import-data", 1)],
+        shows: &[("sound-panel", 1), ("voice", 1)],
+    },
+    // The import's hint: the system's dialog takes a file from anywhere.
+    Case {
+        query: "anywhere",
+        shows: &[("data-panel", 1), ("import-data", 1)],
     },
     Case {
         query: "xyzzy",
@@ -271,6 +275,7 @@ fn settings_search_finds_exactly_the_matching_rows() {
             screen: Some(Arc::new(NoScreen)),
             speaker: Some(Arc::new(Voices)),
             foot_pod: None,
+            zone: None,
         },
     )
     .expect("controller");

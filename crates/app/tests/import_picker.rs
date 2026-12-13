@@ -124,6 +124,7 @@ fn a_file_picked_later_is_checked_and_confirmed_and_a_cancel_says_nothing() {
             screen: Some(Arc::new(NoScreen)),
             speaker: None,
             foot_pod: None,
+            zone: None,
         },
     )
     .expect("controller");

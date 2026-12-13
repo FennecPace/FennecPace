@@ -113,12 +113,13 @@ export component SectionLabel {
     HorizontalLayout {
         spacing: Theme.space-sm * root.scale;
 
+        // The title is never cut: where both do not fit, the note gives way.
         Overline {
             text: root.text.to-uppercase();
             font-size: Theme.font-label * root.scale;
             color: root.color;
             vertical-alignment: center;
-            overflow: elide;
+            min-width: self.preferred-width;
             horizontal-stretch: 1;
         }
 
@@ -130,6 +131,8 @@ export component SectionLabel {
             vertical-alignment: center;
             horizontal-alignment: right;
             horizontal-stretch: 0;
+            min-width: 0;
+            overflow: elide;
         }
     }
 }

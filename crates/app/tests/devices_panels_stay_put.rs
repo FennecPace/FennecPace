@@ -376,6 +376,7 @@ fn devices_panels_stay_in_place_whatever_a_device_does() {
             screen: Some(Arc::new(NoScreen)),
             speaker: None,
             foot_pod: None,
+            zone: None,
         },
     )
     .expect("controller");

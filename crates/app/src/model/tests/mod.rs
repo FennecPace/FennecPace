@@ -91,6 +91,9 @@ pub struct Rig {
     /// Every command the model gave.
     pub commands: Vec<Command>,
     pub now: Duration,
+    /// The offset of local time the rig hands the model with every tick, as the driver does
+    /// once a second; UTC unless a test says otherwise.
+    pub utc_offset: Option<crate::model::local_time::UtcOffset>,
     /// The device of a check that was started and not cancelled: [`Rig::finish_check`] ends it.
     pub checking: Option<DeviceId>,
     /// The simulator profile the model chose last.
@@ -130,12 +133,23 @@ pub struct Rig {
     /// Every data export asked for: settings, workouts and devices handed over.
     pub data_exports: Vec<Command>,
     /// What a search for a data file to import finds.
+    /// What `FindImport` lists for the app's own chooser; `None`: it answers with
+    /// [`Rig::import_ready`] as a system picker would.
+    pub import_choices: Option<crate::model::data::ImportChoices>,
+    /// Every `OpenImport` asked for: the path and the name.
+    pub opened: Vec<(std::path::PathBuf, String)>,
+    /// What an `OpenImport` answers.
+    pub open_result: Result<crate::model::data::Preview, String>,
     pub import_ready: Result<super::data::Preview, String>,
     /// What applying it gives back (as the driver's `backup::apply` would).
     pub import_applied: Option<crate::backup::Imported>,
     /// The search is not answered at once, as with the system's picker on Android: the test
     /// sends the answer itself.
     pub import_later: bool,
+    /// Exports are not answered at once, as with the desktop's "Save as" dialog: the test
+    /// sends the answer itself (saved, cancelled, or saved into the usual folder without a
+    /// dialog).
+    pub export_later: bool,
 }
 
 /// The exporter of [`Rig`]: keeps the files, or fails as told.
@@ -178,6 +192,7 @@ impl Rig {
             writes: Vec::new(),
             commands: Vec::new(),
             now: Duration::ZERO,
+            utc_offset: Some(crate::model::local_time::UtcOffset::UTC),
             checking: None,
             profile: Profile::FullControl,
             exports: Vec::new(),
@@ -196,9 +211,13 @@ impl Rig {
             run_export_error: None,
             workouts_save_error: None,
             data_exports: Vec::new(),
+            import_choices: None,
+            opened: Vec::new(),
+            open_result: Err("not read".to_owned()),
             import_ready: Err("No data file found.".to_owned()),
             import_applied: None,
             import_later: false,
+            export_later: false,
         }
     }
 
@@ -246,6 +265,14 @@ impl Rig {
 
     fn perform(&mut self, command: Command) -> Vec<Input> {
         match command {
+            Command::ExportReport { .. }
+            | Command::ExportDebug { .. }
+            | Command::ExportRun { .. }
+            | Command::ExportData { .. }
+                if self.export_later =>
+            {
+                Vec::new()
+            }
             Command::Connect(_) | Command::ConnectSensor(_) if self.stall_connects => Vec::new(),
             Command::Gatt(action) => vec![self.gatt(action)],
             Command::Connect(DeviceId::Simulator) => {
@@ -315,6 +342,7 @@ impl Rig {
                 info,
                 samples,
                 format,
+                ..
             } => {
                 // As the driver: the series from the store when the model does not have it.
                 let samples = samples.or_else(|| {
@@ -339,6 +367,15 @@ impl Rig {
                 ))]
             }
             Command::FindImport if self.import_later => Vec::new(),
+            Command::FindImport if self.import_choices.is_some() => {
+                vec![Input::ImportChoices(
+                    self.import_choices.clone().unwrap_or_default(),
+                )]
+            }
+            Command::OpenImport { path, name } => {
+                self.opened.push((path, name));
+                vec![Input::ImportReady(self.open_result.clone())]
+            }
             Command::FindImport => vec![Input::ImportReady(self.import_ready.clone())],
             Command::ApplyImport => vec![Input::Imported(
                 self.import_applied
@@ -579,6 +616,7 @@ impl Rig {
             let snapshot = self.device.snapshot();
             self.input(Input::Sim(snapshot));
             let now = UnixMillis(1_796_774_400_000 + u64::try_from(self.now.as_millis()).unwrap());
+            self.input(Input::UtcOffset(self.utc_offset));
             self.input(Input::Tick { elapsed: d, now });
         }
     }
@@ -587,6 +625,7 @@ impl Rig {
     pub fn tick_model(&mut self, span: Duration) {
         self.now = self.now.saturating_add(span);
         let now = UnixMillis(1_796_774_400_000 + u64::try_from(self.now.as_millis()).unwrap());
+        self.input(Input::UtcOffset(self.utc_offset));
         self.input(Input::Tick { elapsed: span, now });
     }
 

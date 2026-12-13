@@ -63,18 +63,29 @@ pub struct Job {
 ///
 /// Why the zip could not be built or exported, in plain words.
 pub fn export(job: Job, exporter: &dyn ReportExporter) -> Result<String, String> {
+    let file_name = job.file_name.clone();
+    let bytes = zip(job)?;
+    exporter.export_bytes(&file_name, &bytes, MIME)
+}
+
+/// Builds the zip, once the log writer has flushed (or not in time). Blocks: run it on its own
+/// thread.
+///
+/// # Errors
+///
+/// Why the zip could not be built, in plain words.
+pub fn zip(job: Job) -> Result<Vec<u8>, String> {
     if let Some(flushed) = &job.flushed {
         // A writer that does not answer in time is not waited for: the zip then holds what
         // is on disk.
         let _ = flushed.recv_timeout(FLUSH_WAIT);
     }
-    let bytes = build(
+    build(
         job.logs.as_deref(),
         &job.info,
         job.check_report.as_deref(),
         MAX_LOG_BYTES,
-    )?;
-    exporter.export_bytes(&job.file_name, &bytes, MIME)
+    )
 }
 
 /// The session logs in `dir` that go into a zip: newest first (by name, which carries the

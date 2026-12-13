@@ -108,6 +108,11 @@ fn every_record() -> Vec<Record> {
             target_raw: -5,
             goal_raw: Some(-20),
         }),
+        Record::RampStep(RampStep {
+            written_raw: 650,
+            goal_raw: Some(1000),
+            stopping: false,
+        }),
         Record::CommandFailed(CommandFailed {
             request: "set_target_speed".to_owned(),
             failure: "timeout".to_owned(),
@@ -121,9 +126,19 @@ fn every_record() -> Vec<Record> {
             state: "reduction_only".to_owned(),
             detail: None,
         }),
+        Record::GateAnswer(GateAnswer {
+            answer: "permitted".to_owned(),
+            path: "reduction".to_owned(),
+            request: Some("set_target_speed".to_owned()),
+            value_raw: Some(700),
+            detail: None,
+        }),
         Record::Stop(Stop {
-            cause: "console".to_owned(),
-            kind: "stop".to_owned(),
+            cause: "user".to_owned(),
+            kind: "in_progress".to_owned(),
+            expires_in_ms: None,
+            waited_ms: Some(4200),
+            left_ms: Some(55_800),
         }),
         Record::Step(Step {
             index: 0,
@@ -275,7 +290,7 @@ fn writer_writes_every_type_and_finishes_with_its_counts() {
         last.record,
         Record::LogEnd(LogEnd {
             reason: "closed".to_owned(),
-            records: 18,
+            records: u64::try_from(written.len()).unwrap(),
             dropped: 2,
             bytes,
         })
@@ -540,6 +555,80 @@ fn unknown_types_and_fields_are_skipped() {
     assert_eq!(entries[0].record, Record::Gap(Gap { dropped: 4 }));
     assert_eq!(entries[0].t_ms, 5);
     assert_eq!(entries[1].record, Record::Link(link(LinkEvent::Unknown)));
+}
+
+#[test]
+fn the_latch_timer_fields_stay_readable_both_ways() {
+    // A `stop` written before the timer fields reads with none of them.
+    let (entries, errors, _) = read_all(concat!(
+        r#"{"cause":"user","kind":"latched","t_ms":7,"type":"stop"}"#,
+        "\n"
+    ));
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        entries[0].record,
+        Record::Stop(Stop {
+            cause: "user".to_owned(),
+            kind: "latched".to_owned(),
+            ..Stop::default()
+        })
+    );
+    // A reader of the older `stop` (cause and kind only) reads the new one: unknown fields
+    // are ignored, as for every record.
+    #[derive(serde::Deserialize, Debug, PartialEq)]
+    struct OlderStop {
+        cause: String,
+        kind: String,
+    }
+    let text = line(
+        0,
+        &Record::Stop(Stop {
+            cause: "user".to_owned(),
+            kind: "latched".to_owned(),
+            expires_in_ms: Some(60_000),
+            ..Stop::default()
+        }),
+    )
+    .unwrap();
+    assert!(text.contains(r#""expires_in_ms":60000"#), "{text}");
+    let older: OlderStop = serde_json::from_str(&text).unwrap();
+    assert_eq!(older.kind, "latched");
+}
+
+#[test]
+fn a_reader_that_does_not_know_the_new_types_skips_them() {
+    // `ramp_step` and `gate_answer` as an older reader sees them: types it does not know. The
+    // same rule as for any later type: skipped and counted, the rest reads on.
+    let step = line(
+        1,
+        &Record::RampStep(RampStep {
+            written_raw: 650,
+            goal_raw: Some(1000),
+            stopping: false,
+        }),
+    )
+    .unwrap()
+    .replace("ramp_step", "from_the_future");
+    let answer = line(
+        2,
+        &Record::GateAnswer(GateAnswer {
+            answer: "refused".to_owned(),
+            path: "awaiting_confirmation".to_owned(),
+            request: None,
+            value_raw: None,
+            detail: None,
+        }),
+    )
+    .unwrap()
+    .replace("gate_answer", "from_the_future_too");
+    let text = format!(
+        "{step}\n{answer}\n{}\n",
+        r#"{"dropped":1,"t_ms":3,"type":"gap"}"#
+    );
+    let (entries, errors, reader) = read_all(&text);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(reader.skipped(), 2);
+    assert_eq!(entries.len(), 1);
 }
 
 fn start_line(version: u64, format: &str) -> String {

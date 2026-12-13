@@ -36,6 +36,7 @@ fn run(n: u128, offset_s: u64, secs: u64) -> StoredRun {
         info: RunInfo {
             id: RunId::from_u128(n),
             start,
+            utc_offset: Some(UtcOffset::UTC),
             end: UnixMillis(start.0 + secs * 1000 + 3000),
             name: format!("Run {n}"),
             workout: None,
@@ -187,14 +188,23 @@ fn full_export() -> (
 }
 
 #[test]
-fn file_name_follows_the_time_in_utc() {
+fn file_name_follows_the_time_in_local_time() {
+    let utc = Some(UtcOffset::UTC);
     assert_eq!(
-        file_name(UnixMillis(START)),
+        file_name(UnixMillis(START), utc),
         "fennecpace-data-20261209-073015.json"
     );
     assert_eq!(
-        file_name(UnixMillis(0)),
+        file_name(UnixMillis(0), utc),
         "fennecpace-data-19700101-000000.json"
+    );
+    assert_eq!(
+        file_name(UnixMillis(START), UtcOffset::from_seconds(14 * 3600)),
+        "fennecpace-data-20261209-213015.json"
+    );
+    assert_eq!(
+        file_name(UnixMillis(START), None),
+        "fennecpace-data-20261209-073015Z.json"
     );
 }
 
@@ -473,7 +483,7 @@ fn an_unreadable_stored_run_is_left_out_of_the_export_and_counted() {
     // The newer run's file is damaged after the list was read.
     let newest = dir.join("runs").join(format!(
         "{}.json",
-        runs::base_name(UnixMillis(START + 60_000))
+        runs::base_name(UnixMillis(START + 60_000), Some(UtcOffset::UTC))
     ));
     fs::write(&newest, "{").expect("damaged");
     let file = export(
@@ -489,26 +499,31 @@ fn an_unreadable_stored_run_is_left_out_of_the_export_and_counted() {
 }
 
 #[test]
-fn the_newest_data_file_is_found_and_others_are_ignored() {
+fn every_data_file_is_listed_and_others_are_ignored() {
     let a = temp_dir();
     let b = temp_dir();
-    assert_eq!(find_newest(&[a.clone(), b.clone()]), None);
-    assert_eq!(find_newest(&[]), None);
+    assert_eq!(list_data_files(&[a.clone(), b.clone()]), Vec::new());
+    assert_eq!(list_data_files(&[]), Vec::new());
     fs::write(a.join("fennecpace-data-20261201-000000.json"), "{}").expect("written");
     fs::write(a.join("notes.json"), "{}").expect("written");
     fs::write(a.join("fennecpace-check-20261231-000000.json"), "{}").expect("written");
     fs::create_dir(a.join("fennecpace-data-dir.json")).expect("dir");
-    std::thread::sleep(Duration::from_millis(20));
-    fs::write(b.join("fennecpace-data-20261101-000000.json"), "{}").expect("written");
-    // By modification time: the one in `b` was written last.
+    fs::write(b.join("fennecpace-data-20261101-000000Z.json"), "{ }").expect("written");
+    let mut found = list_data_files(&[a.clone(), b.clone(), a.join("missing")]);
+    found.sort_by(|x, y| x.path.cmp(&y.path));
+    let mut expected = vec![
+        (a.join("fennecpace-data-20261201-000000.json"), 2),
+        (b.join("fennecpace-data-20261101-000000Z.json"), 3),
+    ];
+    expected.sort();
     assert_eq!(
-        find_newest(&[a.clone(), b.clone(), a.join("missing")]),
-        Some(b.join("fennecpace-data-20261101-000000.json"))
+        found
+            .iter()
+            .map(|f| (f.path.clone(), f.bytes))
+            .collect::<Vec<_>>(),
+        expected
     );
-    assert_eq!(
-        find_newest(std::slice::from_ref(&a)),
-        Some(a.join("fennecpace-data-20261201-000000.json"))
-    );
+    assert!(found.iter().all(|f| f.modified.is_some()));
 }
 
 #[test]
@@ -551,7 +566,7 @@ fn five_hundred_hour_runs_stay_under_sixty_megabytes() {
 
 mod picking {
     use super::*;
-    use crate::backup::pick::{ImportPicker, NewestDataFile, Picked, PickedFile, open};
+    use crate::backup::pick::{DataFolders, ImportPicker, Picked, PickedFile, open};
 
     /// The picker's answer, as the driver receives it.
     fn answer(picker: &dyn ImportPicker) -> Picked {
@@ -575,8 +590,21 @@ mod picking {
         let (_, _, _, _, text) = full_export();
         let desktop = temp_dir();
         fs::write(desktop.join("fennecpace-data-20261209-073015.json"), &text).expect("written");
-        let picker = NewestDataFile::new(vec![desktop.clone()]).expect("a folder");
-        let from_desktop = open(answer(&picker), picker.max_bytes()).expect("not cancelled");
+        let picker = DataFolders::new(vec![desktop.clone()]).expect("a folder");
+        // The desktop lists the file; the one chosen is opened by its path.
+        let listing = picker.list().expect("a chooser");
+        let [chosen] = listing.files.as_slice() else {
+            panic!("one file");
+        };
+        let from_desktop = open(
+            Picked::File(PickedFile {
+                path: chosen.path.clone(),
+                name: chosen.path.display().to_string(),
+                copy: false,
+            }),
+            picker.max_bytes(),
+        )
+        .expect("not cancelled");
         let phone = temp_dir();
         let from_phone =
             open(Picked::File(copy_of(&phone, &text)), MAX_IMPORT_BYTES).expect("not cancelled");
@@ -681,30 +709,82 @@ mod picking {
     }
 
     #[test]
-    fn the_desktop_picker_says_where_to_put_a_file_when_there_is_none() {
+    fn the_desktop_picker_lists_for_the_apps_chooser_and_never_picks_by_itself() {
+        let (_, _, _, _, text) = full_export();
         let dir = temp_dir();
-        let picker = NewestDataFile::new(vec![dir.clone()]).expect("a folder");
+        let picker = DataFolders::new(vec![dir.clone()]).expect("a folder");
         assert_eq!(
-            answer(&picker),
-            Picked::Failed(format!(
-                "No data file found. Put a fennecpace-data-….json file into {}.",
-                dir.display()
-            ))
+            picker.list(),
+            Some(crate::backup::pick::Listing {
+                files: Vec::new(),
+                folders: vec![dir.clone()],
+            })
+        );
+        fs::write(dir.join("fennecpace-data-20261209-073015.json"), &text).expect("written");
+        assert_eq!(picker.list().map(|l| l.files.len()), Some(1));
+        // Its `pick` is not used; it takes nothing on its own.
+        assert_eq!(answer(&picker), Picked::Cancelled);
+        assert_eq!(
+            picker.hint(),
+            "Choose a data file from your documents or downloads folder."
         );
     }
 
     #[test]
-    fn the_desktop_picker_says_it_takes_the_newest_data_file() {
-        let picker = NewestDataFile::new(vec![temp_dir()]).expect("a folder");
-        assert_eq!(
-            picker.hint(),
-            "From the newest data file in your documents or downloads folder."
+    fn a_file_gone_between_the_list_and_the_choice_is_refused_with_its_reason() {
+        let (_, _, _, _, text) = full_export();
+        let dir = temp_dir();
+        let path = dir.join("fennecpace-data-20261209-073015.json");
+        fs::write(&path, &text).expect("written");
+        let picker = DataFolders::new(vec![dir.clone()]).expect("a folder");
+        let listing = picker.list().expect("a chooser");
+        fs::remove_file(&path).expect("removed");
+        let chosen = &listing.files[0];
+        let why = open(
+            Picked::File(PickedFile {
+                path: chosen.path.clone(),
+                name: chosen.path.display().to_string(),
+                copy: false,
+            }),
+            picker.max_bytes(),
+        )
+        .expect("not cancelled")
+        .expect_err("refused");
+        assert!(
+            why.starts_with(&format!("{} cannot be imported: ", path.display())),
+            "{why}"
         );
     }
 
     #[test]
     fn without_folders_there_is_no_desktop_picker() {
-        assert!(NewestDataFile::new(Vec::new()).is_none());
+        assert!(DataFolders::new(Vec::new()).is_none());
+    }
+
+    #[test]
+    fn the_dialog_picker_answers_from_its_thread_and_falls_back_to_the_chooser() {
+        use crate::backup::pick::{DIALOG_HINT, SystemDialog};
+        fn no_dialog() -> Picked {
+            Picked::Unavailable("no portal".to_owned())
+        }
+        let (_, _, _, _, text) = full_export();
+        let dir = temp_dir();
+        fs::write(dir.join("fennecpace-data-20261209-073015.json"), &text).expect("written");
+        let picker = SystemDialog::with_dialog(vec![dir.clone()], no_dialog).expect("a folder");
+        assert_eq!(answer(&picker), Picked::Unavailable("no portal".to_owned()));
+        // The dialog is the picker; the chooser only stands in for it.
+        assert_eq!(picker.list(), None);
+        assert_eq!(picker.fallback().map(|l| l.files.len()), Some(1));
+        assert_eq!(picker.hint(), DIALOG_HINT);
+        assert!(SystemDialog::with_dialog(Vec::new(), no_dialog).is_none());
+        // A picker without a chooser fails the import with the reason.
+        assert_eq!(
+            open(
+                Picked::Unavailable("no portal".to_owned()),
+                MAX_IMPORT_BYTES
+            ),
+            Some(Err("No file dialog could be opened: no portal".to_owned()))
+        );
     }
 }
 

@@ -70,7 +70,9 @@ export global ButtonMetrics {
     public pure function padding(size: ButtonSize) -> length {
         size == ButtonSize.small ? Theme.space-md * (Theme.dense ? Theme.zoom : 1)
             : size == ButtonSize.large ? (Theme.small ? Theme.space-sm : Theme.space-xl)
-            : size == ButtonSize.tile ? Theme.space-sm
+            // Tiles centre their text; a narrow edge lets "Workouts" fit a tile of a 360 px
+            // phone's bottom bar.
+            : size == ButtonSize.tile ? Theme.space-xs
             : Theme.space-lg * (Theme.dense ? Theme.zoom : 1)
     }
 }

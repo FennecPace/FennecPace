@@ -1216,6 +1216,13 @@ impl Check {
         }
     }
 
+    /// The user cancelled the "Save as" dialog: nothing was written, nothing to show.
+    pub fn export_cancelled(&mut self) {
+        if self.export == Export::Writing {
+            self.export = Export::No;
+        }
+    }
+
     // --- the view ---------------------------------------------------------------------------
 
     /// The view of the check. `enabled`: the feature's entry point is shown.

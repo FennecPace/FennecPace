@@ -209,6 +209,8 @@ export component RunScreen inherits Rectangle {
     property <RunStat> stat-hr: {
         value: telemetry.heart-rate > 0 ? "\{telemetry.heart-rate}" : "—",
         unit: zone-shown ? "Z\{telemetry.hr-zone} " + hr-zones[telemetry.hr-zone - 1].name : "bpm",
+        // A narrow tile (1024 x 640) names the zone by its number only.
+        short-unit: zone-shown ? "Z\{telemetry.hr-zone}" : "",
         heart: true,
     };
     property <RunStat> stat-distance: { value: Format.distance(telemetry.distance-m), unit: Format.distance-unit() };
@@ -318,6 +320,10 @@ export component RunScreen inherits Rectangle {
     property <length> stats-h: Theme.height-tile * root.k;
     // Least chart height worth stacking under the stat row: room for five zone bands.
     property <length> chart-min-h: 2.5 * root.stats-h;
+    // The 3 x 2 stats beside the chart: never narrower than three tiles that hold a value
+    // like "21:41" whole (1024 x 768 would give them 40 % of the column, too little).
+    property <length> stat-gap: Theme.space-md * min(1, root.k);
+    property <length> side-stats-w: max(root.left-w * 0.4, 3 * (3.2 * Theme.font-stat * root.k + 2 * Theme.space-sm) + 2 * root.stat-gap);
     property <length> control-h: Theme.height-lg * root.kc;
 
     if !root.compact: VerticalLayout {
@@ -497,7 +503,8 @@ export component RunScreen inherits Rectangle {
                 // of six stats over the chart. Where that would leave the chart too flat for its
                 // heart-rate zones (1536 x 864), the stats go into a 3 x 2 block on the left and
                 // the chart takes the band's full height beside them. Below two stat rows
-                // (1024 x 640) the band holds one stat row and the chart only if there is room.
+                // (1024 x 640) the chart gives way: the band holds the stat row alone, and the
+                // speed, incline and quick tiles above keep their size.
                 band := Rectangle {
                     vertical-stretch: 1;
                     min-height: root.stats-h;
@@ -516,12 +523,12 @@ export component RunScreen inherits Rectangle {
                             stats: root.stats;
                         }
 
-                        // The chart needs some height to say anything; below that the band
-                        // holds the stats only.
+                        // The chart needs the height of its five zone bands to say anything;
+                        // below that the band holds the stats only.
                         Rectangle {
                             vertical-stretch: 1;
 
-                            if self.height >= Theme.height-tile: RunChart {
+                            if self.height >= root.chart-min-h: RunChart {
                                 points: root.chart;
                                 markers: root.chart-markers;
                                 speed-max: root.cap-speed;
@@ -538,7 +545,7 @@ export component RunScreen inherits Rectangle {
                         spacing: root.row-gap;
 
                         VerticalLayout {
-                            width: root.left-w * 0.4;
+                            width: root.side-stats-w;
                             alignment: start;
 
                             StatGrid {
@@ -797,79 +804,124 @@ export component RunScreen inherits Rectangle {
                 nudge(d) => { root.request-incline-delta(d); }
             }
 
-            if !root.waiting && root.workout-mode: WorkoutPane {
-                vertical-stretch: 1;
-                countdown: root.countdown;
-                workout: root.workout;
-                steps: root.steps;
-                stale: root.stale;
-                cap-speed: root.cap-speed;
-            }
+            // Band under the incline tile: the plan (quick panel or workout pane) over the stats
+            // or chart box. Blocking notices lie over its top, on the plan, never over the speed
+            // or incline value and never over the control row. Outside the flow: nothing moves
+            // when a notice comes or goes.
+            plan-band := Rectangle {
+                vertical-stretch: root.workout-mode || root.waiting ? 1 : 0;
 
-            if !root.waiting && !root.workout-mode: QuickPanel {
-                columns: 4;
-                speeds: root.quick-speeds;
-                inclines: root.quick-inclines;
-                cap-speed: root.cap-speed;
-                cap-incline: root.cap-incline;
-                speed-enabled: root.controls-enabled && root.speed-writable;
-                incline-enabled: root.controls-enabled && root.incline-writable;
-                speed(v) => { root.quick-speed(v); }
-                incline(v) => { root.quick-incline(v); }
-            }
+                VerticalLayout {
+                    spacing: Theme.space-sm;
 
-            // Stats or a compact chart (heart rate with its zones when there are readings, else
-            // speed and incline), one at a time in a fixed box; a tap turns the page. The lap
-            // flash lies over it.
-            Rectangle {
-                vertical-stretch: 0;
-                height: 2 * phone-stats-row.min-height + Theme.space-sm + phone-pager.dots-height + Theme.space-xs;
-
-                // Not shown: measures the height of one stat row for the box.
-                phone-stats-row := StatGrid {
-                    visible: false;
-                    width: 0;
-                    height: 0;
-                    stats: [root.stat-distance];
-                }
-
-                phone-pager := Pager {
-                    width: parent.width;
-                    height: parent.height;
-                    label: "Stats or chart";
-                    current <=> root.phone-page;
-
-                    if phone-pager.current == 0: StatGrid {
-                        x: 0;
-                        y: 0;
-                        width: parent.width;
-                        height: phone-pager.content-height;
+                    if !root.waiting && root.workout-mode: WorkoutPane {
+                        vertical-stretch: 1;
+                        countdown: root.countdown;
+                        workout: root.workout;
+                        steps: root.steps;
                         stale: root.stale;
-                        stats: root.stats;
+                        cap-speed: root.cap-speed;
                     }
 
-                    if phone-pager.current == 1: RunChart {
-                        x: 0;
-                        y: 0;
-                        width: parent.width;
-                        height: phone-pager.content-height;
-                        points: root.chart;
-                        markers: root.chart-markers;
-                        speed-max: root.cap-speed;
-                        incline-max: root.cap-incline;
-                        font-size: Theme.font-caption;
-                        show-hr: root.chart-has-hr;
-                        hr-zones: root.hr-zones;
-                        show-zones: root.hr-zones-enabled;
+                    if !root.waiting && !root.workout-mode: QuickPanel {
+                        columns: 4;
+                        speeds: root.quick-speeds;
+                        inclines: root.quick-inclines;
+                        cap-speed: root.cap-speed;
+                        cap-incline: root.cap-incline;
+                        speed-enabled: root.controls-enabled && root.speed-writable;
+                        incline-enabled: root.controls-enabled && root.incline-writable;
+                        speed(v) => { root.quick-speed(v); }
+                        incline(v) => { root.quick-incline(v); }
+                    }
+
+                    // Stats or a compact chart (heart rate with its zones when there are readings, else
+                    // speed and incline), one at a time in a fixed box; a tap turns the page. The lap
+                    // flash lies over it.
+                    stats-box := Rectangle {
+                        vertical-stretch: 0;
+                        height: 2 * phone-stats-row.min-height + Theme.space-sm + phone-pager.dots-height + Theme.space-xs;
+
+                        // Not shown: measures the height of one stat row for the box.
+                        phone-stats-row := StatGrid {
+                            visible: false;
+                            width: 0;
+                            height: 0;
+                            stats: [root.stat-distance];
+                        }
+
+                        phone-pager := Pager {
+                            width: parent.width;
+                            height: parent.height;
+                            label: "Stats or chart";
+                            current <=> root.phone-page;
+
+                            if phone-pager.current == 0: StatGrid {
+                                x: 0;
+                                y: 0;
+                                width: parent.width;
+                                height: phone-pager.content-height;
+                                stale: root.stale;
+                                stats: root.stats;
+                            }
+
+                            if phone-pager.current == 1: RunChart {
+                                x: 0;
+                                y: 0;
+                                width: parent.width;
+                                height: phone-pager.content-height;
+                                points: root.chart;
+                                markers: root.chart-markers;
+                                speed-max: root.cap-speed;
+                                incline-max: root.cap-incline;
+                                font-size: Theme.font-caption;
+                                show-hr: root.chart-has-hr;
+                                hr-zones: root.hr-zones;
+                                show-zones: root.hr-zones-enabled;
+                            }
+                        }
+
+                        if root.flash-visible: RunLapFlash {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: parent.height;
+                            lap: root.lap-flash;
+                        }
                     }
                 }
 
-                if root.flash-visible: RunLapFlash {
-                    x: 0;
+                // As wide as the run's other notices (window less a small margin). Where the
+                // banner is taller than the plan (a workout on a short phone) it takes the whole
+                // band: the stats give way until the notice is gone, never half covered.
+                if root.any-notice && !root.waiting: Rectangle {
+                    x: Theme.space-sm - Theme.space-md;
                     y: 0;
-                    width: parent.width;
-                    height: parent.height;
-                    lap: root.lap-flash;
+                    width: parent.width + 2 * (Theme.space-md - Theme.space-sm);
+                    height: phone-notices.preferred-height > plan-band.height - stats-box.height - Theme.space-sm
+                        ? max(plan-band.height, phone-notices.preferred-height) : phone-notices.preferred-height;
+                    background: Theme.background;
+
+                    // What lies under the notice takes no taps.
+                    TouchArea { }
+
+                    phone-notices := RunNotices {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: self.preferred-height;
+                        link-lost: root.link-lost;
+                        console-override: root.console-override;
+                        failure: root.command-failure;
+                        closing: root.close.stopping;
+                        stop-latched: root.stop-latched;
+                        retry-link => { root.retry-link(); }
+                        end-run-and-save => { root.end-run-and-save(); }
+                        keep-console-value => { root.keep-console-value(); }
+                        back-to-plan => { root.back-to-plan(); }
+                        dismiss-console-override => { root.dismiss-console-override(); }
+                        dismiss-failure => { root.dismiss-command-failure(); }
+                    }
                 }
             }
 
@@ -924,8 +976,9 @@ export component RunScreen inherits Rectangle {
     }
 
     // Blocking notices over the header: never in the flow, never over Stop (desktop: over the
-    // top bar, far above Stop at the bottom of the right column; phone: above the control row).
-    if root.any-notice: RunNotices {
+    // top bar, far above Stop at the bottom of the right column; phone, waiting for the belt:
+    // above the control row). The phone run lays them over its plan band (see above).
+    if root.any-notice && (!root.compact || root.waiting): RunNotices {
         scale: root.compact ? 1 : root.kc;
         x: root.compact ? Theme.space-sm : root.pad;
         y: Theme.space-sm;

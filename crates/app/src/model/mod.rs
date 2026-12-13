@@ -102,6 +102,7 @@ pub mod fields;
 pub mod foot_pod;
 pub mod history;
 pub mod journal;
+pub mod local_time;
 mod present;
 pub mod quick;
 pub mod saved;
@@ -153,6 +154,7 @@ use self::chart::Chart;
 use self::check::{Ask, Belt, BeltEvent, Bounds, Check, Kind, Plan, Wish};
 use self::history::{History, RunFacts, StoredRun};
 use self::journal::Journal;
+use self::local_time::UtcOffset;
 use self::saved::{SavedDevice, SavedDevices};
 use self::sensor::{HrSensor, SensorId};
 use self::settings::{
@@ -290,6 +292,8 @@ struct RunState {
     link_lost: Duration,
     /// Wall clock when the run was opened.
     started_at: UnixMillis,
+    /// Offset of local time from UTC when the run was opened.
+    utc_offset: Option<UtcOffset>,
     /// The run is on the simulated treadmill.
     simulated: bool,
     /// The timers ran in the previous settle, to notice when they start again.
@@ -377,6 +381,8 @@ pub struct App {
     /// closes it once the draft is resolved.
     editor_closed: i32,
     now: UnixMillis,
+    /// Offset of local time from UTC now ([`Input::UtcOffset`]); `None`: not known.
+    utc_offset: Option<UtcOffset>,
     runs_saved: u64,
     /// The run whose summary is on screen.
     finished: Option<FinishedRun>,
@@ -465,12 +471,13 @@ impl App {
             start_wanted: false,
             editor_closed: 0,
             now: UnixMillis(0),
+            utc_offset: None,
             runs_saved: 0,
             finished: None,
             finish_export: false,
             closing: Closing::No,
             check: Check::default(),
-            data: data::DataTransfer::new(Some(crate::backup::pick::NEWEST_FILE_HINT.to_owned())),
+            data: data::DataTransfer::new(Some(crate::backup::pick::DIALOG_HINT.to_owned())),
             out: Vec::new(),
             journal: Journal::default(),
             debug_export: DebugExport::default(),
@@ -655,7 +662,7 @@ impl App {
     }
 
     /// The same model on a platform that imports a data file from where `import` says (the
-    /// default: the desktop's newest data file) or, with `None`, cannot import one.
+    /// default: the desktop's file dialog) or, with `None`, cannot import one.
     #[must_use]
     pub fn with_data_import(mut self, import: Option<String>) -> Self {
         self.data = data::DataTransfer::new(import);
@@ -821,6 +828,7 @@ impl App {
                 self.want_series();
             }
             Input::RunSeries(id, samples) => self.history.series_loaded(id, samples),
+            Input::UtcOffset(offset) => self.utc_offset = offset,
             Input::DebugExported(result) => self.debug_export.finished(result),
             Input::WorkoutsSaved(result) => {
                 if let Some(leave) = self.catalogue.write_done(result) {
@@ -844,6 +852,15 @@ impl App {
                 }
             }
             Input::DataExported(result) => self.data.exported(result),
+            Input::ExportCancelled(kind) => match kind {
+                crate::export::FileKind::CheckReport => self.check.export_cancelled(),
+                crate::export::FileKind::DebugInfo => self.debug_export.cancelled(),
+                crate::export::FileKind::Run => {
+                    self.finish_export = false;
+                    self.history.export_cancelled();
+                }
+                crate::export::FileKind::Data => self.data.export_cancelled(),
+            },
             Input::ImportReady(preview) => {
                 self.data.ready(preview);
                 if self.import_refused() {
@@ -855,6 +872,13 @@ impl App {
                 }
             }
             Input::ImportCancelled => self.data.nothing_picked(),
+            Input::ImportChoices(choices) => {
+                self.data.choices(choices);
+                if self.import_refused() && self.data.cancel_choice() {
+                    // Connected while the files were listed.
+                    self.data.refuse(data::REFUSED);
+                }
+            }
             Input::Imported(result) => self.imported(result),
             Input::FootPod(state) => self.foot_pod_report(state),
             Input::FootPodNote(text) => self.foot_pod_note(&text),
@@ -2343,6 +2367,7 @@ impl App {
             console: None,
             link_lost: Duration::ZERO,
             started_at: self.now,
+            utc_offset: self.utc_offset,
             simulated: self.device == Some(DeviceId::Simulator),
             timers_running: false,
             chart: Chart::default(),
@@ -2531,6 +2556,7 @@ impl App {
             record,
             RunFacts {
                 start: run.started_at,
+                utc_offset: run.utc_offset,
                 name,
                 simulated: run.simulated,
                 ascent_m,
@@ -2584,6 +2610,7 @@ impl App {
                 info: Box::new(info),
                 samples,
                 format: RunFormat::Fit,
+                ask: false,
             });
         }
     }
@@ -3002,6 +3029,7 @@ impl App {
                         info: Box::new(info),
                         samples,
                         format,
+                        ask: true,
                     });
                 }
             }
@@ -3041,6 +3069,18 @@ impl App {
                 if self.data.cancel() {
                     self.out.push(Command::ForgetImport);
                 }
+            }
+            UiIntent::ChooseImport(index) => {
+                if self.import_refused() {
+                    if self.data.cancel_choice() {
+                        self.data.refuse(data::REFUSED);
+                    }
+                } else if let Some((path, name)) = self.data.choose(index) {
+                    self.out.push(Command::OpenImport { path, name });
+                }
+            }
+            UiIntent::CancelImportChoice => {
+                self.data.cancel_choice();
             }
             UiIntent::ChangeRampRate(delta) => self.change_ramp_rate(delta),
             UiIntent::SwitchFootPod(on) => self.switch_foot_pod(on),

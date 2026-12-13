@@ -4,8 +4,12 @@
 //! gets back what it holds or why not; it never knows how the file was picked. An
 //! [`ImportPicker`] does the picking:
 //!
-//! - desktop: [`NewestDataFile`], the newest `fennecpace-data-*.json` in the export folders,
-//!   answered at once;
+//! - desktop: [`SystemDialog`], the system's own file dialog ([`crate::file_dialog`]), from a
+//!   thread of its own, answered later. Where no dialog can be opened it answers
+//!   [`Picked::Unavailable`] and the app's own chooser takes its place: [`DataFolders`],
+//!   which lists the `fennecpace-data-*.json` files in the export folders
+//!   ([`ImportPicker::list`]); the user chooses one in the app, and the model asks for that
+//!   file by its path;
 //! - Android: the system's document picker (in `crates/app-android`), answered later from
 //!   another thread with a copy of the chosen document in the app's cache.
 //!
@@ -17,7 +21,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use super::{DataFile, FORMAT, MAX_IMPORT_BYTES};
+use super::{DataFile, MAX_IMPORT_BYTES};
 
 /// A picked file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +43,9 @@ pub enum Picked {
     Cancelled,
     /// No file could be had, in plain words (none found, unreadable, too big).
     Failed(String),
+    /// The platform's picker could not be opened (why, for the log): the picker's
+    /// [`ImportPicker::fallback`] takes its place, if it has one.
+    Unavailable(String),
 }
 
 /// Called exactly once with the outcome of a pick, on any thread.
@@ -56,56 +63,113 @@ pub trait ImportPicker: Send + Sync + std::fmt::Debug {
     fn max_bytes(&self) -> u64 {
         MAX_IMPORT_BYTES
     }
+
+    /// The files for the app's own chooser, if this platform lets the user choose in the app;
+    /// then [`Self::pick`] is not used. `None` (the default): the platform's picker chooses.
+    fn list(&self) -> Option<Listing> {
+        None
+    }
+
+    /// The files for the app's own chooser when [`Self::pick`] answered
+    /// [`Picked::Unavailable`]. `None` (the default): no chooser, the import fails.
+    fn fallback(&self) -> Option<Listing> {
+        None
+    }
 }
 
-/// What the desktop's picker takes: [`ImportPicker::hint`] of [`NewestDataFile`].
-pub const NEWEST_FILE_HINT: &str =
-    "From the newest data file in your documents or downloads folder.";
+/// What a picker of the app's own chooser found.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Listing {
+    /// The data files, in no particular order.
+    pub files: Vec<super::Found>,
+    /// The folders looked in.
+    pub folders: Vec<PathBuf>,
+}
 
-/// The desktop's picker: the newest data file in the folders exports go to.
+/// What the desktop's picker takes: [`ImportPicker::hint`] of [`SystemDialog`].
+pub const DIALOG_HINT: &str = "Choose a data file anywhere on this computer.";
+
+/// What the app's own chooser takes: [`ImportPicker::hint`] of [`DataFolders`].
+pub const DESKTOP_HINT: &str = "Choose a data file from your documents or downloads folder.";
+
+/// The desktop's picker: the data files in the folders exports go to, for the user to choose
+/// from in the app.
 #[derive(Debug, Clone)]
-pub struct NewestDataFile {
+pub struct DataFolders {
     folders: Vec<PathBuf>,
 }
 
-impl NewestDataFile {
+impl DataFolders {
     /// A picker for `folders`; `None` if there are none (then no import is offered).
     #[must_use]
     pub fn new(folders: Vec<PathBuf>) -> Option<Self> {
         (!folders.is_empty()).then_some(Self { folders })
     }
-
-    /// The newest data file, or why there is none.
-    #[must_use]
-    pub fn find(&self) -> Picked {
-        match super::find_newest(&self.folders) {
-            Some(path) => Picked::File(PickedFile {
-                name: path.display().to_string(),
-                path,
-                copy: false,
-            }),
-            None => {
-                let places: Vec<String> = self
-                    .folders
-                    .iter()
-                    .map(|f| f.display().to_string())
-                    .collect();
-                Picked::Failed(format!(
-                    "No data file found. Put a {FORMAT}-….json file into {}.",
-                    places.join(" or ")
-                ))
-            }
-        }
-    }
 }
 
-impl ImportPicker for NewestDataFile {
+impl ImportPicker for DataFolders {
+    /// Not used: the user chooses from [`ImportPicker::list`]. Answers "cancelled".
     fn pick(&self, done: PickDone) {
-        done(self.find());
+        done(Picked::Cancelled);
     }
 
     fn hint(&self) -> String {
-        NEWEST_FILE_HINT.to_owned()
+        DESKTOP_HINT.to_owned()
+    }
+
+    fn list(&self) -> Option<Listing> {
+        Some(Listing {
+            files: super::list_data_files(&self.folders),
+            folders: self.folders.clone(),
+        })
+    }
+}
+
+/// How [`SystemDialog`] opens the dialog: blocks until the user answers. Runs on a thread of
+/// its own, never on the UI's or the driver's.
+pub type OpenDialog = fn() -> Picked;
+
+/// The desktop's picker: the system's file dialog, opened from a thread of its own so neither
+/// the window nor the driver waits for it. Where it cannot be opened, the app's own chooser of
+/// the data files in the export folders takes its place.
+#[derive(Debug, Clone)]
+pub struct SystemDialog {
+    open: OpenDialog,
+    chooser: DataFolders,
+}
+
+impl SystemDialog {
+    /// The system's file dialog ([`crate::file_dialog::open_data_file`]), with the chooser of
+    /// `folders` in its place where it cannot be opened; `None` if there are no folders.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[must_use]
+    pub fn new(folders: Vec<PathBuf>) -> Option<Self> {
+        Self::with_dialog(folders, crate::file_dialog::open_data_file)
+    }
+
+    /// The same with `open` as the dialog (tests: a dialog that cannot be opened).
+    #[must_use]
+    pub fn with_dialog(folders: Vec<PathBuf>, open: OpenDialog) -> Option<Self> {
+        DataFolders::new(folders).map(|chooser| Self { open, chooser })
+    }
+}
+
+impl ImportPicker for SystemDialog {
+    fn pick(&self, done: PickDone) {
+        crate::export::on_own_thread(
+            "fennecpace-open-dialog",
+            self.open,
+            done,
+            Picked::Unavailable,
+        );
+    }
+
+    fn hint(&self) -> String {
+        DIALOG_HINT.to_owned()
+    }
+
+    fn fallback(&self) -> Option<Listing> {
+        self.chooser.list()
     }
 }
 
@@ -121,6 +185,9 @@ pub fn open(picked: Picked, max_bytes: u64) -> Option<Result<(String, DataFile),
     let file = match picked {
         Picked::Cancelled => return None,
         Picked::Failed(why) => return Some(Err(why)),
+        Picked::Unavailable(why) => {
+            return Some(Err(format!("No file dialog could be opened: {why}")));
+        }
         Picked::File(file) => file,
     };
     let result = super::read_at_most(&file.path, max_bytes);

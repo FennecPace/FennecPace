@@ -205,6 +205,7 @@ fn every_template_fits_the_phone_editor_and_the_list_after_it() {
             screen: Some(Arc::new(NoScreen)),
             speaker: None,
             foot_pod: None,
+            zone: None,
         },
     )
     .expect("controller");

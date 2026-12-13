@@ -1208,6 +1208,20 @@ pub struct DataView {
     pub confirm_open: bool,
     pub confirm_file: String,
     pub confirm_counts: String,
+    /// The desktop's chooser is open: the data files found, newest first, or (none found)
+    /// where the app looked.
+    pub choose_open: bool,
+    pub choose_files: Vec<ImportFileRow>,
+    pub choose_empty: String,
+}
+
+/// A data file in the desktop's chooser.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ImportFileRow {
+    /// File name.
+    pub name: String,
+    /// Date and time in local time, and size: "Wed 9 Dec 14:05 · 2.3 MB".
+    pub detail: String,
 }
 
 /// Saturating conversion for the Slint `int`.

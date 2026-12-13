@@ -1,0 +1,25 @@
+// Preview only: Settings on the desktop, the Data tab, Import: the chooser with three data
+// files found, newest first.
+
+import { Nav, Settings, YourData } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.settings;
+        Settings.page-tab = 4;
+        YourData.choose-open = true;
+        YourData.choose-files = [
+            { name: "fennecpace-data-20261212-233000.json", detail: "Sat 12 Dec 23:30 · 4.2 MB" },
+            { name: "fennecpace-data-20261201-080512.json", detail: "Tue 1 Dec 08:05 · 3.9 MB" },
+            { name: "fennecpace-data-20261109-191500Z.json", detail: "Mon 9 Nov 20:15 · 840 kB" },
+        ];
+    }
+
+    AppRoot {
+    }
+}

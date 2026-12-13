@@ -134,7 +134,8 @@ export component RecentNotices {
 
     property <length> side: ButtonMetrics.height(root.size) * root.scale;
 
-    width: root.side + Theme.space-3xl + Theme.space-sm;
+    // The caption grows with `scale`, so does the room for it ("notices" whole at 2560 x 1440).
+    width: root.side + (Theme.space-3xl + Theme.space-sm) * root.scale;
     height: root.side;
 
     Button {

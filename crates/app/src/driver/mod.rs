@@ -41,7 +41,9 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::backup::pick::{self, ImportPicker, Picked};
-use crate::export::ReportExporter;
+use crate::export::{Contents, FileKind, ReportExporter, SaveDone};
+use crate::local_time::Zone;
+use crate::model::local_time::UtcOffset;
 use crate::model::sensor::SensorId;
 use crate::model::view::View;
 use crate::model::{
@@ -79,8 +81,9 @@ enum Event {
     /// A connect or check looked for a device and saw it. Kept whatever the generation: it is
     /// a fact about the device, not about a link.
     Located(Box<ble::Located>),
-    /// The debug export's thread is done: where the zip went, or why it could not be written.
-    DebugExported(Result<String, String>),
+    /// An export of this kind was saved (where it went), failed (why), or was cancelled
+    /// (`None`).
+    Saved(FileKind, Option<Result<String, String>>),
     /// The import picker answered; the file is read with at most this many bytes.
     ImportPicked(Picked, u64),
     /// The platform's foot pod reached this state.
@@ -149,6 +152,12 @@ struct Driver<P> {
     updates: Option<crate::update::Updates>,
     /// The voices downloaded on demand.
     voices: Option<crate::voices::Voices>,
+    /// Where the offset of local time comes from.
+    zone: std::sync::Arc<dyn Zone>,
+    /// The offset last handed to the model.
+    utc_offset: Option<UtcOffset>,
+    /// The wall-clock second the offset was last asked for; asked once a second at most.
+    offset_checked_s: Option<u64>,
 }
 
 /// Wall clock in ms since the Unix epoch; 0 if the clock is before it.
@@ -192,6 +201,8 @@ pub struct Folders {
     pub updates: Option<crate::update::Updates>,
     /// The voices downloaded on demand; `None`: none (the model does not offer them either).
     pub voices: Option<crate::voices::Voices>,
+    /// Where the offset of local time comes from; `None`: nowhere (every offset unknown).
+    pub zone: Option<std::sync::Arc<dyn Zone>>,
 }
 
 /// What the driver plays, says and sends out: the outputs that nothing comes back from into
@@ -235,6 +246,7 @@ pub fn run<P: FnMut(View)>(
         import,
         updates,
         voices,
+        zone,
     } = folders;
     let Audio { player, voice, pod } = audio;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -272,12 +284,39 @@ pub fn run<P: FnMut(View)>(
         pod,
         updates,
         voices,
+        zone: zone.unwrap_or_else(|| std::sync::Arc::new(crate::local_time::NoZone)),
+        utc_offset: None,
+        offset_checked_s: None,
     };
     runtime.block_on(driver.main(messages, event_rx));
     Ok(())
 }
 
 impl<P: FnMut(View)> Driver<P> {
+    /// The stored runs' list, with the offset of local time at each start.
+    fn load_runs(&mut self) -> Vec<crate::model::history::RunInfo> {
+        let (mut runs, report) = self.store.runs().load_index();
+        report_runs(&report);
+        fill_offsets(&mut runs, self.zone.as_ref());
+        runs
+    }
+
+    /// Asks the platform for the offset of local time at `now`, once a wall-clock second at
+    /// most, and tells the model when it changed (a time zone or daylight saving change) or
+    /// when `always`.
+    fn check_offset(&mut self, now: UnixMillis, always: bool) {
+        let second = now.0 / 1000;
+        if !always && self.offset_checked_s == Some(second) {
+            return;
+        }
+        self.offset_checked_s = Some(second);
+        let offset = self.zone.offset_at(now);
+        if always || offset != self.utc_offset {
+            self.utc_offset = offset;
+            self.queue.push_back(Input::UtcOffset(offset));
+        }
+    }
+
     async fn main(
         mut self,
         mut messages: UnboundedReceiver<Message>,
@@ -289,10 +328,11 @@ impl<P: FnMut(View)> Driver<P> {
         let mut close_reported = false;
         let view = self.view();
         (self.push)(view);
+        // The offset of local time first: the dates of the list below and of a new run use it.
+        self.check_offset(wall_clock(), true);
         // The window is up; the run list is read here, on this thread, and shows when it is
         // read (see `persist::runs`).
-        let (runs, report) = self.store.runs().load_index();
-        report_runs(&report);
+        let runs = self.load_runs();
         self.queue.push_back(Input::RunsLoaded(runs));
         loop {
             tokio::select! {
@@ -313,7 +353,9 @@ impl<P: FnMut(View)> Driver<P> {
                         self.queue.push_back(Input::Sim(sim.snapshot()));
                     }
                     self.sim_sensor.advance(elapsed, effort);
-                    self.queue.push_back(Input::Tick { elapsed, now: wall_clock() });
+                    let wall = wall_clock();
+                    self.check_offset(wall, false);
+                    self.queue.push_back(Input::Tick { elapsed, now: wall });
                 }
             }
             while let Some(input) = self.queue.pop_front() {
@@ -492,7 +534,7 @@ impl<P: FnMut(View)> Driver<P> {
                     Err(failure) => self.queue.push_back(Input::ScanFailed(failure)),
                 }
             }
-            Event::DebugExported(result) => self.queue.push_back(Input::DebugExported(result)),
+            Event::Saved(kind, saved) => self.queue.push_back(saved_input(kind, saved)),
             Event::ImportPicked(picked, max_bytes) => self.import_picked(picked, max_bytes),
             Event::FootPod(state) => self.queue.push_back(Input::FootPod(state)),
             Event::FootPodNote(text) => self.queue.push_back(Input::FootPodNote(text)),
@@ -710,8 +752,12 @@ impl<P: FnMut(View)> Driver<P> {
                 file_name,
                 contents,
             } => {
-                let result = self.exporter.export(&file_name, &contents);
-                self.queue.push_back(Input::Exported(result));
+                self.save(
+                    FileKind::CheckReport,
+                    &file_name,
+                    Contents::Text(contents),
+                    String::new(),
+                );
             }
             Command::ExportDebug {
                 file_name,
@@ -731,9 +777,23 @@ impl<P: FnMut(View)> Driver<P> {
                 let spawned = std::thread::Builder::new()
                     .name("fennecpace-debug-export".to_owned())
                     .spawn(move || {
-                        let result = runlog::bundle::export(job, exporter.as_ref());
-                        // As elsewhere: only a driver that is shutting down stops listening.
-                        let _ = events.send(Event::DebugExported(result));
+                        let file_name = job.file_name.clone();
+                        match runlog::bundle::zip(job) {
+                            Ok(bytes) => exporter.save(
+                                &file_name,
+                                Contents::Bytes {
+                                    bytes,
+                                    mime: runlog::bundle::MIME.to_owned(),
+                                },
+                                saved_as(events, FileKind::DebugInfo, String::new()),
+                            ),
+                            // As elsewhere: only a driver that is shutting down stops
+                            // listening.
+                            Err(why) => {
+                                let _ =
+                                    events.send(Event::Saved(FileKind::DebugInfo, Some(Err(why))));
+                            }
+                        }
                     });
                 if let Err(error) = spawned {
                     self.queue
@@ -744,36 +804,64 @@ impl<P: FnMut(View)> Driver<P> {
                 info,
                 samples,
                 format,
+                ask,
             } => {
                 let samples = samples.or_else(|| self.store.runs().load_series(info.id));
-                let result = crate::run_export::export(
-                    &info,
-                    samples.as_deref(),
-                    format,
-                    self.exporter.as_ref(),
-                );
-                self.queue.push_back(Input::RunExported(result));
+                match crate::run_export::prepare(&info, samples.as_deref(), format) {
+                    // The export at the end of a run: no question, the usual folder.
+                    Ok((file_name, bytes)) if !ask => {
+                        let result = self
+                            .exporter
+                            .export_bytes(&file_name, &bytes, format.mime());
+                        self.queue.push_back(Input::RunExported(result));
+                    }
+                    Ok((file_name, bytes)) => self.save(
+                        FileKind::Run,
+                        &file_name,
+                        Contents::Bytes {
+                            bytes,
+                            mime: format.mime().to_owned(),
+                        },
+                        String::new(),
+                    ),
+                    Err(why) => self.queue.push_back(Input::RunExported(Err(why))),
+                }
             }
             Command::ExportData {
                 settings,
                 workouts,
                 devices,
             } => {
-                let result = export_data(
+                match data_file(
                     &settings,
                     &workouts,
                     &devices,
                     &mut self.store,
-                    self.exporter.as_ref(),
-                );
-                self.queue.push_back(Input::DataExported(result));
+                    self.zone.as_ref(),
+                ) {
+                    Ok((file_name, bytes, note)) => self.save(
+                        FileKind::Data,
+                        &file_name,
+                        Contents::Bytes {
+                            bytes,
+                            mime: crate::backup::MIME.to_owned(),
+                        },
+                        note,
+                    ),
+                    Err(why) => self.queue.push_back(Input::DataExported(Err(why))),
+                }
             }
             Command::FindImport => {
                 self.pending_import = None;
                 match &self.import {
+                    // The desktop: the files for the app's own chooser.
+                    Some(picker) if let Some(listing) = picker.list() => {
+                        let choices = import_choices(listing, self.zone.as_ref());
+                        self.queue.push_back(Input::ImportChoices(choices));
+                    }
                     Some(picker) => {
-                        // Answered now (desktop) or later from another thread (Android); the
-                        // answer comes back as an event either way.
+                        // Answered later from another thread (Android); the answer comes back
+                        // as an event.
                         let events = self.events.clone();
                         let max_bytes = picker.max_bytes();
                         picker.pick(Box::new(move |picked| {
@@ -785,6 +873,20 @@ impl<P: FnMut(View)> Driver<P> {
                     ))),
                 }
             }
+            Command::OpenImport { path, name } => {
+                // The file chosen in the app's chooser: the same check as a picked file. A
+                // file gone or unreadable since the list fails it with its reason.
+                let max_bytes = self
+                    .import
+                    .as_ref()
+                    .map_or(crate::backup::MAX_IMPORT_BYTES, |p| p.max_bytes());
+                let picked = Picked::File(pick::PickedFile {
+                    path,
+                    name,
+                    copy: false,
+                });
+                self.import_picked(picked, max_bytes);
+            }
             Command::ApplyImport => {
                 let result = match self.pending_import.take() {
                     Some(data) => crate::backup::apply(&mut self.store, *data).map(Box::new),
@@ -793,8 +895,7 @@ impl<P: FnMut(View)> Driver<P> {
                 let applied = result.is_ok();
                 self.queue.push_back(Input::Imported(result));
                 if applied {
-                    let (runs, report) = self.store.runs().load_index();
-                    report_runs(&report);
+                    let runs = self.load_runs();
                     self.queue.push_back(Input::RunsLoaded(runs));
                 }
             }
@@ -818,10 +919,29 @@ impl<P: FnMut(View)> Driver<P> {
         }
     }
 
+    /// Hands a file to the exporter, which may ask the user where first (the desktop's "Save
+    /// as" dialog, off this thread); the answer comes back as an event.
+    fn save(&self, kind: FileKind, file_name: &str, contents: Contents, note: String) {
+        self.exporter.save(
+            file_name,
+            contents,
+            saved_as(self.events.clone(), kind, note),
+        );
+    }
+
     /// Reads and checks what the import picker gave (the same [`pick::open`] for every
     /// platform) and tells the model: what it holds, why not, or that nothing was picked.
+    /// Where the platform's picker could not be opened, its fallback chooser lists the files.
     fn import_picked(&mut self, picked: Picked, max_bytes: u64) {
         self.pending_import = None;
+        if let Picked::Unavailable(why) = &picked
+            && let Some(listing) = self.import.as_ref().and_then(|p| p.fallback())
+        {
+            eprintln!("fennecpace: no file dialog ({why}); the app's own list instead");
+            let choices = import_choices(listing, self.zone.as_ref());
+            self.queue.push_back(Input::ImportChoices(choices));
+            return;
+        }
         let Some(result) = pick::open(picked, max_bytes) else {
             self.queue.push_back(Input::ImportCancelled);
             return;
@@ -946,26 +1066,90 @@ where
     });
 }
 
-/// Writes the user's data file and hands it to the exporter. Returns what to tell the user.
-fn export_data(
+/// The user's data file: its name, its bytes, and what to add to where it went (stored runs
+/// that could not be read and are not in it).
+fn data_file(
     settings: &crate::model::settings::Settings,
     workouts: &[fennecpace_core::workout::model::Workout],
     devices: &[crate::model::saved::SavedDevice],
     store: &mut Store,
-    exporter: &dyn ReportExporter,
-) -> Result<String, String> {
+    zone: &dyn Zone,
+) -> Result<(String, Vec<u8>, String), String> {
     let now = wall_clock();
     let file = crate::backup::export(settings, workouts, devices, store.runs(), now)?;
-    let said = exporter.export_bytes(
-        &crate::backup::file_name(now),
-        &file.bytes,
-        crate::backup::MIME,
-    )?;
-    Ok(match file.unreadable {
-        0 => said,
-        1 => format!("{said} One stored run could not be read and is not in it."),
-        n => format!("{said} {n} stored runs could not be read and are not in it."),
+    let note = match file.unreadable {
+        0 => String::new(),
+        1 => " One stored run could not be read and is not in it.".to_owned(),
+        n => format!(" {n} stored runs could not be read and are not in it."),
+    };
+    Ok((
+        crate::backup::file_name(now, zone.offset_at(now)),
+        file.bytes,
+        note,
+    ))
+}
+
+/// Where the answer of a save goes: an event of `kind`, `note` added to where the file went.
+fn saved_as(events: UnboundedSender<Event>, kind: FileKind, note: String) -> SaveDone {
+    Box::new(move |saved| {
+        let saved = saved.map(|result| result.map(|said| format!("{said}{note}")));
+        // As elsewhere: only a driver that is shutting down stops listening.
+        let _ = events.send(Event::Saved(kind, saved));
     })
+}
+
+/// The model's input for how a save of `kind` ended.
+fn saved_input(kind: FileKind, saved: Option<Result<String, String>>) -> Input {
+    match (kind, saved) {
+        (kind, None) => Input::ExportCancelled(kind),
+        (FileKind::CheckReport, Some(result)) => Input::Exported(result),
+        (FileKind::DebugInfo, Some(result)) => Input::DebugExported(result),
+        (FileKind::Run, Some(result)) => Input::RunExported(result),
+        (FileKind::Data, Some(result)) => Input::DataExported(result),
+    }
+}
+
+/// The chooser's list from what the picker found: names, times with their local offset,
+/// sizes, and where it looked.
+fn import_choices(listing: pick::Listing, zone: &dyn Zone) -> crate::model::data::ImportChoices {
+    let files = listing
+        .files
+        .into_iter()
+        .map(|found| {
+            let modified = found
+                .modified
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| UnixMillis(u64::try_from(d.as_millis()).unwrap_or(u64::MAX)));
+            crate::model::data::ImportFile {
+                name: found
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path: found.path,
+                utc_offset: modified.and_then(|at| zone.offset_at(at)),
+                modified,
+                bytes: found.bytes,
+            }
+        })
+        .collect();
+    crate::model::data::ImportChoices {
+        files,
+        folders: listing
+            .folders
+            .iter()
+            .map(|f| f.display().to_string())
+            .collect(),
+    }
+}
+
+/// Gives every run stored without the offset of its start (files written before it was kept)
+/// the platform's offset at that start: the offset in force then, daylight saving included.
+/// Only the list in memory gets it; the files are left as they are.
+fn fill_offsets(runs: &mut [crate::model::history::RunInfo], zone: &dyn Zone) {
+    for run in runs.iter_mut().filter(|r| r.utc_offset.is_none()) {
+        run.utc_offset = zone.offset_at(run.start);
+    }
 }
 
 /// Says on stderr which run files were not listed.

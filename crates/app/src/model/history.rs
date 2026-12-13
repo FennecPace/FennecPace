@@ -20,6 +20,7 @@ use fennecpace_core::workout::model::WorkoutId;
 
 use super::chart::Chart;
 use super::fields;
+use super::local_time::{self, UtcOffset};
 use super::view::{self, HistoryView, Lap, RunDetail, RunSummary, int};
 use super::zones::HrZones;
 
@@ -38,6 +39,9 @@ pub struct RunInfo {
     pub id: RunId,
     /// Wall clock when the run was opened.
     pub start: UnixMillis,
+    /// Offset of local time from UTC at `start`, where the run was recorded: its dates and
+    /// file names are in that local time. `None`: not known (UTC is shown, marked as such).
+    pub utc_offset: Option<UtcOffset>,
     /// Wall clock when it was saved.
     pub end: UnixMillis,
     /// "Free run" or the workout name.
@@ -120,6 +124,8 @@ pub struct StoredRun {
 pub struct RunFacts {
     /// Wall clock when the run was opened.
     pub start: UnixMillis,
+    /// Offset of local time from UTC when it was opened, if the platform told one.
+    pub utc_offset: Option<UtcOffset>,
     /// "Free run" or the workout name.
     pub name: String,
     /// Recorded on the simulated treadmill.
@@ -143,6 +149,7 @@ impl StoredRun {
         let info = RunInfo {
             id: record.id,
             start: UnixMillis(facts.start.0.min(record.updated_at.0)),
+            utc_offset: facts.utc_offset,
             end: record.updated_at,
             name: facts.name,
             workout: record.workout,
@@ -324,6 +331,13 @@ impl History {
         }
     }
 
+    /// The user cancelled the "Save as" dialog: nothing was written, nothing to show.
+    pub fn export_cancelled(&mut self) {
+        if self.export == Export::Busy {
+            self.export = Export::Idle;
+        }
+    }
+
     /// The export's result is let go (its sheet was closed). An export under way goes on.
     pub fn dismiss_export(&mut self) {
         if self.export != Export::Busy {
@@ -461,7 +475,7 @@ impl History {
 fn summary(run: &RunInfo) -> RunSummary {
     RunSummary {
         id: format!("{:032x}", run.id.as_u128()),
-        date: date(run.start),
+        date: local_time::date(run.start, run.utc_offset),
         name: run.name.clone(),
         distance_m: int(run.distance.metres()),
         duration_s: view::secs(run.moving_time),
@@ -498,7 +512,11 @@ fn detail(entry: &Entry, zones: Option<&HrZones>) -> RunDetail {
     }
     let has_hr = samples.iter().any(|s| s.heart_rate.is_some_and(|b| b > 0));
     RunDetail {
-        title: format!("{} · {}", date(run.start), run.name),
+        title: format!(
+            "{} · {}",
+            local_time::date(run.start, run.utc_offset),
+            run.name
+        ),
         distance_m: int(run.distance.metres()),
         duration_s: view::secs(run.moving_time),
         elapsed_s: view::secs(run.elapsed()),
@@ -550,56 +568,9 @@ pub fn average_hr(samples: &[Sample]) -> i32 {
     int((sum + count / 2) / count)
 }
 
-/// "Wed 9 Dec" for a wall-clock time, in UTC: the app has no time zone data yet.
-#[must_use]
-pub fn date(at: UnixMillis) -> String {
-    const DAY_MS: u64 = 86_400_000;
-    const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let days = at.0 / DAY_MS;
-    // 1970-01-01 was a Thursday.
-    let weekday = WEEKDAYS
-        .get(usize::try_from((days + 4) % 7).unwrap_or(0))
-        .copied()
-        .unwrap_or("");
-    let (_, month, day) = civil_from_days(days);
-    let month = MONTHS
-        .get(usize::try_from(month.saturating_sub(1)).unwrap_or(0))
-        .copied()
-        .unwrap_or("");
-    format!("{weekday} {day} {month}")
-}
-
-/// Year, month (1-12) and day (1-31) of a day count since 1970-01-01, proleptic Gregorian.
-/// The days-from-civil inverse in its well-known form, for non-negative day counts.
-#[must_use]
-pub fn civil_from_days(days: u64) -> (u64, u64, u64) {
-    let z = days + 719_468;
-    let era = z / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + u64::from(month <= 2);
-    (year, month, day)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dates_format_in_utc() {
-        assert_eq!(date(UnixMillis(0)), "Thu 1 Jan");
-        // 2026-12-09 00:00 UTC.
-        assert_eq!(date(UnixMillis(1_796_774_400_000)), "Wed 9 Dec");
-        // 2024-02-29, a leap day.
-        assert_eq!(date(UnixMillis(1_709_164_800_000)), "Thu 29 Feb");
-    }
 
     fn sample(secs: u64, heart_rate: Option<u16>) -> Sample {
         Sample {
@@ -643,11 +614,6 @@ mod tests {
         assert_eq!(lap(&second, &samples).avg_hr, 150);
         assert_eq!(lap(&second, &[]).avg_hr, 0);
     }
-
-    #[test]
-    fn date_of_the_largest_time_does_not_panic() {
-        assert!(!date(UnixMillis(u64::MAX)).is_empty());
-    }
 }
 
 #[cfg(test)]
@@ -658,6 +624,7 @@ mod store_tests {
         RunInfo {
             id: RunId::from_u128(u128::from(n)),
             start: UnixMillis(n * 1000),
+            utc_offset: None,
             end: UnixMillis(n * 1000 + 500),
             name: format!("Run {n}"),
             workout: None,
@@ -738,6 +705,7 @@ mod store_tests {
             RunFacts {
                 // After the end (a clock step): the start is clamped to the end.
                 start: UnixMillis(20_000),
+                utc_offset: None,
                 name: "Free run".to_owned(),
                 simulated: false,
                 ascent_m: None,

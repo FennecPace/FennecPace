@@ -7,6 +7,7 @@ use fennecpace_core::session::{RunId, UnixMillis};
 
 use super::{Rig, secs};
 use crate::model::history::{RunInfo, StoredRun};
+use crate::model::local_time::UtcOffset;
 use crate::model::{Command, Input, UiIntent};
 use crate::run_export::RunFormat;
 
@@ -36,6 +37,8 @@ fn listed(n: u128) -> RunInfo {
     RunInfo {
         id: RunId::from_u128(n),
         start,
+        // As the driver lists it: with the offset of its start (UTC here).
+        utc_offset: Some(UtcOffset::UTC),
         end: UnixMillis(start.0 + 60_000),
         name: format!("Run {n}"),
         workout: None,
@@ -76,6 +79,65 @@ fn a_finished_run_is_saved_with_its_series_and_marked_simulated() {
     assert!(view.runs[0].simulated);
     assert!(!view.detail.loading, "the series of a new run is in memory");
     assert!(!view.detail.chart.is_empty());
+}
+
+#[test]
+fn a_run_keeps_the_local_offset_of_its_start_and_is_dated_with_it() {
+    let mut rig = Rig::connected();
+    // The rig's clock starts at 2026-12-09 00:00 UTC: 23:00 on Tuesday at UTC-01:00.
+    let west = UtcOffset::from_seconds(-3600);
+    rig.utc_offset = west;
+    rig.advance(secs(1));
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(1000));
+    rig.advance(secs(30));
+    // The offset changes during the run (daylight saving, a new zone): the run keeps its own.
+    rig.utc_offset = Some(UtcOffset::UTC);
+    rig.advance(secs(30));
+    rig.ui(UiIntent::Stop);
+    rig.advance(secs(15));
+    let runs = saved(&rig);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].info.utc_offset, west);
+    let view = rig.view().history;
+    assert_eq!(view.runs[0].date, "Tue 8 Dec");
+    assert!(view.detail.title.starts_with("Tue 8 Dec · "));
+}
+
+#[test]
+fn a_run_without_a_known_offset_is_dated_in_utc_and_says_so() {
+    let mut rig = Rig::connected();
+    rig.utc_offset = None;
+    rig.advance(secs(1));
+    free_run(&mut rig, 30);
+    assert_eq!(saved(&rig)[0].info.utc_offset, None);
+    assert_eq!(rig.view().history.runs[0].date, "Wed 9 Dec (UTC)");
+}
+
+#[test]
+fn listed_runs_are_dated_with_their_own_offset() {
+    let mut rig = Rig::connected();
+    // 2026-12-09 00:00 UTC: Wednesday in UTC+09:00 and in UTC, Tuesday at UTC-05:00.
+    let at = UnixMillis(1_796_774_400_000);
+    let run = |n: u128, offset: Option<UtcOffset>| RunInfo {
+        start: UnixMillis(at.0 + u64::try_from(n).unwrap()),
+        utc_offset: offset,
+        ..listed(n)
+    };
+    rig.input(Input::RunsLoaded(vec![
+        run(3, UtcOffset::from_seconds(9 * 3600)),
+        run(2, UtcOffset::from_seconds(-5 * 3600)),
+        run(1, None),
+    ]));
+    let dates: Vec<String> = rig
+        .view()
+        .history
+        .runs
+        .iter()
+        .map(|r| r.date.to_string())
+        .collect();
+    assert_eq!(dates, ["Wed 9 Dec", "Tue 8 Dec", "Wed 9 Dec (UTC)"]);
 }
 
 #[test]
@@ -286,7 +348,7 @@ fn a_recorded_run_exports_as_fit_and_tcx() {
     rig.ui(UiIntent::ExportRun(RunFormat::Fit));
     rig.ui(UiIntent::ExportRun(RunFormat::Tcx));
     let names: Vec<&str> = rig.run_files.iter().map(|f| f.0.as_str()).collect();
-    let base = crate::persist::runs::base_name(run.info.start);
+    let base = crate::persist::runs::base_name(run.info.start, run.info.utc_offset);
     assert_eq!(
         names,
         [
@@ -415,4 +477,31 @@ fn selecting_another_run_lets_the_export_result_go() {
     assert!(rig.view().history.export_ok);
     rig.ui(UiIntent::SelectRun(1));
     assert_eq!(rig.view().history.export_message, "");
+}
+
+#[test]
+fn a_run_is_saved_where_the_dialog_says_and_a_cancel_says_nothing() {
+    let mut rig = Rig::connected();
+    free_run(&mut rig, 30);
+    rig.export_later = true;
+    rig.ui(UiIntent::ExportRun(RunFormat::Fit));
+    rig.input(Input::RunExported(
+        Ok("Saved as /chosen/run.fit".to_owned()),
+    ));
+    let view = rig.view().history;
+    assert!(view.export_ok && !view.export_busy);
+    assert_eq!(view.export_message, "Saved as /chosen/run.fit");
+    rig.ui(UiIntent::ExportRun(RunFormat::Tcx));
+    assert!(rig.view().history.export_busy);
+    rig.input(Input::ExportCancelled(crate::export::FileKind::Run));
+    let view = rig.view().history;
+    assert!(!view.export_busy && view.export_message.is_empty());
+    rig.ui(UiIntent::ExportRun(RunFormat::Fit));
+    rig.input(Input::RunExported(Ok(
+        "Saved as /home/me/Documents/r.fit".to_owned()
+    )));
+    assert_eq!(
+        rig.view().history.export_message,
+        "Saved as /home/me/Documents/r.fit"
+    );
 }
