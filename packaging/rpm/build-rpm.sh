@@ -41,12 +41,15 @@ tar -C "$bindir" -cf "$src/voice.tar" voice/voice.onnx voice/voice.onnx.json \
 
 epoch="${SOURCE_DATE_EPOCH:-$(git -C "$root" log -1 --format=%ct 2>/dev/null || date +%s)}"
 export SOURCE_DATE_EPOCH="$epoch"
+# _docdir_fmt: the licence directory is share/licenses/fennecpace, where the app looks for its
+# licence list, also when rpmbuild runs outside Fedora (elsewhere the default adds the version).
 rpmbuild -bb --quiet \
   --define "_topdir $work/rpmbuild" \
   --define "_sourcedir $src" \
   --define "_rpmdir $outdir" \
   --define "_build_name_fmt fennecpace-$LABEL-%%{RELEASE}.%%{ARCH}.rpm" \
   --define "pkg_version $RPM_VERSION" \
+  --define "_docdir_fmt %%{NAME}" \
   --define "pkg_date $(LC_ALL=C date -u -d "@$epoch" '+%a %b %d %Y')" \
   "$here/fennecpace.spec" >&2
 echo "$outdir/fennecpace-$LABEL-1.x86_64.rpm"

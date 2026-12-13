@@ -1183,20 +1183,20 @@ export component WorkoutsPage inherits Rectangle {
             HorizontalLayout {
                 spacing: Theme.gap;
 
+                Button {
+                    text: "Keep editing";
+                    fill: true;
+                    clicked => {
+                        root.keep-editing();
+                    }
+                }
+
                 if root.leave-prompt == LeavePrompt.leave: Button {
                     text: "Discard";
                     kind: ButtonKind.danger;
                     fill: true;
                     clicked => {
                         root.discard();
-                    }
-                }
-
-                Button {
-                    text: "Keep editing";
-                    fill: true;
-                    clicked => {
-                        root.keep-editing();
                     }
                 }
             }

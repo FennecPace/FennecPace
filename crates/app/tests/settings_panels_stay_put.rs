@@ -39,7 +39,9 @@ use fennecpace::{Options, attach};
 use i_slint_backend_testing::ElementHandle;
 use slint::{ComponentHandle, LogicalSize, Model};
 
-const LIMIT: Duration = Duration::from_secs(180);
+/// A watchdog, not a measure: the walk takes about two minutes on a developer's machine and
+/// over three on a CI runner with two cores, and it grows with every tab and row.
+const LIMIT: Duration = Duration::from_secs(600);
 /// Window sizes (logical px): a phone, and three desktop windows. Tall enough to hold a whole
 /// tab unscrolled: only elements inside the window are found.
 const SIZES: [(f32, f32); 4] = [

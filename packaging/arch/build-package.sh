@@ -40,5 +40,6 @@ done
 
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$root" log -1 --format=%ct 2>/dev/null || date +%s)}"
 # --nodeps: the runtime dependencies need not be installed to package prebuilt binaries.
-(cd "$work" && PKGDEST="$outdir" PACKAGER="Dardrai <26252703+Dardrai@users.noreply.github.com>" makepkg --nodeps --noconfirm --noprogressbar >&2)
+# PKGEXT: makepkg outside Arch may be set up for another compression.
+(cd "$work" && PKGDEST="$outdir" PKGEXT=.pkg.tar.zst PACKAGER="Dardrai <26252703+Dardrai@users.noreply.github.com>" makepkg --nodeps --noconfirm --noprogressbar >&2)
 ls "$outdir"/fennecpace-"$ARCH_VERSION"-*-x86_64.pkg.tar.zst

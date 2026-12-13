@@ -1,0 +1,4 @@
+# Labels of the project's own runner, so actionlint knows them.
+self-hosted-runner:
+  labels:
+    - agent-box

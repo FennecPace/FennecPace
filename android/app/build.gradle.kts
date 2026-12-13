@@ -4,8 +4,8 @@
 // Gradle properties (all optional; CI sets them from packaging/version.sh):
 //   fennecpace.versionName  shown version, e.g. 0.2.0 or 0.2.0-dev.1a2b3c4d   (default 0.0.0-local)
 //   fennecpace.versionCode  Android version code, see android/README.md       (default 1)
-//   fennecpace.dev          true: development build, installed next to the release as
-//                           io.fennecpace.app.dev, named "FennecPace Dev"
+// Every build is the same app (io.fennecpace.app, "FennecPace"): a development build installs
+// over a release and a release over a development build, so a phone holds one FennecPace.
 //   fennecpace.cargo        cargo executable                                    (default cargo)
 // Release signing comes from the environment, see android/README.md: FENNECPACE_KEYSTORE,
 // FENNECPACE_KEYSTORE_PASSWORD, FENNECPACE_KEY_ALIAS, FENNECPACE_KEY_PASSWORD. Without them the
@@ -57,7 +57,6 @@ val onnxRuntimeFiles = mapOf(
 
 val workspaceDir: File = rootDir.parentFile
 val cargoExecutable = providers.gradleProperty("fennecpace.cargo").getOrElse("cargo")
-val dev = providers.gradleProperty("fennecpace.dev").map(String::toBoolean).getOrElse(false)
 
 android {
     namespace = "io.fennecpace.app"
@@ -72,10 +71,6 @@ android {
         versionCode = providers.gradleProperty("fennecpace.versionCode").getOrElse("1").toInt()
         versionName = providers.gradleProperty("fennecpace.versionName").getOrElse("0.0.0-local")
         manifestPlaceholders["appLabel"] = "FennecPace"
-        if (dev) {
-            applicationIdSuffix = ".dev"
-            manifestPlaceholders["appLabel"] = "FennecPace Dev"
-        }
         ndk {
             abiFilters += appAbis
         }

@@ -81,7 +81,10 @@ chmod 0644 "$pkg/usr/share/doc/fennecpace/changelog.gz"
 mkdir -p "$work/src/debian"
 printf 'Source: fennecpace\n\nPackage: fennecpace\nArchitecture: amd64\n' > "$work/src/debian/control"
 # The voice's runtime library counts too (libstdc++): the app loads it.
-shlibs="$(cd "$work/src" && dpkg-shlibdeps -O "${bins[@]/#/-e$pkg/usr/bin/}" \
+# DEB_SHLIBDEPS_ARGS: more arguments, for a host where a linked library is only unpacked and not
+# installed (`-S<unpacked package with its DEBIAN directory>`).
+read -r -a more_args <<< "${DEB_SHLIBDEPS_ARGS:-}"
+shlibs="$(cd "$work/src" && dpkg-shlibdeps -O "${more_args[@]}" "${bins[@]/#/-e$pkg/usr/bin/}" \
   "-e$pkg/usr/lib/fennecpace/voice/libonnxruntime.so")"
 shlibs="${shlibs#shlibs:Depends=}"
 

@@ -76,10 +76,24 @@ export component Banner inherits Rectangle {
 // Dims everything behind a sheet and swallows its input. Safety sheets do not close on a tap
 // outside: the user has to choose.
 export component Scrim inherits Rectangle {
+    // The backdrop takes the focus when it appears: a field that was being typed in under it
+    // loses the focus, which ends the edit and closes the on-screen keyboard. Off by default
+    // and never set on the run screen: there the shortcut scope must keep the focus, or
+    // holding S would no longer stop the belt.
+    in property <bool> takes-focus: false;
+
     background: Theme.scrim;
     accessible-role: none;
 
     TouchArea { }
+
+    if root.takes-focus: FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        init => {
+            self.focus();
+        }
+    }
 }
 
 // Bottom sheet (phone) or centred dialog (desktop) body. Children (actions, key-value lines)
@@ -88,6 +102,10 @@ export component Scrim inherits Rectangle {
 //   scale  run screen only: multiplies text and padding with the window (never below 1)
 //
 //     Scrim { } Sheet { title: "Start the belt?"; text: "..."; HorizontalLayout { Button { ... } } }
+//
+// Buttons side by side: the way out that changes nothing (Cancel, Keep) at the left, other
+// actions after it, the one that confirms or finishes (Start, Done, Delete, Close) at the
+// right. Stacked buttons (phone) keep the confirming one on top.
 export component Sheet inherits Rectangle {
     in property <string> title;
     in property <string> text;

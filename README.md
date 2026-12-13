@@ -55,11 +55,11 @@ Packages are attached to each [release](https://github.com/Dardrai/FennecPace/re
 |---|---|---|
 | Arch Linux | `fennecpace-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U <file>` |
 | Debian, Ubuntu | `fennecpace_<version>_amd64.deb` | `sudo apt install ./<file>` |
-| Fedora, RHEL 10 | `fennecpace-<version>-1.x86_64.rpm` | `sudo dnf install ./<file>` |
+| Fedora | `fennecpace-<version>-1.x86_64.rpm` | `sudo dnf install ./<file>` |
 | Other Linux | `fennecpace-<version>-x86_64.AppImage` | `chmod +x <file>`, then run it |
 | Windows | `fennecpace-<version>-windows-x86_64-setup.exe` | run it: installs for the current user, no administrator rights (unsigned, Windows will warn) |
 
-The Linux packages need glibc 2.39 or newer, so RHEL 9 and its rebuilds are not supported.
+The Linux packages need glibc 2.41 or newer: Debian 13, Ubuntu 25.04, Fedora 42, Arch, or newer.
 Plain `.tar.gz` and `.zip` archives are there too.
 
 Each release lists the SHA-256 sum of every file in `SHA256SUMS`, signed in `SHA256SUMS.asc`
@@ -143,7 +143,7 @@ point commands and needs a second confirmation.
 New features start switched off, as experimental. Turn one on with
 `FENNECPACE_FEATURES=<key>`; the keys are in `crates/core/src/features.rs`.
 
-Every push is built by CI. Test packages for Linux and Windows are attached to the workflow run.
+CI checks every push to `main`. Releases are built and published from tags.
 
 ## Contributing
 

@@ -70,7 +70,8 @@ fi
 echo "$runtime_sha256  $runtime" | sha256sum --check --quiet
 
 epoch="${SOURCE_DATE_EPOCH:-$(git -C "$root" log -1 --format=%ct 2>/dev/null || date +%s)}"
-mksquashfs "$app" "$work/app.squashfs" -root-owned -noappend -no-progress -quiet \
+# mksquashfs refuses its time options while SOURCE_DATE_EPOCH is set.
+env -u SOURCE_DATE_EPOCH mksquashfs "$app" "$work/app.squashfs" -root-owned -noappend -no-progress -quiet \
   -comp zstd -all-time "$epoch" -mkfs-time "$epoch" >/dev/null
 
 out="$outdir/fennecpace-${LABEL}-x86_64.AppImage"

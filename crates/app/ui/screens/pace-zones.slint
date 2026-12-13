@@ -122,16 +122,7 @@ export component PaceZoneSheet inherits Sheet {
     HorizontalLayout {
         spacing: Theme.gap;
 
-        Button {
-            text: "Done";
-            kind: ButtonKind.primary;
-            fill: true;
-            clicked => {
-                root.rename(name.text);
-                root.done();
-            }
-        }
-
+        // Done stands last, at the right: the way out of the sheet, away from Reset and Delete.
         if root.zone.builtin: Button {
             text: "Reset";
             fill: true;
@@ -147,6 +138,16 @@ export component PaceZoneSheet inherits Sheet {
             fill: true;
             clicked => {
                 root.delete();
+            }
+        }
+
+        Button {
+            text: "Done";
+            kind: ButtonKind.primary;
+            fill: true;
+            clicked => {
+                root.rename(name.text);
+                root.done();
             }
         }
     }
@@ -229,19 +230,19 @@ export component PaceSuggestSheet inherits Sheet {
         spacing: Theme.gap;
 
         Button {
+            text: "Cancel";
+            fill: true;
+            clicked => {
+                root.cancel();
+            }
+        }
+
+        Button {
             text: "Apply";
             kind: ButtonKind.primary;
             fill: true;
             clicked => {
                 root.apply();
-            }
-        }
-
-        Button {
-            text: "Cancel";
-            fill: true;
-            clicked => {
-                root.cancel();
             }
         }
     }
@@ -282,20 +283,20 @@ export component HrSuggestSheet inherits Sheet {
     HorizontalLayout {
         spacing: Theme.gap;
 
+        Button {
+            text: root.note == "" ? "Cancel" : "Close";
+            fill: true;
+            clicked => {
+                root.cancel();
+            }
+        }
+
         if root.note == "": Button {
             text: "Apply";
             kind: ButtonKind.primary;
             fill: true;
             clicked => {
                 root.apply();
-            }
-        }
-
-        Button {
-            text: root.note == "" ? "Cancel" : "Close";
-            fill: true;
-            clicked => {
-                root.cancel();
             }
         }
     }

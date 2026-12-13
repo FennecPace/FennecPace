@@ -53,13 +53,13 @@ Needs the Android SDK (`ANDROID_HOME`, or `sdk.dir` in `android/local.properties
 
 ```sh
 cd android
-./gradlew assembleRelease -Pfennecpace.dev=true
+./gradlew assembleRelease
 # APK: android/app/build/outputs/apk/release/app-release.apk
 ```
 
 The Gradle build runs `cargo ndk ... build --release --locked -p fennecpace-android` and packs the
-library. Properties: `fennecpace.versionName`, `fennecpace.versionCode`, `fennecpace.dev`
-(development build, installed next to the release as "FennecPace Dev"), `fennecpace.cargo`.
+library. Properties: `fennecpace.versionName`, `fennecpace.versionCode`, `fennecpace.cargo`. Every
+build is the same app (`io.fennecpace.app`): a phone holds one FennecPace, whatever built it.
 
 ## Versions
 
@@ -77,8 +77,7 @@ replaces its release candidates.
 ## Signing
 
 Every CI build, branch or tag, is signed with the release key from these repository secrets, so any
-build installs over the one before. Branch builds are development builds (`io.fennecpace.app.dev`)
-and install next to the release. Secrets (Settings, Secrets and
+build installs over the one before, development build or release. Secrets (Settings, Secrets and
 variables, Actions):
 
 | Secret | Content |

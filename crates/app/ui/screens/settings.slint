@@ -1684,6 +1684,9 @@ export component SettingsPage inherits Rectangle {
 
     if root.data-export-open || root.data-confirm-open || root.data-choose-open || root.quick-sheet-open || root.mute-confirm.visible || root.licences-open || root.safety-open
         || (root.pace-edit >= 0 && root.pace-edit < root.pace-zones.length) || root.pace-suggest-open || root.hr-suggest-open: Scrim {
+        // A value being typed under the sheet is closed, and the keyboard with it. Not during
+        // a run: the run screen's shortcuts keep the focus.
+        takes-focus: Theme.keyboard-nav;
         x: 0;
         y: 0;
         width: root.width;
@@ -1708,20 +1711,20 @@ export component SettingsPage inherits Rectangle {
                 spacing: Theme.gap;
 
                 Button {
+                    text: "Cancel";
+                    fill: true;
+                    clicked => {
+                        root.data-export-open = false;
+                    }
+                }
+
+                Button {
                     text: "Export";
                     kind: ButtonKind.primary;
                     fill: true;
                     clicked => {
                         root.data-export-open = false;
                         root.export-data();
-                    }
-                }
-
-                Button {
-                    text: "Cancel";
-                    fill: true;
-                    clicked => {
-                        root.data-export-open = false;
                     }
                 }
             }
@@ -1752,19 +1755,19 @@ export component SettingsPage inherits Rectangle {
                 spacing: Theme.gap;
 
                 Button {
+                    text: "Cancel";
+                    fill: true;
+                    clicked => {
+                        root.cancel-import();
+                    }
+                }
+
+                Button {
                     text: "Import";
                     kind: ButtonKind.primary;
                     fill: true;
                     clicked => {
                         root.confirm-import();
-                    }
-                }
-
-                Button {
-                    text: "Cancel";
-                    fill: true;
-                    clicked => {
-                        root.cancel-import();
                     }
                 }
             }
@@ -1878,20 +1881,20 @@ export component SettingsPage inherits Rectangle {
                 spacing: Theme.gap;
 
                 Button {
-                    text: "Switch off";
-                    kind: ButtonKind.danger;
-                    fill: true;
-                    clicked => {
-                        root.confirm-mute();
-                    }
-                }
-
-                Button {
                     text: "Keep on";
                     kind: ButtonKind.primary;
                     fill: true;
                     clicked => {
                         root.keep-cue();
+                    }
+                }
+
+                Button {
+                    text: "Switch off";
+                    kind: ButtonKind.danger;
+                    fill: true;
+                    clicked => {
+                        root.confirm-mute();
                     }
                 }
             }

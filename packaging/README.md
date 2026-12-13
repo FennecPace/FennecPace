@@ -1,22 +1,30 @@
 # Packaging
 
-How FennecPace is packaged, for maintainers. CI (`.github/workflows/ci.yml`) builds every package
-on each push to `main` (and for a run started by hand on any branch) and attaches them to the
-workflow run (14 days); a push to a `dev/**` branch is only checked. A tag `vX.Y.Z` also
-publishes the packages as a GitHub release with `SHA256SUMS`.
+How FennecPace is packaged, for maintainers. CI (`.github/workflows/ci.yml`) runs only on `main` and
+on tags: a push to `main` is checked, with no packages; a tag `vX.Y.Z` is checked, packaged and
+published as a GitHub release with `SHA256SUMS`. A run started by hand on any branch builds
+every package and leaves them in a directory on the runner. Every package can also be built
+on a Linux machine, see "Building a package locally".
 
-All Linux packages are made from **one** release build on the `ubuntu-24.04` runner; the Windows
-packages from one build on `windows-2025`. Nothing is compiled twice.
+Every job runs on the project's own runner, a Debian 13 machine (label `agent-box`), which
+costs no runner minutes. All Linux packages are made from **one** release build there; the
+Windows packages from one cross build (`cargo xwin`, target `x86_64-pc-windows-msvc`).
+Nothing is compiled twice. The runner sets, in its own environment and not in the workflow:
+`CARGO_TARGET_DIR`, `PKG_CONFIG_PATH` and `PKG_CONFIG_SYSROOT_DIR` (ALSA headers),
+`LD_LIBRARY_PATH`, `PACKAGING_TOOLS_BIN` (makensis, rpmbuild, mksquashfs, bsdtar), `NSISDIR`,
+`RPM_CONFIGDIR`, `DEB_SHLIBDEPS_ARGS`, `WINDOWS_CROSS_BIN` (the LLVM tools `cargo xwin`
+needs), `ANDROID_HOME` and `JAVA_HOME`. It has no root and no containers: CI lists each
+package and checks its contents, and installs none.
 
 | File | Platform | Built by |
 |---|---|---|
 | `fennecpace-<label>-linux-x86_64.tar.gz` | Linux, plain archive | CI shell step |
-| `fennecpace_<label>_amd64.deb` | Debian 13+, Ubuntu 24.04+ | `linux/build-deb.sh` |
+| `fennecpace_<label>_amd64.deb` | Debian 13+, Ubuntu 25.04+ | `linux/build-deb.sh` |
 | `fennecpace-<label>-x86_64.AppImage` | other Linux distributions | `linux/build-appimage.sh` |
 | `fennecpace-<arch>-1-x86_64.pkg.tar.zst` | Arch Linux | `arch/build-package.sh` + `arch/PKGBUILD` |
-| `fennecpace-<label>-1.x86_64.rpm` | Fedora, RHEL / Alma / Rocky 10 | `rpm/build-rpm.sh` + `rpm/fennecpace.spec` |
+| `fennecpace-<label>-1.x86_64.rpm` | Fedora 42+ | `rpm/build-rpm.sh` + `rpm/fennecpace.spec` |
 | `fennecpace-<label>-windows-x86_64.zip` | Windows, plain archive | CI shell step |
-| `fennecpace-<label>-windows-x86_64-setup.exe` | Windows 10/11 x64 installer | `windows/fennecpace.iss` (Inno Setup 6) |
+| `fennecpace-<label>-windows-x86_64-setup.exe` | Windows 10/11 x64 installer | `windows/build-installer.sh` (NSIS 3) |
 | `fennecpace-<label>-android-arm64.apk` | Android 8.0+ (API 26), arm64 phones | `android/` Gradle project, see `android/README.md` |
 
 Every package contains the three programs: `fennecpace` (desktop app), `fennecpace-scan` and
@@ -59,13 +67,17 @@ letter and uses letters, digits and dots (`rc.1`, `beta.2`); it makes a GitHub p
 |---|---|---|---|---|---|
 | tag `v0.1.0` | `0.1.0` | `0.1.0` | `0.1.0` | `0.1.0` | `0.1.0` |
 | tag `v0.1.0-rc.1` | `0.1.0-rc.1` | `0.1.0~rc.1` | `0.1.0~rc.1` | `0.1.0rc.1` | `0.1.0-rc.1` |
-| branch push | `dev-<sha8>` | `0.1.0~dev.<sha8>` | `0.1.0~dev.<sha8>` | `0.1.0dev.<sha8>` | `0.1.0-dev.<sha8>` |
+| 5 commits after `v0.1.0` | `0.1.1-pre.5.g<sha7>` | `0.1.1~pre.5.g<sha7>` | `0.1.1~pre.5.g<sha7>` | `0.1.1pre.5.g<sha7>` | `0.1.1-pre.5.g<sha7>` |
 
 - Pre-releases and development builds sort **before** the release in every package manager:
   `~` in Debian and RPM, a letter right after `X.Y.Z` in Arch (checked with `dpkg
   --compare-versions`, rpm's `rpm.vercmp` and Arch's `vercmp`). Note `0.1.0.dev...` (with a dot)
   would sort *after* `0.1.0` in Arch.
-- Development builds of one version do not sort among themselves (the commit id is not ordered).
+- A build that is no tag is versioned from the history: a pre-release of the next version,
+  numbered by the commits since the last release tag. The next version is the patch after
+  that tag, or the workspace version once it was raised above the tag. Such builds sort after
+  the old release, before the new one and among themselves by the count
+  (`packaging/test-version.sh` checks the rules).
 - RPM Release and Arch pkgrel are always `1`; the Debian version has no revision.
 - The installer's numeric file version is `X.Y.Z.0`; the suffix only appears in the displayed
   version.
@@ -89,8 +101,9 @@ environment, versions the package as a development build of the current commit.
 - **Arch**: `packaging/arch/build-package.sh` on Arch (needs `base-devel`), as a normal user.
 - **RPM**: `packaging/rpm/build-rpm.sh` on Fedora (needs `rpm-build`, `desktop-file-utils`,
   `binutils`).
-- **Windows installer**: on Windows with Inno Setup 6, see the header of
-  `packaging/windows/fennecpace.iss` for the `ISCC.exe` command.
+- **Windows installer**: `packaging/windows/build-installer.sh`. Needs `makensis` (NSIS 3),
+  which runs on Linux too, so the installer is made from cross-built programs without Windows.
+  Silent install: `setup.exe /S [/PATH] [/D=<directory>]`.
 - **Icons**: `packaging/icons/generate.sh` regenerates the PNG sizes and `fennecpace.ico` from
   `assets/logo/fennecpace-fox-icon-neon.png`, the 32 and 48 px sizes from `fennecpace-fox-mark.svg`
   and 16 and 24 px from `fennecpace-fox-head.svg` (needs `resvg` and python3). Commit the results.
@@ -188,39 +201,38 @@ rows of `components.tsv` with what Gradle resolves (`generate.py check-gradle`).
 
 ### glibc floor
 
-The Linux binaries come from the `ubuntu-24.04` runner (glibc 2.39). The app references
-`GLIBC_2.39` (weak, from the Rust standard library) and `GLIBC_2.35`; the tools need 2.34. dpkg
-and rpm turn the highest reference into a requirement (`libc6 (>= 2.39)`,
-`libc.so.6(GLIBC_2.39)(64bit)`), so the package managers enforce the floor:
+The Linux binaries come from the project's runner, Debian 13 (glibc 2.41). dpkg and rpm turn
+the highest glibc reference of the binaries into a requirement, so the package managers
+enforce the floor. A distribution with an older glibc cannot install or run them:
 
 | Distribution | glibc | Installs |
 |---|---|---|
 | Debian 13 | 2.41 | yes |
-| Ubuntu 24.04 | 2.39 | yes |
-| Fedora 40 / 44 / 45 | 2.39 / 2.43 / 2.44 | yes |
-| RHEL / Alma / Rocky 10 | 2.39 | yes |
-| RHEL / Alma / Rocky 9 | 2.34 | **no** |
+| Ubuntu 25.04 and newer | 2.41 and newer | yes |
+| Ubuntu 24.04 | 2.39 | **no** |
+| Fedora 42 and newer | 2.41 and newer | yes |
+| RHEL / Alma / Rocky 10 | 2.39 | **no** |
 | Arch Linux | 2.44 | yes |
 
-Supporting EL9 would need the Linux binaries built in an older-glibc container (for example
-AlmaLinux 9) instead of on the Ubuntu runner. Not done.
+Up to 0.1.0 the binaries came from an Ubuntu 24.04 machine (glibc 2.39). Supporting older
+distributions again would need the binaries built against an older glibc. Not done.
 
 ## Not verified yet
 
 - **The built-in voice on Windows**: cross-built and linked, never run on Windows; the DLL load
   and the SAPI fallback without the Visual C++ runtime are first checked by hand.
 
-- **Windows installer**: never built; first checked by CI, which installs it silently, runs the
-  tools, checks the Start menu entry and PATH, and uninstalls. Unsigned: SmartScreen warns
-  ("Windows protected your PC", *More info* > *Run anyway*). Inno Setup's license allows
+- **Windows installer**: built with NSIS on Linux and its contents listed, never run on
+  Windows: CI cross-builds it and cannot run it. Unsigned: SmartScreen
+  warns ("Windows protected your PC", *More info* > *Run anyway*). NSIS (zlib licence) allows
   distributing installers for any software, GPL included; the installer is a separate program
   and does not link FennecPace.
-- **Arch and RPM packages in CI**: the containers, `pacman -U`, `dnf install`, `namcap` and
-  `rpmlint` run only in CI. Locally both packages were built with makepkg 7.1.0 and rpm 4.20.1
-  outside their distributions.
+- **Installing the Linux packages**: CI builds the deb, RPM and Arch package with dpkg, rpm
+  4.20.1 and makepkg 7.1.0 on Debian and checks their contents; it installs none. `apt install`,
+  `dnf install` and `pacman -U` are first checked by hand.
 - **Unsigned RPM on Fedora 45**: Fedora 45 plans to make rpm enforce signatures. If `dnf install
-  ./fennecpace-*.rpm` refuses, use `dnf install --nogpgcheck ./fennecpace-*.rpm` (CI tries both
-  and logs which one worked) or sign the packages.
+  ./fennecpace-*.rpm` refuses, use `dnf install --nogpgcheck ./fennecpace-*.rpm` or sign the
+  packages.
 - **AppImage over FUSE**: only extraction was tested. Mounting needs `fusermount3` (Arch: package
   `fuse3`); without it run `./fennecpace-*.AppImage --appimage-extract-and-run`. The tools run
   with the tool name as first argument (`./fennecpace-*.AppImage fennecpace-scan --help`) or

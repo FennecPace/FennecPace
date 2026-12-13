@@ -211,13 +211,32 @@ const STEPS: [Step; 9] = [
                     interval.range
                 ));
             }
+            // The value is being typed when the sheet is asked for.
+            match find(w, "Threshold pace", AccessibleRole::Spinbox) {
+                Some(value) => {
+                    value.invoke_accessible_default_action();
+                    if value.accessible_value().as_deref() != Some("7:00") {
+                        notes.push("the threshold pace did not open for typing".to_owned());
+                    }
+                }
+                None => notes.push("no threshold pace value".to_owned()),
+            }
             press(w, "Suggest zones", notes);
         },
         ready: |w| button(w, "Apply").is_some(),
     },
     Step {
-        name: "take it",
-        act: |w, notes| press(w, "Apply", notes),
+        name: "the sheet closed the open field; take it",
+        act: |w, notes| {
+            let value = find(w, "Threshold pace", AccessibleRole::Spinbox)
+                .and_then(|v| v.accessible_value());
+            if value.as_deref() != Some("7:00 /km") {
+                notes.push(format!(
+                    "the field is still open under the sheet: {value:?}"
+                ));
+            }
+            press(w, "Apply", notes);
+        },
         ready: |w| {
             let interval = zone(w, INTERVAL);
             button(w, "Apply").is_none()

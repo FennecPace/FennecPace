@@ -183,6 +183,14 @@ export component ReceiveSheet {
         HorizontalLayout {
             spacing: Theme.gap;
 
+            Button {
+                text: root.stage == TransferReceive.failed ? "Close" : "Cancel";
+                fill: true;
+                clicked => {
+                    root.close();
+                }
+            }
+
             if root.stage == TransferReceive.paste: Button {
                 text: "Continue";
                 kind: ButtonKind.primary;
@@ -199,14 +207,6 @@ export component ReceiveSheet {
                 fill: true;
                 clicked => {
                     root.accept();
-                }
-            }
-
-            Button {
-                text: root.stage == TransferReceive.failed ? "Close" : "Cancel";
-                fill: true;
-                clicked => {
-                    root.close();
                 }
             }
         }

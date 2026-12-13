@@ -7,7 +7,9 @@
 //! icon into the user's own data directory, unless an entry is already there.
 //!
 //! Rules:
-//! - An entry in a system directory (a package's) wins: nothing is written.
+//! - An entry in a system directory (a package's) wins: nothing is written, and an entry this
+//!   module wrote earlier is removed. The user's directory is read before the system's, so a
+//!   left-over entry would hide the package's and keep starting a program that may be gone.
 //! - Only an entry this module wrote (marked with [`MARK`]) is ever rewritten, and only when
 //!   the program has moved.
 //! - Every failure is silent: a missing icon is not worth a message.
@@ -105,17 +107,21 @@ fn entry_text(program: &Path) -> Option<String> {
 /// Writes the desktop entry and its icon into the user's data directory when the program has
 /// none. See the module text for the rules.
 pub fn ensure(places: &Places) -> Outcome {
+    let entry = places.user_data.join("applications").join(ENTRY);
     if places
         .system_data
         .iter()
         .any(|dir| dir.join("applications").join(ENTRY).is_file())
     {
+        // Ours from an earlier, unpacked copy: it would hide the package's entry.
+        if std::fs::read_to_string(&entry).is_ok_and(|old| old.lines().any(|line| line == MARK)) {
+            let _ = std::fs::remove_file(&entry);
+        }
         return Outcome::Present;
     }
     let Some(text) = entry_text(&places.program) else {
         return Outcome::Failed;
     };
-    let entry = places.user_data.join("applications").join(ENTRY);
     match std::fs::read_to_string(&entry) {
         Ok(old) if old == text => return Outcome::Current,
         // Someone else's file under our name: theirs to keep.
@@ -186,6 +192,35 @@ mod tests {
         std::fs::write(dir.join(ENTRY), "[Desktop Entry]\n").expect("write");
         assert_eq!(ensure(&places), Outcome::Present);
         assert!(!entry(&places).exists());
+    }
+
+    #[test]
+    fn a_packages_entry_replaces_the_one_written_for_an_unpacked_copy() {
+        let places = places("package-after-archive");
+        assert_eq!(ensure(&places), Outcome::Written);
+        let dir = places.system_data[0].join("applications");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join(ENTRY), "[Desktop Entry]\n").expect("write");
+        assert_eq!(ensure(&places), Outcome::Present);
+        assert!(!entry(&places).exists());
+        // The icon stays: the package's entry asks for the same name.
+        assert!(places.user_data.join(ICON_PATH).exists());
+    }
+
+    #[test]
+    fn a_packages_entry_leaves_the_users_own_entry_alone() {
+        let places = places("package-and-own");
+        let path = entry(&places);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(&path, "[Desktop Entry]\nExec=mine\n").expect("write");
+        let dir = places.system_data[0].join("applications");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join(ENTRY), "[Desktop Entry]\n").expect("write");
+        assert_eq!(ensure(&places), Outcome::Present);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("entry"),
+            "[Desktop Entry]\nExec=mine\n"
+        );
     }
 
     #[test]
