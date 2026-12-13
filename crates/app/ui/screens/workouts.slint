@@ -37,6 +37,8 @@ export component WorkoutsPage inherits Rectangle {
     in property <bool> selected-builtin;
     in property <string> selected-name;
     in property <[EditorRow]> rows;
+    // The pace zones a step can ask for, in the order of Settings, Pace.
+    in property <[string]> zone-names;
     in property <int> selected-duration-s;
     in property <int> selected-distance-m;
     in property <int> selected-peak-speed;
@@ -346,6 +348,16 @@ export component WorkoutsPage inherits Rectangle {
                     for w[i] in root.workouts: VerticalLayout {
                         padding-bottom: w.builtin == (pass == 1) && (pass == 0 || root.templates-shown) ? Theme.gap : 0;
 
+                        // Templates stand in groups: a heading before the first of each.
+                        if pass == 1 && w.builtin && root.templates-shown && w.group != "" && (i == 0 || root.workouts[i - 1].group != w.group): VerticalLayout {
+                            padding-top: i > 0 && root.workouts[i - 1].builtin ? Theme.gap : 0;
+                            padding-bottom: Theme.space-xs;
+
+                            SectionLabel {
+                                text: w.group;
+                            }
+                        }
+
                         if w.builtin == (pass == 1) && (pass == 0 || root.templates-shown): HorizontalLayout {
                             spacing: Theme.space-xs;
 
@@ -369,6 +381,8 @@ export component WorkoutsPage inherits Rectangle {
                                 selected: root.selecting ? root.ticked[i] : i == root.selected-index;
                                 title: w.name;
                                 subtitle: EditorText.totals(w.duration-s, w.distance-m, w.peak-speed);
+                                // A template says what the session is, in one line.
+                                detail: w.description;
                                 tag: !root.selecting && i == root.selected-index && root.dirty ? (root.selected-new ? "new · unsaved" : "unsaved")
                                     : w.over-cap ? "over cap" : "";
                                 clicked => {
@@ -748,6 +762,7 @@ export component WorkoutsPage inherits Rectangle {
 
                         StepRows {
                             rows: root.rows;
+                            zone-names: root.zone-names;
                             mode: root.row-mode;
                             read-only: root.selected-builtin;
                             active-row: root.active-row;
@@ -1021,6 +1036,7 @@ export component WorkoutsPage inherits Rectangle {
                     StepRows {
                         compact: true;
                         rows: root.rows;
+                        zone-names: root.zone-names;
                         mode: RowMode.stacked;
                         read-only: root.selected-builtin;
                         active-row: root.active-row;

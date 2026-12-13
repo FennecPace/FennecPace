@@ -1,0 +1,19 @@
+// Preview only: Settings on the desktop, the Pace tab as a fresh install has it.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, Settings } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.settings;
+        Settings.page-tab = 6;
+    }
+
+    AppRoot {
+    }
+}

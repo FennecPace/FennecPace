@@ -2,7 +2,10 @@
 //!
 //! Pace targets (direct or named) get the "today" offset added, are converted to a speed and
 //! snapped to the machine increment by [`Pace::to_speed`]. Speed targets are snapped to the same
-//! grid. Clamping to caps and machine range is not done here.
+//! grid. A zone target runs at the speed stored with it, snapped to the grid; it is a pace to
+//! the runner, so the "today" offset shifts it like a pace (worked out on the exact speed,
+//! without rounding to a whole second in between). Clamping to caps and machine range is not
+//! done here.
 
 use std::collections::BTreeMap;
 
@@ -117,6 +120,7 @@ pub fn resolve(
     let pace = match target {
         Target::Keep => return TargetSpeed::Keep,
         Target::Speed(speed) => return on_grid(speed.snap(increment)),
+        Target::Zone { speed, .. } => return zone_speed(speed, offset, increment),
         Target::Pace(pace) => pace,
         Target::Named(id) => match paces.get(id) {
             Some(pace) => pace,
@@ -132,6 +136,26 @@ pub fn resolve(
     }
 }
 
+/// A zone's speed with the today offset applied to its pace: `360000 / (360000 / speed +
+/// offset)`, as one division, then snapped to the grid. Without an offset, and at zero speed
+/// (which has no pace), the speed itself.
+fn zone_speed(speed: Speed, offset: TodayOffset, increment: Speed) -> TargetSpeed {
+    const UNIT: i64 = 360_000;
+    let centi = i64::from(speed.centi_kmh());
+    if offset == TodayOffset::NONE || centi == 0 {
+        return on_grid(speed.snap(increment));
+    }
+    let denominator = UNIT + i64::from(offset.secs_per_km()) * centi;
+    if denominator <= 0 {
+        return TargetSpeed::Unresolved(ResolveError::PaceOutOfRange);
+    }
+    let shifted = (UNIT * centi + denominator / 2) / denominator;
+    match u16::try_from(shifted) {
+        Ok(shifted) => on_grid(Speed::from_centi_kmh(shifted).snap(increment)),
+        Err(_) => TargetSpeed::Unresolved(ResolveError::PaceOutOfRange),
+    }
+}
+
 fn on_grid(speed: Speed) -> TargetSpeed {
     TargetSpeed::Speed {
         speed,
@@ -142,6 +166,7 @@ fn on_grid(speed: Speed) -> TargetSpeed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workout::zones::{ZoneKey, ZoneRef};
 
     const GRID: Speed = Speed::from_centi_kmh(10);
 
@@ -189,6 +214,63 @@ mod tests {
     fn speed_target_is_snapped_and_not_offset() {
         let got = speed_of(Target::Speed(Speed::from_centi_kmh(1253)), 30);
         assert_eq!(got.speed(), Some(Speed::from_centi_kmh(1250)));
+    }
+
+    fn zone(centi: u16) -> Target {
+        Target::Zone {
+            zone: ZoneRef::Builtin(ZoneKey::Tempo),
+            speed: Speed::from_centi_kmh(centi),
+        }
+    }
+
+    #[test]
+    fn zone_target_runs_at_its_stored_speed_on_the_grid() {
+        assert_eq!(
+            speed_of(zone(929), 0).speed(),
+            Some(Speed::from_centi_kmh(930))
+        );
+        assert_eq!(
+            speed_of(zone(1000), 0).speed(),
+            Some(Speed::from_centi_kmh(1000))
+        );
+        // On a machine with 0.5 km/h steps.
+        let coarse = resolve(
+            zone(929),
+            &PaceTable::new(),
+            TodayOffset::NONE,
+            Speed::from_centi_kmh(50),
+        );
+        assert_eq!(coarse.speed(), Some(Speed::from_centi_kmh(950)));
+        // A stored speed of zero stays zero, as a speed target does; it is never a failure.
+        assert_eq!(speed_of(zone(0), 0).speed(), Some(Speed::ZERO));
+        assert_eq!(speed_of(zone(0), 5).speed(), Some(Speed::ZERO));
+    }
+
+    #[test]
+    fn the_today_offset_shifts_a_zone_like_a_pace() {
+        // 10.0 km/h is 6:00 /km. 5 s easier: 6:05, 9.86 km/h -> 9.9. 5 s harder: 5:55, 10.14 -> 10.1.
+        assert_eq!(
+            speed_of(zone(1000), 5).speed(),
+            Some(Speed::from_centi_kmh(990))
+        );
+        assert_eq!(
+            speed_of(zone(1000), -5).speed(),
+            Some(Speed::from_centi_kmh(1010))
+        );
+        // The largest shifts and speeds overflow nowhere: the slowest result is a crawl,
+        // faster than any pace is unresolved.
+        assert_eq!(
+            speed_of(zone(u16::MAX), i16::MAX).speed(),
+            Some(Speed::from_centi_kmh(10))
+        );
+        assert_eq!(
+            speed_of(zone(u16::MAX), i16::MIN),
+            TargetSpeed::Unresolved(ResolveError::PaceOutOfRange)
+        );
+        assert_eq!(
+            speed_of(zone(1000), -360),
+            TargetSpeed::Unresolved(ResolveError::PaceOutOfRange)
+        );
     }
 
     #[test]

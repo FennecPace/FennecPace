@@ -23,6 +23,9 @@ pub const HR_MAX_RANGE: (u16, u16) = (100, 230);
 pub const DEFAULT_HR_MAX: u16 = 190;
 /// Zone names, lowest first.
 pub const ZONE_NAMES: [&str; 5] = ["Recovery", "Easy", "Aerobic", "Threshold", "Maximum"];
+/// Zone lows in percent of a threshold heart rate, for [`HrZones::suggested_lows`].
+const THRESHOLD_PERCENT: [u32; 5] = [65, 81, 90, 95, 106];
+
 /// Default zone lows in percent of the maximum.
 const DEFAULT_PERCENT: [u32; 5] = [50, 60, 70, 80, 90];
 
@@ -118,6 +121,46 @@ impl HrZones {
             .map_or(self.max, |next| next.saturating_sub(1));
         lows[i] = super::settings::step_u16(lows[i], delta, floor, ceiling);
         self.custom = (lows != Self::default_lows(self.max)).then_some(lows);
+    }
+
+    /// The five zone lows a threshold heart rate suggests: 65, 81, 90, 95 and 106 % of it,
+    /// rounded to whole bpm. Zone 4 ("Threshold") then spans 95 to 105 % of the threshold and
+    /// zone 5 begins above it.
+    ///
+    /// # Errors
+    ///
+    /// A sentence when the lows do not fit under the maximum heart rate set (zone 5 would
+    /// begin above it): the maximum has to be raised first.
+    pub fn suggested_lows(&self, threshold: u16) -> Result<[u16; 5], &'static str> {
+        let lows = THRESHOLD_PERCENT.map(|p| {
+            let scaled = (u32::from(threshold) * p + 50) / 100;
+            u16::try_from(scaled).unwrap_or(u16::MAX)
+        });
+        if Self::valid(&lows, self.max) {
+            Ok(lows)
+        } else {
+            Err("Zone 5 would begin above your maximum heart rate. Raise the maximum first.")
+        }
+    }
+
+    /// Takes the lows a threshold heart rate suggests. Returns whether they fit.
+    pub fn apply_suggested(&mut self, threshold: u16) -> bool {
+        let Ok(lows) = self.suggested_lows(threshold) else {
+            return false;
+        };
+        self.custom = (lows != Self::default_lows(self.max)).then_some(lows);
+        true
+    }
+
+    /// `(low, high)` of each zone for these lows under the maximum set.
+    #[must_use]
+    pub fn bounds_of(&self, lows: &[u16; 5]) -> [(u16, u16); 5] {
+        std::array::from_fn(|i| {
+            let high = lows
+                .get(i + 1)
+                .map_or(self.max, |next| next.saturating_sub(1));
+            (lows[i], high)
+        })
     }
 
     /// Back to the defaults for the current maximum.

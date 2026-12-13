@@ -341,10 +341,12 @@ export struct WorkoutSummary {
     low-incline: int,         // 0.1 %, 0 or less
     over-cap: bool,
     profile: [ProfileBar],
+    group: string,            // a template's group, "Intervals"; "" for a saved workout
+    description: string,      // a template's one line; "" for a saved workout
 }
 
 // How a step's target is given in the editor.
-export enum TargetMode { pace, speed, keep, named }
+export enum TargetMode { pace, speed, keep, named, zone }
 
 export enum EditorRowKind { step, repeat }
 
@@ -372,10 +374,13 @@ export struct EditorRow {
     can-move-down: bool,
     error: string,            // validation or last edit problem of this row; "" = fine
     over-cap: bool,           // the step asks for more than the user's caps
+    zone-index: int,          // target == zone: the zone's place in `Workouts.zone-names`; -1 = none
+    zone-removed: bool,       // target == zone and the zone no longer exists: runs at its last speed
 }
 
 // What an editor field edit refers to.
-export enum EditorField { end, target, incline, note, repeat-count }
+// `zone`: the text is the place of the chosen zone in `Workouts.zone-names`.
+export enum EditorField { end, target, incline, note, repeat-count, zone }
 
 // The question the workout editor asks before leaving unsaved changes. Leave: Save, Discard,
 // Keep editing. Start: Save and start, Keep editing.
@@ -519,6 +524,36 @@ export struct FeatureFlag {
 
 // One heart-rate zone. `low` and `high` are in bpm; a zone covers low..=high and the next zone
 // starts at high + 1. Zone numbers are 1 to 5.
+// One pace zone on the Pace tab. The texts follow the display unit.
+export struct PaceZoneRow {
+    name: string,
+    builtin: bool,            // cannot be deleted, can be reset
+    slow: string,             // "7:00"
+    fast: string,             // "6:00"
+    range: string,            // "7:00–6:00 /km"
+    speeds: string,           // "8.6–10.0 km/h"
+    mid-speed: int,           // what a step in this zone runs at, 0.01 km/h
+    can-reset: bool,          // built-in and not as the default table has it
+    suggested: string,        // the range the threshold pace suggests, "4:10–3:50"; "" = none
+    suggested-speeds: string,
+    changes: bool,            // the suggestion differs from the range
+}
+
+// One heart-rate zone as it is and as the threshold heart rate suggests it.
+export struct HrSuggestion {
+    name: string,             // "Z4 Threshold"
+    current: string,          // "152–170 bpm"
+    suggested: string,        // "168–186 bpm"
+}
+
+// What `Settings.pace-zone` does; see the host's `PaceAction`.
+export enum PaceAction {
+    rename, slow-step, fast-step, slow-typed, fast-typed, reset, add, delete,
+    threshold-pace-step, threshold-pace-typed, threshold-pace-clear,
+    threshold-hr-step, threshold-hr-typed, threshold-hr-clear,
+    apply-suggestion, apply-hr-suggestion,
+}
+
 export struct HrZone {
     number: int,
     name: string,

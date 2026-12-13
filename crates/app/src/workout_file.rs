@@ -26,19 +26,36 @@
 //! target (a pace stored under a name in the sender's app) cannot be carried: such a workout is
 //! refused by the export and by the import.
 //!
+//! ## Version 2: pace zones
+//!
+//! A step that asks for a pace zone is carried as the zone and the speed it had at the
+//! sender's: `{"zone": {"key": "threshold", "speed-centi-kmh": 1022}}` for a built-in zone,
+//! `{"zone": {"id": "<32 hex digits>", "speed-centi-kmh": 1150}}` for one of the sender's
+//! own. The reader keeps a built-in zone as a zone, so the step runs at the receiver's own
+//! zone of that key (a coach's "5 × 1 km at threshold" runs at each athlete's threshold); a
+//! zone of the sender's own means nothing elsewhere and becomes a fixed speed with the
+//! sender's value ([`foreign_zones_fixed`]). The import sheet says which it is, per workout.
+//!
+//! A file with such a step is written as version 2, any other file as version 1 as before, so
+//! a file without zones still imports into an app from before the zones. That older app reads
+//! version 1 only and refuses a version 2 file with "update the app first" instead of
+//! misreading it. This app reads both; a zone in a file that calls itself version 1 is not
+//! accepted (that workout is listed as not importable).
+//!
 //! # Import: a file from another person is hostile input
 //!
 //! Read strictly, with fixed bounds; nothing in the file is trusted:
 //!
 //! - the whole file: at most [`MAX_FILE_BYTES`], UTF-8 JSON, `format` exactly [`FORMAT`],
-//!   `version` exactly [`FORMAT_VERSION`] (a higher one: the file is from a newer app), no
+//!   `version` 1 to [`FORMAT_VERSION`] (a higher one: the file is from a newer app), no
 //!   other keys, 1 to [`MAX_WORKOUTS`] workouts. A file that fails any of these imports
 //!   nothing and says why.
 //! - each workout: a name of at most [`MAX_NAME_CHARS`] characters and a note of at most
 //!   [`MAX_NOTE_CHARS`], without control characters; 1 to [`MAX_STEPS`] steps; repeat groups
 //!   one level deep (the types allow nothing else), each with steps and a count of 1 to
 //!   [`MAX_REPEAT_COUNT`]; a step ends after 1 ms to [`MAX_STEP_TIME_MS`] or 1 m to
-//!   [`MAX_STEP_DISTANCE_M`], or when skipped; a speed of at most [`MAX_SPEED_CENTI_KMH`]; a pace
+//!   [`MAX_STEP_DISTANCE_M`], or when skipped; a speed of at most [`MAX_SPEED_CENTI_KMH`] (a
+//!   pace zone's speed also at least 0.01 km/h, so a zone step is never without a speed); a pace
 //!   of [`MIN_PACE_S_PER_KM`] to [`MAX_PACE_S_PER_KM`]; an incline of [`MIN_INCLINE_DECI`] to
 //!   [`MAX_INCLINE_DECI`]. Numbers are JSON integers of the stored unit: a fraction, a negative
 //!   value where none is allowed, NaN or infinity (not JSON at all) fail to parse.
@@ -54,20 +71,25 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fennecpace_core::session::UnixMillis;
-use fennecpace_core::units::{Distance, Incline, Pace};
+use fennecpace_core::units::{Distance, Incline, Pace, Speed};
 use fennecpace_core::workout::model::{Block, Step, StepEnd, Target, Workout};
+use fennecpace_core::workout::zones::ZoneRef;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::backup::Found;
 use crate::model::local_time::{self, UtcOffset};
-use crate::persist::workouts::{BlockDto, block, block_dto};
+use crate::persist::workouts::{BlockDto, block, block_dto, uses_zones};
 
 /// The `format` of a workout file.
 pub const FORMAT: &str = "fennecpace-workouts";
 
-/// The version this app writes and reads.
-pub const FORMAT_VERSION: u64 = 1;
+/// The newest version this app writes and reads: with pace zone targets.
+pub const FORMAT_VERSION: u64 = 2;
+
+/// The version without pace zone targets, written for a file in which no step asks for a
+/// zone.
+pub const FORMAT_VERSION_PLAIN: u64 = 1;
 
 /// The file's extension, without the dot.
 pub const EXTENSION: &str = "fpworkouts";
@@ -160,9 +182,14 @@ pub fn export(workouts: &[&Workout]) -> Result<Vec<u8>, String> {
             .and_then(|()| check_blocks(&workout.blocks))
             .map_err(|why| format!("“{}” cannot be shared: {why}", workout.name))?;
     }
+    let version = if workouts.iter().any(|w| uses_zones(&w.blocks)) {
+        FORMAT_VERSION
+    } else {
+        FORMAT_VERSION_PLAIN
+    };
     let file = FileOut {
         format: FORMAT,
-        version: FORMAT_VERSION,
+        version,
         workouts: workouts
             .iter()
             .map(|w| WorkoutOut {
@@ -259,7 +286,7 @@ pub fn parse(text: &str) -> Result<WorkoutFile, String> {
             envelope.version
         ));
     }
-    if envelope.version < FORMAT_VERSION {
+    if envelope.version < FORMAT_VERSION_PLAIN {
         return Err(format!("unknown workout file version {}", envelope.version));
     }
     let file: FileIn =
@@ -277,13 +304,13 @@ pub fn parse(text: &str) -> Result<WorkoutFile, String> {
         .workouts
         .iter()
         .enumerate()
-        .map(|(i, raw)| incoming(i, raw.get()))
+        .map(|(i, raw)| incoming(i, raw.get(), envelope.version))
         .collect();
     Ok(WorkoutFile { workouts })
 }
 
-/// One workout of the file: read and checked on its own.
-fn incoming(index: usize, text: &str) -> Incoming {
+/// One workout of the file: read and checked on its own. `version` is the file's.
+fn incoming(index: usize, text: &str, version: u64) -> Incoming {
     let fallback = || format!("Workout {}", index + 1);
     match serde_json::from_str::<WorkoutIn>(text) {
         Ok(w) => {
@@ -294,6 +321,12 @@ fn incoming(index: usize, text: &str) -> Incoming {
                     .map(block)
                     .collect::<Result<Vec<_>, _>>()?;
                 check_blocks(&blocks)?;
+                if version < FORMAT_VERSION && uses_zones(&blocks) {
+                    return Err(
+                        "a step asks for a pace zone, which a version 1 workout file cannot hold"
+                            .to_owned(),
+                    );
+                }
                 Ok(blocks)
             });
             let name = if checked.is_ok() {
@@ -422,7 +455,15 @@ fn check_step(step: &Step) -> Result<(), String> {
                 "a step uses a named pace, which only the app it came from knows".to_owned(),
             );
         }
-        Target::Speed(_) | Target::Pace(_) | Target::Keep => {}
+        Target::Zone { speed, .. }
+            if speed.centi_kmh() == 0 || speed.centi_kmh() > MAX_SPEED_CENTI_KMH =>
+        {
+            return Err(format!(
+                "a pace zone step carries no speed, or more than {} km/h",
+                MAX_SPEED_CENTI_KMH / 100
+            ));
+        }
+        Target::Speed(_) | Target::Pace(_) | Target::Keep | Target::Zone { .. } => {}
     }
     if let Some(incline) = step.incline.map(Incline::deci_percent)
         && !(MIN_INCLINE_DECI..=MAX_INCLINE_DECI).contains(&incline)
@@ -438,6 +479,47 @@ fn check_step(step: &Step) -> Result<(), String> {
         check_text(note, "note", MAX_NOTE_CHARS)?;
     }
     Ok(())
+}
+
+/// How the steps of an imported workout use pace zones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ZoneUse {
+    /// Steps that ask for a built-in zone: they run at the receiver's own zone.
+    pub builtin: usize,
+    /// Steps that asked for a zone of the sender's own: they are fixed speeds now.
+    pub foreign: usize,
+}
+
+/// Makes every step that asks for a zone of the sender's own a fixed speed with the sender's
+/// value (to 0.1 km/h), and counts both kinds of zone step. A zone of the sender's own is
+/// never matched against the receiver's zones: its id means nothing on another installation.
+pub fn foreign_zones_fixed(blocks: &mut [Block]) -> ZoneUse {
+    let mut zones = ZoneUse::default();
+    for block in blocks {
+        let steps = match block {
+            Block::Step(step) => std::slice::from_mut(step),
+            Block::Repeat(repeat) => repeat.steps.as_mut_slice(),
+        };
+        for step in steps {
+            match step.target {
+                Target::Zone {
+                    zone: ZoneRef::Builtin(_),
+                    ..
+                } => zones.builtin += 1,
+                Target::Zone {
+                    zone: ZoneRef::Custom(_),
+                    speed,
+                } => {
+                    zones.foreign += 1;
+                    let tenth = Speed::from_centi_kmh(10);
+                    // Never a step without a speed: the slowest value is 0.1 km/h.
+                    step.target = Target::Speed(speed.snap(tenth).max(tenth));
+                }
+                Target::Pace(_) | Target::Named(_) | Target::Speed(_) | Target::Keep => {}
+            }
+        }
+    }
+    zones
 }
 
 /// "5:00 /km".

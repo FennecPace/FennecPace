@@ -403,3 +403,57 @@ fn parsed_workouts_validate() {
     };
     assert_eq!(w.validate(), Ok(()));
 }
+
+#[test]
+fn a_built_in_zone_is_written_and_read_by_its_key() {
+    use crate::workout::zones::{ZoneId, ZoneKey, ZoneRef, default_range};
+    let text = "10:00@easy + 5x(1km@threshold + 2:00@recovery) + 5:00@Easy";
+    let blocks = parse(text).unwrap_or_default();
+    let printed = QuickEntry {
+        blocks: blocks.clone(),
+    }
+    .to_string();
+    assert_eq!(
+        printed,
+        "10:00@easy + 5x(1km@threshold + 2:00@recovery) + 5:00@easy"
+    );
+    assert_eq!(parse(&printed).unwrap_or_default(), blocks);
+    // Parsed without a zone table: the default table's speed, never zero.
+    let first = match blocks.first() {
+        Some(Block::Step(first)) => Some(first.target),
+        _ => None,
+    };
+    assert_eq!(
+        first,
+        Some(Target::Zone {
+            zone: ZoneRef::Builtin(ZoneKey::Easy),
+            speed: default_range(ZoneKey::Easy).mid_speed(),
+        })
+    );
+    for zone in ZoneKey::ALL {
+        let parsed = parse(&format!("1:00@{}", zone.key())).unwrap_or_default();
+        assert!(
+            matches!(parsed.first(), Some(Block::Step(s)) if matches!(s.target, Target::Zone { zone: ZoneRef::Builtin(z), .. } if z == zone)),
+            "{zone:?}"
+        );
+    }
+    // A zone of the user's own prints as its speed.
+    let custom = Step::new(
+        StepKind::Work,
+        StepEnd::Time(Duration::from_secs(60)),
+        Target::Zone {
+            zone: ZoneRef::Custom(ZoneId::from_u128(7)),
+            speed: Speed::from_centi_kmh(1234),
+        },
+    );
+    let printed = QuickEntry {
+        blocks: vec![Block::Step(custom)],
+    }
+    .to_string();
+    assert_eq!(printed, "1:00@12.34kmh");
+    // An unknown word is still not a target.
+    assert_eq!(
+        err("1:00@marathon"),
+        Some((5, ParseErrorKind::Expected(Expected::Target)))
+    );
+}

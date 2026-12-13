@@ -121,8 +121,14 @@ bridge!(one view::LeavePrompt, ui::LeavePrompt { None, Leave, Start });
 bridge!(one view::EditorRowKind, ui::EditorRowKind { Step, Repeat });
 bridge!(both view::StepKind, ui::StepKind { Warmup, Work, Recover, Cooldown, Other });
 bridge!(both view::StepEnd, ui::StepEnd { Time, Distance, Open });
-bridge!(both view::TargetMode, ui::TargetMode { Pace, Speed, Keep, Named });
-bridge!(one ui::EditorField, view::EditorField { End, Target, Incline, Note, RepeatCount });
+bridge!(both view::TargetMode, ui::TargetMode { Pace, Speed, Keep, Named, Zone });
+bridge!(one ui::EditorField, view::EditorField { End, Target, Incline, Note, RepeatCount, Zone });
+bridge!(one ui::PaceAction, crate::model::types::PaceAction {
+    Rename, SlowStep, FastStep, SlowTyped, FastTyped, Reset, Add, Delete,
+    ThresholdPaceStep, ThresholdPaceTyped, ThresholdPaceClear,
+    ThresholdHrStep, ThresholdHrTyped, ThresholdHrClear,
+    ApplySuggestion, ApplyHrSuggestion,
+});
 bridge!(both Units, ui::UnitSystem { Metric, Imperial });
 bridge!(both AutoLapChoice, ui::AutoLap { Off, OneKm, OneMile, Custom });
 bridge!(both Density, ui::Density { Auto, Touch, Compact });
@@ -438,6 +444,8 @@ fn workouts(w: &ui::AppWindow, n: &view::WorkoutsView, p: Option<&view::Workouts
                 low_incline: w.low_incline,
                 over_cap: w.over_cap,
                 profile: model(&w.profile, profile_bar),
+                group: s(&w.group),
+                description: s(&w.description),
             }
         }),
         templates_shown => set_templates_shown,
@@ -452,6 +460,7 @@ fn workouts(w: &ui::AppWindow, n: &view::WorkoutsView, p: Option<&view::Workouts
         selected_within_limits => set_selected_within_limits,
         cap_message => set_cap_message,
         can_start => set_can_start,
+        zone_names => set_zone_names via |v: &Vec<String>| model(v, |t| s(t)),
         name_error => set_name_error,
         shorthand => set_shorthand,
         paste_error => set_paste_error,
@@ -487,6 +496,8 @@ fn editor_row(r: &view::EditorRow) -> ui::EditorRow {
         can_move_down: r.can_move_down,
         error: s(&r.error),
         over_cap: r.over_cap,
+        zone_index: r.zone_index,
+        zone_removed: r.zone_removed,
     }
 }
 
@@ -589,6 +600,31 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
             low: z.low,
             high: z.high,
         }),
+        pace_zones_on => set_pace_zones_on,
+        pace_zones => set_pace_zones via |v: &Vec<view::PaceZoneRow>| model(v, |z| ui::PaceZoneRow {
+            name: s(&z.name),
+            builtin: z.builtin,
+            slow: s(&z.slow),
+            fast: s(&z.fast),
+            range: s(&z.range),
+            speeds: s(&z.speeds),
+            mid_speed: z.mid_speed,
+            can_reset: z.can_reset,
+            suggested: s(&z.suggested),
+            suggested_speeds: s(&z.suggested_speeds),
+            changes: z.changes,
+        }),
+        pace_can_add => set_pace_can_add,
+        pace_unit => set_pace_unit,
+        threshold_pace => set_threshold_pace,
+        threshold_hr => set_threshold_hr,
+        pace_error => set_pace_error,
+        hr_suggestion => set_hr_suggestion via |v: &Vec<view::HrSuggestion>| model(v, |z| ui::HrSuggestion {
+            name: s(&z.name),
+            current: s(&z.current),
+            suggested: s(&z.suggested),
+        }),
+        hr_suggestion_note => set_hr_suggestion_note,
         keep_screen_on_supported => set_keep_screen_on_supported,
         quick_speed_edit => set_quick_speed_edit via quick_edit,
         quick_incline_edit => set_quick_incline_edit via quick_edit,
@@ -1146,6 +1182,9 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
         UiIntent::ChangeHrZoneUpper(zone, d)
     });
     on!(Settings, on_reset_hr_zones, || UiIntent::ResetHrZones);
+    on!(Settings, on_pace_zone, |action, index, delta, text| {
+        UiIntent::PaceZone(action.into(), index, delta, text.to_string())
+    });
     on!(Settings, on_type_value, |kind, zone, text| {
         UiIntent::TypeValue(typed_target(kind, zone), text.to_string())
     });

@@ -186,6 +186,8 @@ pub enum TargetMode {
     Keep,
     /// A named pace.
     Named,
+    /// A pace zone.
+    Zone,
 }
 
 /// `EditorRowKind`.
@@ -211,6 +213,8 @@ pub enum EditorField {
     Note,
     /// Rounds of a repeat group.
     RepeatCount,
+    /// The pace zone of a step that asks for one: the zone's position in the zone list.
+    Zone,
 }
 
 /// `ChartMarkerKind`.
@@ -689,6 +693,10 @@ pub struct WorkoutSummary {
     pub low_incline: i32,
     pub over_cap: bool,
     pub profile: Vec<ProfileBar>,
+    /// The heading a template is listed under; "" for a workout of the user's own.
+    pub group: String,
+    /// A template's session in one line; "" for a workout of the user's own.
+    pub description: String,
 }
 
 /// `EditorRow`.
@@ -714,6 +722,11 @@ pub struct EditorRow {
     pub can_move_down: bool,
     pub error: String,
     pub over_cap: bool,
+    /// For a step that asks for a pace zone: the zone's position in
+    /// [`WorkoutsView::zone_names`], or -1 when the zone no longer exists.
+    pub zone_index: i32,
+    /// The step asks for a zone that no longer exists and runs at the speed it last had.
+    pub zone_removed: bool,
 }
 
 /// The `Workouts` global.
@@ -734,6 +747,8 @@ pub struct WorkoutsView {
     pub selected_within_limits: bool,
     pub cap_message: String,
     pub can_start: bool,
+    /// The names of the pace zones a step can ask for, in list order.
+    pub zone_names: Vec<String>,
     pub name_error: String,
     pub shorthand: String,
     pub paste_error: String,
@@ -814,6 +829,45 @@ pub struct ZoneTime {
     pub time_s: i32,
     /// Share of the time with a heart-rate reading, 0.1 %.
     pub share: i32,
+}
+
+/// `PaceZoneRow`: one pace zone on the Pace tab.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PaceZoneRow {
+    /// The zone's name.
+    pub name: String,
+    /// A built-in zone (cannot be deleted, can be reset).
+    pub builtin: bool,
+    /// The slow end as the stepper shows it, in the display unit: "7:00".
+    pub slow: String,
+    /// The fast end likewise.
+    pub fast: String,
+    /// "7:00–6:00 /km".
+    pub range: String,
+    /// "8.6–10.0 km/h".
+    pub speeds: String,
+    /// What a step in this zone runs at, 0.01 km/h.
+    pub mid_speed: i32,
+    /// A built-in zone that differs from the default table.
+    pub can_reset: bool,
+    /// The range the threshold pace suggests, without the unit: "4:10–3:50"; "" without a
+    /// suggestion.
+    pub suggested: String,
+    /// The suggested range's speeds, as `speeds`; "" without a suggestion.
+    pub suggested_speeds: String,
+    /// The suggestion differs from the zone's range.
+    pub changes: bool,
+}
+
+/// `HrSuggestion`: one heart-rate zone as it is and as the threshold heart rate suggests it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HrSuggestion {
+    /// "Z4 Threshold".
+    pub name: String,
+    /// "152–170 bpm".
+    pub current: String,
+    /// "168–186 bpm".
+    pub suggested: String,
 }
 
 /// `HrZone`.
@@ -904,6 +958,25 @@ pub struct SettingsView {
     pub hr_max: i32,
     /// Always five, lowest first.
     pub hr_zones: Vec<HrZone>,
+    /// The feature `pace-zones` is on: the Pace tab is shown.
+    pub pace_zones_on: bool,
+    /// The pace zones, built-in first.
+    pub pace_zones: Vec<PaceZoneRow>,
+    /// One more zone of the user's own can be added.
+    pub pace_can_add: bool,
+    /// "/km" or "/mi".
+    pub pace_unit: String,
+    /// The threshold pace in the display unit ("4:25"); "" when none is set.
+    pub threshold_pace: String,
+    /// The threshold heart rate, bpm; 0 when none is set.
+    pub threshold_hr: i32,
+    /// Why the last typed pace was refused; "" when it was not.
+    pub pace_error: String,
+    /// The five heart-rate zones as the threshold heart rate suggests them; empty when there
+    /// is nothing to suggest (`hr_suggestion_note` then says why, if there is a reason).
+    pub hr_suggestion: Vec<HrSuggestion>,
+    /// Why there is no heart-rate suggestion although a threshold heart rate is set.
+    pub hr_suggestion_note: String,
     /// The platform can keep the screen on; otherwise the setting says it cannot.
     pub keep_screen_on_supported: bool,
     pub quick_speed_edit: QuickEditView,

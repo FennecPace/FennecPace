@@ -1,0 +1,19 @@
+// Preview only: Workouts page on the desktop with the templates shown, in their groups.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, Workouts } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.workouts;
+        Workouts.templates-shown = true;
+    }
+
+    AppRoot {
+    }
+}

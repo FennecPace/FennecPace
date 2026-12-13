@@ -32,10 +32,27 @@ fn templates_are_listed_when_shown() {
         names,
         [
             "Anaerobic intervals",
+            "5 × 1 km",
+            "1 km on / 1 km off",
+            "400 m repeats",
+            "800 m repeats",
+            "1 min on / 1 min off",
+            "30 s on / 15 s off",
+            "Pyramid",
+            "Tempo run",
+            "Cruise intervals",
+            "Progression run",
             "Hill pyramid",
-            "Time repeats",
-            "Distance repeats",
-            "Progression"
+            "Hill sprints",
+            "Long hill repeats",
+            "Rolling hills",
+            "Strides",
+            "Flying sprints",
+            "Fartlek run",
+            "Surges",
+            "Recovery run",
+            "Easy run",
+            "Long run, faster finish"
         ]
     );
     let view = rig.view().workouts;

@@ -1,0 +1,19 @@
+// Preview only: Workouts page at 1024 x 640 with the templates shown, in their groups.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, Workouts } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1024px;
+    height: 640px;
+
+    init => {
+        Nav.page = Page.workouts;
+        Workouts.templates-shown = true;
+    }
+
+    AppRoot {
+    }
+}

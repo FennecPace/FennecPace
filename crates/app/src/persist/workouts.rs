@@ -1,6 +1,6 @@
 //! The user's saved workouts on disk: `workouts.json` next to the settings file.
 //!
-//! Format, version 1:
+//! Format, version 1 (version 2 is the same with the `zone` target):
 //!
 //! ```json
 //! {"version": 1, "workouts": [
@@ -14,8 +14,15 @@
 //! ```
 //!
 //! Step kinds: `warmup`, `work`, `recover`, `cooldown`, `other`. Ends: `time-ms`, `distance-m`,
-//! `open`. Targets: `pace-s-per-km`, `speed-centi-kmh`, `keep`, `named` (32 hex digits). Incline
-//! and note may be left out.
+//! `open`. Targets: `pace-s-per-km`, `speed-centi-kmh`, `keep`, `named` (32 hex digits) and, from
+//! version 2, `zone`: a pace zone with the speed the step last had,
+//! `{"zone": {"key": "threshold", "speed-centi-kmh": 1022}}` for a built-in zone and
+//! `{"zone": {"id": "<32 hex digits>", "speed-centi-kmh": 1150}}` for one of the user's own.
+//! Incline and note may be left out.
+//!
+//! The file is written as version 1 while no step asks for a zone, so that it stays readable
+//! by a FennecPace from before the zones, and as version 2 once one does: an older app then
+//! leaves it alone as a newer file instead of misreading it. Both versions are read.
 //!
 //! A file that is not this format, or holds an invalid value (a count of 0, an id that is not
 //! 32 hex digits, two workouts with one id) counts as corrupt as a whole: it is moved aside
@@ -33,6 +40,7 @@ use fennecpace_core::units::{Distance, Incline, Pace, Speed};
 use fennecpace_core::workout::model::{
     Block, PaceId, Repeat, Step, StepEnd, StepKind, Target, Workout, WorkoutId,
 };
+use fennecpace_core::workout::zones::{ZoneId, ZoneKey, ZoneRef};
 use serde::{Deserialize, Serialize};
 
 use super::{Unread, read_text, write_atomic};
@@ -40,8 +48,11 @@ use super::{Unread, read_text, write_atomic};
 /// File name inside the settings directory.
 pub const FILE_NAME: &str = "workouts.json";
 
-/// The format this version writes and reads.
-pub const FORMAT_VERSION: u32 = 1;
+/// The newest format this version writes and reads: with pace zone targets.
+pub const FORMAT_VERSION: u32 = 2;
+
+/// The format without pace zone targets, written while no step asks for a zone.
+pub const FORMAT_VERSION_PLAIN: u32 = 1;
 
 /// What loading found.
 #[derive(Debug)]
@@ -142,6 +153,49 @@ pub(crate) enum TargetDto {
     SpeedCentiKmh(u16),
     Keep,
     Named(String),
+    Zone(ZoneDto),
+}
+
+/// A pace zone target: the zone (exactly one of `key` and `id`) and the speed the step last
+/// had.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) struct ZoneDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    speed_centi_kmh: u16,
+}
+
+fn zone_target(dto: ZoneDto) -> Result<Target, String> {
+    let zone = match (dto.key, dto.id) {
+        (Some(key), None) => ZoneRef::Builtin(
+            ZoneKey::from_key(&key).ok_or_else(|| format!("an unknown pace zone {key:?}"))?,
+        ),
+        (None, Some(id)) => ZoneRef::Custom(ZoneId::from_u128(parse_hex(&id)?)),
+        _ => return Err("a pace zone needs a key or an id, not both".to_owned()),
+    };
+    if dto.speed_centi_kmh == 0 {
+        return Err("a pace zone step without a speed".to_owned());
+    }
+    Ok(Target::Zone {
+        zone,
+        speed: Speed::from_centi_kmh(dto.speed_centi_kmh),
+    })
+}
+
+/// Whether a step of `blocks` asks for a pace zone.
+pub(crate) fn uses_zones(blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| {
+        let steps = match block {
+            Block::Step(step) => std::slice::from_ref(step),
+            Block::Repeat(repeat) => repeat.steps.as_slice(),
+        };
+        steps
+            .iter()
+            .any(|step| matches!(step.target, Target::Zone { .. }))
+    })
 }
 
 fn hex(id: u128) -> String {
@@ -174,6 +228,17 @@ fn step_dto(step: &Step) -> StepDto {
             Target::Speed(s) => TargetDto::SpeedCentiKmh(s.centi_kmh()),
             Target::Keep => TargetDto::Keep,
             Target::Named(id) => TargetDto::Named(hex(id.as_u128())),
+            Target::Zone { zone, speed } => {
+                let (key, id) = match zone {
+                    ZoneRef::Builtin(key) => (Some(key.key().to_owned()), None),
+                    ZoneRef::Custom(id) => (None, Some(hex(id.as_u128()))),
+                };
+                TargetDto::Zone(ZoneDto {
+                    key,
+                    id,
+                    speed_centi_kmh: speed.centi_kmh(),
+                })
+            }
         },
         incline_deci_percent: step.incline.map(Incline::deci_percent),
         note: step.note.clone(),
@@ -199,6 +264,7 @@ fn step(dto: StepDto) -> Result<Step, String> {
             TargetDto::SpeedCentiKmh(s) => Target::Speed(Speed::from_centi_kmh(s)),
             TargetDto::Keep => Target::Keep,
             TargetDto::Named(id) => Target::Named(PaceId::from_u128(parse_hex(&id)?)),
+            TargetDto::Zone(zone) => zone_target(zone)?,
         },
         incline: dto.incline_deci_percent.map(Incline::from_deci_percent),
         note: dto.note,
@@ -221,7 +287,8 @@ pub(crate) fn block_dto(block: &Block) -> BlockDto {
 ///
 /// # Errors
 ///
-/// A repeat count of 0 or a named pace id that is not 32 hex digits.
+/// A repeat count of 0, a named pace id that is not 32 hex digits, or a pace zone that is
+/// not one: an unknown key, a bad id, both or neither, or no speed.
 pub(crate) fn block(dto: BlockDto) -> Result<Block, String> {
     match dto {
         BlockDto::Step(s) => step(s).map(Block::Step),
@@ -234,8 +301,13 @@ pub(crate) fn block(dto: BlockDto) -> Result<Block, String> {
 }
 
 fn to_dto(workouts: &[Workout]) -> FileDto {
+    let version = if workouts.iter().any(|w| uses_zones(&w.blocks)) {
+        FORMAT_VERSION
+    } else {
+        FORMAT_VERSION_PLAIN
+    };
     FileDto {
-        version: FORMAT_VERSION,
+        version,
         workouts: workouts
             .iter()
             .map(|w| WorkoutDto {
@@ -281,7 +353,7 @@ pub(crate) fn from_text(text: &str) -> Result<Result<Vec<Workout>, u64>, String>
     if envelope.version > u64::from(FORMAT_VERSION) {
         return Ok(Err(envelope.version));
     }
-    if envelope.version < u64::from(FORMAT_VERSION) {
+    if envelope.version < u64::from(FORMAT_VERSION_PLAIN) {
         return Err(format!("unknown version {}", envelope.version));
     }
     let file: FileDto = serde_json::from_str(text).map_err(|e| e.to_string())?;
@@ -487,9 +559,131 @@ mod tests {
     #[test]
     fn a_newer_version_is_left_alone() {
         let path = temp_dir().join(FILE_NAME);
-        let text = r#"{"version":2,"workouts":[{"anything":"new"}]}"#;
+        let text = r#"{"version":3,"workouts":[{"anything":"new"}]}"#;
         fs::write(&path, text).expect("written");
-        assert!(matches!(load(&path), Loaded::Newer { version: 2 }));
+        assert!(matches!(load(&path), Loaded::Newer { version: 3 }));
         assert_eq!(fs::read_to_string(&path).expect("kept"), text);
+    }
+
+    /// A file as the app wrote it before the pace zones, byte for byte.
+    const VERSION_1_SAMPLE: &str = r#"{
+  "version": 1,
+  "workouts": [
+    {
+      "id": "00000000000000000000000000000100",
+      "name": "Intervals",
+      "blocks": [
+        {
+          "step": {
+            "kind": "warmup",
+            "end": {
+              "time-ms": 600000
+            },
+            "target": {
+              "pace-s-per-km": 450
+            },
+            "incline-deci-percent": 10
+          }
+        },
+        {
+          "repeat": {
+            "count": 4,
+            "skip-last-recovery": true,
+            "steps": [
+              {
+                "kind": "work",
+                "end": {
+                  "distance-m": 400
+                },
+                "target": {
+                  "speed-centi-kmh": 1100
+                },
+                "note": "relaxed"
+              },
+              {
+                "kind": "recover",
+                "end": "open",
+                "target": "keep"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}"#;
+
+    fn zone_workout() -> Workout {
+        let step = |zone| {
+            Block::Step(Step::new(
+                StepKind::Work,
+                StepEnd::Time(Duration::from_secs(60)),
+                Target::Zone {
+                    zone,
+                    speed: Speed::from_centi_kmh(1022),
+                },
+            ))
+        };
+        Workout {
+            id: WorkoutId::from_u128(0x101),
+            name: "Zones".to_owned(),
+            blocks: vec![
+                step(ZoneRef::Builtin(ZoneKey::Threshold)),
+                step(ZoneRef::Custom(ZoneId::from_u128(7))),
+            ],
+        }
+    }
+
+    #[test]
+    fn a_file_from_before_the_zones_loads_and_is_written_back_unchanged() {
+        let Ok(Ok(workouts)) = from_text(VERSION_1_SAMPLE) else {
+            panic!("readable");
+        };
+        assert_eq!(workouts.len(), 1);
+        assert_eq!(workouts[0].name, "Intervals");
+        assert_eq!(workouts[0].blocks.len(), 2);
+        // Without a zone step the file stays version 1, readable by the older app.
+        assert_eq!(to_text(&workouts).expect("text"), VERSION_1_SAMPLE);
+    }
+
+    #[test]
+    fn zone_steps_round_trip_and_make_the_file_version_2() {
+        let workouts = vec![zone_workout()];
+        let text = to_text(&workouts).expect("text");
+        assert!(text.starts_with("{\n  \"version\": 2,"), "{text}");
+        assert!(
+            text.contains(r#""key": "threshold""#) && text.contains(r#""speed-centi-kmh": 1022"#)
+        );
+        assert!(text.contains(r#""id": "00000000000000000000000000000007""#));
+        assert_eq!(from_text(&text), Ok(Ok(workouts)));
+        // An app from before the zones reads only up to version 1: to it this file is "newer"
+        // and left alone, never misread.
+        assert!(u64::from(FORMAT_VERSION) > u64::from(FORMAT_VERSION_PLAIN));
+    }
+
+    #[test]
+    fn a_zone_that_is_not_one_is_moved_aside() {
+        let file = |zone: &str| {
+            format!(
+                r#"{{"version":2,"workouts":[{{"id":"00000000000000000000000000000100","name":"x","blocks":[{{"step":{{"kind":"work","end":"open","target":{{"zone":{zone}}}}}}}]}}]}}"#
+            )
+        };
+        // The good form first, so the bad ones fail for their own reason.
+        assert!(matches!(
+            from_text(&file(r#"{"key":"easy","speed-centi-kmh":708}"#)),
+            Ok(Ok(_))
+        ));
+        for zone in [
+            r#"{"key":"marathon","speed-centi-kmh":708}"#,
+            r#"{"key":"easy","speed-centi-kmh":0}"#,
+            r#"{"key":"easy","id":"00000000000000000000000000000007","speed-centi-kmh":708}"#,
+            r#"{"speed-centi-kmh":708}"#,
+            r#"{"id":"7","speed-centi-kmh":708}"#,
+            r#"{"key":"easy"}"#,
+            r#"{"key":"easy","speed-centi-kmh":70000}"#,
+            r#"{"key":"easy","speed-centi-kmh":708,"extra":1}"#,
+        ] {
+            assert_corrupt(file(zone).as_bytes());
+        }
     }
 }

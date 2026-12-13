@@ -34,7 +34,7 @@ fn pace(s: u16) -> Pace {
 /// A step of `kind` for `end` at `target`, flat-keeping, outside a repeat.
 fn step(kind: StepKind, end: StepEnd, target: Target) -> StepInfo {
     let speed = match target {
-        Target::Speed(s) => TargetSpeed::Speed {
+        Target::Speed(s) | Target::Zone { speed: s, .. } => TargetSpeed::Speed {
             speed: s,
             belt_pace: s.to_pace(),
         },

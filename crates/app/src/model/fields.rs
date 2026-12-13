@@ -264,19 +264,29 @@ pub fn parse_distance(text: &str) -> Result<Distance, String> {
 
 /// Pace "m:ss" or whole minutes, per km (metric) or per mile (imperial).
 ///
+/// A number pad has no colon, so a point or a comma separates as well ("4.25" is 4:25, not
+/// four and a quarter minutes), and three or four digits alone end in the seconds ("425" is
+/// 4:25, "1030" is 10:30). One or two digits are whole minutes.
+///
 /// # Errors
 ///
 /// A message for junk, 0:00, a pace too fast for any belt speed, or one too slow to store.
 pub fn parse_pace(text: &str, units: Units) -> Result<Pace, String> {
-    const JUNK: &str = "Pace: type m:ss or minutes, for example 5:30.";
+    const JUNK: &str = "Pace: type minutes and seconds, for example 5:30, 5.30 or 530.";
     let mut text = text.trim();
     for suffix in ["/km", "/mi"] {
         if let Some(head) = strip_suffix_ci(text, suffix) {
             text = head.trim_end();
         }
     }
+    let digits_only = (3..=4).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit());
+    let parts = if digits_only {
+        Some(text.split_at(text.len() - 2))
+    } else {
+        text.split_once([':', '.', ','])
+    };
     // Whole minutes alone are a full-minute pace: "4" is 4:00.
-    let total = match text.split_once(':') {
+    let total = match parts {
         Some((minutes, secs)) => integer(minutes)
             .zip(sixty(secs))
             .and_then(|(m, s)| m.checked_mul(60)?.checked_add(s)),
@@ -519,12 +529,33 @@ mod tests {
             parse_pace(" 6 /km", Units::Metric),
             parse_pace("6:00", Units::Metric)
         );
-        // Zero, a fraction and junk stay errors; 1092 minutes is the slowest that fits.
+        // Zero, one digit of seconds and junk stay errors; 99 minutes is the most that two
+        // digits say.
         assert!(parse_pace("0", Units::Metric).is_err());
         assert!(parse_pace("4.5", Units::Metric).is_err());
         assert!(parse_pace("", Units::Metric).is_err());
-        assert!(parse_pace("1092", Units::Metric).is_ok());
-        assert!(parse_pace("1093", Units::Metric).is_err());
+        assert_eq!(
+            parse_pace("99", Units::Metric),
+            Ok(Pace::from_secs_per_km(5940))
+        );
+    }
+
+    #[test]
+    fn pace_typed_on_a_number_pad_needs_no_colon() {
+        let pace = Ok(Pace::from_secs_per_km(265));
+        assert_eq!(parse_pace("4.25", Units::Metric), pace);
+        assert_eq!(parse_pace("4,25", Units::Metric), pace);
+        assert_eq!(parse_pace("425", Units::Metric), pace);
+        assert_eq!(parse_pace("0425", Units::Metric), pace);
+        assert_eq!(
+            parse_pace("1030", Units::Metric),
+            Ok(Pace::from_secs_per_km(630))
+        );
+        // Seconds are below sixty in every form; five digits are no pace.
+        assert!(parse_pace("460", Units::Metric).is_err());
+        assert!(parse_pace("4.60", Units::Metric).is_err());
+        assert!(parse_pace("10300", Units::Metric).is_err());
+        assert!(parse_pace("4.2.5", Units::Metric).is_err());
     }
 
     #[test]

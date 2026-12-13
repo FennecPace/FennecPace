@@ -348,6 +348,9 @@ pub enum UiIntent {
     ChangeHrZoneUpper(i32, i32),
     /// Heart-rate zones back to their defaults for the maximum.
     ResetHrZones,
+    /// Something done on the Pace tab: the action, the zone's place in the list (ignored by
+    /// the threshold and suggestion actions), a step count, and typed text.
+    PaceZone(PaceAction, i32, i32, String),
     /// A value typed into a stepper: read, put on the stepper's grid and range, and applied
     /// the way its buttons are (see `typed`). Text without a number changes nothing.
     TypeValue(super::typed::Target, String),
@@ -832,4 +835,42 @@ pub enum Command {
     FootPodStop,
     /// Notify this RSC Measurement to the subscribed watches. Fire and forget.
     FootPodSend(Vec<u8>),
+}
+
+/// What [`UiIntent::PaceZone`] does. The zone is the one at the intent's index; steps are in
+/// presses of a stepper button (positive = the plus button).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaceAction {
+    /// Name the zone with the text.
+    Rename,
+    /// Move the zone's slow end by this many steps (plus = slower).
+    SlowStep,
+    /// Move the zone's fast end by this many steps (plus = slower).
+    FastStep,
+    /// The slow end as typed, a pace in the display unit.
+    SlowTyped,
+    /// The fast end as typed.
+    FastTyped,
+    /// A built-in zone back to the default table.
+    Reset,
+    /// A new zone of the user's own at the end of the list.
+    Add,
+    /// Delete a zone of the user's own.
+    Delete,
+    /// Move the threshold pace by this many steps (plus = slower).
+    ThresholdPaceStep,
+    /// The threshold pace as typed; empty text clears it.
+    ThresholdPaceTyped,
+    /// No threshold pace.
+    ThresholdPaceClear,
+    /// Move the threshold heart rate by this many bpm.
+    ThresholdHrStep,
+    /// The threshold heart rate as typed; empty text clears it.
+    ThresholdHrTyped,
+    /// No threshold heart rate.
+    ThresholdHrClear,
+    /// Take the ranges the threshold pace suggests for the built-in zones.
+    ApplySuggestion,
+    /// Take the heart-rate zones the threshold heart rate suggests.
+    ApplyHrSuggestion,
 }

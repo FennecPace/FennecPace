@@ -1,0 +1,35 @@
+// Preview only: Settings on a 360 px phone, the Pace tab with both threshold values set and a zone of
+// the user's own. Taller than a phone, so the whole tab is in the picture.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, Settings } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 1500px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.settings;
+        Settings.page-tab = 6;
+        Settings.threshold-pace = "4:25";
+        Settings.threshold-hr = 176;
+        Settings.pace-zones = [
+            { name: "Recovery", builtin: true, slow: "10:00", fast: "9:00", range: "10:00–9:00 /km", speeds: "6.0–6.7 km/h", mid-speed: 633, suggested: "7:22–6:08", suggested-speeds: "8.1–9.8 km/h", changes: true },
+            { name: "Easy", builtin: true, slow: "9:00", fast: "8:00", range: "9:00–8:00 /km", speeds: "6.7–7.5 km/h", mid-speed: 708, suggested: "6:08–5:15", suggested-speeds: "9.8–11.4 km/h", changes: true },
+            { name: "Steady", builtin: true, slow: "8:00", fast: "7:00", range: "8:00–7:00 /km", speeds: "7.5–8.6 km/h", mid-speed: 804, suggested: "5:15–4:48", suggested-speeds: "11.4–12.5 km/h", changes: true },
+            { name: "Tempo", builtin: true, slow: "7:00", fast: "6:00", range: "7:00–6:00 /km", speeds: "8.6–10.0 km/h", mid-speed: 929, suggested: "4:48–4:30", suggested-speeds: "12.5–13.3 km/h", changes: true },
+            { name: "Threshold", builtin: true, slow: "6:00", fast: "5:45", range: "6:00–5:45 /km", speeds: "10.0–10.4 km/h", mid-speed: 1022, suggested: "4:30–4:20", suggested-speeds: "13.3–13.8 km/h", changes: true },
+            { name: "Interval", builtin: true, slow: "5:45", fast: "5:30", range: "5:45–5:30 /km", speeds: "10.4–10.9 km/h", mid-speed: 1067, suggested: "4:10–3:50", suggested-speeds: "14.4–15.7 km/h", changes: true },
+            { name: "Repetition", builtin: true, slow: "5:30", fast: "5:15", range: "5:30–5:15 /km", speeds: "10.9–11.4 km/h", mid-speed: 1117, suggested: "3:50–3:30", suggested-speeds: "15.7–17.1 km/h", changes: true },
+            { name: "Sprint", builtin: true, slow: "5:15", fast: "5:00", range: "5:15–5:00 /km", speeds: "11.4–12.0 km/h", mid-speed: 1171, suggested: "3:30–3:09", suggested-speeds: "17.1–19.0 km/h", changes: true },
+            { name: "Marathon", slow: "5:20", fast: "5:05", range: "5:20–5:05 /km", speeds: "11.3–11.8 km/h", mid-speed: 1153 },
+        ];
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

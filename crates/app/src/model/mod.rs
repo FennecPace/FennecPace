@@ -103,6 +103,8 @@ pub mod foot_pod;
 pub mod history;
 pub mod journal;
 pub mod local_time;
+mod pace_intent;
+pub mod pace_zones;
 mod present;
 pub mod quick;
 pub mod safety_notice;
@@ -383,6 +385,8 @@ pub struct App {
     /// Phone: counts the times the workout editor was left for the list (Back), so the UI
     /// closes it once the draft is resolved.
     editor_closed: i32,
+    /// Why the last thing typed on the Pace tab was refused; "" = fine.
+    pub(crate) pace_error: String,
     now: UnixMillis,
     /// Offset of local time from UTC now ([`Input::UtcOffset`]); `None`: not known.
     utc_offset: Option<UtcOffset>,
@@ -448,7 +452,7 @@ impl App {
         }
         let belt = BeltController::new(settings.control_config(), settings.caps());
         let safety = safety_notice::Notice::at_start(settings.safety_notice);
-        Self {
+        let mut app = Self {
             safety,
             settings,
             env_flags,
@@ -481,6 +485,7 @@ impl App {
             nav: NavRequest::default(),
             start_wanted: false,
             editor_closed: 0,
+            pace_error: String::new(),
             now: UnixMillis(0),
             utc_offset: None,
             runs_saved: 0,
@@ -506,7 +511,9 @@ impl App {
             foot_pod: foot_pod::FootPod::default(),
             updates: None,
             uptime: Duration::ZERO,
-        }
+        };
+        app.sync_zones();
+        app
     }
 
     /// The same model on a platform that can (`true`, the default) or cannot keep the screen
@@ -687,6 +694,7 @@ impl App {
     #[must_use]
     pub fn with_workouts(mut self, saved: Vec<Workout>) -> Self {
         self.catalogue = std::mem::take(&mut self.catalogue).with_saved(saved);
+        self.sync_zones();
         self
     }
 
@@ -755,7 +763,10 @@ impl App {
             self.journal.safety_notice(&false, &safety_notice::VERSION);
         }
         match input {
-            Input::Ui(intent) => self.intent(intent),
+            Input::Ui(intent) => {
+                self.intent(intent);
+                self.sync_zones();
+            }
             Input::Tick { elapsed, now } => self.tick(elapsed, now),
             Input::LinkUp => self.link_up(),
             Input::ConnectFailed(reason) => self.connect_failed(&reason),
@@ -2987,6 +2998,9 @@ impl App {
                 self.change_hr_zones(|z| z.change_upper(number, delta));
             }
             UiIntent::ResetHrZones => self.change_hr_zones(zones::HrZones::reset),
+            UiIntent::PaceZone(action, index, steps, text) => {
+                self.pace_intent(action, index, steps, &text);
+            }
             UiIntent::TypeValue(target, text) => self.type_value(target, &text),
             UiIntent::SetDensity(density) => {
                 if self.settings.density != density {
@@ -3284,6 +3298,7 @@ impl App {
         self.update_ramp_lead();
         self.save();
         self.catalogue = Catalogue::new().with_saved(imported.workouts);
+        self.sync_zones();
         self.save_workouts();
         let merged = crate::backup::merge_devices(self.saved.list(), &imported.devices);
         self.saved = merged;
@@ -3344,6 +3359,19 @@ impl App {
         // Of these intents only a delete changes what is stored; the others return whether
         // the draft changed.
         let deletes = matches!(intent, UiIntent::DeleteWorkout(_));
+        // A step's zone is chosen from the zone list, which the catalogue does not know.
+        if let UiIntent::SetField {
+            block,
+            step,
+            field: view::EditorField::Zone,
+            text,
+        } = &intent
+        {
+            if let Some(at) = row_ref(*block, *step) {
+                self.set_step_zone(at, text);
+            }
+            return;
+        }
         let c = &mut self.catalogue;
         let changed = match intent {
             UiIntent::SelectWorkout(index) => {

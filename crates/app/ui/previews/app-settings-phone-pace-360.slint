@@ -1,0 +1,22 @@
+// Preview only: Settings on a 360 px phone, the Pace tab as a fresh install has it: the
+// slow default zones, no threshold values.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, Settings } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 780px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.settings;
+        Settings.page-tab = 6;
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

@@ -25,9 +25,8 @@ use fennecpace_core::workout::model::{
 use fennecpace_core::workout::plan::Plan;
 use fennecpace_core::workout::quick::QuickEntry;
 use fennecpace_core::workout::target::{PaceTable, TodayOffset, resolve};
-use fennecpace_core::workout::templates::{
-    DistanceRepeats, HillPyramid, Progression, TimeRepeats, reference,
-};
+use fennecpace_core::workout::templates::{Template, library};
+use fennecpace_core::workout::zones::ZoneRef;
 
 use super::editor::{self, MAX_EDITOR_STEPS};
 use super::fields::{self, MAX_NAME_CHARS};
@@ -57,6 +56,11 @@ pub struct Entry<'a> {
     pub workout: &'a Workout,
     /// A built-in template (read-only).
     pub builtin: bool,
+    /// The heading a template is listed under ("Intervals", "Hills", ...); "" for a workout
+    /// of the user's own.
+    pub group: &'a str,
+    /// A template's session in one line; "" for a workout of the user's own.
+    pub description: &'a str,
 }
 
 /// The UI key of a saved workout: its id in 32 hex digits.
@@ -136,7 +140,7 @@ pub struct Catalogue {
     saved: Vec<Workout>,
     /// Keys of `saved`, kept in step with it.
     saved_keys: Vec<String>,
-    templates: Vec<(String, Workout)>,
+    templates: Vec<Template>,
     /// The templates are listed after the saved workouts.
     templates_shown: bool,
     /// Index into saved followed by the shown templates; may lie past the end when the list
@@ -167,35 +171,13 @@ impl Default for Catalogue {
 }
 
 impl Catalogue {
-    /// No saved workouts and the five built-in templates, hidden.
+    /// No saved workouts and the built-in templates, hidden.
     #[must_use]
     pub fn new() -> Self {
-        let templates = [
-            ("reference", reference(WorkoutId::from_u128(1))),
-            (
-                "hill-pyramid",
-                HillPyramid::default().workout(WorkoutId::from_u128(2)),
-            ),
-            (
-                "time-repeats",
-                TimeRepeats::default().workout(WorkoutId::from_u128(3)),
-            ),
-            (
-                "distance-repeats",
-                DistanceRepeats::default().workout(WorkoutId::from_u128(4)),
-            ),
-            (
-                "progression",
-                Progression::default().workout(WorkoutId::from_u128(5)),
-            ),
-        ];
         Self {
             saved: Vec::new(),
             saved_keys: Vec::new(),
-            templates: templates
-                .into_iter()
-                .map(|(key, workout)| (key.to_owned(), workout))
-                .collect(),
+            templates: library(),
             templates_shown: false,
             selected: 0,
             name_error: String::new(),
@@ -226,6 +208,58 @@ impl Catalogue {
         self.rekey();
         self.selected = 0;
         self
+    }
+
+    /// Writes each zone's current speed into every step that asks for it: in the saved
+    /// workouts, the templates, the draft, a save under way and the workout an undo would
+    /// bring back. `speed_of` is the zone table; a zone it does not know (an own zone that was
+    /// deleted) leaves the step at the speed it has. Changes no structure, so a draft is
+    /// exactly as changed or unchanged as before.
+    pub fn apply_zones(&mut self, speed_of: impl Fn(ZoneRef) -> Option<Speed>) {
+        let apply = |workout: &mut Workout| {
+            for block in &mut workout.blocks {
+                let steps = match block {
+                    Block::Step(step) => std::slice::from_mut(step),
+                    Block::Repeat(repeat) => repeat.steps.as_mut_slice(),
+                };
+                for step in steps {
+                    if let Target::Zone { zone, speed } = &mut step.target
+                        && let Some(current) = speed_of(*zone)
+                    {
+                        *speed = current;
+                    }
+                }
+            }
+        };
+        self.saved.iter_mut().for_each(apply);
+        self.templates
+            .iter_mut()
+            .for_each(|t| apply(&mut t.workout));
+        if let Some(draft) = &mut self.draft {
+            apply(&mut draft.workout);
+        }
+        if let Some(saving) = &mut self.saving {
+            apply(&mut saving.draft.workout);
+        }
+        if let Some(deleted) = &mut self.deleted {
+            apply(&mut deleted.workout);
+        }
+    }
+
+    /// Whether a saved workout has a step that asks for `zone`.
+    #[must_use]
+    pub fn saved_uses(&self, zone: ZoneRef) -> bool {
+        self.saved.iter().any(|workout| {
+            workout.blocks.iter().any(|block| {
+                let steps = match block {
+                    Block::Step(step) => std::slice::from_ref(step),
+                    Block::Repeat(repeat) => repeat.steps.as_slice(),
+                };
+                steps.iter().any(
+                    |step| matches!(step.target, Target::Zone { zone: asked, .. } if asked == zone),
+                )
+            })
+        })
     }
 
     fn rekey(&mut self) {
@@ -417,7 +451,7 @@ impl Catalogue {
         then
     }
 
-    fn shown_templates(&self) -> &[(String, Workout)] {
+    fn shown_templates(&self) -> &[Template] {
         if self.templates_shown {
             &self.templates
         } else {
@@ -462,6 +496,8 @@ impl Catalogue {
                 key: &d.key,
                 workout: &d.workout,
                 builtin: false,
+                group: "",
+                description: "",
             });
         }
         if let Some(workout) = self.saved.get(index) {
@@ -469,16 +505,20 @@ impl Catalogue {
                 key: self.saved_keys.get(index).map_or("", String::as_str),
                 workout,
                 builtin: false,
+                group: "",
+                description: "",
             });
         }
         let first_template = self.saved.len() + self.new_count();
-        let (key, workout) = self
+        let template = self
             .shown_templates()
             .get(index.checked_sub(first_template)?)?;
         Some(Entry {
-            key,
-            workout,
+            key: template.key,
+            workout: &template.workout,
             builtin: true,
+            group: template.group.name(),
+            description: template.description,
         })
     }
 
@@ -932,6 +972,7 @@ pub const fn target_mode(target: Target) -> TargetMode {
         Target::Speed(_) => TargetMode::Speed,
         Target::Keep => TargetMode::Keep,
         Target::Named(_) => TargetMode::Named,
+        Target::Zone { .. } => TargetMode::Zone,
     }
 }
 
@@ -1127,6 +1168,8 @@ pub fn summary(entry: Entry<'_>, caps: &UserCaps, increment: Speed) -> WorkoutSu
         low_incline: int(figures.low_incline),
         over_cap: figures.over(caps),
         profile: profile(entry.workout, increment),
+        group: entry.group.to_owned(),
+        description: entry.description.to_owned(),
     }
 }
 
@@ -1280,9 +1323,12 @@ mod tests {
     fn every_template_stays_below_the_default_caps() {
         use super::super::settings::{DEFAULT_CAP_INCLINE, DEFAULT_CAP_SPEED};
         let list = Catalogue::new();
-        assert_eq!(list.templates.len(), 5);
-        for (key, w) in &list.templates {
+        assert_eq!(list.templates.len(), 22);
+        for template in &list.templates {
+            let key = template.key;
+            let w = &template.workout;
             let f = figures(&Plan::new(w), TodayOffset::NONE, PREVIEW_INCREMENT);
+            assert_eq!(w.validate(), Ok(()), "{key}");
             assert!(f.peak_speed > 0, "{key}");
             assert!(
                 f.peak_speed < DEFAULT_CAP_SPEED,
@@ -1466,6 +1512,8 @@ mod tests {
             key: "k",
             workout: &w,
             builtin: false,
+            group: "",
+            description: "",
         };
         let caps = UserCaps::new(Speed::from_centi_kmh(2000), Incline::from_deci_percent(100));
         let s = summary(entry, &caps, PREVIEW_INCREMENT);
@@ -1633,6 +1681,8 @@ mod tests {
             key: "k",
             workout: &w,
             builtin: false,
+            group: "",
+            description: "",
         };
         let caps =
             |kmh: u16| UserCaps::new(Speed::from_centi_kmh(kmh), Incline::from_deci_percent(100));

@@ -153,7 +153,8 @@ impl App {
     }
 
     pub(in crate::model) fn share_answer(&mut self, answer: FileAnswer) {
-        let toast = self.share.answer(answer, self.catalogue.saved());
+        let zones = self.zone_table().into_owned();
+        let toast = self.share.answer(answer, self.catalogue.saved(), &zones);
         if self.run.is_some() && self.share.reviewing() {
             // A run was opened while the file was read: let it go.
             self.share.cancel();

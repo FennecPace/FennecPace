@@ -62,7 +62,8 @@ fn review(file: WorkoutFile, saved: &[Workout]) -> WorkoutShare {
     assert_eq!(
         share.answer(
             FileAnswer::Read(Ok(("coach.fpworkouts".to_owned(), file))),
-            saved
+            saved,
+            &crate::model::pace_zones::PaceZones::default(),
         ),
         None
     );

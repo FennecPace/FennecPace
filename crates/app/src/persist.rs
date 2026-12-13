@@ -503,6 +503,25 @@ mod tests {
     }
 
     #[test]
+    fn a_file_from_before_the_pace_zones_loads_the_default_table_and_zones_load_back() {
+        use crate::model::pace_zones::PaceZones;
+        let path = temp_dir().join(FILE_NAME);
+        fs::write(&path, r#"{"units":"metric","cap-speed":1500}"#).expect("written");
+        let Loaded::Read(mut settings) = load(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(settings.cap_speed, 1500);
+        assert_eq!(*settings.pace_zones, PaceZones::default());
+        settings.pace_zones.set_fast(3, 300);
+        settings.pace_zones.add();
+        settings.pace_zones.set_threshold_hr(Some(170));
+        save(&path, &settings).expect("saved");
+        let text = fs::read_to_string(&path).expect("read");
+        assert!(text.contains("\"pace-zones\""), "{text}");
+        assert!(matches!(load(&path), Loaded::Read(s) if s == settings));
+    }
+
+    #[test]
     fn a_file_without_the_profile_key_shows_the_profile() {
         let path = temp_dir().join(FILE_NAME);
         fs::write(&path, r#"{"units":"metric"}"#).expect("written");

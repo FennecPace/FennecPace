@@ -1,11 +1,13 @@
 // Settings: one centred column of reading width, split into tabs, with a search over every
 // setting.
 //
-// Tabs, in order: Run (everyday choices), Sound, Heart rate, Treadmill (set once: caps, ramp,
-// stop, the treadmill check), Data (export, import, debug info) and About (version, updates,
-// and the collapsible Experimental and Developer sections at the bottom). The tab bar sits
-// under the page header: six equal cells in one row on a desktop, two rows of three on a
-// phone. The open tab is kept for the session (`Settings.page-tab`).
+// Tabs, in order: Run (everyday choices), Sound, Heart rate, Pace (feature `pace-zones`: the
+// pace zones, the optional threshold values and what they suggest), Treadmill (set once: caps,
+// ramp, stop, the treadmill check), Data (export, import, debug info) and About (version,
+// updates, and the collapsible Experimental and Developer sections at the bottom). The tab bar
+// sits under the page header, one row that scrolls sideways where it does not fit (a phone).
+// The open tab is kept for the session (`Settings.page-tab`, by the tab's number: Pace is 6,
+// the others 0 to 5 as before it came).
 //
 // Search: the field in the header. While it holds text, the tab bar gives way to the results:
 // every row of every tab whose title or sub text holds every typed word (any order, any case;
@@ -36,6 +38,8 @@ import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
 import { AutoLap, Density, FeatureFlag, HrZone, MuteConfirm, QuickAxis, QuickButton, QuickEdit, SettingOption, SteppedValue, UnitSystem, VoiceMessage, Volume } from "../types.slint";
 import { LicenceRow } from "../types.slint";
+import { HrSuggestion, PaceAction, PaceZoneRow } from "../types.slint";
+import { HrSuggestSheet, PaceSuggestSheet, PaceZoneSheet, ThresholdActions } from "pace-zones.slint";
 import { LicencesSheet } from "licences.slint";
 import { SafetyNoticeSheet } from "safety-notice.slint";
 import { ImportChooserSheet } from "import-chooser.slint";
@@ -206,6 +210,22 @@ export component SettingsPage inherits Rectangle {
     in property <bool> hr-zones-enabled;
     in property <int> hr-max;
     in property <[HrZone]> hr-zones;
+    // Pace (feature `pace-zones`, `pace-zones-on`): the zones, the optional threshold values
+    // and what they suggest (see `Settings` in globals). The sheets are UI state.
+    in property <bool> pace-zones-on;
+    in property <[PaceZoneRow]> pace-zones;
+    in property <bool> pace-can-add;
+    in property <string> pace-unit;
+    in property <string> threshold-pace;
+    in property <int> threshold-hr;
+    in property <string> pace-error;
+    in property <[HrSuggestion]> hr-suggestion;
+    in property <string> hr-suggestion-note;
+    // The zone whose sheet is open, -1 = none.
+    in-out property <int> pace-edit: -1;
+    in-out property <bool> pace-suggest-open;
+    in-out property <bool> hr-suggest-open;
+    callback pace-zone(PaceAction, int, int, string);
     // Debug export; `log-recording` is the "Session log" switch (Developer).
     in property <bool> log-recording;
     in property <bool> log-exporting;
@@ -309,7 +329,29 @@ export component SettingsPage inherits Rectangle {
     property <length> stepper-value: root.wide - 2 * Theme.height-sm - 2 * Theme.gap;
 
     // ------------------------------------------------------------------ rows and search
+    // Tabs by number. Pace is tab 6 and stands after Heart rate in the bar (`tab-order`), so
+    // the numbers of the tabs from before it are as they were.
     property <[string]> tab-names: ["Run", "Sound", "Heart rate", "Treadmill", "Data", "About"];
+    property <[string]> tab-bar-names: root.pace-zones-on ? ["Run", "Sound", "Heart rate", "Pace", "Treadmill", "Data", "About"] : root.tab-names;
+    property <[int]> tab-order: root.pace-zones-on ? [0, 1, 2, 6, 3, 4, 5] : [0, 1, 2, 3, 4, 5];
+    pure function tab-place(t: int) -> int {
+        !root.pace-zones-on ? t : t == 6 ? 3 : t >= 3 ? t + 1 : t
+    }
+    // Deleting a zone closes its sheet first: the list is one shorter afterwards.
+    function pace-delete(i: int) {
+        root.pace-edit = -1;
+        root.pace-zone(PaceAction.delete, i, 0, "");
+    }
+    changed pace-zones-on => {
+        if (!root.pace-zones-on && root.tab == 6) {
+            root.tab = 0;
+        }
+        if (!root.pace-zones-on) {
+            root.pace-edit = -1;
+            root.pace-suggest-open = false;
+            root.hr-suggest-open = false;
+        }
+    }
     property <bool> searching: root.query != "";
     property <bool> hr: root.hr-zones-enabled;
     property <bool> has-experimental: root.features.length > 0;
@@ -327,7 +369,9 @@ export component SettingsPage inherits Rectangle {
     //              18 the zone limits (both while zones are in use)
     //   Treadmill  19 Max speed, 20 Max incline, 21 Ramp rate, 22 Ramp lead, 23 Gentle stop,
     //              24 Check my treadmill
-    //   Data       25 Export my data, 26 Import data (where the platform can), 27 Export debug info
+    //   Pace       34 Pace zones (with the zone list), 35 Threshold pace, 36 Threshold heart
+//              rate (appended to the table; shown while the feature is on)
+//   Data       25 Export my data, 26 Import data (where the platform can), 27 Export debug info
     //   About      28 Version with the update lines and buttons, 29 Check for updates,
     //              30 Licences, 31 Safety notice (then Experimental: `features`, Developer:
     //              `developer-features`)
@@ -407,6 +451,11 @@ export component SettingsPage inherits Rectangle {
         // reads the words people look for them by.
         { tab: 4, title: "Send to phone", sub: "Shows a QR code. The phone fetches your data over your Wi-Fi." + " sync transfer barcode" },
         { tab: 4, title: "Receive from another device", sub: "Takes the data a computer offers with Send to phone." + " sync transfer QR code link" },
+        // Pace (feature `pace-zones`): 34 Pace zones (with the zone list), 35 Threshold pace,
+        // 36 Threshold heart rate. Appended, so no other row's number moves.
+        { tab: 6, title: "Pace zones", sub: "Workout templates and zone steps run at the middle of a zone. Zones may overlap or leave gaps." },
+        { tab: 6, title: "Threshold pace", sub: "Optional. Type it from a test or a device that measures it; the app does not measure it." },
+        { tab: 6, title: "Threshold heart rate", sub: "Optional. Typed by hand like the pace; the app does not measure it." },
     ];
     property <string> safety-sub: "What you agreed to before your first run.";
     property <string> send-sub: "Shows a QR code. The phone fetches your data over your Wi-Fi.";
@@ -425,7 +474,7 @@ export component SettingsPage inherits Rectangle {
     }
     // Whether row `i` exists on this platform and in this state.
     pure function present(i: int) -> bool {
-        i == 7 ? !root.compact : i == 13 ? root.voices-shown : i == 17 || i == 18 ? root.hr : i == 26 ? root.data-import-available : i == 32 ? root.transfer-send : i == 33 ? root.transfer-receive : true
+        i >= 34 ? root.pace-zones-on : i == 7 ? !root.compact : i == 13 ? root.voices-shown : i == 17 || i == 18 ? root.hr : i == 26 ? root.data-import-available : i == 32 ? root.transfer-send : i == 33 ? root.transfer-receive : true
     }
     // Row `i` is on screen: in its open tab, or found by the search.
     pure function shown(i: int) -> bool {
@@ -467,12 +516,13 @@ export component SettingsPage inherits Rectangle {
 
     // A tab's panel: the open tab, or a group of results.
     pure function group(t: int) -> bool {
-        root.searching ? root.found-in(t) || (t == 1 && root.voice-found) || (t == 4 && (root.shown(32) || root.shown(33))) : root.tab == t
+        t == 6 ? root.pace-zones-on && (root.searching ? root.found-between(34, 37) : root.tab == 6)
+            : root.searching ? root.found-in(t) || (t == 1 && root.voice-found) || (t == 4 && (root.shown(32) || root.shown(33))) : root.tab == t
     }
     property <bool> experimental-group: root.has-experimental && (root.searching ? root.experimental-found : root.tab == 5);
     property <bool> developer-group: root.searching ? root.developer-found : root.tab == 5;
     property <bool> nothing-found: root.searching && !root.group(0) && !root.group(1) && !root.group(2) && !root.group(3)
-        && !root.group(4) && !root.group(5) && !root.experimental-group && !root.developer-group;
+        && !root.group(4) && !root.group(5) && !root.group(6) && !root.experimental-group && !root.developer-group;
 
     changed tab => {
         flick.content-y = 0;
@@ -531,11 +581,11 @@ export component SettingsPage inherits Rectangle {
 
             tabs := Tabs {
                 label: "Settings sections";
-                options: root.tab-names;
+                options: root.tab-bar-names;
                 size: root.control-size;
-                selected: root.tab;
+                selected: root.tab-place(root.tab);
                 activated(i) => {
-                    root.tab = i;
+                    root.tab = root.tab-order[i];
                 }
             }
         }
@@ -1034,6 +1084,153 @@ export component SettingsPage inherits Rectangle {
                     }
                 }
 
+                // ---------------------------------------------------- Pace
+                // Feature `pace-zones`. The zone list has one line a zone whatever its values,
+                // so a changed range moves nothing; a zone is changed in its sheet.
+                if root.group(6): pace-panel := Panel {
+                    title: root.searching ? "Pace" : "";
+                    inner-spacing: Theme.space-xs;
+
+                    if root.shown(34): pace-zones-row := ListRow {
+                        title: root.rows[34].title;
+                        subtitle: root.rows[34].sub;
+                        subtitle-lines: 0;
+                        trailing-width: root.slot;
+                        stacked: root.stack;
+
+                        HorizontalLayout {
+                            alignment: root.stack ? stretch : end;
+
+                            add-zone := Button {
+                                text: "Add zone";
+                                icon: IconName.plus;
+                                size: ButtonSize.small;
+                                fill: root.stack;
+                                enabled: root.pace-can-add;
+                                clicked => {
+                                    root.pace-zone(PaceAction.add, 0, 0, "");
+                                }
+                            }
+                        }
+                    }
+
+                    if root.shown(34): pace-list := VerticalLayout {
+                        spacing: Theme.space-xs;
+
+                        for z[i] in root.pace-zones: ListRow {
+                            title: z.name;
+                            subtitle: z.range + " · " + z.speeds;
+
+                            Button {
+                                text: "Edit";
+                                label: "Edit zone " + z.name;
+                                kind: ButtonKind.ghost;
+                                size: ButtonSize.small;
+                                clicked => {
+                                    root.pace-edit = i;
+                                }
+                            }
+                        }
+                    }
+
+                    if root.shown(35): threshold-pace-row := ListRow {
+                        title: root.rows[35].title;
+                        subtitle: root.rows[35].sub;
+                        subtitle-lines: 0;
+                        trailing-width: root.slot;
+                        stacked: root.stack;
+
+                        Stepper {
+                            size: ButtonSize.small;
+                            label: "Threshold pace";
+                            editable: true;
+                            // The number pad on a phone: "4.25" and "425" are read as 4:25.
+                            value: root.threshold-pace == "" ? "Not set" : root.threshold-pace + " " + root.pace-unit;
+                            edit-text: root.threshold-pace;
+                            unit: root.pace-unit;
+                            value-color: root.threshold-pace == "" ? Theme.text-muted : Theme.speed-text;
+                            value-width: root.stepper-value;
+                            decrement => {
+                                root.pace-zone(PaceAction.threshold-pace-step, 0, -1, "");
+                            }
+                            increment => {
+                                root.pace-zone(PaceAction.threshold-pace-step, 0, 1, "");
+                            }
+                            typed(t) => {
+                                root.pace-zone(PaceAction.threshold-pace-typed, 0, 0, t);
+                            }
+                        }
+                    }
+
+                    // The row's actions, as close under the value as the heart rate's, and below them the
+                    // refusal of a typed value, one line always.
+                    if root.shown(35): threshold-pace-actions := VerticalLayout {
+                        spacing: Theme.space-xs;
+
+                        suggest-zones := ThresholdActions {
+                            stacked: root.stack;
+                            what: "threshold pace";
+                            suggest-text: "Suggest zones";
+                            available: root.threshold-pace != "";
+                            clear => {
+                                root.pace-zone(PaceAction.threshold-pace-clear, 0, 0, "");
+                            }
+                            suggest => {
+                                root.pace-suggest-open = true;
+                            }
+                        }
+
+                        Small {
+                            text: root.pace-edit < 0 ? root.pace-error : "";
+                            color: Theme.danger-text;
+                            overflow: elide;
+                            accessible-role: AccessibleRole.text;
+                        }
+                    }
+
+                    if root.shown(36): threshold-hr-row := ListRow {
+                        title: root.rows[36].title;
+                        subtitle: root.rows[36].sub;
+                        subtitle-lines: 0;
+                        trailing-width: root.slot;
+                        stacked: root.stack;
+
+                        Stepper {
+                            size: ButtonSize.small;
+                            label: "Threshold heart rate";
+                            editable: true;
+                            whole: true;
+                            value: root.threshold-hr <= 0 ? "Not set" : "\{root.threshold-hr} bpm";
+                            edit-text: root.threshold-hr <= 0 ? "" : "\{root.threshold-hr}";
+                            unit: "bpm";
+                            value-color: root.threshold-hr <= 0 ? Theme.text-muted : Theme.heart-rate;
+                            value-width: root.stepper-value;
+                            decrement => {
+                                root.pace-zone(PaceAction.threshold-hr-step, 0, -1, "");
+                            }
+                            increment => {
+                                root.pace-zone(PaceAction.threshold-hr-step, 0, 1, "");
+                            }
+                            typed(t) => {
+                                root.pace-zone(PaceAction.threshold-hr-typed, 0, 0, t);
+                            }
+                        }
+                    }
+
+                    if root.shown(36): suggest-hr-zones := ThresholdActions {
+                        stacked: root.stack;
+                        what: "threshold heart rate";
+                        suggest-text: "Suggest heart-rate zones";
+                        available: root.threshold-hr > 0;
+                        clear => {
+                            root.pace-zone(PaceAction.threshold-hr-clear, 0, 0, "");
+                        }
+                        suggest => {
+                            root.hr-suggest-open = true;
+                        }
+                    }
+                }
+
                 // ---------------------------------------------------- Treadmill
                 if root.group(3): treadmill-panel := Panel {
                     title: root.searching ? root.tab-names[3] : "";
@@ -1485,7 +1682,8 @@ export component SettingsPage inherits Rectangle {
     // ---------------------------------------------------- sheets of "Your data"
     property <length> sheet-width: min(root.width - 2 * Theme.space-page, 520px * Theme.zoom);
 
-    if root.data-export-open || root.data-confirm-open || root.data-choose-open || root.quick-sheet-open || root.mute-confirm.visible || root.licences-open || root.safety-open: Scrim {
+    if root.data-export-open || root.data-confirm-open || root.data-choose-open || root.quick-sheet-open || root.mute-confirm.visible || root.licences-open || root.safety-open
+        || (root.pace-edit >= 0 && root.pace-edit < root.pace-zones.length) || root.pace-suggest-open || root.hr-suggest-open: Scrim {
         x: 0;
         y: 0;
         width: root.width;
@@ -1696,6 +1894,97 @@ export component SettingsPage inherits Rectangle {
                         root.keep-cue();
                     }
                 }
+            }
+        }
+    }
+
+    // ---------------------------------------------------- Pace: zone and suggestions
+    if root.pace-edit >= 0 && root.pace-edit < root.pace-zones.length: VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: root.compact ? end : center;
+        padding-left: (root.width - root.sheet-width) / 2;
+        padding-right: self.padding-left;
+        padding-bottom: root.compact ? Theme.space-page : 0;
+
+        pace-zone-sheet := PaceZoneSheet {
+            zone: root.pace-zones[root.pace-edit];
+            unit: root.pace-unit;
+            error: root.pace-error;
+            value-width: root.sheet-width - 2 * (Theme.small ? Theme.space-lg : Theme.space-2xl) - 2 * Theme.height-sm - 2 * Theme.gap;
+            rename(t) => {
+                root.pace-zone(PaceAction.rename, root.pace-edit, 0, t);
+            }
+            step-slow(d) => {
+                root.pace-zone(PaceAction.slow-step, root.pace-edit, d, "");
+            }
+            step-fast(d) => {
+                root.pace-zone(PaceAction.fast-step, root.pace-edit, d, "");
+            }
+            typed-slow(t) => {
+                root.pace-zone(PaceAction.slow-typed, root.pace-edit, 0, t);
+            }
+            typed-fast(t) => {
+                root.pace-zone(PaceAction.fast-typed, root.pace-edit, 0, t);
+            }
+            reset => {
+                root.pace-zone(PaceAction.reset, root.pace-edit, 0, "");
+            }
+            delete => {
+                root.pace-delete(root.pace-edit);
+            }
+            done => {
+                root.pace-edit = -1;
+            }
+        }
+    }
+
+    if root.pace-suggest-open: VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: root.compact ? end : center;
+        padding-left: (root.width - root.sheet-width) / 2;
+        padding-right: self.padding-left;
+        padding-bottom: root.compact ? Theme.space-page : 0;
+
+        pace-suggest-sheet := PaceSuggestSheet {
+            zones: root.pace-zones;
+            threshold: root.threshold-pace;
+            unit: root.pace-unit;
+            apply => {
+                root.pace-suggest-open = false;
+                root.pace-zone(PaceAction.apply-suggestion, 0, 0, "");
+            }
+            cancel => {
+                root.pace-suggest-open = false;
+            }
+        }
+    }
+
+    if root.hr-suggest-open: VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: root.compact ? end : center;
+        padding-left: (root.width - root.sheet-width) / 2;
+        padding-right: self.padding-left;
+        padding-bottom: root.compact ? Theme.space-page : 0;
+
+        hr-suggest-sheet := HrSuggestSheet {
+            rows: root.hr-suggestion;
+            note: root.hr-suggestion-note;
+            threshold: root.threshold-hr;
+            apply => {
+                root.hr-suggest-open = false;
+                root.pace-zone(PaceAction.apply-hr-suggestion, 0, 0, "");
+            }
+            cancel => {
+                root.hr-suggest-open = false;
             }
         }
     }

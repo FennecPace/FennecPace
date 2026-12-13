@@ -920,6 +920,7 @@ impl App {
     }
 
     fn workouts_view(&self) -> WorkoutsView {
+        let zones = self.zone_table();
         let caps = self.settings.caps();
         let increment = self.speed_increment();
         let catalogue = &self.catalogue;
@@ -929,6 +930,7 @@ impl App {
                 .map(|entry| workouts::summary(entry, &caps, increment))
                 .collect(),
             templates_shown: catalogue.templates_shown(),
+            zone_names: zones.iter().map(|(_, zone)| zone.name.clone()).collect(),
             // -1: nothing selected (empty list).
             selected_index: if catalogue.selected().is_some() {
                 int(catalogue.selected_index())
@@ -959,6 +961,7 @@ impl App {
                 workout,
                 catalogue.edit_error(),
                 RowContext {
+                    zones: &zones,
                     units: self.settings.units,
                     increment,
                     caps,
@@ -983,6 +986,7 @@ impl App {
 
     fn settings_view(&self) -> SettingsView {
         let s = &self.settings;
+        let (hr_suggestion, hr_suggestion_note) = self.hr_suggestion_view();
         SettingsView {
             units: s.units,
             auto_lap: s.auto_lap,
@@ -1010,6 +1014,19 @@ impl App {
             hr_zones_enabled: s.zones_on(),
             hr_max: int(s.hr_zones.max),
             hr_zones: s.hr_zones.view(),
+            pace_zones_on: self.feature(Feature::PaceZones),
+            pace_zones: s.pace_zones.rows(s.units),
+            pace_can_add: s.pace_zones.can_add(),
+            pace_unit: super::pace_zones::pace_unit(s.units).to_owned(),
+            threshold_pace: s
+                .pace_zones
+                .threshold_pace()
+                .map(|pace| super::fields::pace_text(pace, s.units))
+                .unwrap_or_default(),
+            threshold_hr: s.pace_zones.threshold_hr().map_or(0, i32::from),
+            pace_error: self.pace_error.clone(),
+            hr_suggestion,
+            hr_suggestion_note,
             keep_screen_on_supported: self.screen_keeper,
             quick_speed_edit: self.quick_edit_view(QuickAxis::Speed),
             quick_incline_edit: self.quick_edit_view(QuickAxis::Incline),

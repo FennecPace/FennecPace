@@ -487,13 +487,13 @@ fn body(info: &StepInfo, units: Units) -> String {
     }
 }
 
-/// The step's target as written: a pace as a pace, a speed as a speed; a named pace as the
-/// pace the belt runs. `None` for a step that keeps the speed or whose pace is unknown.
+/// The step's target as written: a pace as a pace, a speed as a speed; a named pace and a
+/// pace zone as the pace the belt runs. `None` for a step that keeps the speed or whose pace is unknown.
 fn target_words(info: &StepInfo, units: Units) -> Option<String> {
     match info.target {
         Target::Pace(pace) => Some(pace_words(pace, units)),
         Target::Speed(speed) => Some(speed_words(speed, units)),
-        Target::Named(_) => match info.speed {
+        Target::Named(_) | Target::Zone { .. } => match info.speed {
             fennecpace_core::workout::target::TargetSpeed::Speed {
                 belt_pace: Some(pace),
                 ..

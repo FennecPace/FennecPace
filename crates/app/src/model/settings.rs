@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use fennecpace_core::cues::CueSettings;
 
+use super::pace_zones::PaceZones;
 use super::quick::{self, DEFAULT_QUICK_INCLINES, DEFAULT_QUICK_SPEEDS};
 use super::types::{AutoLapChoice, Density, SettingKey, Units, Volume};
 use super::voice::VoiceMessages;
@@ -174,6 +175,10 @@ pub struct Settings {
     pub heart_rate_zones: bool,
     /// Maximum heart rate and the heart-rate zones.
     pub hr_zones: HrZones,
+    /// The user's pace zones and threshold values (feature `pace-zones`). A file from before
+    /// them loads with the default table. Boxed: the settings stay small enough to pass
+    /// around by value.
+    pub pace_zones: Box<PaceZones>,
     /// Session logs are recorded while the feature `run-log` is on too. Since version 1 the
     /// one switch "Session log" sets both together; before, "Record session logs" was a
     /// second switch next to the flag.
@@ -231,6 +236,7 @@ impl Default for Settings {
             heart_rate_sensors: true,
             heart_rate_zones: true,
             hr_zones: HrZones::default(),
+            pace_zones: Box::default(),
             record_logs: false,
             quick_speeds: DEFAULT_QUICK_SPEEDS.to_vec(),
             quick_inclines: DEFAULT_QUICK_INCLINES.to_vec(),

@@ -40,6 +40,11 @@
 //! and the user's limit. The row says so when the workout goes above the user's limit or the
 //! known machine's range; that note is information and blocks nothing.
 //!
+//! Pace zones: a step that asks for a built-in zone ("Tempo") is imported as that zone and
+//! runs at the receiver's own range for it; a step that asked for a zone the sender made is
+//! imported as a fixed speed with the sender's value, because that zone does not exist here.
+//! The row says which of the two happened ([`zone_note`]).
+//!
 //! An import is refused while a run is open; it never starts a workout and never connects to
 //! anything.
 
@@ -48,7 +53,7 @@ use std::path::PathBuf;
 
 use fennecpace_core::safety::caps::UserCaps;
 use fennecpace_core::units::{Incline, Speed};
-use fennecpace_core::workout::model::{Block, Workout};
+use fennecpace_core::workout::model::{Block, Target, Workout};
 use fennecpace_core::workout::plan::Plan;
 use fennecpace_core::workout::target::TodayOffset;
 
@@ -56,10 +61,11 @@ use fennecpace_core::session::UnixMillis;
 
 use super::fields::{self, MAX_NAME_CHARS};
 use super::local_time::{self, UtcOffset};
+use super::pace_zones::PaceZones;
 use super::types::Units;
 use super::view::{ImportFileRow, ShareRow, WorkoutShareView, int, secs};
 use super::workouts::{self, PREVIEW_INCREMENT};
-use crate::workout_file::{Incoming, WorkoutFile};
+use crate::workout_file::{Incoming, WorkoutFile, ZoneUse, foreign_zones_fixed};
 
 /// A workout file found for the desktop's chooser.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,6 +147,8 @@ struct Row {
     ticked: bool,
     /// The user has this workout already (same name and steps).
     duplicate: bool,
+    /// How its steps use pace zones.
+    zones: ZoneUse,
 }
 
 impl Row {
@@ -248,11 +256,23 @@ pub fn free_name(name: &str, taken: &dyn Fn(&str) -> bool) -> String {
 }
 
 /// The rows of a file: proposals made against the saved workouts and the rows above.
-fn rows(file: WorkoutFile, saved: &[Workout]) -> Vec<Row> {
+///
+/// Pace zones are settled here, before anything is compared or shown: a step in a built-in
+/// zone takes the speed of the receiver's zone of that key, a step in a zone of the sender's
+/// own becomes a fixed speed with the sender's value.
+fn rows(file: WorkoutFile, saved: &[Workout], zones: &PaceZones) -> Vec<Row> {
     let mut taken: HashSet<String> = saved.iter().map(|w| name_key(&w.name)).collect();
     file.workouts
         .into_iter()
-        .map(|Incoming { name, blocks }| {
+        .map(|Incoming { name, mut blocks }| {
+            let zone_use = blocks.as_mut().map_or_else(
+                |_| ZoneUse::default(),
+                |blocks| {
+                    let zone_use = foreign_zones_fixed(blocks);
+                    own_zone_speeds(blocks, zones);
+                    zone_use
+                },
+            );
             let duplicate = blocks.as_ref().is_ok_and(|b| {
                 saved
                     .iter()
@@ -272,10 +292,47 @@ fn rows(file: WorkoutFile, saved: &[Workout]) -> Vec<Row> {
                 proposed,
                 blocks,
                 duplicate,
+                zones: zone_use,
             }
         })
         .collect()
 }
+
+/// Gives every step in a built-in zone the speed of the receiver's zone.
+fn own_zone_speeds(blocks: &mut [Block], zones: &PaceZones) {
+    for block in blocks {
+        let steps = match block {
+            Block::Step(step) => std::slice::from_mut(step),
+            Block::Repeat(repeat) => repeat.steps.as_mut_slice(),
+        };
+        for step in steps {
+            if let Target::Zone { zone, speed } = &mut step.target
+                && let Some(own) = zones.speed_of(*zone)
+            {
+                *speed = own;
+            }
+        }
+    }
+}
+
+/// What a row says about the pace zones of its workout; `None` for a workout without zones.
+#[must_use]
+pub const fn zone_note(zones: ZoneUse) -> Option<&'static str> {
+    match (zones.builtin > 0, zones.foreign > 0) {
+        (true, false) => Some(ZONES_OWN),
+        (false, true) => Some(ZONES_FIXED),
+        (true, true) => Some(ZONES_BOTH),
+        (false, false) => None,
+    }
+}
+
+/// The workout's zone steps run at the receiver's zones.
+pub const ZONES_OWN: &str = "Uses pace zones: it runs at your own zones.";
+/// The workout's zone steps asked for zones only the sender has.
+pub const ZONES_FIXED: &str =
+    "Used pace zones of the sender's own: imported at the sender's speeds.";
+/// Both kinds in one workout.
+pub const ZONES_BOTH: &str = "Uses pace zones: the built-in ones run at your own zones, the sender's own are imported at the sender's speeds.";
 
 /// Why the name of row `index` cannot be imported, if it cannot.
 fn name_problem(rows: &[Row], index: usize, saved: &[Workout]) -> Option<&'static str> {
@@ -420,6 +477,7 @@ impl WorkoutShare {
         &mut self,
         answer: FileAnswer,
         saved: &[Workout],
+        zones: &PaceZones,
     ) -> Option<Result<(String, String), (String, String)>> {
         match answer {
             FileAnswer::Exported(result) => {
@@ -440,7 +498,7 @@ impl WorkoutShare {
                     Ok((file, content)) => {
                         self.stage = Stage::Review {
                             file,
-                            rows: rows(content, saved),
+                            rows: rows(content, saved, zones),
                         };
                         None
                     }
@@ -636,6 +694,9 @@ fn share_row(rows: &[Row], index: usize, row: &Row, ctx: &Context<'_>) -> ShareR
             let mut notes = Vec::new();
             if row.duplicate {
                 notes.push(ALREADY.to_owned());
+            }
+            if let Some(zones) = zone_note(row.zones) {
+                notes.push(zones.to_owned());
             }
             let limits = limit_note(figures.peak_speed, figures.peak_incline, ctx);
             if !limits.is_empty() {

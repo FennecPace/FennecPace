@@ -20,7 +20,9 @@
 //! end      = time | distance | "open"
 //! time     = minutes ":" ss | hours ":" mm ":" ss       ss, mm two digits, 00-59
 //! distance = number "m" | decimal "km"                  km with up to 3 decimals
-//! target   = pace | speed | "keep" | "#" hex             hex: named pace id, 1-32 digits
+//! target   = pace | speed | "keep" | zone | "#" hex      hex: named pace id, 1-32 digits
+//! zone     = "recovery" | "easy" | "steady" | "tempo"   a built-in pace zone, by its key
+//!          | "threshold" | "interval" | "repetition" | "sprint"
 //! pace     = minutes ":" ss                             per kilometre
 //! speed    = decimal ( "kmh" | "km/h" )                 up to 2 decimals
 //! incline  = [ "-" ] decimal "%"                        up to 1 decimal
@@ -41,8 +43,10 @@
 //!
 //! The [`Display`](std::fmt::Display) output uses this grammar in a canonical form: ` + ` between
 //! items, `m:ss` below an hour and `h:mm:ss` above, `km` only for whole kilometres, speeds and
-//! inclines without trailing zeros, named paces as 32 hex digits. Not printed: step kinds, notes,
-//! *skip last recovery*, sub-second parts of times. A workout whose kinds follow the convention
+//! inclines without trailing zeros, named paces as 32 hex digits, a built-in pace zone as its key.
+//! Not printed: step kinds, notes, *skip last recovery*, sub-second parts of times, and a pace
+//! zone of the user's own (its speed is printed instead, so the text runs anywhere). A parsed
+//! zone carries the speed of the default zone table until its owner prepares the workout. A workout whose kinds follow the convention
 //! above, without notes, with *skip last recovery* on and whole-second times, parses back equal.
 
 use std::fmt;
@@ -51,6 +55,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use super::model::{Block, PaceId, Repeat, Step, StepEnd, StepKind, Target};
+use super::zones::{ZoneKey, ZoneRef, default_range};
 use crate::units::{Distance, Incline, Pace, Speed};
 
 /// The blocks of a workout in quick-entry form. Parse with [`str::parse`], print with
@@ -464,6 +469,16 @@ impl Parser<'_> {
             self.pos += 1;
             return self.pace_id().map(Target::Named);
         }
+        for zone in ZoneKey::ALL {
+            if self.eat_word(zone.key()) {
+                // The speed of the default table; the owner of the zones replaces it with the
+                // zone's own when the workout is prepared.
+                return Ok(Target::Zone {
+                    zone: ZoneRef::Builtin(zone),
+                    speed: default_range(zone).mid_speed(),
+                });
+            }
+        }
         if !self.peek().is_some_and(|b| b.is_ascii_digit()) {
             return self.err(ParseErrorKind::Expected(Expected::Target));
         }
@@ -609,6 +624,19 @@ fn write_step(f: &mut fmt::Formatter<'_>, step: &Step) -> fmt::Result {
         }
         Target::Named(id) => write!(f, "#{:032x}", id.as_u128())?,
         Target::Speed(speed) => {
+            write_fixed(f, u64::from(speed.centi_kmh()), 2)?;
+            f.write_str("kmh")?;
+        }
+        Target::Zone {
+            zone: ZoneRef::Builtin(zone),
+            ..
+        } => f.write_str(zone.key())?,
+        // A zone of the user's own has no word: its speed is printed, so the text runs
+        // anywhere.
+        Target::Zone {
+            zone: ZoneRef::Custom(_),
+            speed,
+        } => {
             write_fixed(f, u64::from(speed.centi_kmh()), 2)?;
             f.write_str("kmh")?;
         }

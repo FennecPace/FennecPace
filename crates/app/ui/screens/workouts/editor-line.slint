@@ -96,6 +96,8 @@ export component EditorLine inherits VerticalLayout {
     in property <EditorRow> data;
     in property <bool> read-only;
     in property <RowMode> mode;
+    // The pace zones a step can ask for (Settings, Pace).
+    in property <[string]> zone-names;
     callback set-kind(StepKind);
     callback set-end(StepEnd);
     callback set-target(TargetMode);
@@ -202,15 +204,33 @@ export component EditorLine inherits VerticalLayout {
             max-width: root.cap(Columns.target-mode);
             label: "Target";
             enabled: !root.read-only;
-            options: ["Pace", "Speed", "Keep"];
-            selected: root.data.target == TargetMode.pace ? 0 : root.data.target == TargetMode.speed ? 1 : root.data.target == TargetMode.keep ? 2 : -1;
+            options: ["Pace", "Speed", "Zone", "Keep"];
+            selected: root.data.target == TargetMode.pace ? 0 : root.data.target == TargetMode.speed ? 1 : root.data.target == TargetMode.zone ? 2 : root.data.target == TargetMode.keep ? 3 : -1;
             fallback: "Named";
             activated(i) => {
-                root.set-target([TargetMode.pace, TargetMode.speed, TargetMode.keep][i]);
+                root.set-target([TargetMode.pace, TargetMode.speed, TargetMode.zone, TargetMode.keep][i]);
             }
         }
 
-        TextField {
+        // A zone step picks its zone where the other steps type their value: the same cell,
+        // the same size. A zone that was deleted shows as "Zone removed"; the step keeps the
+        // speed the zone last gave it (the belt column shows it).
+        if root.data.target == TargetMode.zone: Choice {
+            row: root.at(0, 1, 1, 2);
+            col: root.at(5, 2, 2, 2);
+            min-width: root.fixed(Columns.target-value);
+            max-width: root.cap(Columns.target-value);
+            label: "Pace zone";
+            enabled: !root.read-only;
+            options: root.zone-names;
+            selected: root.data.zone-index;
+            fallback: root.data.target-text;
+            activated(i) => {
+                root.set-field(EditorField.zone, "\{i}");
+            }
+        }
+
+        if root.data.target != TargetMode.zone: TextField {
             row: root.at(0, 1, 1, 2);
             col: root.at(5, 2, 2, 2);
             min-width: root.fixed(Columns.target-value);
@@ -497,6 +517,7 @@ export component StepRows inherits VerticalLayout {
     in property <bool> compact;
     in property <RowMode> mode;
     in property <bool> read-only;
+    in property <[string]> zone-names;
     // Line being edited (focus) and the line under the pointer on the chart.
     in property <int> active-row: -1;
     in property <int> hover-row: -1;
@@ -562,6 +583,7 @@ export component StepRows inherits VerticalLayout {
                 EditorLine {
                     data: r;
                     read-only: root.read-only;
+                    zone-names: root.zone-names;
                     mode: RowMode.stacked;
                     set-kind(k) => { root.set-kind(r.block, r.step, k); }
                     set-end(e) => { root.set-end(r.block, r.step, e); }
@@ -579,6 +601,7 @@ export component StepRows inherits VerticalLayout {
             if !root.compact: EditorLine {
                 data: r;
                 read-only: root.read-only;
+                zone-names: root.zone-names;
                 mode: root.mode;
                 set-kind(k) => { root.set-kind(r.block, r.step, k); }
                 set-end(e) => { root.set-end(r.block, r.step, e); }

@@ -370,6 +370,7 @@ export component AppRoot inherits Rectangle {
                     selected-builtin: Workouts.selected-builtin;
                     selected-name: Workouts.selected-name;
                     rows: Workouts.editor-rows;
+                    zone-names: Workouts.zone-names;
                     selected-duration-s: Workouts.selected-duration-s;
                     selected-distance-m: Workouts.selected-distance-m;
                     selected-peak-speed: Workouts.selected-peak-speed;
@@ -633,6 +634,21 @@ export component AppRoot inherits Rectangle {
                     }
                     reset-hr-zones => {
                         Settings.reset-hr-zones();
+                    }
+                    pace-zones-on: Settings.pace-zones-on;
+                    pace-zones: Settings.pace-zones;
+                    pace-can-add: Settings.pace-can-add;
+                    pace-unit: Settings.pace-unit;
+                    threshold-pace: Settings.threshold-pace;
+                    threshold-hr: Settings.threshold-hr;
+                    pace-error: Settings.pace-error;
+                    hr-suggestion: Settings.hr-suggestion;
+                    hr-suggestion-note: Settings.hr-suggestion-note;
+                    pace-edit <=> Settings.pace-edit;
+                    pace-suggest-open <=> Settings.pace-suggest-open;
+                    hr-suggest-open <=> Settings.hr-suggest-open;
+                    pace-zone(a, i, d, t) => {
+                        Settings.pace-zone(a, i, d, t);
                     }
                     data-import-available: YourData.import-available;
                     data-import-hint: YourData.import-hint;

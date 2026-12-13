@@ -882,3 +882,56 @@ mod sent_to_a_phone {
         assert_eq!(why, "The data cannot be imported: it is not text.");
     }
 }
+
+#[test]
+fn pace_zones_and_zone_steps_travel_with_the_data_file() {
+    use crate::model::pace_zones::PaceZones;
+    use fennecpace_core::units::Pace;
+    use fennecpace_core::workout::model::{Block, Step, StepEnd, StepKind, Target};
+    let mut zones = PaceZones::default();
+    zones.rename(3, "Comfortably hard");
+    zones.set_fast(3, 330);
+    let own = zones.add().expect("room");
+    zones.rename(own, "Marathon");
+    zones
+        .set_threshold_pace(Some(Pace::from_secs_per_km(265)))
+        .expect("in range");
+    zones.set_threshold_hr(Some(176));
+    let (own_ref, _) = zones.get(own).expect("there");
+    let settings = Settings {
+        pace_zones: Box::new(zones.clone()),
+        ..Settings::default()
+    };
+    let step = |target| {
+        Block::Step(Step::new(
+            StepKind::Work,
+            StepEnd::Time(Duration::from_secs(600)),
+            target,
+        ))
+    };
+    let workouts = vec![Workout {
+        id: WorkoutId::from_u128(0x200),
+        name: "Zones".to_owned(),
+        blocks: vec![
+            step(Target::Zone {
+                zone: fennecpace_core::workout::zones::ZoneRef::Builtin(
+                    fennecpace_core::workout::zones::ZoneKey::Tempo,
+                ),
+                speed: Speed::from_centi_kmh(960),
+            }),
+            step(Target::Zone {
+                zone: own_ref,
+                speed: zones.speed_of(own_ref).expect("a speed"),
+            }),
+        ],
+    }];
+    let (_, mut from) = store();
+    let file = export(&settings, &workouts, &[], from.runs(), UnixMillis(START)).expect("exported");
+    let (dir, mut to) = store();
+    let imported = import(&mut to, &text(&file)).expect("imported");
+    assert_eq!(*imported.settings.pace_zones, zones);
+    assert_eq!(imported.workouts, workouts);
+    let mut again = Store::new(Some(dir.join(FILE_NAME)));
+    assert_eq!(*again.load().0.pace_zones, zones);
+    assert_eq!(again.load_workouts().0, workouts);
+}

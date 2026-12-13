@@ -30,10 +30,12 @@ use fennecpace::{Options, attach};
 use i_slint_backend_testing::{ElementHandle, ElementRoot};
 use slint::{ComponentHandle, LogicalSize, Model};
 
-const LIMIT: Duration = Duration::from_secs(60);
+const LIMIT: Duration = Duration::from_secs(180);
 /// Phone widths (logical px): a small phone and a common one.
 const WIDTHS: [f32; 2] = [360.0, 412.0];
-const HEIGHT: f32 = 900.0;
+/// Tall enough to hold the whole template list unscrolled: only cards inside the window are
+/// found.
+const HEIGHT: f32 = 5000.0;
 /// Rounding of the layout.
 const SLACK: f32 = 0.5;
 /// Label of the editor's name field: present only while the editor page is open.

@@ -17,8 +17,10 @@ use fennecpace_core::workout::model::{
     Block, Repeat, Step, StepEnd, StepKind, StepRef, Target, Workout, WorkoutError,
 };
 use fennecpace_core::workout::target::TodayOffset;
+use fennecpace_core::workout::zones::{ZoneKey, ZoneRef, default_range};
 
 use super::fields;
+use super::pace_zones::PaceZones;
 use super::types::Units;
 use super::view::{self, EditorField, EditorRow, EditorRowKind, TargetMode, int};
 use super::workouts::{step_end, step_kind, target_mode, target_speed};
@@ -206,9 +208,22 @@ pub fn set_end(step: &mut Step, end: view::StepEnd) {
     };
 }
 
+/// What a zone step shows in place of its zone's name once that zone was deleted. The step
+/// keeps the speed the zone last gave it.
+pub const ZONE_REMOVED: &str = "Zone removed";
+
+/// A zone's speed on the 0.1 km/h grid the speed field types in, never zero.
+fn snap_tenth(speed: Speed) -> Speed {
+    let centi = (speed.centi_kmh() + 5) / 10 * 10;
+    Speed::from_centi_kmh(centi.max(10))
+}
+
 /// Changes how the target is given, converting where it can: a pace from the current speed
 /// (else 6:00 /km), a speed from the current pace (else 10.0 km/h). Named stays as it is when
 /// asked for and is otherwise left alone (named paces cannot be picked in the editor yet).
+/// A zone step turned into a pace or speed step keeps the speed its zone gave it; a step
+/// turned into a zone step asks for the easy zone until another one is chosen (the owner of
+/// the zones writes the zone's speed in, see `Catalogue::apply_zones`).
 pub fn set_target_mode(step: &mut Step, mode: TargetMode) {
     step.target = match (mode, step.target) {
         (TargetMode::Pace, Target::Pace(p)) => Target::Pace(p),
@@ -217,8 +232,20 @@ pub fn set_target_mode(step: &mut Step, mode: TargetMode) {
                 .filter(|p| p.secs_per_km() > 0)
                 .unwrap_or(DEFAULT_PACE),
         ),
+        (TargetMode::Pace, Target::Zone { speed, .. }) => Target::Pace(
+            speed
+                .to_pace()
+                .filter(|p| p.secs_per_km() > 0)
+                .unwrap_or(DEFAULT_PACE),
+        ),
         (TargetMode::Pace, Target::Keep | Target::Named(_)) => Target::Pace(DEFAULT_PACE),
         (TargetMode::Speed, Target::Speed(s)) => Target::Speed(s),
+        (TargetMode::Speed, Target::Zone { speed, .. }) => Target::Speed(snap_tenth(speed)),
+        (TargetMode::Zone, target @ Target::Zone { .. }) => target,
+        (TargetMode::Zone, _) => Target::Zone {
+            zone: ZoneRef::Builtin(ZoneKey::Easy),
+            speed: default_range(ZoneKey::Easy).mid_speed(),
+        },
         (TargetMode::Speed, Target::Pace(p)) => Target::Speed(
             p.to_speed(Speed::from_centi_kmh(1))
                 .unwrap_or(DEFAULT_SPEED),
@@ -250,8 +277,10 @@ pub fn set_step_field(
         EditorField::Target => match step.target {
             Target::Pace(_) => step.target = Target::Pace(fields::parse_pace(text, units)?),
             Target::Speed(_) => step.target = Target::Speed(fields::parse_speed(text, units)?),
-            Target::Keep | Target::Named(_) => return Ok(false),
+            Target::Keep | Target::Named(_) | Target::Zone { .. } => return Ok(false),
         },
+        // The zone is chosen from the list of the zones' owner, not parsed here.
+        EditorField::Zone => return Ok(false),
         EditorField::Incline => step.incline = fields::parse_incline(text)?,
         EditorField::Note => step.note = fields::parse_note(text),
         EditorField::RepeatCount => return Ok(false),
@@ -261,7 +290,9 @@ pub fn set_step_field(
 
 /// What the rows are built against.
 #[derive(Debug, Clone, Copy)]
-pub struct RowContext {
+pub struct RowContext<'a> {
+    /// The pace zones in force, for the name and place of a zone step's zone.
+    pub zones: &'a PaceZones,
     /// Display units.
     pub units: Units,
     /// Speed grid for belt speeds.
@@ -275,7 +306,7 @@ pub struct RowContext {
 pub fn rows(
     workout: &Workout,
     edit_error: Option<(StepRef, &str)>,
-    ctx: RowContext,
+    ctx: RowContext<'_>,
 ) -> (Vec<EditorRow>, String) {
     let problems = workout.problems();
     let error_at = |at: StepRef| -> String {
@@ -350,7 +381,7 @@ fn belt_speed(step: &Step, increment: Speed) -> u16 {
     target_speed(step.target, TodayOffset::NONE, increment)
 }
 
-fn over_cap(step: &Step, ctx: RowContext) -> (bool, bool) {
+fn over_cap(step: &Step, ctx: RowContext<'_>) -> (bool, bool) {
     let speed = belt_speed(step, ctx.increment) > ctx.caps.max_speed().centi_kmh();
     let incline = step
         .incline
@@ -362,11 +393,15 @@ fn step_row(
     step: &Step,
     at: StepRef,
     blocks: &[Block],
-    ctx: RowContext,
+    ctx: RowContext<'_>,
     error: String,
 ) -> EditorRow {
     let speed = belt_speed(step, ctx.increment);
     let (speed_over, incline_over) = over_cap(step, ctx);
+    let zone = match step.target {
+        Target::Zone { zone, .. } => Some(zone),
+        _ => None,
+    };
     EditorRow {
         kind: EditorRowKind::Step,
         block: int(at.block),
@@ -383,8 +418,14 @@ fn step_row(
         target_text: match step.target {
             Target::Pace(p) => fields::pace_text(p, ctx.units),
             Target::Speed(s) => fields::speed_text(s, ctx.units),
+            Target::Zone { zone, .. } => ctx
+                .zones
+                .zone(zone)
+                .map_or_else(|| ZONE_REMOVED.to_owned(), |z| z.name.clone()),
             Target::Keep | Target::Named(_) => String::new(),
         },
+        zone_index: zone.and_then(|z| ctx.zones.index_of(z)).map_or(-1, int),
+        zone_removed: zone.is_some_and(|z| ctx.zones.zone(z).is_none()),
         belt_speed: int(speed),
         belt_pace_s: if speed == 0 {
             0
@@ -402,7 +443,7 @@ fn step_row(
 }
 
 /// "Step 2 (Run) asks 16.7 km/h; it is held at your speed cap of 12.0 km/h."
-fn cap_text(number: usize, step: &Step, ctx: RowContext) -> String {
+fn cap_text(number: usize, step: &Step, ctx: RowContext<'_>) -> String {
     let kind = match step.kind {
         StepKind::Warmup => "Warm-up",
         StepKind::Work => "Run",
@@ -584,7 +625,9 @@ mod tests {
             name: "x".to_owned(),
             blocks,
         };
+        let zones = PaceZones::default();
         let ctx = RowContext {
+            zones: &zones,
             units: Units::Metric,
             increment: Speed::from_centi_kmh(10),
             caps: UserCaps::new(Speed::from_centi_kmh(1200), Incline::from_deci_percent(100)),
@@ -624,7 +667,9 @@ mod tests {
             name: "x".to_owned(),
             blocks: vec![Block::Step(default_step()), Block::Step(step)],
         };
+        let zones = PaceZones::default();
         let ctx = RowContext {
+            zones: &zones,
             units: Units::Metric,
             increment: Speed::from_centi_kmh(10),
             caps: UserCaps::new(Speed::from_centi_kmh(1200), Incline::from_deci_percent(100)),
@@ -652,7 +697,9 @@ mod tests {
             name: "x".to_owned(),
             blocks,
         };
+        let zones = PaceZones::default();
         let ctx = RowContext {
+            zones: &zones,
             units: Units::Metric,
             increment: Speed::from_centi_kmh(10),
             caps: UserCaps::new(Speed::from_centi_kmh(1200), Incline::from_deci_percent(100)),

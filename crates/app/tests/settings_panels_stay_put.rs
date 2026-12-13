@@ -10,7 +10,8 @@
 //! line and button say (a download's percentage, Download, Cancel, Remove), the phone's states
 //! included (the system's voice picked by default, Kathleen to download); and in every state, at
 //! every width, the voice's choice and its buttons lie inside the row, so the choice gets the
-//! whole width of the voice's name.
+//! whole width of the voice's name. In Pace (tab 6, after Heart rate in the tab bar) a threshold
+//! pace or heart rate typed and cleared and a zone's range changed and reset move nothing.
 //!
 //! Elements are found by their ids, which debug builds carry (see `build.rs`). The Slint
 //! testing platform allows one event loop per process: one test in this file (the search has
@@ -31,8 +32,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fennecpace::ui::{
-    AppWindow, Nav, Page, PhoneTransfer, SettingOption, Settings, Troubleshooting, Updates,
-    YourData,
+    AppWindow, Nav, PaceAction, Page, PhoneTransfer, SettingOption, Settings, Troubleshooting,
+    Updates, YourData,
 };
 use fennecpace::{Options, attach};
 use i_slint_backend_testing::ElementHandle;
@@ -54,7 +55,7 @@ const PHONE_BELOW: f32 = 760.0;
 /// "density" is on desktops only, "import-data" where the platform can import, "hr-max" while
 /// zones are in use (the test starts with them on), "send-to-phone" and "receive-data" while
 /// the feature `phone-transfer` is on (the test starts with it off: neither is there).
-const TABS: [&[(&str, usize)]; 6] = [
+const TABS: [&[(&str, usize)]; 7] = [
     &[
         ("units", 1),
         ("quick-speeds", 1),
@@ -103,6 +104,15 @@ const TABS: [&[(&str, usize)]; 6] = [
         ("licences", 1),
         ("safety", 1),
         ("developer", 1),
+    ],
+    // Pace (tab 6; in the tab bar it stands after Heart rate).
+    &[
+        ("pace-zones-row", 1),
+        ("pace-list", 1),
+        ("threshold-pace-row", 1),
+        ("suggest-zones", 1),
+        ("threshold-hr-row", 1),
+        ("suggest-hr-zones", 1),
     ],
 ];
 /// Ids measured besides the rows: the tab bar, and the rows inside Developer.
@@ -530,6 +540,57 @@ fn switches(tab: usize) -> Vec<Switch> {
                 name: "Update offered",
                 get: |w| w.global::<Updates>().get_can_update(),
                 set: offer_update,
+                fold: Fold::None,
+            },
+        ],
+        // Pace: a threshold typed and cleared again, and a zone's range changed and reset.
+        // The values stand in fixed slots, so no row moves.
+        6 => vec![
+            Switch {
+                name: "Threshold pace set",
+                get: |w| !w.global::<Settings>().get_threshold_pace().is_empty(),
+                set: |w, on| {
+                    let (action, text) = if on {
+                        (PaceAction::ThresholdPaceTyped, "4:25")
+                    } else {
+                        (PaceAction::ThresholdPaceClear, "")
+                    };
+                    w.global::<Settings>()
+                        .invoke_pace_zone(action, 0, 0, text.into());
+                },
+                fold: Fold::None,
+            },
+            Switch {
+                name: "Threshold heart rate set",
+                get: |w| w.global::<Settings>().get_threshold_hr() > 0,
+                set: |w, on| {
+                    let (action, text) = if on {
+                        (PaceAction::ThresholdHrTyped, "176")
+                    } else {
+                        (PaceAction::ThresholdHrClear, "")
+                    };
+                    w.global::<Settings>()
+                        .invoke_pace_zone(action, 0, 0, text.into());
+                },
+                fold: Fold::None,
+            },
+            Switch {
+                name: "Tempo zone changed",
+                get: |w| {
+                    w.global::<Settings>()
+                        .get_pace_zones()
+                        .row_data(3)
+                        .is_some_and(|z| z.can_reset)
+                },
+                set: |w, on| {
+                    let (action, text) = if on {
+                        (PaceAction::FastTyped, "4:30")
+                    } else {
+                        (PaceAction::Reset, "")
+                    };
+                    w.global::<Settings>()
+                        .invoke_pace_zone(action, 3, 0, text.into());
+                },
                 fold: Fold::None,
             },
         ],

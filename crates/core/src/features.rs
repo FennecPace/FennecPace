@@ -101,6 +101,13 @@ pub enum Feature {
     /// library's export and import entries. An imported workout is stored as written and runs
     /// like any other: every target is clamped to the machine's range and the user's caps.
     WorkoutSharing,
+    /// Pace zones: the Pace tab in Settings (the user's zones, the optional threshold values
+    /// and the suggestions from them). Off: the tab is hidden and every zone step, in
+    /// templates and in the user's own workouts, runs at the default zone table, so nothing
+    /// depends on settings that cannot be seen; the stored zones are kept for when it is on
+    /// again. A zone only ever becomes a desired speed, which is clamped to the machine's
+    /// range and the user's caps like any other: the flag gates no control of the belt.
+    PaceZones,
 }
 
 /// Whether a feature is still opt-in or always on.
@@ -130,6 +137,7 @@ impl Feature {
         Self::FootPod,
         Self::PhoneTransfer,
         Self::WorkoutSharing,
+        Self::PaceZones,
     ];
 
     /// Stable kebab-case key, used in the store and in [`ENV_VAR`]. Never changes.
@@ -148,6 +156,7 @@ impl Feature {
             Self::FootPod => "foot-pod",
             Self::PhoneTransfer => "phone-transfer",
             Self::WorkoutSharing => "workout-sharing",
+            Self::PaceZones => "pace-zones",
         }
     }
 
@@ -167,6 +176,7 @@ impl Feature {
             Self::FootPod => "Watch as foot pod",
             Self::PhoneTransfer => "Phone transfer",
             Self::WorkoutSharing => "Workout files",
+            Self::PaceZones => "Pace zones",
         }
     }
 
@@ -186,6 +196,7 @@ impl Feature {
             Self::FootPod => "Sends the treadmill's speed and distance to a watch.",
             Self::PhoneTransfer => "Sends your data to a phone on the same network by QR code.",
             Self::WorkoutSharing => "Export and import workouts as files, to share them.",
+            Self::PaceZones => "Your own pace zones in Settings; templates run at them.",
         }
     }
 
@@ -194,7 +205,7 @@ impl Feature {
     pub const fn stage(self) -> Stage {
         match self {
             Self::SimulatedTreadmill | Self::RunLog | Self::PhoneTransfer => Stage::Experimental,
-            Self::MachineCheck | Self::WorkoutSharing => Stage::Preview,
+            Self::MachineCheck | Self::WorkoutSharing | Self::PaceZones => Stage::Preview,
             Self::RampLead
             | Self::HeartRateZones
             | Self::HeartRateSensor
@@ -486,6 +497,22 @@ mod tests {
         assert_eq!(
             flags.persisted_off_keys().collect::<Vec<_>>(),
             ["machine-check"]
+        );
+    }
+
+    #[test]
+    fn pace_zones_is_preview_and_on_by_default() {
+        let feature = Feature::PaceZones;
+        assert_eq!(feature.key(), "pace-zones");
+        assert_eq!("pace-zones".parse::<Feature>(), Ok(feature));
+        assert_eq!(feature.stage(), Stage::Preview);
+        assert!(FeatureFlags::default().is_enabled(feature));
+        let mut flags = FeatureFlags::default();
+        flags.set(feature, false);
+        assert!(!flags.is_enabled(feature));
+        assert_eq!(
+            flags.persisted_off_keys().collect::<Vec<_>>(),
+            ["pace-zones"]
         );
     }
 

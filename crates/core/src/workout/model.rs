@@ -16,6 +16,7 @@ use std::fmt;
 use std::num::NonZeroU16;
 use std::time::Duration;
 
+use super::zones::ZoneRef;
 use crate::units::{Distance, Incline, Pace, Speed};
 
 /// Identifier of a stored workout: a 128-bit UUID value.
@@ -137,6 +138,19 @@ pub enum Target {
     Named(PaceId),
     /// Run at this belt speed.
     Speed(Speed),
+    /// Run in this pace zone: at the middle of the zone's range
+    /// ([`PaceRange::mid_speed`](super::zones::PaceRange::mid_speed)).
+    ///
+    /// The model holds no zone table. Whoever owns the zones writes the zone's current speed
+    /// into `speed` before the workout is shown or run, so the step always has a speed of its
+    /// own: a zone that no longer exists leaves the step at the last speed it had.
+    Zone {
+        /// The zone asked for.
+        zone: ZoneRef,
+        /// The zone's speed when the step was last prepared, in 0.01 km/h and not yet on a
+        /// machine's speed grid.
+        speed: Speed,
+    },
     /// Keep whatever speed the belt is at.
     Keep,
 }

@@ -104,7 +104,7 @@ fn shown_templates_follow_the_saved_ones_and_the_first_is_selected() {
     rig.ui(UiIntent::ShowTemplates(true));
     let view = rig.view().workouts;
     assert!(view.templates_shown);
-    assert_eq!(view.workouts.len(), 7);
+    assert_eq!(view.workouts.len(), 24);
     assert!(view.workouts[2].builtin);
     assert_eq!(view.workouts[2].id, "reference");
     assert_eq!(view.selected_index, 2);
@@ -239,8 +239,8 @@ fn duplicate_copies_a_template_under_its_name_and_hides_the_templates() {
     rig.ui(UiIntent::DuplicateWorkout(2));
     let view = rig.view().workouts;
     assert_eq!(view.workouts.len(), 2);
-    assert_eq!(view.workouts[0].name, "Hill pyramid");
-    assert_eq!(view.workouts[1].name, "Hill pyramid 2");
+    assert_eq!(view.workouts[0].name, "5 × 1 km");
+    assert_eq!(view.workouts[1].name, "5 × 1 km 2");
     assert_eq!(view.selected_index, 1);
     assert!(!view.selected_builtin);
     rig.ui(UiIntent::SaveWorkout);
@@ -333,10 +333,10 @@ fn templates_cannot_be_deleted() {
     let mut rig = Rig::new(SimConfig::full_control());
     rig.ui(UiIntent::ShowTemplates(true));
     rig.ui(UiIntent::DeleteWorkout(0));
-    rig.ui(UiIntent::DeleteWorkout(4));
-    rig.ui(UiIntent::DeleteWorkout(5));
+    rig.ui(UiIntent::DeleteWorkout(21));
+    rig.ui(UiIntent::DeleteWorkout(22));
     rig.ui(UiIntent::DeleteWorkout(-1));
-    assert_eq!(names(&rig).len(), 5);
+    assert_eq!(names(&rig).len(), 22);
     assert_eq!(rig.view().workouts.undo_text, "");
 }
 

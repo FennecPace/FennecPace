@@ -12,6 +12,8 @@ use fennecpace_core::workout::model::{
     Block, PaceId, Repeat, Step, StepEnd, StepKind, Target, Workout, WorkoutId,
 };
 
+use fennecpace_core::workout::zones::{ZoneId, ZoneKey, ZoneRef};
+
 use super::*;
 
 /// A fresh folder of its own for one test.
@@ -164,8 +166,8 @@ fn whole_file_failures_say_what_is_wrong() {
         ),
         ("[1, 2]", "this is not a FennecPace workout file"),
         (
-            r#"{"format":"fennecpace-workouts","version":2,"workouts":[]}"#,
-            "the file comes from a newer FennecPace (workout file version 2); update the app first",
+            r#"{"format":"fennecpace-workouts","version":3,"workouts":[]}"#,
+            "the file comes from a newer FennecPace (workout file version 3); update the app first",
         ),
         (
             r#"{"format":"fennecpace-workouts","version":1,"workouts":[]}"#,
@@ -477,5 +479,227 @@ fn export_refuses_what_the_import_would() {
     match parse(&text(&[&hills()])) {
         Ok(file) => assert!(file.workouts[0].blocks.is_ok()),
         Err(e) => panic!("{e}"),
+    }
+}
+
+fn zone(zone: ZoneRef, centi: u16) -> Target {
+    Target::Zone {
+        zone,
+        speed: Speed::from_centi_kmh(centi),
+    }
+}
+
+/// A file as the app wrote it before the pace zones (version 1), byte for byte.
+const VERSION_1_SAMPLE: &str = r#"{
+  "format": "fennecpace-workouts",
+  "version": 1,
+  "workouts": [
+    {
+      "name": "Coach's 400s",
+      "blocks": [
+        {
+          "step": {
+            "kind": "warmup",
+            "end": {
+              "time-ms": 600000
+            },
+            "target": {
+              "pace-s-per-km": 450
+            }
+          }
+        },
+        {
+          "step": {
+            "kind": "work",
+            "end": {
+              "distance-m": 400
+            },
+            "target": {
+              "speed-centi-kmh": 1500
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
+"#;
+
+/// A file with pace zones (version 2) as this app writes it, byte for byte.
+const VERSION_2_SAMPLE: &str = r#"{
+  "format": "fennecpace-workouts",
+  "version": 2,
+  "workouts": [
+    {
+      "name": "5 x 1 km at threshold",
+      "blocks": [
+        {
+          "step": {
+            "kind": "work",
+            "end": {
+              "time-ms": 60000
+            },
+            "target": {
+              "zone": {
+                "key": "threshold",
+                "speed-centi-kmh": 1358
+              }
+            }
+          }
+        },
+        {
+          "step": {
+            "kind": "work",
+            "end": {
+              "time-ms": 60000
+            },
+            "target": {
+              "zone": {
+                "id": "00000000000000000000000000000003",
+                "speed-centi-kmh": 1146
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
+"#;
+
+fn zone_workout() -> Workout {
+    workout(
+        "5 x 1 km at threshold",
+        vec![
+            Block::Step(step(zone(ZoneRef::Builtin(ZoneKey::Threshold), 1358))),
+            Block::Step(step(zone(ZoneRef::Custom(ZoneId::from_u128(3)), 1146))),
+        ],
+    )
+}
+
+/// What the reader of an app from before the pace zones does with a file's version: its
+/// rule, copied from that reader (it knew version 1 only). `None`: it reads on.
+fn old_reader_refuses(text: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Head {
+        version: u64,
+    }
+    let head: Head = serde_json::from_str(text).expect("a head");
+    (head.version > 1).then(|| {
+        format!(
+            "the file comes from a newer FennecPace (workout file version {}); update the app \
+             first",
+            head.version
+        )
+    })
+}
+
+#[test]
+fn a_version_1_file_still_imports() {
+    let file = parse(VERSION_1_SAMPLE).expect("parsed");
+    assert_eq!(file.workouts.len(), 1);
+    assert_eq!(file.workouts[0].name, "Coach's 400s");
+    let blocks = file.workouts[0].blocks.clone().expect("importable");
+    assert_eq!(blocks.len(), 2);
+    // And a workout without zones is still written as version 1, byte for byte, so an app
+    // from before the zones imports it.
+    let again = workout("Coach's 400s", blocks);
+    assert_eq!(text(&[&again]), VERSION_1_SAMPLE);
+    assert_eq!(old_reader_refuses(VERSION_1_SAMPLE), None);
+}
+
+#[test]
+fn a_zone_step_makes_a_version_2_file_that_an_older_app_refuses_by_its_version() {
+    let written = text(&[&zone_workout()]);
+    assert_eq!(written, VERSION_2_SAMPLE);
+    // The older reader stops at the version, with its "update the app first" sentence; it
+    // never gets to a target it does not know.
+    assert_eq!(
+        old_reader_refuses(&written).as_deref(),
+        Some(
+            "the file comes from a newer FennecPace (workout file version 2); update the app \
+             first"
+        )
+    );
+    // One workout with a zone makes the whole file version 2.
+    let mixed = text(&[&hills(), &zone_workout()]);
+    assert!(mixed.contains("\"version\": 2,"));
+}
+
+#[test]
+fn a_version_2_file_keeps_built_in_zones_and_fixes_the_senders_own() {
+    let file = parse(VERSION_2_SAMPLE).expect("parsed");
+    let mut blocks = file.workouts[0].blocks.clone().expect("importable");
+    assert_eq!(blocks, zone_workout().blocks, "read as written");
+    let zones = foreign_zones_fixed(&mut blocks);
+    assert_eq!(
+        zones,
+        ZoneUse {
+            builtin: 1,
+            foreign: 1
+        }
+    );
+    // The built-in zone stays a zone (the receiver's zone table gives it its speed); the
+    // sender's own zone is a fixed speed with the sender's value, to 0.1 km/h.
+    assert_eq!(
+        blocks,
+        [
+            Block::Step(step(zone(ZoneRef::Builtin(ZoneKey::Threshold), 1358))),
+            Block::Step(step(speed(1150))),
+        ]
+    );
+    // Without zone steps nothing is counted and nothing changes.
+    let mut plain = hills().blocks;
+    assert_eq!(foreign_zones_fixed(&mut plain), ZoneUse::default());
+    assert_eq!(plain, hills().blocks);
+}
+
+#[test]
+fn a_zone_in_a_file_that_calls_itself_version_1_is_not_imported() {
+    let text = VERSION_2_SAMPLE.replace("\"version\": 2", "\"version\": 1");
+    assert_eq!(
+        only(&text),
+        Err("a step asks for a pace zone, which a version 1 workout file cannot hold".to_owned())
+    );
+}
+
+#[test]
+fn a_zone_target_is_bounded_and_must_be_a_zone() {
+    let file = |zone: &str| {
+        one_step(&format!(r#""end":"open","target":{{"zone":{zone}}}"#))
+            .replace(r#""version":1"#, r#""version":2"#)
+    };
+    // The lowest and the highest speed a zone step may carry.
+    for speed in [1, MAX_SPEED_CENTI_KMH] {
+        assert!(
+            only(&file(&format!(
+                r#"{{"key":"sprint","speed-centi-kmh":{speed}}}"#
+            )))
+            .is_ok(),
+            "{speed}"
+        );
+    }
+    // Zero (a zone step is never without a speed), one past the highest, more than fits.
+    for speed in ["0", "6001", "65536", "-1", "10.5"] {
+        assert!(
+            only(&file(&format!(
+                r#"{{"key":"sprint","speed-centi-kmh":{speed}}}"#
+            )))
+            .is_err(),
+            "{speed}"
+        );
+    }
+    for zone in [
+        r#"{"key":"marathon","speed-centi-kmh":1000}"#,
+        r#"{"key":"Sprint","speed-centi-kmh":1000}"#,
+        r#"{"key":"","speed-centi-kmh":1000}"#,
+        r#"{"speed-centi-kmh":1000}"#,
+        r#"{"id":"3","speed-centi-kmh":1000}"#,
+        r#"{"key":"sprint","id":"00000000000000000000000000000003","speed-centi-kmh":1000}"#,
+        r#"{"key":"sprint","speed-centi-kmh":1000,"name":"x"}"#,
+        r#"{"key":"sprint"}"#,
+        r#""sprint""#,
+    ] {
+        assert!(only(&file(zone)).is_err(), "{zone}");
     }
 }

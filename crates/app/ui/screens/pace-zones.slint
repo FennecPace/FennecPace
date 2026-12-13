@@ -1,0 +1,367 @@
+// The sheets of the Pace tab in Settings (feature `pace-zones`): one zone's name and range,
+// and the two suggestions (pace zones from the threshold pace, heart-rate zones from the
+// threshold heart rate), each shown beside the values in force and taken only on confirm.
+// The caller places each over a `Scrim` and owns whether it is open.
+//
+// Every text follows the display unit and comes preformatted from the host. A pace stepper's
+// plus button makes the number larger, that is the pace slower.
+
+import { Theme } from "../theme/tokens.slint";
+import { Format } from "../format.slint";
+import { HrSuggestion, PaceZoneRow } from "../types.slint";
+import { Button, ButtonKind, ButtonSize, Caption, Sheet, Small, Stepper, TextField } from "../components/kit.slint";
+
+// One zone: name, slow end, fast end. Built-in zones can be reset, own zones deleted.
+//   zone, unit ("/km"), error (why the last typed value was refused, "" = fine)
+//   value-width   width of the steppers' value slot
+//   rename(text), step-slow(steps), step-fast(steps), typed-slow(text), typed-fast(text),
+//   reset(), delete(), done()
+export component PaceZoneSheet inherits Sheet {
+    in property <PaceZoneRow> zone;
+    in property <string> unit;
+    in property <string> error;
+    in property <length> value-width;
+    callback rename(string);
+    callback step-slow(int);
+    callback step-fast(int);
+    callback typed-slow(string);
+    callback typed-fast(string);
+    callback reset();
+    callback delete();
+    callback done();
+
+    title: "Pace zone";
+    text: root.zone.builtin ? "A built-in zone: rename it and set its range. Reset brings the starting values back." : "A zone of your own: rename it, set its range, or delete it.";
+
+    name := TextField {
+        label: "Zone name";
+        value: root.zone.name;
+        placeholder: "Zone name";
+        size: ButtonSize.small;
+        committed(t) => {
+            root.rename(t);
+        }
+    }
+
+    VerticalLayout {
+        spacing: Theme.space-xs;
+
+        Caption {
+            text: "Slow end";
+            color: Theme.text-muted;
+        }
+
+        slow := Stepper {
+            size: ButtonSize.small;
+            label: "Slow end of the zone";
+            editable: true;
+            // The number pad on a phone: "4.25" and "425" are read as 4:25.
+            value: root.zone.slow + " " + root.unit;
+            edit-text: root.zone.slow;
+            unit: root.unit;
+            value-color: Theme.speed-text;
+            value-width: root.value-width;
+            decrement => {
+                root.step-slow(-1);
+            }
+            increment => {
+                root.step-slow(1);
+            }
+            typed(t) => {
+                root.typed-slow(t);
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: Theme.space-xs;
+
+        Caption {
+            text: "Fast end";
+            color: Theme.text-muted;
+        }
+
+        fast := Stepper {
+            size: ButtonSize.small;
+            label: "Fast end of the zone";
+            editable: true;
+            value: root.zone.fast + " " + root.unit;
+            edit-text: root.zone.fast;
+            unit: root.unit;
+            value-color: Theme.speed-text;
+            value-width: root.value-width;
+            decrement => {
+                root.step-fast(-1);
+            }
+            increment => {
+                root.step-fast(1);
+            }
+            typed(t) => {
+                root.typed-fast(t);
+            }
+        }
+    }
+
+    // Two lines always: the speeds, and the refusal when there is one.
+    VerticalLayout {
+        spacing: Theme.space-xs;
+
+        Small {
+            text: root.zone.speeds + " · a step runs at " + Format.speed(root.zone.mid-speed) + " " + Format.speed-unit();
+            color: Theme.text-secondary;
+            overflow: elide;
+        }
+
+        Small {
+            text: root.error == "" ? "Zones may overlap or leave gaps." : root.error;
+            color: root.error == "" ? Theme.text-muted : Theme.danger-text;
+            overflow: elide;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.gap;
+
+        Button {
+            text: "Done";
+            kind: ButtonKind.primary;
+            fill: true;
+            clicked => {
+                root.rename(name.text);
+                root.done();
+            }
+        }
+
+        if root.zone.builtin: Button {
+            text: "Reset";
+            fill: true;
+            enabled: root.zone.can-reset;
+            clicked => {
+                root.reset();
+            }
+        }
+
+        if !root.zone.builtin: Button {
+            text: "Delete";
+            kind: ButtonKind.danger;
+            fill: true;
+            clicked => {
+                root.delete();
+            }
+        }
+    }
+}
+
+// One line of a suggestion: what it is, the value in force, the suggested value.
+component SuggestionLine inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> current;
+    in property <string> suggested;
+    in property <bool> changes: true;
+    in property <bool> heading;
+
+    spacing: Theme.space-sm;
+
+    Small {
+        horizontal-stretch: 4;
+        min-width: 0;
+        preferred-width: 0;
+        text: root.name;
+        strong: !root.heading;
+        color: root.heading ? Theme.text-muted : Theme.text;
+        overflow: elide;
+    }
+
+    Small {
+        horizontal-stretch: 4;
+        min-width: 0;
+        preferred-width: 0;
+        text: root.current;
+        color: Theme.text-muted;
+        overflow: elide;
+    }
+
+    Small {
+        horizontal-stretch: 4;
+        min-width: 0;
+        preferred-width: 0;
+        text: root.suggested;
+        strong: !root.heading && root.changes;
+        color: root.heading ? Theme.text-muted : root.changes ? Theme.text : Theme.text-secondary;
+        overflow: elide;
+    }
+}
+
+// The eight built-in zones as the threshold pace suggests them.
+//   zones (all of them; own zones are left out), threshold ("4:25"), unit ("/km")
+//   apply(), cancel()
+export component PaceSuggestSheet inherits Sheet {
+    in property <[PaceZoneRow]> zones;
+    in property <string> threshold;
+    in property <string> unit;
+    callback apply();
+    callback cancel();
+
+    title: "Suggested pace zones";
+    text: "From your threshold pace of " + root.threshold + " " + root.unit + ". Nothing changes until you take them; zones of your own are left alone, and you can change every zone afterwards.";
+
+    VerticalLayout {
+        spacing: Theme.space-xs;
+
+        SuggestionLine {
+            heading: true;
+            name: "Zone";
+            current: "Now";
+            suggested: "Suggested";
+        }
+
+        for z in root.zones: SuggestionLine {
+            visible: z.suggested != "";
+            height: z.suggested != "" ? self.preferred-height : 0;
+            name: z.name;
+            current: z.slow + "–" + z.fast;
+            suggested: z.suggested;
+            changes: z.changes;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.gap;
+
+        Button {
+            text: "Apply";
+            kind: ButtonKind.primary;
+            fill: true;
+            clicked => {
+                root.apply();
+            }
+        }
+
+        Button {
+            text: "Cancel";
+            fill: true;
+            clicked => {
+                root.cancel();
+            }
+        }
+    }
+}
+
+// The five heart-rate zones as the threshold heart rate suggests them, or why there is no
+// suggestion.
+//   rows, note ("" = there is a suggestion), threshold (bpm)
+//   apply(), cancel()
+export component HrSuggestSheet inherits Sheet {
+    in property <[HrSuggestion]> rows;
+    in property <string> note;
+    in property <int> threshold;
+    callback apply();
+    callback cancel();
+
+    title: "Suggested heart-rate zones";
+    text: root.note != "" ? root.note : "From your threshold heart rate of \{root.threshold} bpm. Nothing changes until you take them, and you can change every zone afterwards in Heart rate.";
+
+    if root.note == "": VerticalLayout {
+        spacing: Theme.space-xs;
+
+        SuggestionLine {
+            heading: true;
+            name: "Zone";
+            current: "Now";
+            suggested: "Suggested";
+        }
+
+        for r in root.rows: SuggestionLine {
+            name: r.name;
+            current: r.current;
+            suggested: r.suggested;
+            changes: r.current != r.suggested;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.gap;
+
+        if root.note == "": Button {
+            text: "Apply";
+            kind: ButtonKind.primary;
+            fill: true;
+            clicked => {
+                root.apply();
+            }
+        }
+
+        Button {
+            text: root.note == "" ? "Cancel" : "Close";
+            fill: true;
+            clicked => {
+                root.cancel();
+            }
+        }
+    }
+}
+
+// The two actions under a threshold value: Suggest and Clear. Side by side at the end of the
+// row on a wide page, one under the other and as wide as the row on a narrow one, so neither
+// label is cut. Both are off while there is no value.
+//   stacked, what ("threshold pace", for Clear's accessible name), suggest-text, available
+//   clear(), suggest()
+export component ThresholdActions inherits Rectangle {
+    in property <bool> stacked;
+    in property <string> what;
+    in property <string> suggest-text;
+    in property <bool> available;
+    callback clear();
+    callback suggest();
+
+    if !root.stacked: HorizontalLayout {
+        alignment: end;
+        spacing: Theme.gap;
+
+        Button {
+            text: "Clear";
+            label: "Clear " + root.what;
+            kind: ButtonKind.ghost;
+            size: ButtonSize.small;
+            enabled: root.available;
+            clicked => {
+                root.clear();
+            }
+        }
+
+        Button {
+            text: root.suggest-text;
+            size: ButtonSize.small;
+            enabled: root.available;
+            clicked => {
+                root.suggest();
+            }
+        }
+    }
+
+    if root.stacked: VerticalLayout {
+        spacing: Theme.space-xs;
+
+        Button {
+            text: root.suggest-text;
+            size: ButtonSize.small;
+            fill: true;
+            enabled: root.available;
+            clicked => {
+                root.suggest();
+            }
+        }
+
+        Button {
+            text: "Clear";
+            label: "Clear " + root.what;
+            kind: ButtonKind.ghost;
+            size: ButtonSize.small;
+            fill: true;
+            enabled: root.available;
+            clicked => {
+                root.clear();
+            }
+        }
+    }
+}

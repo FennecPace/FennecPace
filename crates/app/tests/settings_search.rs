@@ -32,7 +32,7 @@ const SIZES: [(f32, f32); 2] = [(360.0, 9000.0), (1536.0, 9000.0)];
 const TAB: i32 = 3;
 
 /// Every row id of the page (see `SettingsPage`), and the page's other parts the search swaps.
-const IDS: [&str; 42] = [
+const IDS: [&str; 46] = [
     "units",
     "quick-speeds",
     "quick-inclines",
@@ -73,6 +73,10 @@ const IDS: [&str; 42] = [
     "sound-panel",
     "treadmill-panel",
     "about-panel",
+    "pace-panel",
+    "pace-zones-row",
+    "threshold-pace-row",
+    "threshold-hr-row",
     "tabs",
     "no-match",
 ];
@@ -83,7 +87,20 @@ struct Case {
     shows: &'static [(&'static str, usize)],
 }
 
-const CASES: [Case; 28] = [
+const CASES: [Case; 30] = [
+    // The Pace tab's rows, by title and by sub text.
+    Case {
+        query: "pace zones",
+        shows: &[("pace-panel", 1), ("pace-zones-row", 1)],
+    },
+    Case {
+        query: "does not measure",
+        shows: &[
+            ("pace-panel", 1),
+            ("threshold-pace-row", 1),
+            ("threshold-hr-row", 1),
+        ],
+    },
     // Two words, in titles and sub texts of two tabs ("Manual and auto laps." under Sound on
     // lap); "Density" holds "auto" only, "Sounds" "laps" only.
     Case {

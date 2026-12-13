@@ -307,3 +307,73 @@ fn an_imported_step_above_the_user_limit_runs_held_at_the_limit() {
         "the limit is untouched"
     );
 }
+
+#[test]
+fn an_imported_zone_step_runs_at_the_receivers_zone_and_a_foreign_zone_at_the_senders_speed() {
+    use fennecpace_core::workout::zones::{ZoneId, ZoneKey, ZoneRef, default_range};
+    let zone = |zone: ZoneRef, centi_kmh: u16| {
+        Block::Step(Step::new(
+            StepKind::Work,
+            StepEnd::Time(Duration::from_secs(300)),
+            Target::Zone {
+                zone,
+                speed: Speed::from_centi_kmh(centi_kmh),
+            },
+        ))
+    };
+    let tempo = ZoneRef::Builtin(ZoneKey::Tempo);
+    // The sender's own zone has an id the receiver happens to have too: never matched.
+    let foreign = ZoneRef::Custom(ZoneId::from_u128(1));
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::PaceZone(
+        crate::model::types::PaceAction::Add,
+        0,
+        0,
+        String::new(),
+    ));
+    import(
+        &mut rig,
+        vec![
+            ("Tempo day", vec![zone(tempo, 1500)]),
+            ("Sender's own", vec![zone(foreign, 1137)]),
+            ("Both", vec![zone(tempo, 1500), zone(foreign, 4)]),
+            ("Plain", vec![timed(5, 900)]),
+        ],
+    );
+    let view = rig.view().share;
+    let mine = default_range(ZoneKey::Tempo).mid_speed();
+    assert_eq!(
+        view.rows[0].note,
+        "Uses pace zones: it runs at your own zones."
+    );
+    assert_eq!(
+        view.rows[0].peak_speed, 930,
+        "the receiver's tempo, not 15.0"
+    );
+    assert_eq!(
+        view.rows[1].note,
+        "Used pace zones of the sender's own: imported at the sender's speeds."
+    );
+    assert_eq!(view.rows[1].peak_speed, 1140);
+    assert_eq!(
+        view.rows[2].note,
+        "Uses pace zones: the built-in ones run at your own zones, the sender's own are \
+         imported at the sender's speeds."
+    );
+    assert_eq!(view.rows[3].note, "");
+    share(&mut rig, ShareIntent::Confirm);
+    let Some(Command::SaveWorkouts(stored)) = rig.commands.last().cloned() else {
+        panic!("stored");
+    };
+    assert_eq!(
+        stored[0].blocks,
+        vec![zone(tempo, mine.centi_kmh())],
+        "still a zone step, at the receiver's speed"
+    );
+    assert_eq!(stored[1].blocks, vec![timed(5, 1140)], "a fixed speed now");
+    // A foreign zone slower than the grid is 0.1 km/h, never a step without a speed.
+    assert_eq!(
+        stored[2].blocks,
+        vec![zone(tempo, mine.centi_kmh()), timed(5, 10)]
+    );
+}

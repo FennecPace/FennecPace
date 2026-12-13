@@ -26,6 +26,7 @@ import {
 import { Watch, WatchTone, VoiceMessage, MuteConfirm } from "types.slint";
 import { LicenceRow } from "types.slint";
 import { TransferSend, TransferReceive } from "types.slint";
+import { PaceZoneRow, HrSuggestion, PaceAction } from "types.slint";
 
 // Navigation outside a run. Run screens replace the whole window while `Run.mode` is not
 // `none`; there is no navigation during a run.
@@ -384,7 +385,7 @@ export global Workouts {
             ],
         },
         {
-            id: "ref", name: "10 × 0:40 @ 3:35", builtin: true, duration-s: 3520, distance-m: 10180, peak-speed: 1670, peak-incline: 10, over-cap: true,
+            id: "ref", group: "Intervals", description: "Ten 40 s efforts with 3 min of recovery between.", name: "10 × 0:40 @ 3:35", builtin: true, duration-s: 3520, distance-m: 10180, peak-speed: 1670, peak-incline: 10, over-cap: true,
             profile: [
                 { weight: 900, start: 0, speed: 1090, incline: 10, kind: StepKind.warmup },
                 { weight: 40, start: 900, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2, rounds: 10, group-weight: 2020 },
@@ -410,7 +411,7 @@ export global Workouts {
             ],
         },
         {
-            id: "dist", name: "5 × 1 km / 800 m", builtin: true, duration-s: 0, distance-m: 11370, peak-speed: 1440,
+            id: "dist", group: "Intervals", description: "Five 1 km efforts with 800 m of recovery between.", name: "5 × 1 km / 800 m", builtin: true, duration-s: 0, distance-m: 11370, peak-speed: 1440,
             profile: [
                 { weight: 600, start: 0, speed: 1000, keeps-incline: true, kind: StepKind.warmup },
                 { weight: 250, start: 600, speed: 1440, keeps-incline: true, kind: StepKind.work, row: 2, block: 2, rounds: 5, group-weight: 2306 },
@@ -426,19 +427,7 @@ export global Workouts {
             ],
         },
         {
-            id: "pyr", name: "Hill pyramid", builtin: true, duration-s: 1920, distance-m: 5620, peak-speed: 1100, peak-incline: 80,
-            profile: [
-                { weight: 300, start: 0, speed: 800, incline: 10, kind: StepKind.warmup },
-                { weight: 240, start: 300, speed: 1000, incline: 30, kind: StepKind.work, row: 1 },
-                { weight: 240, start: 540, speed: 1100, incline: 50, kind: StepKind.work, row: 2 },
-                { weight: 240, start: 780, speed: 1100, incline: 80, kind: StepKind.work, row: 3 },
-                { weight: 240, start: 1020, speed: 1100, incline: 50, kind: StepKind.work, row: 4 },
-                { weight: 240, start: 1260, speed: 1000, incline: 30, kind: StepKind.recover, row: 5 },
-                { weight: 420, start: 1500, speed: 600, kind: StepKind.cooldown, row: 6 },
-            ],
-        },
-        {
-            id: "ladder", name: "Ladder 400–1200 m", builtin: true, duration-s: 0, distance-m: 9600, peak-speed: 1500,
+            id: "ladder", group: "Intervals", description: "Efforts of 400 to 1200 m and back down.", name: "Ladder 400–1200 m", builtin: true, duration-s: 0, distance-m: 9600, peak-speed: 1500,
             profile: [
                 { weight: 600, start: 0, speed: 1000, keeps-incline: true, kind: StepKind.warmup },
                 { weight: 96, start: 600, speed: 1500, keeps-incline: true, kind: StepKind.work, row: 1 },
@@ -454,7 +443,19 @@ export global Workouts {
             ],
         },
         {
-            id: "sprint", name: "Sprint ladder", builtin: true, duration-s: 1140, distance-m: 3970, peak-speed: 2000, over-cap: true,
+            id: "pyr", group: "Hills", description: "Easy running up to 8 % and back down.", name: "Hill pyramid", builtin: true, duration-s: 1920, distance-m: 5620, peak-speed: 1100, peak-incline: 80,
+            profile: [
+                { weight: 300, start: 0, speed: 800, incline: 10, kind: StepKind.warmup },
+                { weight: 240, start: 300, speed: 1000, incline: 30, kind: StepKind.work, row: 1 },
+                { weight: 240, start: 540, speed: 1100, incline: 50, kind: StepKind.work, row: 2 },
+                { weight: 240, start: 780, speed: 1100, incline: 80, kind: StepKind.work, row: 3 },
+                { weight: 240, start: 1020, speed: 1100, incline: 50, kind: StepKind.work, row: 4 },
+                { weight: 240, start: 1260, speed: 1000, incline: 30, kind: StepKind.recover, row: 5 },
+                { weight: 420, start: 1500, speed: 600, kind: StepKind.cooldown, row: 6 },
+            ],
+        },
+        {
+            id: "sprint", group: "Sprints", description: "Short fast efforts with full recovery.", name: "Sprint ladder", builtin: true, duration-s: 1140, distance-m: 3970, peak-speed: 2000, over-cap: true,
             profile: [
                 { weight: 300, start: 0, speed: 900, keeps-incline: true, kind: StepKind.warmup },
                 { weight: 120, start: 300, speed: 1400, keeps-incline: true, kind: StepKind.work, row: 1 },
@@ -493,6 +494,8 @@ export global Workouts {
     in property <string> cap-message: "Step 2 (Run) asks 16.7 km/h; it is held at your speed cap of 12.0 km/h.";
     // Start is possible: the workout validates. Steps above the caps are held there.
     in property <bool> can-start: true;
+    // The pace zones a step can ask for, in the order of the Pace tab.
+    in property <[string]> zone-names: ["Recovery", "Easy", "Steady", "Tempo", "Threshold", "Interval", "Repetition", "Sprint"];
     // Problem with the name the user typed last ("" = fine).
     in property <string> name-error: "";
     // The selected workout in shorthand, for "Copy shorthand".
@@ -851,6 +854,38 @@ export global Settings {
     // Moves the upper boundary of zone `number` (1 to 4) by a step in bpm.
     callback change-hr-zone-upper(/* number */ int, /* bpm step */ int);
     callback reset-hr-zones();
+
+    // Pace zones (feature `pace-zones`; `pace-zones-on` shows the Pace tab). Every text
+    // follows the display unit. `threshold-pace` is "" and `threshold-hr` 0 until the user
+    // types them; the app never measures either. With a threshold pace the built-in rows
+    // carry the suggested range; with a threshold heart rate `hr-suggestion` has five rows,
+    // or `hr-suggestion-note` says why there is none.
+    in property <bool> pace-zones-on: true;
+    in property <[PaceZoneRow]> pace-zones: [
+        { name: "Recovery", builtin: true, slow: "10:00", fast: "9:00", range: "10:00–9:00 /km", speeds: "6.0–6.7 km/h", mid-speed: 633 },
+        { name: "Easy", builtin: true, slow: "9:00", fast: "8:00", range: "9:00–8:00 /km", speeds: "6.7–7.5 km/h", mid-speed: 708 },
+        { name: "Steady", builtin: true, slow: "8:00", fast: "7:00", range: "8:00–7:00 /km", speeds: "7.5–8.6 km/h", mid-speed: 804 },
+        { name: "Tempo", builtin: true, slow: "7:00", fast: "6:00", range: "7:00–6:00 /km", speeds: "8.6–10.0 km/h", mid-speed: 929 },
+        { name: "Threshold", builtin: true, slow: "6:00", fast: "5:45", range: "6:00–5:45 /km", speeds: "10.0–10.4 km/h", mid-speed: 1022 },
+        { name: "Interval", builtin: true, slow: "5:45", fast: "5:30", range: "5:45–5:30 /km", speeds: "10.4–10.9 km/h", mid-speed: 1067 },
+        { name: "Repetition", builtin: true, slow: "5:30", fast: "5:15", range: "5:30–5:15 /km", speeds: "10.9–11.4 km/h", mid-speed: 1117 },
+        { name: "Sprint", builtin: true, slow: "5:15", fast: "5:00", range: "5:15–5:00 /km", speeds: "11.4–12.0 km/h", mid-speed: 1171 },
+    ];
+    in property <bool> pace-can-add: true;
+    in property <string> pace-unit: "/km";
+    in property <string> threshold-pace: "";
+    in property <int> threshold-hr: 0;
+    // Why the last thing typed on the Pace tab was refused, "" = fine.
+    in property <string> pace-error: "";
+    in property <[HrSuggestion]> hr-suggestion: [];
+    in property <string> hr-suggestion-note: "";
+    // One callback for the whole tab: the action, the zone's place in `pace-zones`, a step
+    // count (plus button = +1) and typed text. The host clamps and refuses.
+    callback pace-zone(PaceAction, /* zone */ int, /* steps */ int, /* text */ string);
+    // UI state: the zone whose sheet is open (-1 = none) and the two suggestion sheets.
+    in-out property <int> pace-edit: -1;
+    in-out property <bool> pace-suggest-open: false;
+    in-out property <bool> hr-suggest-open: false;
 
     // A value typed into one of the Settings steppers (also the caps on the Devices page), as
     // typed: the host reads it, puts it on the stepper's step grid and into its range, and

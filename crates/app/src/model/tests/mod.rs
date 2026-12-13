@@ -29,6 +29,7 @@ mod level;
 mod limits;
 mod mute;
 mod notices;
+mod pace;
 mod profiles;
 mod quick;
 mod ramp_lead;
