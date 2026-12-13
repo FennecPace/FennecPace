@@ -138,7 +138,7 @@ impl Replay {
     fn new(settings: Settings, env: &str, machine: ReplayTreadmill) -> (Self, Receiver<Msg>) {
         let (tap, incoming) = capture();
         let replay = Self {
-            app: App::new(settings, Some(env)),
+            app: App::new(super::agreed(settings), Some(env)),
             machine,
             link: None,
             tap,

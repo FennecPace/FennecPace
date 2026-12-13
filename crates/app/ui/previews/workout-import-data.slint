@@ -1,0 +1,39 @@
+// Preview only: the rows of the workout import sheet in each state the previews show.
+
+import { WorkoutShare } from "../globals.slint";
+
+export global ImportPreview {
+    // "normal", "conflict", "taken", "limit"
+    public function fill(state: string) {
+        WorkoutShare.review-open = true;
+        WorkoutShare.review-file = "from-coach.fpworkouts";
+        WorkoutShare.can-confirm = state != "taken";
+        WorkoutShare.confirm-text = state == "conflict" ? "Import 3 workouts" : "Import 2 workouts";
+        if (state == "normal") {
+            WorkoutShare.rows = [
+                { name: "Intervals 6 × 3:00", original: "Intervals 6 × 3:00", ticked: true, importable: true, duration-s: 2700, distance-m: 7900, peak-speed: 1150, peak-incline: 10 },
+                { name: "Long run", original: "Long run", ticked: true, importable: true, duration-s: 4200, distance-m: 11100, peak-speed: 950 },
+            ];
+        } else if (state == "conflict") {
+            WorkoutShare.rows = [
+                { name: "Hills #2", original: "Hills", ticked: true, importable: true, duration-s: 2400, distance-m: 5600, peak-speed: 1000, peak-incline: 60, name-note: "Name was taken: “Hills”" },
+                { name: "Tempo #2", original: "Tempo", ticked: true, importable: true, duration-s: 1800, distance-m: 5500, peak-speed: 1100, name-note: "Name was taken: “Tempo”" },
+                { name: "Easy", original: "Easy", ticked: false, importable: true, duration-s: 1800, distance-m: 4500, peak-speed: 900, note: "You already have this workout." },
+                { name: "Ladder", original: "Ladder", ticked: true, importable: true, duration-s: 1500, peak-speed: 1200 },
+                { name: "Broken", original: "Broken", ticked: false, importable: false, note: "Cannot be imported: a step asks for a pace of 0:30 /km; paces from 1:00 /km to 60:00 /km are allowed.", note-warning: true },
+                { name: "Cool-down walk", original: "Cool-down walk", ticked: true, importable: true, duration-s: 600, distance-m: 800, peak-speed: 500 },
+            ];
+            WorkoutShare.confirm-text = "Import 4 workouts";
+        } else if (state == "taken") {
+            WorkoutShare.rows = [
+                { name: "Tempo", original: "Tempo", ticked: true, importable: true, duration-s: 1800, distance-m: 5500, peak-speed: 1100, name-note: "This name is taken.", name-error: true },
+                { name: "Long run", original: "Long run", ticked: true, importable: true, duration-s: 4200, distance-m: 11100, peak-speed: 950 },
+            ];
+        } else {
+            WorkoutShare.rows = [
+                { name: "Track 400s", original: "Track 400s", ticked: true, importable: true, duration-s: 2100, distance-m: 7400, peak-speed: 1600, peak-incline: 10, note: "Goes up to 16.0 km/h. Your limit is 12.0 km/h: the belt stops rising there." },
+                { name: "Long run", original: "Long run", ticked: true, importable: true, duration-s: 4200, distance-m: 11100, peak-speed: 950 },
+            ];
+        }
+    }
+}

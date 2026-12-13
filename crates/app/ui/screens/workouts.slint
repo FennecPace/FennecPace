@@ -23,7 +23,7 @@ import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
 import { EditorDraft, EditorField, LeavePrompt, EditorRow, EditorRowKind, StepEnd, StepKind, TargetMode, WorkoutSummary } from "../types.slint";
 import {
-    Banner, Body, Button, ButtonKind, ButtonSize, Chip, IconName, ListRow, ListRowStyle, Mono, Overline, PageHeader,
+    Banner, Body, Button, ButtonKind, ButtonSize, CheckBox, Chip, IconName, ListRow, ListRowStyle, Mono, Overline, PageHeader,
     Panel, Scrim, ScrollColumn, SectionLabel, Sheet, Small, StatTile, TextField, Tone, WorkoutProfile,
 } from "../components/kit.slint";
 import { Columns, EditorStatus, EditorText, PasteBox, RowMode, StepRows } from "workouts/editor-line.slint";
@@ -95,6 +95,20 @@ export component WorkoutsPage inherits Rectangle {
     // Phone Back: the host asks first with unsaved changes, then counts `editor-closed` up.
     callback leave-editor();
 
+    // Workout files (feature `workout-sharing`): the export and import entries, and the list as
+    // a selection for "Export n" (a tap ticks a workout instead of opening it).
+    in property <bool> share-enabled;
+    in property <bool> selecting;
+    in property <[bool]> ticked;
+    in property <string> export-label: "Export";
+    in property <bool> can-export-selected;
+    callback start-selecting();
+    callback cancel-selecting();
+    callback toggle(int);
+    callback export-selected();
+    callback export-one(int);
+    callback import-workouts();
+
     property <bool> paste-open;
     property <bool> copied;
     // Line being edited (focus) and the line under the pointer on the chart.
@@ -123,13 +137,14 @@ export component WorkoutsPage inherits Rectangle {
     property <length> head-button-width: (Theme.dense ? 7.5 : 7.25) * Theme.font-lead;
     property <length> chart-height: max(Theme.height-tile, root.height * (root.compact ? 0.16 : root.wide ? 0.36 : 0.2));
 
-    // Status line: what blocks Start, or that all is fine.
+    // Status line: what blocks Start, that steps above the cap are held there, or that all is
+    // fine.
     property <bool> over-cap: !root.selected-within-limits && root.cap-message != "";
     property <Tone> status-tone: root.save-error != "" || root.name-error != "" || (!root.over-cap && !root.can-start) ? Tone.danger
         : root.over-cap ? Tone.warning : Tone.ok;
     property <string> status-text: root.save-error != "" ? root.save-error
         : root.name-error != "" ? root.name-error
-        : root.over-cap ? root.cap-message + (root.compact ? "" : " Start stays off until the workout fits.")
+        : root.over-cap ? root.cap-message
         : !root.can-start ? (root.rows.length == 0 ? "Add a step to start." : "Fix the marked steps to start.")
         : root.cap-speed > 0 ? "Every step stays within your cap of " + Format.speed(root.cap-speed) + " " + Format.speed-unit() + "."
         : "Every step stays within your caps.";
@@ -249,7 +264,7 @@ export component WorkoutsPage inherits Rectangle {
             PageHeader {
                 title: "Workouts";
 
-                Button {
+                if !root.selecting: Button {
                     text: "New";
                     icon: IconName.plus;
                     kind: ButtonKind.primary;
@@ -257,6 +272,22 @@ export component WorkoutsPage inherits Rectangle {
                         root.flush();
                         root.new-workout();
                         root.phone-editor = true;
+                    }
+                }
+
+                if root.selecting: Button {
+                    text: "Cancel";
+                    clicked => {
+                        root.cancel-selecting();
+                    }
+                }
+
+                if root.selecting: Button {
+                    text: root.export-label;
+                    kind: ButtonKind.primary;
+                    enabled: root.can-export-selected;
+                    clicked => {
+                        root.export-selected();
                     }
                 }
             }
@@ -315,23 +346,44 @@ export component WorkoutsPage inherits Rectangle {
                     for w[i] in root.workouts: VerticalLayout {
                         padding-bottom: w.builtin == (pass == 1) && (pass == 0 || root.templates-shown) ? Theme.gap : 0;
 
-                        if w.builtin == (pass == 1) && (pass == 0 || root.templates-shown): ListRow {
-                            style: ListRowStyle.card;
-                            clickable: true;
-                            stacked: true;
-                            selected: i == root.selected-index;
-                            title: w.name;
-                            subtitle: EditorText.totals(w.duration-s, w.distance-m, w.peak-speed);
-                            tag: i == root.selected-index && root.dirty ? (root.selected-new ? "new · unsaved" : "unsaved")
-                                : w.over-cap ? "over cap" : "";
-                            clicked => {
-                                root.pick(i);
+                        if w.builtin == (pass == 1) && (pass == 0 || root.templates-shown): HorizontalLayout {
+                            spacing: Theme.space-xs;
+
+                            // Selection for "Export n": the tick beside the card.
+                            if root.selecting: VerticalLayout {
+                                alignment: center;
+
+                                CheckBox {
+                                    label: "Export " + w.name;
+                                    checked: root.ticked[i];
+                                    toggled => {
+                                        root.toggle(i);
+                                    }
+                                }
                             }
 
-                            WorkoutProfile {
-                                height: Theme.height-sm * 0.75;
-                                bars: w.profile;
-                                peak: w.peak-speed;
+                            ListRow {
+                                style: ListRowStyle.card;
+                                clickable: true;
+                                stacked: true;
+                                selected: root.selecting ? root.ticked[i] : i == root.selected-index;
+                                title: w.name;
+                                subtitle: EditorText.totals(w.duration-s, w.distance-m, w.peak-speed);
+                                tag: !root.selecting && i == root.selected-index && root.dirty ? (root.selected-new ? "new · unsaved" : "unsaved")
+                                    : w.over-cap ? "over cap" : "";
+                                clicked => {
+                                    if (root.selecting) {
+                                        root.toggle(i);
+                                    } else {
+                                        root.pick(i);
+                                    }
+                                }
+
+                                WorkoutProfile {
+                                    height: Theme.height-sm * 0.75;
+                                    bars: w.profile;
+                                    peak: w.peak-speed;
+                                }
                             }
                         }
                     }
@@ -352,6 +404,37 @@ export component WorkoutsPage inherits Rectangle {
                                 root.flush();
                                 root.show-templates(!root.templates-shown);
                             }
+                        }
+                    }
+                }
+
+                // Workout files: export a ticked set, import a file. Under the templates, so the
+                // list keeps its place when they open.
+                // One per line: the list pane is too narrow for both names side by side.
+                if root.share-enabled && !root.selecting: VerticalLayout {
+                    padding-bottom: Theme.space-section;
+                    spacing: Theme.gap;
+
+                    Button {
+                        text: "Export workouts";
+                        kind: ButtonKind.secondary;
+                        size: ButtonSize.small;
+                        fill: true;
+                        enabled: root.workouts.length > 0;
+                        clicked => {
+                            root.flush();
+                            root.start-selecting();
+                        }
+                    }
+
+                    Button {
+                        text: "Import workouts";
+                        kind: ButtonKind.secondary;
+                        size: ButtonSize.small;
+                        fill: true;
+                        clicked => {
+                            root.flush();
+                            root.import-workouts();
                         }
                     }
                 }
@@ -486,7 +569,7 @@ export component WorkoutsPage inherits Rectangle {
                     width: 1.5 * root.head-button-width;
                     size: root.head-size;
                     text: "Start";
-                    caption: root.can-start ? "" : root.over-cap ? "over your cap" : "not ready";
+                    caption: !root.can-start ? "not ready" : root.over-cap ? "held at your cap" : "";
                     icon: IconName.play;
                     kind: ButtonKind.primary;
                     enabled: root.can-start;
@@ -708,6 +791,16 @@ export component WorkoutsPage inherits Rectangle {
                                     root.paste-open = !root.paste-open;
                                 }
                             }
+
+                            if root.share-enabled: Button {
+                                width: 12 * Theme.font-small;
+                                size: ButtonSize.small;
+                                text: "Export file";
+                                clicked => {
+                                    root.flush();
+                                    root.export-one(root.selected-index);
+                                }
+                            }
                         }
 
                         if !root.side && root.paste-open: PasteBox {
@@ -741,6 +834,7 @@ export component WorkoutsPage inherits Rectangle {
 
                     HorizontalLayout {
                         alignment: start;
+                        spacing: Theme.gap;
 
                         Button {
                             width: 12 * Theme.font-small;
@@ -749,6 +843,16 @@ export component WorkoutsPage inherits Rectangle {
                             enabled: root.shorthand != "";
                             clicked => {
                                 root.copy-shorthand();
+                            }
+                        }
+
+                        if root.share-enabled: Button {
+                            width: 12 * Theme.font-small;
+                            size: ButtonSize.small;
+                            text: "Export file";
+                            clicked => {
+                                root.flush();
+                                root.export-one(root.selected-index);
                             }
                         }
                     }
@@ -982,6 +1086,15 @@ export component WorkoutsPage inherits Rectangle {
                         }
                     }
 
+                    if root.share-enabled: Button {
+                        fill: true;
+                        text: "Export";
+                        clicked => {
+                            root.flush();
+                            root.export-one(root.selected-index);
+                        }
+                    }
+
                     Button {
                         fill: true;
                         text: "Delete";
@@ -1000,7 +1113,7 @@ export component WorkoutsPage inherits Rectangle {
                 fill: true;
                 size: ButtonSize.large;
                 text: "Start";
-                caption: root.can-start ? root.selected-name : root.over-cap ? "over your cap" : "not ready";
+                caption: !root.can-start ? "not ready" : root.over-cap ? "held at your cap" : root.selected-name;
                 icon: IconName.play;
                 kind: ButtonKind.primary;
                 enabled: root.can-start;

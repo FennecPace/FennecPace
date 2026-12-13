@@ -31,7 +31,7 @@ fn release() -> Release {
 fn with_updates(mut rig: Rig) -> Rig {
     rig.app = std::mem::replace(
         &mut rig.app,
-        crate::model::App::new(Settings::default(), None),
+        crate::model::App::new(super::agreed(Settings::default()), None),
     )
     .with_updates(Kind::LinuxArchive, Policy::default());
     rig

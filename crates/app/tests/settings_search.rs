@@ -12,6 +12,8 @@
     reason = "test code: a failed expectation is a failed test"
 )]
 
+mod support;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -30,7 +32,7 @@ const SIZES: [(f32, f32); 2] = [(360.0, 9000.0), (1536.0, 9000.0)];
 const TAB: i32 = 3;
 
 /// Every row id of the page (see `SettingsPage`), and the page's other parts the search swaps.
-const IDS: [&str; 39] = [
+const IDS: [&str; 42] = [
     "units",
     "quick-speeds",
     "quick-inclines",
@@ -59,9 +61,12 @@ const IDS: [&str; 39] = [
     "export-data",
     "import-data",
     "export-debug",
+    "send-to-phone",
+    "receive-data",
     "version",
     "update-checks",
     "licences",
+    "safety",
     "developer",
     "developer-row",
     "run-panel",
@@ -78,7 +83,7 @@ struct Case {
     shows: &'static [(&'static str, usize)],
 }
 
-const CASES: [Case; 23] = [
+const CASES: [Case; 28] = [
     // Two words, in titles and sub texts of two tabs ("Manual and auto laps." under Sound on
     // lap); "Density" holds "auto" only, "Sounds" "laps" only.
     Case {
@@ -174,6 +179,15 @@ const CASES: [Case; 23] = [
         query: "open source",
         shows: &[("about-panel", 1), ("licences", 1)],
     },
+    // The safety notice, in About: by its title and by the words of the notice.
+    Case {
+        query: "safety notice",
+        shows: &[("about-panel", 1), ("safety", 1)],
+    },
+    Case {
+        query: "warranty",
+        shows: &[("about-panel", 1), ("safety", 1)],
+    },
     Case {
         query: "download",
         shows: &[("sound-panel", 1), ("voice", 1)],
@@ -182,6 +196,20 @@ const CASES: [Case; 23] = [
     Case {
         query: "anywhere",
         shows: &[("data-panel", 1), ("import-data", 1)],
+    },
+    // Phone transfer (the test runs with the feature on): by what the rows say, and by the
+    // words people look for them by, which no row shows.
+    Case {
+        query: "qr code",
+        shows: &[("send-to-phone", 1), ("receive-data", 1)],
+    },
+    Case {
+        query: "sync",
+        shows: &[("send-to-phone", 1), ("receive-data", 1)],
+    },
+    Case {
+        query: "barcode",
+        shows: &[("send-to-phone", 1)],
     },
     Case {
         query: "xyzzy",
@@ -268,14 +296,16 @@ fn settings_search_finds_exactly_the_matching_rows() {
     let controller = attach(
         &window,
         Options {
-            settings_path: Some(dir.join("settings.json")),
-            features: None,
+            settings_path: Some(support::agreed(&dir.join("settings.json"))),
+            // Phone transfer on: its two rows are searched like every other row.
+            features: Some("phone-transfer".to_owned()),
             exporter: None,
             import_from: None,
             screen: Some(Arc::new(NoScreen)),
             speaker: Some(Arc::new(Voices)),
             foot_pod: None,
             zone: None,
+            transfer_address: None,
         },
     )
     .expect("controller");

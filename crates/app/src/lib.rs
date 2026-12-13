@@ -116,8 +116,10 @@ pub mod sound;
 pub mod speech;
 pub mod stop_touch;
 pub mod third_party;
+pub mod transfer;
 pub mod update;
 pub mod voices;
+pub mod workout_file;
 
 use std::thread::JoinHandle;
 
@@ -153,11 +155,49 @@ impl Controller {
     }
 }
 
+/// Hands a transfer link that reached the app from outside (the phone's system opened it) to
+/// the controller, from any thread. The link is only ever a question to the user: see
+/// [`model::transfer`].
+#[derive(Debug, Clone)]
+pub struct LinkOpener {
+    messages: UnboundedSender<Message>,
+}
+
+impl LinkOpener {
+    /// Hands `link` over. Text longer than a link can be is cut (and then refused as no link).
+    pub fn open(&self, link: &str) {
+        let end = link
+            .char_indices()
+            .map(|(at, c)| at + c.len_utf8())
+            .take_while(|&end| end <= transfer::link::MAX_LINK_BYTES + 1)
+            .last()
+            .unwrap_or(0);
+        let text = transfer::link::LinkText::new(&link[..end]);
+        // Fails only once the controller is gone; then there is nobody to ask.
+        let _ = self.messages.send(Message::Ui(UiIntent::OpenLink(text)));
+    }
+}
+
+impl Controller {
+    /// The way in for transfer links from outside the app.
+    #[must_use]
+    pub fn link_opener(&self) -> LinkOpener {
+        LinkOpener {
+            messages: self.messages.clone(),
+        }
+    }
+}
+
 impl Drop for Controller {
     fn drop(&mut self) {
         self.stop();
     }
 }
+
+/// Name of the environment variable that says which of this computer's addresses "Send to
+/// phone" listens on, for a computer with several networks (or two instances on one machine:
+/// `127.0.0.1`). Only a private, link-local or loopback address is ever used.
+pub const TRANSFER_ADDRESS_VAR: &str = "FENNECPACE_TRANSFER_ADDRESS";
 
 /// Where the controller takes its settings and feature overrides from.
 #[derive(Debug, Clone, Default)]
@@ -187,6 +227,9 @@ pub struct Options {
     /// Where the offset of local time comes from, for dates and file names; `None`: this
     /// platform's ([`local_time::platform`]: the system's zone on the desktop).
     pub zone: Option<std::sync::Arc<dyn local_time::Zone>>,
+    /// The address "Send to phone" listens on (phone transfer); `None`: this computer's
+    /// address on the local network ([`transfer::send::local_address`]).
+    pub transfer_address: Option<std::net::IpAddr>,
 }
 
 impl Options {
@@ -207,6 +250,9 @@ impl Options {
             )),
             foot_pod: foot_pod::platform(),
             zone: None,
+            transfer_address: std::env::var(TRANSFER_ADDRESS_VAR)
+                .ok()
+                .and_then(|value| value.parse().ok()),
         }
     }
 }
@@ -267,6 +313,8 @@ pub fn attach_with_updates(
         .as_deref()
         .and_then(std::path::Path::parent)
         .map(|dir| voices::Voices::new(dir.join(voices::DIR)));
+    // The desktop sends; every platform receives.
+    let phone_send = desktop.is_some();
     let exporter = match (options.exporter, desktop) {
         (Some(exporter), _) => exporter,
         // The system's "Save as" dialog asks where; without one the usual folders take it.
@@ -308,6 +356,7 @@ pub fn attach_with_updates(
         .unwrap_or_else(|| std::sync::Arc::new(foot_pod::NoFootPod));
     let zone = options.zone.unwrap_or_else(local_time::platform);
     let voice_cues = settings.voice_cues;
+    let transfer_address = options.transfer_address;
     // The voice choice is offered where the built-in voice speaks and voices can be kept.
     let downloads = downloads.filter(|_| speaker.voices());
     let downloaded = downloads
@@ -318,6 +367,7 @@ pub fn attach_with_updates(
         .with_workouts(saved)
         .with_saved_devices(devices)
         .with_data_import(import.as_ref().map(|p| p.hint()))
+        .with_phone_send(phone_send)
         .with_screen_keeper(keeper.is_some())
         .with_voice(speaker.available())
         .with_voice_hint(speaker.install_hint())
@@ -338,6 +388,8 @@ pub fn attach_with_updates(
 
     let (messages, rx) = tokio::sync::mpsc::unbounded_channel();
     bind::wire(window, &messages);
+    // The safety notice is up from the first frame, before the driver's first view.
+    bind::safety_notice(window, &app.view().safety_notice, None);
     licences::show(window, &licences::installed());
     third_party::show(window);
     let mut show = bind::pusher(window.as_weak());
@@ -370,6 +422,7 @@ pub fn attach_with_updates(
                 updates,
                 voices: downloads,
                 zone: Some(zone),
+                transfer_address,
             };
             if let Err(error) = driver::run(app, store, rx, push, audio, exporter, folders) {
                 eprintln!("fennecpace: controller stopped: {error}");

@@ -27,12 +27,14 @@ fn saved(id: &str, kind: FoundKind, name: &str) -> SavedDevice {
 /// Bluetooth, a saved treadmill "tm" and a saved sensor "hr", and connects that hang.
 fn stalled() -> Rig {
     let mut rig = Rig::new(SimConfig::full_control());
-    rig.app = App::new(Settings::default(), Some("simulated-treadmill")).with_saved_devices(
-        SavedDevices::from_list(vec![
-            saved("tm", FoundKind::Treadmill, "Home treadmill"),
-            saved("hr", FoundKind::HeartRateSensor, "Chest strap"),
-        ]),
-    );
+    rig.app = App::new(
+        super::agreed(Settings::default()),
+        Some("simulated-treadmill"),
+    )
+    .with_saved_devices(SavedDevices::from_list(vec![
+        saved("tm", FoundKind::Treadmill, "Home treadmill"),
+        saved("hr", FoundKind::HeartRateSensor, "Chest strap"),
+    ]));
     rig.bluetooth = true;
     rig.stall_connects = true;
     rig

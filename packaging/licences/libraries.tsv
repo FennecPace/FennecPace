@@ -268,6 +268,7 @@ proc-macro2	1.0.107	L	MIT	MIT OR Apache-2.0	crate	https://github.com/dtolnay/pro
 profiling	1.0.18	LW	MIT	MIT OR Apache-2.0	crate	https://github.com/aclysma/profiling
 pulldown-cmark	0.13.6	LWA	MIT	MIT	crate	https://github.com/raphlinus/pulldown-cmark
 pxfm	0.1.30	LWA	Apache-2.0	BSD-3-Clause OR Apache-2.0	crate	https://github.com/awxkee/pxfm
+qrcode	0.15.0	LWA	MIT	MIT OR Apache-2.0	crate	https://github.com/kennytm/qrcode-rust
 quick-error	2.0.1	LWA	MIT	MIT OR Apache-2.0	crate	http://github.com/tailhook/quick-error
 quote	1.0.47	L	MIT	MIT OR Apache-2.0	crate	https://github.com/dtolnay/quote
 range-alloc	0.1.5	W	MIT	MIT OR Apache-2.0	crate	https://github.com/gfx-rs/range-alloc

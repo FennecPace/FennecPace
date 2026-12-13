@@ -19,7 +19,15 @@ import { SimConsolePanel, SimConsoleMetrics } from "screens/sim-console.slint";
 import { Sidebar } from "screens/desktop/sidebar.slint";
 import { BottomBar } from "screens/phone/bottom-bar.slint";
 import { YourData } from "globals.slint";
+import { PhoneTransfer } from "globals.slint";
+import { TransferReceive, TransferSend } from "types.slint";
+import { ReceiveSheet, SendToPhoneSheet } from "screens/phone-transfer.slint";
+import { Scrim } from "components/kit.slint";
 import { Updates } from "globals.slint";
+import { SafetyNotice } from "globals.slint";
+import { SafetyNoticeOverlay } from "screens/safety-notice.slint";
+import { WorkoutShare } from "globals.slint";
+import { WorkoutFileBusy, WorkoutFileChooser, WorkoutImportSheet } from "screens/workout-import.slint";
 
 // Phone layout when `phone` is set.
 export component AppRoot inherits Rectangle {
@@ -399,6 +407,29 @@ export component AppRoot inherits Rectangle {
                     leave-editor => {
                         Workouts.leave-editor();
                     }
+                    share-enabled: WorkoutShare.enabled;
+                    selecting: WorkoutShare.selecting;
+                    ticked: WorkoutShare.ticked;
+                    export-label: WorkoutShare.export-label;
+                    can-export-selected: WorkoutShare.can-export-selected;
+                    start-selecting => {
+                        WorkoutShare.start-selecting();
+                    }
+                    cancel-selecting => {
+                        WorkoutShare.cancel-selecting();
+                    }
+                    toggle(i) => {
+                        WorkoutShare.toggle(i);
+                    }
+                    export-selected => {
+                        WorkoutShare.export-selected();
+                    }
+                    export-one(i) => {
+                        WorkoutShare.export-one(i);
+                    }
+                    import-workouts => {
+                        WorkoutShare.import();
+                    }
                     select(i) => {
                         Workouts.select(i);
                     }
@@ -522,6 +553,11 @@ export component AppRoot inherits Rectangle {
                     voice-names: Settings.voice-names;
                     licences: Settings.licences;
                     licences-open <=> Settings.licences-open;
+                    safety-title: SafetyNotice.title;
+                    safety-lead: SafetyNotice.lead;
+                    safety-points: SafetyNotice.points;
+                    safety-close: SafetyNotice.close;
+                    safety-open <=> SafetyNotice.reading;
                     voice-status: Settings.voice-status;
                     voice-action: Settings.voice-action;
                     voice-test-enabled: Settings.voice-test-enabled;
@@ -629,6 +665,14 @@ export component AppRoot inherits Rectangle {
                     cancel-import-choice => {
                         YourData.cancel-import-choice();
                     }
+                    transfer-send: PhoneTransfer.send-offered;
+                    transfer-receive: PhoneTransfer.receive-offered;
+                    send-to-phone => {
+                        PhoneTransfer.send-to-phone();
+                    }
+                    receive-data => {
+                        PhoneTransfer.receive-data();
+                    }
                     set-units(u) => {
                         Settings.set-units(u);
                     }
@@ -734,6 +778,124 @@ export component AppRoot inherits Rectangle {
                 }
             }
         }
+    }
+
+    // ---------------------------------------------------------------- phone transfer
+
+    // Its two sheets, over whatever page is open (a scanned link arrives on any). Never over
+    // a run, its summary or the check: the model opens none then, and this says so again.
+    property <bool> transfer-allowed: !root.in-run && !root.finished && !Check.open;
+    property <bool> transfer-sending: root.transfer-allowed && PhoneTransfer.send != TransferSend.closed;
+    property <bool> transfer-receiving: root.transfer-allowed && PhoneTransfer.receive != TransferReceive.closed;
+
+    if root.transfer-sending || root.transfer-receiving: Scrim {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if root.transfer-sending: VerticalLayout {
+        property <length> sheet-width: min(root.width - 2 * Theme.space-page, 720px * Theme.zoom);
+
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: center;
+        padding-left: (root.width - self.sheet-width) / 2;
+        padding-right: self.padding-left;
+
+        send-sheet := SendToPhoneSheet {
+            stage: PhoneTransfer.send;
+            code: PhoneTransfer.code;
+            address: PhoneTransfer.send-address;
+            message: PhoneTransfer.send-message;
+            close => {
+                PhoneTransfer.close-send();
+            }
+        }
+    }
+
+    if root.transfer-receiving: VerticalLayout {
+        property <length> sheet-width: min(root.width - 2 * Theme.space-page, 520px * Theme.zoom);
+
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: root.phone ? end : center;
+        padding-left: (root.width - self.sheet-width) / 2;
+        padding-right: self.padding-left;
+        padding-bottom: root.phone ? Theme.space-page : 0;
+
+        receive-sheet := ReceiveSheet {
+            stage: PhoneTransfer.receive;
+            from: PhoneTransfer.receive-from;
+            message: PhoneTransfer.receive-message;
+            open-link(link) => {
+                PhoneTransfer.open-link(link);
+            }
+            accept => {
+                PhoneTransfer.accept();
+            }
+            close => {
+                PhoneTransfer.close-receive();
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- workout files
+
+    // Over the pages, never during a run: the desktop's chooser, the import sheet, and a note
+    // while a file is written or read.
+    if !root.in-run && WorkoutShare.choose-open: WorkoutFileChooser {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        compact: root.phone;
+        files: WorkoutShare.choose-files;
+        empty-text: WorkoutShare.choose-empty;
+        chosen(i) => {
+            WorkoutShare.choose(i);
+        }
+        cancel => {
+            WorkoutShare.cancel-choice();
+        }
+    }
+
+    if !root.in-run && WorkoutShare.review-open: WorkoutImportSheet {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        compact: root.phone;
+        file: WorkoutShare.review-file;
+        rows: WorkoutShare.rows;
+        confirm-text: WorkoutShare.confirm-text;
+        can-confirm: WorkoutShare.can-confirm;
+        set-ticked(i, on) => {
+            WorkoutShare.set-ticked(i, on);
+        }
+        rename(i, t) => {
+            WorkoutShare.rename(i, t);
+        }
+        confirm => {
+            WorkoutShare.confirm();
+        }
+        cancel => {
+            WorkoutShare.cancel();
+        }
+    }
+
+    if !root.in-run && WorkoutShare.busy: WorkoutFileBusy {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        compact: root.phone;
+        text: WorkoutShare.busy-text;
     }
 
     // ---------------------------------------------------------------- toasts (pages)
@@ -901,6 +1063,31 @@ export component AppRoot inherits Rectangle {
         }
         restore-link => {
             SimConsole.restore-link();
+        }
+    }
+
+    // ---------------------------------------------------------------- safety notice
+
+    // At the first start, and once more whenever its text changes: over everything, on every
+    // page, until the user agrees (see `SafetyNoticeOverlay`). Last child, so it draws above
+    // the sim console, the toasts and every other sheet; nothing else can be up at start. The
+    // host never shows it during a run, and it is never drawn then, so it never covers Stop.
+    if SafetyNotice.shown && !root.in-run: SafetyNoticeOverlay {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        phone: root.phone;
+        title: SafetyNotice.title;
+        lead: SafetyNotice.lead;
+        points: SafetyNotice.points;
+        agree: SafetyNotice.agree;
+        quit: SafetyNotice.quit;
+        agree-clicked => {
+            SafetyNotice.agree-clicked();
+        }
+        quit-clicked => {
+            SafetyNotice.quit-clicked();
         }
     }
 }

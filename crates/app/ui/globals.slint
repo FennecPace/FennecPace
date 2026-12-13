@@ -25,6 +25,7 @@ import {
 } from "types.slint";
 import { Watch, WatchTone, VoiceMessage, MuteConfirm } from "types.slint";
 import { LicenceRow } from "types.slint";
+import { TransferSend, TransferReceive } from "types.slint";
 
 // Navigation outside a run. Run screens replace the whole window while `Run.mode` is not
 // `none`; there is no navigation during a run.
@@ -488,11 +489,10 @@ export global Workouts {
     in property <int> selected-distance-m: 10180;
     in property <int> selected-peak-speed: 1670;
     in property <bool> selected-within-limits: false;
-    // Which step goes above which cap, "" when none: "Step 2 (Run) asks 16.7 km/h; your speed
-    // cap is 12.0 km/h."
-    in property <string> cap-message: "Step 2 (Run) asks 16.7 km/h; your speed cap is 12.0 km/h.";
-    // Start is possible: the workout validates and stays within the caps.
-    in property <bool> can-start: false;
+    // Which step goes above which cap and is held there, "" when none.
+    in property <string> cap-message: "Step 2 (Run) asks 16.7 km/h; it is held at your speed cap of 12.0 km/h.";
+    // Start is possible: the workout validates. Steps above the caps are held there.
+    in property <bool> can-start: true;
     // Problem with the name the user typed last ("" = fine).
     in property <string> name-error: "";
     // The selected workout in shorthand, for "Copy shorthand".
@@ -910,6 +910,94 @@ export global YourData {
     callback cancel-import-choice();
 }
 
+// Phone transfer (feature `phone-transfer`): a computer offers the user's data once on the local
+// network behind a QR code ("Send to phone"), another device with the app fetches it ("Receive
+// from another device", or the code's link opened by the phone's system). What is fetched goes
+// on as an import of `YourData`, with its confirmation; a link alone changes nothing.
+export global PhoneTransfer {
+    // The Settings rows: the feature is on (and, to send, this is a computer).
+    in property <bool> send-offered: false;
+    in property <bool> receive-offered: false;
+    in property <TransferSend> send: TransferSend.closed;
+    // The QR code of the offer's link, light border included; empty when none is offered.
+    in property <image> code;
+    // This computer's address on the local network.
+    in property <string> send-address: "";
+    // Why nothing was sent.
+    in property <string> send-message: "";
+    in property <TransferReceive> receive: TransferReceive.closed;
+    // The address the link names.
+    in property <string> receive-from: "";
+    // Why nothing was received.
+    in property <string> receive-message: "";
+
+    callback send-to-phone();
+    callback close-send();
+    callback receive-data();
+    // A pasted link, as typed.
+    callback open-link(/* link */ string);
+    callback accept();
+    callback close-receive();
+}
+
+// Workout files in the workout library (feature `workout-sharing`, see
+// `model::workout_share`): export one workout or a ticked set, import the workouts of a file.
+// One workout of the file being imported, as the import sheet lists it.
+export struct ShareRow {
+    // The name as typed (at first the proposal).
+    name: string,
+    // The name in the file.
+    original: string,
+    ticked: bool,
+    // The file's checks passed: it can be ticked.
+    importable: bool,
+    duration-s: int,
+    distance-m: int,
+    peak-speed: int,      // 0.01 km/h
+    peak-incline: int,    // 0.1 %
+    // Under the name: why it cannot be imported so (`name-error`), or "Name was taken".
+    name-note: string,
+    name-error: bool,
+    // About the workout: already there, above a limit, or why it cannot be imported.
+    note: string,
+    note-warning: bool,
+}
+
+export global WorkoutShare {
+    in property <bool> enabled: false;
+    // The library's list is a selection: a tap ticks a workout.
+    in property <bool> selecting: false;
+    // Per list entry (as `Workouts.workouts`): ticked.
+    in property <[bool]> ticked: [];
+    in property <string> export-label: "Export";
+    in property <bool> can-export-selected: false;
+    in property <bool> busy: false;
+    in property <string> busy-text: "";
+    // The desktop's chooser of workout files.
+    in property <bool> choose-open: false;
+    in property <[ImportFileRow]> choose-files: [];
+    in property <string> choose-empty: "";
+    // The import sheet.
+    in property <bool> review-open: false;
+    in property <string> review-file: "";
+    in property <[ShareRow]> rows: [];
+    in property <string> confirm-text: "Import";
+    in property <bool> can-confirm: false;
+
+    callback start-selecting();
+    callback cancel-selecting();
+    callback toggle(/* list index */ int);
+    callback export-selected();
+    callback export-one(/* list index */ int);
+    callback import();
+    callback choose(/* chooser index */ int);
+    callback cancel-choice();
+    callback set-ticked(/* row */ int, bool);
+    callback rename(/* row */ int, string);
+    callback confirm();
+    callback cancel();
+}
+
 // Console of the simulated treadmill: what a person standing at the machine would do. Shown
 // only while the simulator is the connected device (feature `simulated-treadmill`). These
 // callbacks act on the simulated machine, never on the control point.
@@ -1037,6 +1125,32 @@ export global Troubleshooting {
 // "Update now" downloads, checks and installs only on the user's tap, and only while
 // `can-update` (never during a run or with a moving belt). Once installed it says "Restart"
 // (`restart`). `line` and `note` are one line each, "" when there is nothing to say.
+// The safety notice (see `crate::model::safety_notice`): over the whole app at the first start
+// and once more whenever its text changes, until the user agrees. Its text comes from the host
+// (the defaults are only for previews). `reading`: opened again from Settings, About, with only
+// "Close"; UI state, nothing is sent for it.
+export global SafetyNotice {
+    in property <bool> shown: false;
+    in property <string> title: "Before you run";
+    in property <string> lead: "FennecPace controls a treadmill. It changes the belt's speed and the incline. A moving belt can hurt you.";
+    in property <[string]> points: [
+        "Clip on the safety key. It is the one stop that always works.",
+        "Stay within reach of the console. If the app or the connection fails, stop the belt there.",
+        "Before your first run, use \"Check my treadmill\" while standing beside the belt.",
+        "Set your own limits for speed and incline in Settings.",
+        "FennecPace comes without any warranty. You use it at your own risk.",
+    ];
+    in property <string> agree: "I understand and agree";
+    // Empty: no second button (Android).
+    in property <string> quit: "Quit";
+    in property <string> close: "Close";
+    in-out property <bool> reading: false;
+
+    callback agree-clicked();
+    // Closes the app as the window's close button does (no run can be open meanwhile).
+    callback quit-clicked();
+}
+
 export global Updates {
     in property <string> version: "";
     in property <bool> enabled: true;

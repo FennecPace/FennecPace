@@ -831,3 +831,54 @@ fn an_older_data_file_is_migrated_on_import() {
     assert_eq!(settings.features, ["simulated-treadmill"]);
     assert!(settings.features_off.is_empty());
 }
+
+#[test]
+fn the_safety_notice_agreement_stays_on_this_device() {
+    let (_, mut from) = store();
+    let settings = Settings {
+        safety_notice: crate::model::safety_notice::VERSION,
+        ..Settings::default()
+    };
+    let file = export(&settings, &[], &[], from.runs(), UnixMillis(START)).expect("exported");
+    let data = parse(&text(&file)).expect("parsed");
+    assert_eq!(data.settings.safety_notice, 0, "not in the file");
+}
+
+/// Phone transfer carries exactly an export: what arrives is the same data file.
+mod sent_to_a_phone {
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+    use crate::transfer::{receive, receive_data_file, send};
+
+    fn sent(bytes: Vec<u8>) -> Result<DataFile, String> {
+        let offer = send::Offer::start(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            bytes,
+            send::Limits::APP,
+            |_| {},
+        )
+        .expect("an offer on loopback");
+        receive_data_file(offer.link(), &receive::Limits::APP, &AtomicBool::new(false))
+    }
+
+    #[test]
+    fn a_full_export_arrives_as_the_same_data_file() {
+        let (_, _, _, _, text) = full_export();
+
+        let received = sent(text.clone().into_bytes()).expect("received");
+
+        assert_eq!(received, parse(&text).expect("valid"));
+        assert!(!received.runs.is_empty() && !received.workouts.is_empty());
+    }
+
+    #[test]
+    fn what_is_no_data_file_is_refused_in_the_imports_words() {
+        let why = sent(b"{\"format\":\"something else\"}".to_vec()).expect_err("refused");
+        assert!(why.starts_with("The data cannot be imported: "), "{why}");
+
+        let why = sent(vec![0xff, 0xfe, 0x00]).expect_err("refused");
+        assert_eq!(why, "The data cannot be imported: it is not text.");
+    }
+}

@@ -65,6 +65,9 @@ const RUNS_KEPT: usize = 5;
 /// Data files kept: one, as each holds every run (tens of megabytes).
 const DATA_KEPT: usize = 1;
 
+/// Workout files kept: each is small and sent on at once.
+const WORKOUTS_KEPT: usize = 5;
+
 /// What a report of the check is, for the share sheet.
 const REPORT_MIME: &str = "application/json";
 
@@ -78,6 +81,7 @@ const fn place(kind: FileKind) -> (&'static str, usize) {
         FileKind::DebugInfo => ("debug", DEBUG_KEPT),
         FileKind::Run => ("runs", RUNS_KEPT),
         FileKind::Data => ("data", DATA_KEPT),
+        FileKind::Workouts => ("workouts", WORKOUTS_KEPT),
     }
 }
 
@@ -153,11 +157,14 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
         foot_pod: Some(Arc::new(crate::foot_pod::ServerPod::new(app.clone()))),
         // The phone's time zone from Java (see `JavaZone`).
         zone: Some(Arc::new(JavaZone)),
+        transfer_address: None,
     };
     // Updates: the APK goes to the system installer (see `update`).
     let installer = crate::update::ApkInstaller::new(app.clone());
     let controller = fennecpace::attach_with_updates(&window, options, Some(Arc::new(installer)))
         .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
+    // Transfer links the system opens in the app (see `link`), one that started the app too.
+    crate::link::attach(controller.link_opener());
     // About, "Licences": the notice the APK carries (the built-in text where it cannot be read).
     if let Some(notice) = notice_asset(&app) {
         fennecpace::licences::show(&window, &notice);
@@ -172,6 +179,7 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
     );
     let _run_watch = watch_run(&window, app);
     let result = window.run();
+    crate::link::detach();
     controller.shut_down();
     crate::voice::close();
     result

@@ -42,6 +42,10 @@
 
     <!-- Updates (Settings, About): the app asks the project's release feed and downloads a
          newer APK; the system installer installs it after the user confirms. -->
+    <!-- Phone transfer (receiving from a computer on the same network) uses INTERNET too. It
+         is local network traffic: once the app targets SDK 37 it also needs
+         ACCESS_LOCAL_NETWORK, declared here and asked for at run time, or the connection
+         times out. At target SDK 36 the system grants local network access with INTERNET. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
@@ -75,6 +79,18 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Phone transfer: the camera app opens the link of the QR code a computer shows
+                 ("Send to phone"). BROWSABLE, or camera apps and browsers do not offer the
+                 app; so any page can send such a link, and the app treats it as untrusted: it
+                 asks before it connects, and only connects to a local address. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="receive"
+                    android:scheme="fennecpace" />
             </intent-filter>
         </activity>
 

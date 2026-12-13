@@ -115,6 +115,8 @@ bridge!(one view::ChartMarkerKind, ui::ChartMarkerKind { Lap, Step });
 bridge!(one view::CloseAsk, ui::CloseAsk { StopAndQuit, NothingSent, QuitAnyway });
 bridge!(one view::ToastTone, ui::ToastTone { Info, Warning });
 bridge!(both view::Page, ui::Page { Devices, Workouts, History, Settings });
+bridge!(one view::TransferSend, ui::TransferSend { Closed, Preparing, Waiting, Sending, Done, Failed });
+bridge!(one view::TransferReceive, ui::TransferReceive { Closed, Paste, Ask, Fetching, Failed });
 bridge!(one view::LeavePrompt, ui::LeavePrompt { None, Leave, Start });
 bridge!(one view::EditorRowKind, ui::EditorRowKind { Step, Repeat });
 bridge!(both view::StepKind, ui::StepKind { Warmup, Work, Recover, Cooldown, Other });
@@ -155,6 +157,7 @@ fn apply(window: &ui::AppWindow, next: &View, previous: Option<&View>) {
     connection(window, &next.connection, previous.map(|p| &p.connection));
     run(window, &next.run, previous.map(|p| &p.run));
     notices(window, &next.notices, previous.map(|p| &p.notices));
+    transfer(window, &next.transfer, previous.map(|p| &p.transfer));
     workouts(window, &next.workouts, previous.map(|p| &p.workouts));
     history(window, &next.history, previous.map(|p| &p.history));
     settings(window, &next.settings, previous.map(|p| &p.settings));
@@ -166,7 +169,13 @@ fn apply(window: &ui::AppWindow, next: &View, previous: Option<&View>) {
         previous.map(|p| &p.troubleshooting),
     );
     data(window, &next.data, previous.map(|p| &p.data));
+    share(window, &next.share, previous.map(|p| &p.share));
     updates(window, &next.update, previous.map(|p| &p.update));
+    safety_notice(
+        window,
+        &next.safety_notice,
+        previous.map(|p| &p.safety_notice),
+    );
     if previous.is_none_or(|p| p.nav.serial != next.nav.serial) && next.nav.serial != 0 {
         window.global::<ui::Nav>().set_page(next.nav.page.into());
     }
@@ -327,6 +336,10 @@ fn run(w: &ui::AppWindow, n: &view::RunView, p: Option<&view::RunView>) {
             speed: r.speed,
             incline: r.incline,
             state: r.state.into(),
+            speed_held: r.speed_held,
+            held_speed: r.held_speed,
+            incline_held: r.incline_held,
+            held_incline: r.held_incline,
         }),
     });
 }
@@ -348,7 +361,7 @@ fn notices(w: &ui::AppWindow, n: &view::NoticesView, p: Option<&view::NoticesVie
             cap_incline: c.cap_incline,
             today_offset_s: c.today_offset_s,
             over_cap: c.over_cap,
-            machine_note: s(&c.machine_note),
+            held_note: s(&c.held_note),
         },
         console_override => set_console_override via |c: &view::ConsoleOverride| {
             ui::ConsoleOverride {
@@ -656,6 +669,25 @@ fn updates(w: &ui::AppWindow, n: &view::UpdateView, p: Option<&view::UpdateView>
     });
 }
 
+/// Copies the safety notice into its global. Also called once by `attach` before the driver
+/// starts, so the notice is up from the first frame.
+pub fn safety_notice(
+    w: &ui::AppWindow,
+    n: &view::SafetyNoticeView,
+    p: Option<&view::SafetyNoticeView>,
+) {
+    let g = w.global::<ui::SafetyNotice>();
+    sync!(p, n, g {
+        shown => set_shown,
+        title => set_title,
+        lead => set_lead,
+        points => set_points via |v: &Vec<String>| model(v, |t: &String| s(t)),
+        agree => set_agree,
+        quit => set_quit,
+        close => set_close,
+    });
+}
+
 fn sim(w: &ui::AppWindow, n: &view::SimConsoleView, p: Option<&view::SimConsoleView>) {
     let g = w.global::<ui::SimConsole>();
     sync!(p, n, g {
@@ -701,6 +733,80 @@ fn data(w: &ui::AppWindow, n: &view::DataView, p: Option<&view::DataView>) {
         choose_open => set_choose_open,
         choose_files => set_choose_files via |v: &Vec<view::ImportFileRow>| model(v, import_row),
         choose_empty => set_choose_empty,
+    });
+}
+
+/// Pixels a module of the QR code is drawn with before the UI scales it: enough for a sharp
+/// code at any size the sheet shows it in.
+const QR_SCALE: usize = 8;
+
+/// The image of the link's QR code, black on white with its light border; empty for no link.
+fn qr_image(link: &crate::transfer::link::LinkText) -> slint::Image {
+    let Some(qr) = (!link.is_empty())
+        .then(|| crate::transfer::qr::Qr::encode(link.expose()))
+        .flatten()
+    else {
+        return slint::Image::default();
+    };
+    let (side, rgba) = qr.rgba(QR_SCALE);
+    let Ok(side) = u32::try_from(side) else {
+        return slint::Image::default();
+    };
+    slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+        &rgba, side, side,
+    ))
+}
+
+fn transfer(w: &ui::AppWindow, n: &view::TransferView, p: Option<&view::TransferView>) {
+    let g = w.global::<ui::PhoneTransfer>();
+    sync!(p, n, g {
+        send_offered => set_send_offered,
+        receive_offered => set_receive_offered,
+        send => set_send,
+        send_link => set_code via qr_image,
+        send_address => set_send_address,
+        send_message => set_send_message,
+        receive => set_receive,
+        receive_from => set_receive_from,
+        receive_message => set_receive_message,
+    });
+}
+
+fn share_row(r: &view::ShareRow) -> ui::ShareRow {
+    ui::ShareRow {
+        name: s(&r.name),
+        original: s(&r.original),
+        ticked: r.ticked,
+        importable: r.importable,
+        duration_s: r.duration_s,
+        distance_m: r.distance_m,
+        peak_speed: r.peak_speed,
+        peak_incline: r.peak_incline,
+        name_note: s(&r.name_note),
+        name_error: r.name_error,
+        note: s(&r.note),
+        note_warning: r.note_warning,
+    }
+}
+
+fn share(w: &ui::AppWindow, n: &view::WorkoutShareView, p: Option<&view::WorkoutShareView>) {
+    let g = w.global::<ui::WorkoutShare>();
+    sync!(p, n, g {
+        enabled => set_enabled,
+        selecting => set_selecting,
+        ticked => set_ticked via |v: &Vec<bool>| model(v, |b| *b),
+        export_label => set_export_label,
+        can_export_selected => set_can_export_selected,
+        busy => set_busy,
+        busy_text => set_busy_text,
+        choose_open => set_choose_open,
+        choose_files => set_choose_files via |v: &Vec<view::ImportFileRow>| model(v, import_row),
+        choose_empty => set_choose_empty,
+        review_open => set_review_open,
+        review_file => set_review_file,
+        rows => set_rows via |v: &Vec<view::ShareRow>| model(v, share_row),
+        confirm_text => set_confirm_text,
+        can_confirm => set_can_confirm,
     });
 }
 
@@ -966,6 +1072,42 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
         UiIntent::CancelImportChoice
     });
 
+    on!(PhoneTransfer, on_send_to_phone, || UiIntent::SendToPhone);
+    on!(PhoneTransfer, on_close_send, || UiIntent::CloseSend);
+    on!(PhoneTransfer, on_receive_data, || UiIntent::ReceiveData);
+    on!(PhoneTransfer, on_open_link, |link| UiIntent::OpenLink(
+        crate::transfer::link::LinkText::new(link.as_str())
+    ));
+    on!(PhoneTransfer, on_accept, || UiIntent::AcceptTransfer);
+    on!(PhoneTransfer, on_close_receive, || UiIntent::CloseReceive);
+    {
+        use crate::model::workout_share::ShareIntent as S;
+        let share = |intent| UiIntent::WorkoutShare(intent);
+        on!(WorkoutShare, on_start_selecting, || share(
+            S::StartSelecting
+        ));
+        on!(WorkoutShare, on_cancel_selecting, || share(
+            S::CancelSelecting
+        ));
+        on!(WorkoutShare, on_toggle, |i| share(S::Toggle(i)));
+        on!(WorkoutShare, on_export_selected, || share(
+            S::ExportSelected
+        ));
+        on!(WorkoutShare, on_export_one, |i| share(S::ExportOne(i)));
+        on!(WorkoutShare, on_import, || share(S::Import));
+        on!(WorkoutShare, on_choose, |i| share(S::Choose(i)));
+        on!(WorkoutShare, on_cancel_choice, || share(S::CancelChoice));
+        on!(WorkoutShare, on_set_ticked, |i, on| share(S::SetTicked(
+            i, on
+        )));
+        on!(WorkoutShare, on_rename, |i, t| share(S::Rename(
+            i,
+            t.to_string()
+        )));
+        on!(WorkoutShare, on_confirm, || share(S::Confirm));
+        on!(WorkoutShare, on_cancel, || share(S::Cancel));
+    }
+
     // The page's search runs in the UI thread; nothing goes to the model.
     window
         .global::<ui::Settings>()
@@ -1059,6 +1201,11 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(Updates, on_check_now, || UiIntent::CheckForUpdates);
     on!(Updates, on_open_page, || UiIntent::OpenReleasePage);
     on!(Updates, on_update_now, || UiIntent::UpdateNow);
+    on!(SafetyNotice, on_agree_clicked, || {
+        UiIntent::AgreeSafetyNotice
+    });
+    // The same request as the window's close button: with no run open the window closes.
+    on!(SafetyNotice, on_quit_clicked, || UiIntent::CloseRequested);
 
     on!(SimConsole, on_start_belt, || UiIntent::Sim(
         SimOp::StartBelt

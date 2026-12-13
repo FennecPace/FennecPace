@@ -26,6 +26,7 @@ mod ble;
 pub(crate) mod check;
 mod link;
 mod sensor;
+mod share;
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -46,6 +47,7 @@ use crate::local_time::Zone;
 use crate::model::local_time::UtcOffset;
 use crate::model::sensor::SensorId;
 use crate::model::view::View;
+use crate::model::workout_share::FileAnswer;
 use crate::model::{
     App, CloseOutcome, Command, DeviceId, FoundKind, GattResult, Input, SimOp, UiIntent,
 };
@@ -86,6 +88,8 @@ enum Event {
     Saved(FileKind, Option<Result<String, String>>),
     /// The import picker answered; the file is read with at most this many bytes.
     ImportPicked(Picked, u64),
+    /// The picker answered a pick of a workout file.
+    WorkoutFilePicked(Picked),
     /// The platform's foot pod reached this state.
     FootPod(crate::foot_pod::PodState),
     /// A diagnostics note of the platform's foot pod, for the session log.
@@ -96,6 +100,11 @@ enum Event {
     Update(crate::update::Report),
     /// A voice download or removal reported.
     Voice(crate::model::voices::VoiceReport),
+    /// The thread of the phone transfer's offer of this generation reports.
+    TransferProgress(u64, crate::transfer::send::Progress),
+    /// The phone transfer's fetch of this generation is done: the checked data file, or why
+    /// there is none.
+    TransferFetched(u64, Result<Box<crate::backup::DataFile>, String>),
 }
 
 struct LinkHandle {
@@ -134,6 +143,17 @@ struct Driver<P> {
     import: Option<std::sync::Arc<dyn ImportPicker>>,
     /// The checked data file waiting for the user's confirmation.
     pending_import: Option<Box<crate::backup::DataFile>>,
+    /// The phone transfer's offer ("Send to phone"); dropping it stops the listener.
+    offer: Option<crate::transfer::send::Offer>,
+    /// Counts the offers, so that a report of an ended one is dropped.
+    offer_generation: u64,
+    /// Raising it ends the phone transfer's fetch under way.
+    fetch_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Counts the fetches, so that the answer of a cancelled one is dropped.
+    fetch_generation: u64,
+    /// The address "Send to phone" listens on; `None`: this computer's address on the local
+    /// network ([`crate::transfer::send::local_address`]).
+    transfer_address: Option<std::net::IpAddr>,
     scan: Option<JoinHandle<()>>,
     queue: VecDeque<Input>,
     /// Cue sounds; never blocks.
@@ -203,6 +223,9 @@ pub struct Folders {
     pub voices: Option<crate::voices::Voices>,
     /// Where the offset of local time comes from; `None`: nowhere (every offset unknown).
     pub zone: Option<std::sync::Arc<dyn Zone>>,
+    /// The address "Send to phone" listens on; `None`: this computer's address on the local
+    /// network.
+    pub transfer_address: Option<std::net::IpAddr>,
 }
 
 /// What the driver plays, says and sends out: the outputs that nothing comes back from into
@@ -247,6 +270,7 @@ pub fn run<P: FnMut(View)>(
         updates,
         voices,
         zone,
+        transfer_address,
     } = folders;
     let Audio { player, voice, pod } = audio;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -274,6 +298,11 @@ pub fn run<P: FnMut(View)>(
         exporter,
         import,
         pending_import: None,
+        offer: None,
+        offer_generation: 0,
+        fetch_stop: None,
+        fetch_generation: 0,
+        transfer_address,
         scan: None,
         queue: VecDeque::new(),
         player,
@@ -536,11 +565,47 @@ impl<P: FnMut(View)> Driver<P> {
             }
             Event::Saved(kind, saved) => self.queue.push_back(saved_input(kind, saved)),
             Event::ImportPicked(picked, max_bytes) => self.import_picked(picked, max_bytes),
+            Event::WorkoutFilePicked(picked) => {
+                // Where the platform's picker could not be opened, the app's own chooser.
+                let answer = match &picked {
+                    Picked::Unavailable(why) => share::fallback_choices(
+                        self.import.as_ref(),
+                        self.zone.as_ref(),
+                    )
+                    .map(|choices| {
+                        eprintln!("fennecpace: no file dialog ({why}); the app's own list instead");
+                        FileAnswer::Choices(choices)
+                    }),
+                    _ => None,
+                };
+                self.queue.push_back(Input::WorkoutFile(
+                    answer.unwrap_or_else(|| share::open(picked)),
+                ));
+            }
             Event::FootPod(state) => self.queue.push_back(Input::FootPod(state)),
             Event::FootPodNote(text) => self.queue.push_back(Input::FootPodNote(text)),
             Event::FootPodHint(hint) => self.queue.push_back(Input::FootPodHint(hint)),
             Event::Update(report) => self.queue.push_back(Input::Update(report)),
             Event::Voice(report) => self.queue.push_back(Input::Voice(report)),
+            Event::TransferProgress(generation, progress) => {
+                if generation == self.offer_generation {
+                    if !matches!(
+                        progress,
+                        crate::transfer::send::Progress::Waiting
+                            | crate::transfer::send::Progress::Sending
+                    ) {
+                        // Over: its thread has closed the listener.
+                        self.offer = None;
+                    }
+                    self.queue.push_back(Input::TransferProgress(progress));
+                }
+            }
+            Event::TransferFetched(generation, result) => {
+                if generation == self.fetch_generation {
+                    self.fetch_stop = None;
+                    self.transfer_fetched(result);
+                }
+            }
         }
     }
 
@@ -662,6 +727,14 @@ impl<P: FnMut(View)> Driver<P> {
                 if let Err(error) = self.store.save(&settings) {
                     eprintln!("fennecpace: settings not saved: {error}");
                 }
+            }
+            Command::SaveAgreement(settings) => {
+                let result = self.store.save(&settings);
+                if let Err(error) = &result {
+                    eprintln!("fennecpace: the safety notice's agreement not saved: {error}");
+                }
+                self.queue
+                    .push_back(Input::AgreementSaved(result.map_err(|e| e.to_string())));
             }
             Command::SaveWorkouts(list) => {
                 let result = self.store.save_workouts(&list);
@@ -900,6 +973,64 @@ impl<P: FnMut(View)> Driver<P> {
                 }
             }
             Command::ForgetImport => self.pending_import = None,
+            Command::OfferTransfer {
+                settings,
+                workouts,
+                devices,
+            } => {
+                let result = self.offer_transfer(&settings, &workouts, &devices);
+                self.queue.push_back(Input::TransferOffered(result));
+            }
+            Command::EndOffer => {
+                self.offer = None;
+                self.offer_generation += 1;
+            }
+            Command::FetchTransfer(link) => self.fetch_transfer(link),
+            Command::CancelFetch => self.cancel_fetch(),
+            Command::ExportWorkouts(workouts) => {
+                match share::file(&workouts, self.zone.as_ref(), wall_clock()) {
+                    Ok((file_name, bytes)) => self.save(
+                        FileKind::Workouts,
+                        &file_name,
+                        Contents::Bytes {
+                            bytes,
+                            mime: crate::workout_file::MIME.to_owned(),
+                        },
+                        String::new(),
+                    ),
+                    Err(why) => self
+                        .queue
+                        .push_back(Input::WorkoutFile(FileAnswer::Exported(Err(why)))),
+                }
+            }
+            Command::FindWorkoutFile => {
+                let events = self.events.clone();
+                let done = Box::new(move |picked| {
+                    // As elsewhere: only a driver that is shutting down stops listening.
+                    let _ = events.send(Event::WorkoutFilePicked(picked));
+                });
+                match share::pick_user_file(self.import.as_ref(), self.zone.as_ref(), done) {
+                    share::UserPick::Choices(choices) => self
+                        .queue
+                        .push_back(Input::WorkoutFile(FileAnswer::Choices(choices))),
+                    share::UserPick::Later => {}
+                    share::UserPick::Nothing => {
+                        self.queue
+                            .push_back(Input::WorkoutFile(FileAnswer::Read(Err(
+                                "This device has no place to import from.".to_owned(),
+                            ))));
+                    }
+                }
+            }
+            Command::OpenWorkoutFile { path, name } => {
+                let picked = Picked::File(pick::PickedFile {
+                    path,
+                    name,
+                    copy: false,
+                });
+                self.queue
+                    .push_back(Input::WorkoutFile(share::open(picked)));
+            }
             Command::FootPodStart => {
                 // States, notes and hints come from the platform's threads; they reach the model as
                 // events.
@@ -957,6 +1088,102 @@ impl<P: FnMut(View)> Driver<P> {
             preview
         });
         self.queue.push_back(Input::ImportReady(result));
+    }
+
+    /// "Send to phone": writes the data file exactly as "Export my data" does and offers it
+    /// once on this computer's local address. Returns the link for the code.
+    fn offer_transfer(
+        &mut self,
+        settings: &crate::model::settings::Settings,
+        workouts: &[fennecpace_core::workout::model::Workout],
+        devices: &[crate::model::saved::SavedDevice],
+    ) -> Result<crate::model::transfer::Offered, String> {
+        use crate::transfer::{MAX_TRANSFER_BYTES, send};
+        self.offer = None;
+        self.offer_generation += 1;
+        let file =
+            crate::backup::export(settings, workouts, devices, self.store.runs(), wall_clock())?;
+        let size = u64::try_from(file.bytes.len()).unwrap_or(u64::MAX);
+        if size > MAX_TRANSFER_BYTES {
+            return Err(format!(
+                "Your data is too big to send this way ({}; at most {}). Use \"Export my \
+                 data\" and copy the file to the phone.",
+                crate::model::data::size_text(size),
+                crate::model::data::size_text(MAX_TRANSFER_BYTES)
+            ));
+        }
+        let address = self
+            .transfer_address
+            .or_else(|| send::local_address().map(std::net::IpAddr::V4))
+            .ok_or_else(|| {
+                "This computer has no address on a local network. Connect it to the same Wi-Fi \
+                 or network as the phone and try again."
+                    .to_owned()
+            })?;
+        let events = self.events.clone();
+        let generation = self.offer_generation;
+        let offer = send::Offer::start(address, file.bytes, send::Limits::APP, move |progress| {
+            // As elsewhere: only a driver that is shutting down stops listening.
+            let _ = events.send(Event::TransferProgress(generation, progress));
+        })
+        .map_err(|error| format!("The data cannot be offered on {address}: {error}."))?;
+        let offered = crate::model::transfer::Offered {
+            link: offer.link().to_text(),
+            address: address.to_string(),
+        };
+        self.offer = Some(offer);
+        Ok(offered)
+    }
+
+    /// Fetches the data file a checked link offers, on a thread of its own; the answer comes
+    /// back as an event.
+    fn fetch_transfer(&mut self, link: crate::transfer::link::Link) {
+        self.cancel_fetch();
+        self.pending_import = None;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.fetch_stop = Some(std::sync::Arc::clone(&stop));
+        let generation = self.fetch_generation;
+        let events = self.events.clone();
+        let spawned = std::thread::Builder::new()
+            .name("fennecpace-receive".to_owned())
+            .spawn(move || {
+                let result = crate::transfer::receive_data_file(
+                    &link,
+                    &crate::transfer::receive::Limits::APP,
+                    &stop,
+                );
+                let _ = events.send(Event::TransferFetched(generation, result.map(Box::new)));
+            });
+        if let Err(error) = spawned {
+            self.fetch_stop = None;
+            self.queue.push_back(Input::TransferFetched(Err(format!(
+                "The data could not be fetched: {error}."
+            ))));
+        }
+    }
+
+    /// Lets the fetch under way go: it stops at its next frame and its answer is dropped.
+    fn cancel_fetch(&mut self) {
+        if let Some(stop) = self.fetch_stop.take() {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.fetch_generation += 1;
+    }
+
+    /// The fetch is done: a checked file is kept for the confirmation, like a picked one.
+    fn transfer_fetched(&mut self, result: Result<Box<crate::backup::DataFile>, String>) {
+        self.pending_import = None;
+        let result = result.map(|data| {
+            let preview = crate::model::data::Preview {
+                file: "the data another device sent".to_owned(),
+                workouts: data.workouts.len(),
+                devices: data.devices.list().len(),
+                runs: data.runs.len(),
+            };
+            self.pending_import = Some(data);
+            preview
+        });
+        self.queue.push_back(Input::TransferFetched(result));
     }
 
     /// Starts a sensor link next to the treadmill's. Never touches the treadmill link.
@@ -1106,6 +1333,7 @@ fn saved_input(kind: FileKind, saved: Option<Result<String, String>>) -> Input {
         (FileKind::DebugInfo, Some(result)) => Input::DebugExported(result),
         (FileKind::Run, Some(result)) => Input::RunExported(result),
         (FileKind::Data, Some(result)) => Input::DataExported(result),
+        (FileKind::Workouts, Some(result)) => Input::WorkoutFile(FileAnswer::Exported(result)),
     }
 }
 

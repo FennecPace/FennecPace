@@ -1,0 +1,35 @@
+// Preview only: desktop start confirmation for a workout whose steps go above the user's
+// limit. Start stays on; the sheet says where those steps are held.
+
+import { Run, Notices } from "../globals.slint";
+import { RunMode } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Run.mode = RunMode.workout;
+        Run.workout.step-index = 0;
+        Run.telemetry.speed = 600;
+        Run.telemetry.incline = 0;
+        Run.targets.speed-accepted = false;
+        Run.targets.incline-accepted = false;
+        Run.lap-flash.serial = 0;
+        Notices.start-confirm = {
+            visible: true,
+            workout-name: "Coach's 5 x 1 km",
+            belt-speed: 600, belt-incline: 0,
+            first-speed: 800, first-incline: 10, first-duration-s: 600,
+            peak-speed: 2400, peak-incline: 10,
+            cap-speed: 1200, cap-incline: 100,
+            today-offset-s: 0,
+            over-cap: true,
+            held-note: "Your limit is 12.0 km/h; faster steps are held there. Change it in Settings, Treadmill.",
+        };
+    }
+
+    AppRoot {
+    }
+}

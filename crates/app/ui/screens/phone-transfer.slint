@@ -1,0 +1,214 @@
+// Phone transfer (feature `phone-transfer`, see `PhoneTransfer` and `model::transfer`): the two
+// sheets. The host places each over a `Scrim`.
+//
+// `SendToPhoneSheet` (a computer): the QR code of the offer, what to do with it, and where the
+// offer stands (preparing, waiting, sending, done, failed) in a slot of fixed height; the code
+// keeps its slot when it is gone, so nothing in the sheet moves between states.
+//
+// `ReceiveSheet` (every device): the field for a pasted link, the question before anything is
+// fetched, the fetch, or why nothing was received. What was fetched is confirmed in the
+// import's own sheet (Settings, "Import this data?").
+
+import { Theme } from "../theme/tokens.slint";
+import { TransferReceive, TransferSend } from "../types.slint";
+import { Body, Button, ButtonKind, ButtonSize, QrCode, Sheet, Small, StatusLine, TextField, Tone } from "../components/kit.slint";
+
+export component SendToPhoneSheet {
+    in property <TransferSend> stage;
+    in property <image> code;
+    // This computer's address on the local network.
+    in property <string> address;
+    // Why nothing was sent.
+    in property <string> message;
+    callback close();
+
+    property <bool> showing: root.stage == TransferSend.waiting || root.stage == TransferSend.sending;
+    property <bool> over: root.stage == TransferSend.done || root.stage == TransferSend.failed;
+    // Beside the text on a wide sheet, above it on a narrow one.
+    property <bool> beside: !Theme.small;
+    property <length> code-size: 264px * Theme.zoom;
+
+    Sheet {
+        title: "Send to phone";
+
+        GridLayout {
+            spacing: Theme.space-xl;
+
+            HorizontalLayout {
+                row: 0;
+                col: 0;
+                alignment: center;
+
+                VerticalLayout {
+                    alignment: start;
+
+                    QrCode {
+                        size: root.code-size;
+                        code: root.code;
+                        active: root.showing;
+                        label: "QR code with the link for the phone";
+
+                        if !root.showing: Small {
+                            width: parent.width - 2 * Theme.space-lg;
+                            text: root.stage == TransferSend.preparing ? "Preparing…" : "This code is no longer valid.";
+                            color: Theme.text-muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                row: root.beside ? 0 : 1;
+                col: root.beside ? 1 : 0;
+                spacing: Theme.gap;
+                horizontal-stretch: 1;
+                alignment: start;
+
+                Body {
+                    text: "Scan the code with the phone's camera and open the link in FennecPace. Both devices must be on the same Wi-Fi.";
+                    wrap: word-wrap;
+                }
+
+                Small {
+                    text: "FennecPace must be installed on the phone, with Phone transfer switched on there (Settings, About, Experimental). Without the app the code does nothing.";
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                // Where the offer stands: one slot, whatever it says.
+                Rectangle {
+                    height: Theme.font-small * 7.5;
+                    vertical-stretch: 0;
+
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: Theme.space-xs;
+
+                        StatusLine {
+                            tone: root.stage == TransferSend.done ? Tone.ok
+                                : root.stage == TransferSend.failed ? Tone.danger
+                                : root.stage == TransferSend.sending ? Tone.info
+                                : Tone.neutral;
+                            text: root.stage == TransferSend.preparing ? "Preparing…"
+                                : root.stage == TransferSend.waiting ? "Waiting for the phone"
+                                : root.stage == TransferSend.sending ? "Sending…"
+                                : root.stage == TransferSend.done ? "Sent"
+                                : "Not sent";
+                        }
+
+                        Small {
+                            text: root.stage == TransferSend.failed ? root.message
+                                : root.stage == TransferSend.done ? "The phone shows what it received and asks before it imports anything."
+                                : root.showing ? "This computer is " + root.address + ". The code is valid for five minutes and for one transfer."
+                                : "";
+                            color: root.stage == TransferSend.failed ? Theme.danger-text : Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Small {
+                    text: "If the phone cannot connect: allow FennecPace in this computer's firewall for private networks (Windows asks when this opens the first time), and use a Wi-Fi that lets devices reach each other, not a guest network.";
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        Button {
+            text: root.over ? "Close" : "Cancel";
+            fill: true;
+            clicked => {
+                root.close();
+            }
+        }
+    }
+}
+
+export component ReceiveSheet {
+    in property <TransferReceive> stage;
+    // The address the link names.
+    in property <string> from;
+    // Why nothing was received.
+    in property <string> message;
+    callback open-link(/* link */ string);
+    callback accept();
+    callback close();
+
+    // What is in the link field. Emptied whenever the field goes: a link holds a secret.
+    property <string> typed;
+    changed stage => {
+        if (root.stage != TransferReceive.paste) {
+            root.typed = "";
+        }
+    }
+
+    Sheet {
+        title: root.stage == TransferReceive.paste ? "Receive from another device"
+            : root.stage == TransferReceive.ask ? "Receive data from another device?"
+            : root.stage == TransferReceive.fetching ? "Receiving…"
+            : "Data not received";
+        text: root.stage == TransferReceive.paste ? "On the computer open Settings, Data, Send to phone and scan its code with this device's camera. Or paste the link of the code here."
+            : root.stage == TransferReceive.ask ? "The device at " + root.from + " on your network offers its FennecPace data: settings, workouts, saved devices and runs."
+            : root.stage == TransferReceive.fetching ? "Fetching the data from " + root.from + "."
+            : root.message;
+
+        if root.stage == TransferReceive.paste: TextField {
+            label: "Link";
+            placeholder: "fennecpace://receive?…";
+            size: ButtonSize.regular;
+            edited(text) => {
+                root.typed = text;
+            }
+            committed(text) => {
+                root.typed = text;
+            }
+        }
+
+        if root.stage == TransferReceive.ask || root.stage == TransferReceive.fetching: Small {
+            text: "Nothing changes yet. You see what the data holds and are asked again before anything is imported.";
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+
+        if root.stage == TransferReceive.ask: Small {
+            text: "Go on only if you just scanned the code on your own computer.";
+            color: Theme.warning-text;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: Theme.gap;
+
+            if root.stage == TransferReceive.paste: Button {
+                text: "Continue";
+                kind: ButtonKind.primary;
+                fill: true;
+                enabled: root.typed != "";
+                clicked => {
+                    root.open-link(root.typed);
+                }
+            }
+
+            if root.stage == TransferReceive.ask: Button {
+                text: "Receive";
+                kind: ButtonKind.primary;
+                fill: true;
+                clicked => {
+                    root.accept();
+                }
+            }
+
+            Button {
+                text: root.stage == TransferReceive.failed ? "Close" : "Cancel";
+                fill: true;
+                clicked => {
+                    root.close();
+                }
+            }
+        }
+    }
+}

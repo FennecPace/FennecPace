@@ -369,6 +369,8 @@ pub enum UiIntent {
     Sim(SimOp),
     /// The user asked to close the window. During a run this opens the close sheet.
     CloseRequested,
+    /// The safety notice: "I understand and agree" (see `safety_notice`).
+    AgreeSafetyNotice,
     /// Close sheet: end the run and quit (or, when nothing can be sent, quit all the same).
     ConfirmClose,
     /// Close sheet: back to the run.
@@ -422,6 +424,21 @@ pub enum UiIntent {
     ChooseImport(i32),
     /// Your data, the desktop's chooser: close it without choosing.
     CancelImportChoice,
+    /// Phone transfer: open "Send to phone" and offer the data on the local network.
+    SendToPhone,
+    /// Phone transfer: the send sheet was closed; the offer ends.
+    CloseSend,
+    /// Phone transfer: open "Receive from another device" with its field for a link.
+    ReceiveData,
+    /// Phone transfer: a link arrived, scanned (opened in the app by the system) or pasted.
+    /// It is input from anywhere: it leads to a question at most.
+    OpenLink(crate::transfer::link::LinkText),
+    /// Phone transfer: the user agreed to fetch from the device the link names.
+    AcceptTransfer,
+    /// Phone transfer: the receive sheet was closed or cancelled.
+    CloseReceive,
+    /// Workout library: export or import workout files (feature `workout-sharing`).
+    WorkoutShare(super::workout_share::ShareIntent),
     /// A quick speed button was tapped, 0.01 km/h: requested like any speed, unless the
     /// button is locked or not in the list.
     QuickSpeed(i32),
@@ -594,6 +611,8 @@ pub enum Input {
     ExportCancelled(crate::export::FileKind),
     /// The store's answer to each [`Command::SaveWorkouts`], in order: done, or why not.
     WorkoutsSaved(Result<(), String>),
+    /// The store's answer to [`Command::SaveAgreement`]: written, or why not.
+    AgreementSaved(Result<(), String>),
     /// The answer to [`Command::FindImport`]: what the checked file holds, or why there is
     /// nothing to import.
     ImportReady(Result<super::data::Preview, String>),
@@ -603,8 +622,19 @@ pub enum Input {
     /// The answer to [`Command::FindImport`] on a platform where the user chooses in the app
     /// (the desktop): the data files found, for the chooser.
     ImportChoices(super::data::ImportChoices),
+    /// The driver's answer to [`Command::ExportWorkouts`], [`Command::FindWorkoutFile`] or
+    /// [`Command::OpenWorkoutFile`].
+    WorkoutFile(super::workout_share::FileAnswer),
     /// The answer to [`Command::ApplyImport`]: the runs are stored; the rest is for the model.
     Imported(Result<Box<crate::backup::Imported>, String>),
+    /// The answer to [`Command::OfferTransfer`]: the link for the code, or why there is no
+    /// offer.
+    TransferOffered(Result<super::transfer::Offered, String>),
+    /// The offer's thread reports where it stands.
+    TransferProgress(crate::transfer::send::Progress),
+    /// The answer to [`Command::FetchTransfer`]: what the fetched and checked data file holds
+    /// (the driver keeps it, as after [`Command::FindImport`]), or why nothing was received.
+    TransferFetched(Result<super::data::Preview, String>),
     /// The platform's foot pod reached this state (after [`Command::FootPodStart`]).
     FootPod(super::foot_pod::PodState),
     /// A diagnostics note of the platform's foot pod: for the session log only, rate-limited;
@@ -653,6 +683,9 @@ pub enum Command {
     Sim(SimOp),
     /// Store these settings.
     SaveSettings(Settings),
+    /// Store these settings, which hold the user's agreement to the safety notice; the store
+    /// answers with [`Input::AgreementSaved`].
+    SaveAgreement(Settings),
     /// Store the user's saved workouts (not the built-in templates), in list order.
     SaveWorkouts(Vec<Workout>),
     /// Store the saved devices, in list order. Never the simulated ones.
@@ -759,6 +792,39 @@ pub enum Command {
     ApplyImport,
     /// Let the kept file go.
     ForgetImport,
+    /// Phone transfer: write the data file as [`Command::ExportData`] would, offer it once on
+    /// the local network and report [`Input::TransferOffered`], then
+    /// [`Input::TransferProgress`] as it goes.
+    OfferTransfer {
+        /// The settings in force.
+        settings: Box<Settings>,
+        /// The saved workouts.
+        workouts: Vec<Workout>,
+        /// The saved devices.
+        devices: Vec<SavedDevice>,
+    },
+    /// Phone transfer: stop listening; the offer is over.
+    EndOffer,
+    /// Phone transfer: fetch the data file from the device this checked link names, check
+    /// all of it, keep it, and report [`Input::TransferFetched`]. Nothing is written.
+    FetchTransfer(crate::transfer::link::Link),
+    /// Phone transfer: let the fetch under way go; its answer is not wanted any more.
+    CancelFetch,
+    /// Write these workouts into one workout file ([`crate::workout_file`]) where the user
+    /// finds it and report [`Input::WorkoutFile`] with the result.
+    ExportWorkouts(Vec<Workout>),
+    /// Have the platform pick a workout file (Android: the system's picker), read and check it
+    /// and report [`Input::WorkoutFile`]; or (the desktop) list the workout files found for
+    /// the app's own chooser. Nothing is written.
+    FindWorkoutFile,
+    /// Read and check the workout file the user chose in the app's chooser and report
+    /// [`Input::WorkoutFile`]. Nothing is written.
+    OpenWorkoutFile {
+        /// Where it is.
+        path: std::path::PathBuf,
+        /// How it is shown.
+        name: String,
+    },
     /// Start the platform's foot pod (or start it over) and report its states with
     /// [`Input::FootPod`]. Data out only: nothing a watch writes comes back.
     FootPodStart,

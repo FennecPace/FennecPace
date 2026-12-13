@@ -27,6 +27,8 @@
     reason = "test code: a failed expectation is a failed test"
 )]
 
+mod support;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -367,7 +369,7 @@ fn devices_panels_stay_in_place_whatever_a_device_does() {
     let controller = attach(
         &window,
         Options {
-            settings_path: Some(dir.join("settings.json")),
+            settings_path: Some(support::agreed(&dir.join("settings.json"))),
             features: Some(
                 "simulated-treadmill,machine-check,heart-rate-sensor,foot-pod".to_owned(),
             ),
@@ -377,6 +379,7 @@ fn devices_panels_stay_in_place_whatever_a_device_does() {
             speaker: None,
             foot_pod: None,
             zone: None,
+            transfer_address: None,
         },
     )
     .expect("controller");

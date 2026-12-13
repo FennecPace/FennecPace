@@ -16,6 +16,8 @@
     reason = "test code: a failed expectation is a failed test"
 )]
 
+mod support;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -157,7 +159,7 @@ fn the_watch_card_holds_its_subtitle_on_a_phone() {
     let controller = attach(
         &window,
         Options {
-            settings_path: Some(dir.join("settings.json")),
+            settings_path: Some(support::agreed(&dir.join("settings.json"))),
             features: Some("foot-pod".to_owned()),
             exporter: None,
             import_from: None,
@@ -165,6 +167,7 @@ fn the_watch_card_holds_its_subtitle_on_a_phone() {
             speaker: None,
             foot_pod: Some(Arc::new(IdlePod)),
             zone: None,
+            transfer_address: None,
         },
     )
     .expect("controller");

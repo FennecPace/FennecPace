@@ -267,7 +267,7 @@ impl Catalogue {
     }
 
     /// Save is possible: there are unsaved changes, the draft is a valid workout, and no save
-    /// is waiting for the store. A workout above the caps can be saved (only Start is held).
+    /// is waiting for the store. A workout above the caps can be saved and started (its steps run held at the caps).
     #[must_use]
     pub fn can_save(&self) -> bool {
         self.saving.is_none()
@@ -608,6 +608,33 @@ impl Catalogue {
     /// A new workout "New workout" with one step (Work, 5:00, keep), selected, not saved.
     pub fn new_workout(&mut self) {
         self.add_new("New workout", vec![Block::Step(editor::default_step())]);
+    }
+
+    /// Adds imported workouts after the saved ones, each with a new id, exactly as given; the
+    /// caller then stores them. No saved workout, draft or selection is changed: a new draft
+    /// and the templates move down by the number added. With nothing selected the first added
+    /// one is selected.
+    pub fn add_imported(&mut self, list: Vec<(String, Vec<Block>)>) -> usize {
+        let added = list.len();
+        if added == 0 {
+            return 0;
+        }
+        let had_selection = self.selected < self.len();
+        let old = self.saved.len();
+        for (name, blocks) in list {
+            let id = self.fresh_id();
+            self.saved.push(Workout { id, name, blocks });
+        }
+        self.rekey();
+        if let Some(draft) = self.draft.as_mut().filter(|d| d.new) {
+            draft.index += added;
+        }
+        if !had_selection {
+            self.select_index(old);
+        } else if self.selected >= old {
+            self.selected += added;
+        }
+        added
     }
 
     /// A copy of any entry, selected and not saved: a saved workout as "<name> copy", a
@@ -959,6 +986,81 @@ impl Figures {
     pub fn over(&self, caps: &UserCaps) -> bool {
         self.peak_speed > caps.max_speed().centi_kmh()
             || self.peak_incline > caps.max_incline().deci_percent()
+    }
+}
+
+/// Where the belt controller holds a step that asks for more: the lower of the user's limit
+/// and the machine's maximum, per axis. For display only; the clamp itself is the
+/// controller's ([`fennecpace_core::safety::caps`]), and nothing here is ever written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hold {
+    /// Highest speed a step runs at, 0.01 km/h.
+    pub speed: u16,
+    /// Highest incline a step runs at, 0.1 %.
+    pub incline: i16,
+    /// The user's speed limit holds (it is below the machine's maximum, or no machine is
+    /// known); otherwise the machine's maximum does.
+    pub speed_by_user: bool,
+    /// As [`Hold::speed_by_user`], for the incline.
+    pub incline_by_user: bool,
+}
+
+impl Hold {
+    /// The hold under `caps` on a machine with these maxima (`None`: not known).
+    #[must_use]
+    pub fn new(caps: &UserCaps, machine_speed: Option<u16>, machine_incline: Option<i16>) -> Self {
+        let cap_speed = caps.max_speed().centi_kmh();
+        let cap_incline = caps.max_incline().deci_percent();
+        Self {
+            speed: machine_speed.map_or(cap_speed, |max| max.min(cap_speed)),
+            incline: machine_incline.map_or(cap_incline, |max| max.min(cap_incline)),
+            speed_by_user: machine_speed.is_none_or(|max| cap_speed < max),
+            incline_by_user: machine_incline.is_none_or(|max| cap_incline < max),
+        }
+    }
+
+    /// The speed a step asking for `speed` runs at, if it is held (0.01 km/h).
+    #[must_use]
+    pub fn held_speed(&self, speed: u16) -> Option<u16> {
+        (speed > self.speed).then_some(self.speed)
+    }
+
+    /// The incline a step asking for `incline` runs at, if it is held (0.1 %).
+    #[must_use]
+    pub fn held_incline(&self, incline: i16) -> Option<i16> {
+        (incline > self.incline).then_some(self.incline)
+    }
+
+    /// What the start sheet says about a workout with these peaks: which steps are held and
+    /// where, and where the user's own limit is changed. Empty when nothing is held.
+    #[must_use]
+    pub fn note(&self, peak_speed: u16, peak_incline: i16, units: Units) -> String {
+        let mut notes = Vec::new();
+        let mut by_user = 0;
+        if self.held_speed(peak_speed).is_some() {
+            let at = fields::speed_label(Speed::from_centi_kmh(self.speed), units);
+            notes.push(if self.speed_by_user {
+                by_user += 1;
+                format!("Your limit is {at}; faster steps are held there.")
+            } else {
+                format!("This treadmill goes up to {at}; faster steps are held there.")
+            });
+        }
+        if self.held_incline(peak_incline).is_some() {
+            let at = fields::incline_label(Incline::from_deci_percent(self.incline));
+            notes.push(if self.incline_by_user {
+                by_user += 1;
+                format!("Your limit is {at}; steeper steps are held there.")
+            } else {
+                format!("This treadmill goes up to {at}; steeper steps are held there.")
+            });
+        }
+        match by_user {
+            0 => {}
+            1 => notes.push("Change it in Settings, Treadmill.".to_owned()),
+            _ => notes.push("Change them in Settings, Treadmill.".to_owned()),
+        }
+        notes.join(" ")
     }
 }
 

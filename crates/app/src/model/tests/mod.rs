@@ -22,6 +22,7 @@ mod editor;
 mod foot_pod;
 mod free_run;
 mod heart_rate;
+mod held;
 mod history;
 mod journal;
 mod level;
@@ -33,16 +34,19 @@ mod quick;
 mod ramp_lead;
 mod replay;
 mod safety;
+mod safety_notice;
 mod saved;
 mod screen;
 mod sensor;
 mod settings;
 mod summary;
+mod transfer;
 mod typed;
 mod update;
 mod voice;
 mod voices;
 mod workout;
+mod workout_share;
 
 use std::collections::VecDeque;
 use std::pin::pin;
@@ -130,6 +134,10 @@ pub struct Rig {
     pub run_export_error: Option<String>,
     /// The store refuses workout writes with this message.
     pub workouts_save_error: Option<String>,
+    /// What writing the safety notice's agreement answers with instead of success.
+    pub agreement_save_error: Option<String>,
+    /// The settings of every `SaveAgreement`, in order.
+    pub agreements: Vec<Settings>,
     /// Every data export asked for: settings, workouts and devices handed over.
     pub data_exports: Vec<Command>,
     /// What a search for a data file to import finds.
@@ -150,6 +158,10 @@ pub struct Rig {
     /// sends the answer itself (saved, cancelled, or saved into the usual folder without a
     /// dialog).
     pub export_later: bool,
+    /// Every workout file exported: its bytes, as the driver's export writes them.
+    pub workout_files: Vec<Vec<u8>>,
+    /// What a pick of a workout file answers; `None`: no answer yet (the test sends it).
+    pub workout_pick: Option<super::workout_share::FileAnswer>,
 }
 
 /// The exporter of [`Rig`]: keeps the files, or fails as told.
@@ -176,7 +188,25 @@ impl crate::export::ReportExporter for Shelf {
     }
 }
 
+/// These settings with the safety notice agreed to: the user of almost every test has been
+/// through it. A fresh install is not ([`Settings::default`]); the notice's own tests start
+/// there ([`Rig::first_start`]).
+pub(crate) fn agreed(settings: Settings) -> Settings {
+    Settings {
+        safety_notice: settings.safety_notice.max(super::safety_notice::VERSION),
+        ..settings
+    }
+}
+
 impl Rig {
+    /// These settings as they are, the safety notice included: a first start when it was
+    /// never agreed to.
+    pub fn first_start(settings: Settings, env: Option<&str>, config: SimConfig) -> Self {
+        let mut rig = Self::with(settings.clone(), env, config);
+        rig.app = App::new(settings, env);
+        rig
+    }
+
     /// Default settings, simulator switched on by the environment override.
     pub fn new(config: SimConfig) -> Self {
         Self::with(Settings::default(), Some("simulated-treadmill"), config)
@@ -184,7 +214,7 @@ impl Rig {
 
     pub fn with(settings: Settings, env: Option<&str>, config: SimConfig) -> Self {
         Self {
-            app: App::new(settings, env),
+            app: App::new(agreed(settings), env),
             device: SimDevice::new(config),
             link: None,
             sensor: SimulatedHeartRateSensor::new(),
@@ -210,6 +240,8 @@ impl Rig {
             run_files: Vec::new(),
             run_export_error: None,
             workouts_save_error: None,
+            agreement_save_error: None,
+            agreements: Vec::new(),
             data_exports: Vec::new(),
             import_choices: None,
             opened: Vec::new(),
@@ -218,6 +250,8 @@ impl Rig {
             import_applied: None,
             import_later: false,
             export_later: false,
+            workout_files: Vec::new(),
+            workout_pick: None,
         }
     }
 
@@ -384,6 +418,27 @@ impl Rig {
                     .ok_or_else(|| "nothing to apply".to_owned()),
             )],
             Command::ForgetImport => Vec::new(),
+            // The driver's answers are the tests' to send (`Input::Transfer*`).
+            Command::OfferTransfer { .. }
+            | Command::EndOffer
+            | Command::FetchTransfer(_)
+            | Command::CancelFetch => Vec::new(),
+            Command::ExportWorkouts(list) => {
+                let refs: Vec<_> = list.iter().collect();
+                let result = crate::workout_file::export(&refs).map(|bytes| {
+                    self.workout_files.push(bytes);
+                    "Saved as /somewhere/workouts.fpworkouts".to_owned()
+                });
+                vec![Input::WorkoutFile(
+                    super::workout_share::FileAnswer::Exported(result),
+                )]
+            }
+            Command::FindWorkoutFile | Command::OpenWorkoutFile { .. } => self
+                .workout_pick
+                .take()
+                .map(Input::WorkoutFile)
+                .into_iter()
+                .collect(),
             // The platform's answers are the tests' to send (`Input::FootPod`).
             Command::FootPodStart | Command::FootPodStop | Command::FootPodSend(_) => Vec::new(),
             // The updater's answers are the tests' to send (`Input::Update`).
@@ -399,6 +454,12 @@ impl Rig {
             | Command::Speak(..)
             | Command::PrepareSpeech
             | Command::StopSpeech => Vec::new(),
+            Command::SaveAgreement(settings) => {
+                self.agreements.push(settings);
+                vec![Input::AgreementSaved(
+                    self.agreement_save_error.clone().map_or(Ok(()), Err),
+                )]
+            }
             Command::SaveWorkouts(_) => vec![Input::WorkoutsSaved(
                 self.workouts_save_error.clone().map_or(Ok(()), Err),
             )],

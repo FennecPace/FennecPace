@@ -56,6 +56,12 @@ pub trait ImportPicker: Send + Sync + std::fmt::Debug {
     /// Starts a pick; `done` is called exactly once, now or later, on any thread.
     fn pick(&self, done: PickDone);
 
+    /// Starts a pick of a workout file ([`crate::workout_file`]); as [`Self::pick`], which it
+    /// is unless the platform's picker filters by file type.
+    fn pick_workouts(&self, done: PickDone) {
+        self.pick(done);
+    }
+
     /// Where the file comes from, in one sentence for the Import row of "Your data".
     fn hint(&self) -> String;
 
@@ -135,6 +141,7 @@ pub type OpenDialog = fn() -> Picked;
 #[derive(Debug, Clone)]
 pub struct SystemDialog {
     open: OpenDialog,
+    open_workouts: OpenDialog,
     chooser: DataFolders,
 }
 
@@ -144,13 +151,19 @@ impl SystemDialog {
     #[cfg(any(windows, target_os = "linux"))]
     #[must_use]
     pub fn new(folders: Vec<PathBuf>) -> Option<Self> {
-        Self::with_dialog(folders, crate::file_dialog::open_data_file)
+        let mut dialog = Self::with_dialog(folders, crate::file_dialog::open_data_file)?;
+        dialog.open_workouts = crate::file_dialog::open_workout_file;
+        Some(dialog)
     }
 
     /// The same with `open` as the dialog (tests: a dialog that cannot be opened).
     #[must_use]
     pub fn with_dialog(folders: Vec<PathBuf>, open: OpenDialog) -> Option<Self> {
-        DataFolders::new(folders).map(|chooser| Self { open, chooser })
+        DataFolders::new(folders).map(|chooser| Self {
+            open,
+            open_workouts: open,
+            chooser,
+        })
     }
 }
 
@@ -159,6 +172,15 @@ impl ImportPicker for SystemDialog {
         crate::export::on_own_thread(
             "fennecpace-open-dialog",
             self.open,
+            done,
+            Picked::Unavailable,
+        );
+    }
+
+    fn pick_workouts(&self, done: PickDone) {
+        crate::export::on_own_thread(
+            "fennecpace-open-dialog",
+            self.open_workouts,
             done,
             Picked::Unavailable,
         );

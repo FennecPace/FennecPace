@@ -73,32 +73,7 @@ fn paste_errors_are_shown_and_a_valid_paste_on_a_template_is_kept() {
     assert_eq!(view.selected_duration_s, 5 * 60 + 5 * 60);
 }
 
-#[test]
-fn over_cap_workout_cannot_be_confirmed() {
-    let mut rig = Rig::connected();
-    rig.start_belt();
-    // Its own workout: every template fits the default cap of 12.0 km/h.
-    rig.ui(UiIntent::PasteApply(
-        "5:00@8kmh + 0:40@16.7kmh + 5:00@8kmh".to_owned(),
-    ));
-    let view = rig.view().workouts;
-    assert!(!view.can_start);
-    assert_eq!(
-        view.cap_message,
-        "Step 2 (Run) asks 16.7 km/h; your speed cap is 12.0 km/h."
-    );
-    // Saved first, so starting it does not ask about an unsaved draft.
-    rig.ui(UiIntent::SaveWorkout);
-    rig.ui(UiIntent::StartSelected);
-    let sheet = rig.view().notices.start_confirm;
-    assert!(sheet.visible);
-    assert!(sheet.over_cap);
-    let before = rig.write_count();
-    rig.ui(UiIntent::ConfirmStart);
-    rig.advance(secs(10));
-    assert!(rig.view().notices.start_confirm.visible);
-    assert!(rig.moving_writes_since(before).is_empty());
-}
+// A workout above the user's limit starts and is held at the limit: see `held.rs`.
 
 #[test]
 fn workout_above_the_machine_but_within_the_cap_says_so_and_is_held_at_the_machine_maximum() {
@@ -122,7 +97,7 @@ fn workout_above_the_machine_but_within_the_cap_says_so_and_is_held_at_the_machi
     assert_eq!(sheet.peak_speed, 2200, "the plan's number");
     assert_eq!(sheet.first_speed, 2000, "what the belt will be sent");
     assert_eq!(
-        sheet.machine_note,
+        sheet.held_note,
         "This treadmill goes up to 20.0 km/h; faster steps are held there."
     );
     let before = rig.write_count();
@@ -141,7 +116,7 @@ fn workout_above_the_machine_but_within_the_cap_says_so_and_is_held_at_the_machi
 }
 
 #[test]
-fn workout_at_the_machine_maximum_has_no_machine_note() {
+fn workout_at_the_machine_maximum_has_no_held_note() {
     let settings = Settings {
         cap_speed: 2500,
         ..Settings::default()
@@ -159,7 +134,7 @@ fn workout_at_the_machine_maximum_has_no_machine_note() {
     let sheet = rig.view().notices.start_confirm;
     assert!(sheet.visible && !sheet.over_cap);
     assert_eq!(sheet.first_speed, 2000);
-    assert_eq!(sheet.machine_note, "");
+    assert_eq!(sheet.held_note, "");
 }
 
 #[test]

@@ -27,8 +27,11 @@ fn saved(id: u128, name: &str) -> Workout {
 /// A rig with two saved workouts, A selected.
 fn rig() -> Rig {
     let mut rig = Rig::new(SimConfig::full_control());
-    rig.app = App::new(Settings::default(), Some("simulated-treadmill"))
-        .with_workouts(vec![saved(0x100, "A"), saved(0x101, "B")]);
+    rig.app = App::new(
+        super::agreed(Settings::default()),
+        Some("simulated-treadmill"),
+    )
+    .with_workouts(vec![saved(0x100, "A"), saved(0x101, "B")]);
     rig
 }
 

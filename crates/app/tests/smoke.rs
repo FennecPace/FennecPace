@@ -12,6 +12,8 @@
     reason = "test code: a failed expectation is a failed test"
 )]
 
+mod support;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -71,7 +73,7 @@ fn free_run_with_the_simulator_in_the_real_window() {
     let controller = attach(
         &window,
         Options {
-            settings_path: Some(settings.clone()),
+            settings_path: Some(support::agreed(&settings)),
             features: Some("simulated-treadmill".to_owned()),
             exporter: None,
             import_from: None,
@@ -79,6 +81,7 @@ fn free_run_with_the_simulator_in_the_real_window() {
             speaker: None,
             foot_pod: None,
             zone: None,
+            transfer_address: None,
         },
     )
     .expect("controller");

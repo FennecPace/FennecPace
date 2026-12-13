@@ -1,0 +1,24 @@
+// Preview only: the phone (360 px wide) after its camera opened the link of a computer's
+// "Send to phone" code: the question before anything is fetched.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, PhoneTransfer } from "../globals.slint";
+import { Page, TransferReceive } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 780px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.history;
+        PhoneTransfer.receive-offered = true;
+        PhoneTransfer.receive = TransferReceive.ask;
+        PhoneTransfer.receive-from = "192.168.1.20";
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

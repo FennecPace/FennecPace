@@ -28,7 +28,11 @@ fn saved(id: u128, name: &str) -> Workout {
 /// A rig whose model starts with these saved workouts.
 fn rig_with(list: Vec<Workout>) -> Rig {
     let mut rig = Rig::new(SimConfig::full_control());
-    rig.app = App::new(Settings::default(), Some("simulated-treadmill")).with_workouts(list);
+    rig.app = App::new(
+        super::agreed(Settings::default()),
+        Some("simulated-treadmill"),
+    )
+    .with_workouts(list);
     rig
 }
 
@@ -428,7 +432,7 @@ fn edits_through_intents_reach_the_rows_in_display_units() {
         ..Settings::default()
     };
     let mut rig = Rig::new(SimConfig::full_control());
-    rig.app = App::new(settings, None).with_workouts(vec![saved(0x100, "A")]);
+    rig.app = App::new(super::agreed(settings), None).with_workouts(vec![saved(0x100, "A")]);
     rig.ui(UiIntent::SetTargetMode {
         block: 0,
         step: -1,

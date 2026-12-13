@@ -34,7 +34,7 @@ fn pod_settings() -> Settings {
 /// A rig whose platform has (`available`) or has not a foot pod, not connected yet.
 fn rig(settings: Settings, env: &str, available: bool) -> Rig {
     let mut rig = Rig::with(settings.clone(), Some(env), SimConfig::full_control());
-    rig.app = App::new(settings, Some(env)).with_foot_pod(available);
+    rig.app = App::new(super::agreed(settings), Some(env)).with_foot_pod(available);
     rig
 }
 

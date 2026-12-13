@@ -105,11 +105,13 @@ pub mod journal;
 pub mod local_time;
 mod present;
 pub mod quick;
+pub mod safety_notice;
 pub mod saved;
 pub mod sensor;
 pub mod settings;
 pub mod text;
 pub mod toasts;
+pub mod transfer;
 pub mod troubleshoot;
 pub mod typed;
 pub mod types;
@@ -117,6 +119,7 @@ mod update;
 pub mod view;
 pub mod voice;
 pub mod voices;
+pub mod workout_share;
 pub mod workouts;
 pub mod zones;
 
@@ -394,6 +397,10 @@ pub struct App {
     check: Check,
     /// "Your data": export and import of the user's data file.
     data: data::DataTransfer,
+    /// The phone transfer's two sheets (feature `phone-transfer`): see [`transfer`].
+    transfer: transfer::PhoneTransfer,
+    /// Workout files of the library.
+    share: workout_share::WorkoutShare,
     out: Vec<Command>,
     /// Notes for the session log. Written to, never read back: see [`journal`].
     journal: Journal,
@@ -424,6 +431,8 @@ pub struct App {
     updates: Option<fennecpace_update::Checker>,
     /// Time since the model started, for the update checker's schedule.
     uptime: Duration,
+    /// The safety notice: up from the start until the user agrees ([`safety_notice`]).
+    safety: safety_notice::Notice,
 }
 
 impl App {
@@ -438,7 +447,9 @@ impl App {
             let _unknown = env_flags.apply_env_override(value);
         }
         let belt = BeltController::new(settings.control_config(), settings.caps());
+        let safety = safety_notice::Notice::at_start(settings.safety_notice);
         Self {
+            safety,
             settings,
             env_flags,
             belt,
@@ -478,6 +489,8 @@ impl App {
             closing: Closing::No,
             check: Check::default(),
             data: data::DataTransfer::new(Some(crate::backup::pick::DIALOG_HINT.to_owned())),
+            transfer: transfer::PhoneTransfer::default(),
+            share: workout_share::WorkoutShare::default(),
             out: Vec::new(),
             journal: Journal::default(),
             debug_export: DebugExport::default(),
@@ -737,6 +750,10 @@ impl App {
     /// Takes one input and returns what the driver must do, in order.
     pub fn handle(&mut self, input: Input) -> Vec<Command> {
         self.journal.begin(&self.recording(), &input);
+        if self.safety.due && !self.safety.logged && self.journal.is_on() {
+            self.safety.logged = true;
+            self.journal.safety_notice(&false, &safety_notice::VERSION);
+        }
         match input {
             Input::Ui(intent) => self.intent(intent),
             Input::Tick { elapsed, now } => self.tick(elapsed, now),
@@ -852,6 +869,7 @@ impl App {
                 }
             }
             Input::DataExported(result) => self.data.exported(result),
+            Input::WorkoutFile(answer) => self.share_answer(answer),
             Input::ExportCancelled(kind) => match kind {
                 crate::export::FileKind::CheckReport => self.check.export_cancelled(),
                 crate::export::FileKind::DebugInfo => self.debug_export.cancelled(),
@@ -860,17 +878,14 @@ impl App {
                     self.history.export_cancelled();
                 }
                 crate::export::FileKind::Data => self.data.export_cancelled(),
-            },
-            Input::ImportReady(preview) => {
-                self.data.ready(preview);
-                if self.import_refused() {
-                    // Connected while the file was read: let it go.
-                    if self.data.cancel() {
-                        self.out.push(Command::ForgetImport);
-                    }
-                    self.data.refuse(data::REFUSED);
+                crate::export::FileKind::Workouts => {
+                    self.share_answer(workout_share::FileAnswer::Cancelled);
                 }
-            }
+            },
+            Input::ImportReady(preview) => self.import_ready(preview),
+            Input::TransferOffered(offered) => self.transfer_offered(offered),
+            Input::TransferProgress(progress) => self.transfer_progress(progress),
+            Input::TransferFetched(fetched) => self.transfer_fetched(fetched),
             Input::ImportCancelled => self.data.nothing_picked(),
             Input::ImportChoices(choices) => {
                 self.data.choices(choices);
@@ -880,6 +895,7 @@ impl App {
                 }
             }
             Input::Imported(result) => self.imported(result),
+            Input::AgreementSaved(result) => self.agreement_saved(result),
             Input::FootPod(state) => self.foot_pod_report(state),
             Input::FootPodNote(text) => self.foot_pod_note(&text),
             Input::FootPodHint(hint) => self.foot_pod_hint(hint),
@@ -1187,6 +1203,45 @@ impl App {
         self.out.push(Command::SaveSettings(self.settings.clone()));
     }
 
+    /// Whether the safety notice is up: due from the start and not agreed to in this session.
+    /// Never while a run is open (none can be opened while it is due).
+    #[must_use]
+    pub const fn safety_notice_shown(&self) -> bool {
+        self.safety.due && self.run.is_none()
+    }
+
+    /// "I understand and agree": the notice goes, and its version is written to the settings
+    /// file at once ([`Command::SaveAgreement`]; the answer is [`Self::agreement_saved`]).
+    fn agree_safety_notice(&mut self) {
+        if !self.safety.due {
+            return;
+        }
+        self.safety.due = false;
+        self.safety.writing = Some(self.settings.safety_notice);
+        // A newer version agreed to before (an older app after a newer one) is kept.
+        self.settings.safety_notice = self.settings.safety_notice.max(safety_notice::VERSION);
+        self.journal.safety_notice(&true, &safety_notice::VERSION);
+        self.out.push(Command::SaveAgreement(self.settings.clone()));
+    }
+
+    /// The store's answer to the agreement. On a failure the notice stays away for this
+    /// session, a toast says the agreement was not saved, and the version in force goes back
+    /// to the one before, so no later write stores it: the notice shows at the next start.
+    fn agreement_saved(&mut self, result: Result<(), String>) {
+        let Some(before) = self.safety.writing.take() else {
+            return;
+        };
+        if let Err(why) = result {
+            self.settings.safety_notice = before;
+            self.toasts.push(
+                ToastKey::SettingsNotSaved,
+                "Agreement not saved",
+                &format!("The safety notice will show again at the next start. ({why})"),
+                ToastTone::Warning,
+            );
+        }
+    }
+
     fn save_devices(&mut self) {
         self.out
             .push(Command::SaveDevices(self.saved.list().to_vec()));
@@ -1356,7 +1411,8 @@ impl App {
     }
 
     fn connect(&mut self, device: DeviceId) {
-        if self.run.is_some() || self.link != Link::Idle {
+        // Second line of the safety notice's refusal (the first is in `intent`).
+        if self.safety.due || self.run.is_some() || self.link != Link::Idle {
             return;
         }
         self.fresh_belt();
@@ -2379,7 +2435,7 @@ impl App {
     }
 
     fn start_free_run(&mut self) {
-        if self.run.is_some() || !self.session_ready() || self.link != Link::Up {
+        if self.safety.due || self.run.is_some() || !self.session_ready() || self.link != Link::Up {
             return;
         }
         self.notice = None;
@@ -2394,7 +2450,7 @@ impl App {
     }
 
     fn start_selected(&mut self) {
-        if self.run.is_some() {
+        if self.safety.due || self.run.is_some() {
             return;
         }
         if !self.session_ready() || self.link != Link::Up {
@@ -2436,23 +2492,11 @@ impl App {
         };
     }
 
-    /// Whether the workout would go above the caps (the start sheet keeps Start off).
-    fn workout_over_cap(&self, w: &WorkoutRun) -> bool {
-        workouts::figures(
-            w.engine.plan(),
-            w.engine.snapshot().today_offset,
-            self.speed_increment(),
-        )
-        .over(&self.settings.caps())
-    }
-
+    /// Confirms the start sheet. A workout that asks for more than the user's limits is
+    /// confirmed like any other: the belt controller holds every target at the lower of the
+    /// limit and the machine's maximum, and the sheet has said so.
     fn confirm_start(&mut self) {
-        let gate_open = self.belt.gate() == GateState::Open;
-        let over = match self.run.as_ref().and_then(|r| r.workout.as_ref()) {
-            Some(w) if !w.confirmed => self.workout_over_cap(w),
-            _ => return,
-        };
-        if over || !gate_open || !self.session_ready() {
+        if self.belt.gate() != GateState::Open || !self.session_ready() {
             return;
         }
         if let Some(w) = self.run.as_mut().and_then(|r| r.workout.as_mut()) {
@@ -2642,7 +2686,13 @@ impl App {
         reason = "one arm per UI callback; each arm is a call or a guard"
     )]
     fn intent(&mut self, intent: UiIntent) {
+        // The safety notice covers the whole app: only what it allows gets through, so nothing
+        // can connect, start or change while it is up (Stop always does).
+        if self.safety.due && !safety_notice::allowed(&intent) {
+            return;
+        }
         match intent {
+            UiIntent::AgreeSafetyNotice => self.agree_safety_notice(),
             UiIntent::StartScan => {
                 if !self.scanning {
                     self.scanning = true;
@@ -3082,6 +3132,13 @@ impl App {
             UiIntent::CancelImportChoice => {
                 self.data.cancel_choice();
             }
+            UiIntent::SendToPhone
+            | UiIntent::CloseSend
+            | UiIntent::ReceiveData
+            | UiIntent::OpenLink(_)
+            | UiIntent::AcceptTransfer
+            | UiIntent::CloseReceive => self.transfer_intent(intent),
+            UiIntent::WorkoutShare(intent) => self.share_intent(intent),
             UiIntent::ChangeRampRate(delta) => self.change_ramp_rate(delta),
             UiIntent::SwitchFootPod(on) => self.switch_foot_pod(on),
             UiIntent::RetryFootPod => self.retry_foot_pod(),
@@ -3191,6 +3248,19 @@ impl App {
         self.link != Link::Idle || self.device.is_some() || self.run.is_some()
     }
 
+    /// The driver read and checked a data file (picked, chosen or fetched), or says why
+    /// there is none: the confirmation opens, unless an import is refused by now.
+    fn import_ready(&mut self, preview: Result<data::Preview, String>) {
+        self.data.ready(preview);
+        if self.import_refused() {
+            // Connected while the file was read: let it go.
+            if self.data.cancel() {
+                self.out.push(Command::ForgetImport);
+            }
+            self.data.refuse(data::REFUSED);
+        }
+    }
+
     /// A confirmed import was applied by the driver: its runs are stored. The settings and
     /// workouts are replaced, the saved devices merged, and all three stored.
     fn imported(&mut self, result: Result<Box<crate::backup::Imported>, String>) {
@@ -3206,7 +3276,10 @@ impl App {
         };
         // Repaired again as every settings value that enters the model (see `App::new`); the
         // belt controller is rebuilt from them, as after a settings change with no link.
+        // The agreement to the safety notice belongs to this device: the file's is ignored.
+        let agreed = self.settings.safety_notice;
         self.settings = imported.settings.sanitized();
+        self.settings.safety_notice = agreed;
         self.rebuild_belt_if_idle();
         self.update_ramp_lead();
         self.save();
@@ -3524,6 +3597,16 @@ impl App {
         if self.link == Link::Idle && self.run.is_none() {
             self.fresh_belt();
         }
+    }
+
+    /// Where the belt controller holds a target that asks for more, for the texts that say
+    /// so: the lower of the user's limit and this machine's maximum.
+    fn hold(&self) -> workouts::Hold {
+        workouts::Hold::new(
+            &self.settings.caps(),
+            self.speed_range().map(|r| r.maximum()),
+            self.incline_range().map(|r| r.maximum()),
+        )
     }
 
     /// The machine's speed range, if it reported a usable one.

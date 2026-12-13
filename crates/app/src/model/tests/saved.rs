@@ -45,7 +45,7 @@ fn rig_with(list: Vec<SavedDevice>, settings: Settings) -> Rig {
         SimConfig::full_control(),
     );
     rig.app = App::new(
-        rig.app.settings().clone(),
+        super::agreed(rig.app.settings().clone()),
         Some("simulated-treadmill,machine-check"),
     )
     .with_saved_devices(SavedDevices::from_list(list));

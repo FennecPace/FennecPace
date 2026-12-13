@@ -37,6 +37,7 @@ import { Format } from "../format.slint";
 import { AutoLap, Density, FeatureFlag, HrZone, MuteConfirm, QuickAxis, QuickButton, QuickEdit, SettingOption, SteppedValue, UnitSystem, VoiceMessage, Volume } from "../types.slint";
 import { LicenceRow } from "../types.slint";
 import { LicencesSheet } from "licences.slint";
+import { SafetyNoticeSheet } from "safety-notice.slint";
 import { ImportChooserSheet } from "import-chooser.slint";
 import { ImportFileRow } from "../globals.slint";
 import { Banner, Body, Button, ButtonKind, ButtonMetrics, ButtonSize, ButtonTint, Chip, Choice, IconName, ListRow, PageHeader, Panel, Scrim, ScrollThumb, SearchField, Segmented, Sheet, Small, Stepper, Switch, Tabs, Tone, ToneStyle, Caption } from "../components/kit.slint";
@@ -250,6 +251,11 @@ export component SettingsPage inherits Rectangle {
     in property <string> data-choose-empty;
     callback choose-import(int);
     callback cancel-import-choice();
+    // Phone transfer (see `PhoneTransfer`): its two rows, where the feature is on.
+    in property <bool> transfer-send;
+    in property <bool> transfer-receive;
+    callback send-to-phone();
+    callback receive-data();
     // About: the running version and the update checker (see `Updates`).
     in property <string> app-version;
     in property <bool> update-enabled: true;
@@ -266,6 +272,12 @@ export component SettingsPage inherits Rectangle {
     // About, "Licences": the notice text, and its sheet open.
     in property <string> licences;
     in-out property <bool> licences-open;
+    // About, "Safety notice": its text (see `SafetyNotice`), and its sheet open to read again.
+    in property <string> safety-title: "Before you run";
+    in property <string> safety-lead;
+    in property <[string]> safety-points;
+    in property <string> safety-close: "Close";
+    in-out property <bool> safety-open;
     // The sheet's "Libraries" part (see `LicencesSheet` and `Settings.licence-rows`).
     in property <[LicenceRow]> licence-rows;
     in property <string> licence-summary;
@@ -317,7 +329,7 @@ export component SettingsPage inherits Rectangle {
     //              24 Check my treadmill
     //   Data       25 Export my data, 26 Import data (where the platform can), 27 Export debug info
     //   About      28 Version with the update lines and buttons, 29 Check for updates,
-    //              30 Licences (then Experimental: `features`, Developer:
+    //              30 Licences, 31 Safety notice (then Experimental: `features`, Developer:
     //              `developer-features`)
     property <[SettingText]> rows: [
         { tab: 0, title: "Units", sub: "Display only. The treadmill always gets km/h." },
@@ -387,10 +399,21 @@ export component SettingsPage inherits Rectangle {
         // The row shows `licences-sub`; the search also reads the other spelling and the words
         // people look for it by.
         { tab: 5, title: "Licences", sub: root.licences-sub + " License open source third party" },
+        // The row shows `safety-sub`; the search also reads the words of the notice.
+        { tab: 5, title: "Safety notice", sub: root.safety-sub + " Warranty risk safety key limits" },
+        // Phone transfer (feature `phone-transfer`): rows of the Data tab, shown under its
+        // other rows. They stand last in this table so that no other row's number moves.
+        // 32 Send to phone (a computer), 33 Receive from another device. The search also
+        // reads the words people look for them by.
+        { tab: 4, title: "Send to phone", sub: "Shows a QR code. The phone fetches your data over your Wi-Fi." + " sync transfer barcode" },
+        { tab: 4, title: "Receive from another device", sub: "Takes the data a computer offers with Send to phone." + " sync transfer QR code link" },
     ];
+    property <string> safety-sub: "What you agreed to before your first run.";
+    property <string> send-sub: "Shows a QR code. The phone fetches your data over your Wi-Fi.";
+    property <string> receive-sub: "Takes the data a computer offers with Send to phone.";
     property <string> licences-sub: "Of the app and everything it is built with.";
     // The first row of each tab, and one past the last row.
-    property <[int]> tab-start: [0, 8, 15, 19, 25, 28, 31];
+    property <[int]> tab-start: [0, 8, 15, 19, 25, 28, 32];
     // The zone names, for the search of the zone limits.
     property <string> zone-names: root.zone-name(0) + " " + root.zone-name(1) + " " + root.zone-name(2) + " " + root.zone-name(3) + " " + root.zone-name(4);
     pure function zone-name(i: int) -> string {
@@ -402,7 +425,7 @@ export component SettingsPage inherits Rectangle {
     }
     // Whether row `i` exists on this platform and in this state.
     pure function present(i: int) -> bool {
-        i == 7 ? !root.compact : i == 13 ? root.voices-shown : i == 17 || i == 18 ? root.hr : i == 26 ? root.data-import-available : true
+        i == 7 ? !root.compact : i == 13 ? root.voices-shown : i == 17 || i == 18 ? root.hr : i == 26 ? root.data-import-available : i == 32 ? root.transfer-send : i == 33 ? root.transfer-receive : true
     }
     // Row `i` is on screen: in its open tab, or found by the search.
     pure function shown(i: int) -> bool {
@@ -444,7 +467,7 @@ export component SettingsPage inherits Rectangle {
 
     // A tab's panel: the open tab, or a group of results.
     pure function group(t: int) -> bool {
-        root.searching ? root.found-in(t) || (t == 1 && root.voice-found) : root.tab == t
+        root.searching ? root.found-in(t) || (t == 1 && root.voice-found) || (t == 4 && (root.shown(32) || root.shown(33))) : root.tab == t
     }
     property <bool> experimental-group: root.has-experimental && (root.searching ? root.experimental-found : root.tab == 5);
     property <bool> developer-group: root.searching ? root.developer-found : root.tab == 5;
@@ -1225,6 +1248,36 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
+                    if root.shown(32): send-to-phone := ListRow {
+                        title: root.rows[32].title;
+                        subtitle: root.send-sub;
+                        subtitle-lines: 0;
+
+                        Button {
+                            text: "Send";
+                            size: ButtonSize.small;
+                            enabled: !root.data-busy;
+                            clicked => {
+                                root.send-to-phone();
+                            }
+                        }
+                    }
+
+                    if root.shown(33): receive-data := ListRow {
+                        title: root.rows[33].title;
+                        subtitle: root.receive-sub;
+                        subtitle-lines: 0;
+
+                        Button {
+                            text: "Receive";
+                            size: ButtonSize.small;
+                            enabled: !root.data-busy;
+                            clicked => {
+                                root.receive-data();
+                            }
+                        }
+                    }
+
                     // The results, under all rows of the tab, so a result moves no row.
                     if (root.shown(25) || root.shown(26)) && (root.data-busy || root.data-message != ""): Banner {
                         tone: root.data-busy ? Tone.neutral : root.data-ok ? Tone.ok : Tone.danger;
@@ -1332,6 +1385,21 @@ export component SettingsPage inherits Rectangle {
                             }
                         }
                     }
+
+                    if root.shown(31): safety := ListRow {
+                        title: root.rows[31].title;
+                        subtitle: root.safety-sub;
+                        subtitle-lines: 0;
+
+                        Button {
+                            text: "Show";
+                            size: ButtonSize.small;
+                            label: "Show the safety notice";
+                            clicked => {
+                                root.safety-open = true;
+                            }
+                        }
+                    }
                 }
 
                 // Experimental (real experiments, off by default) and Developer (the simulated
@@ -1417,7 +1485,7 @@ export component SettingsPage inherits Rectangle {
     // ---------------------------------------------------- sheets of "Your data"
     property <length> sheet-width: min(root.width - 2 * Theme.space-page, 520px * Theme.zoom);
 
-    if root.data-export-open || root.data-confirm-open || root.data-choose-open || root.quick-sheet-open || root.mute-confirm.visible || root.licences-open: Scrim {
+    if root.data-export-open || root.data-confirm-open || root.data-choose-open || root.quick-sheet-open || root.mute-confirm.visible || root.licences-open || root.safety-open: Scrim {
         x: 0;
         y: 0;
         width: root.width;
@@ -1563,6 +1631,32 @@ export component SettingsPage inherits Rectangle {
             }
             close => {
                 root.licences-open = false;
+            }
+        }
+    }
+
+    // ---------------------------------------------------- About, "Safety notice"
+    // The notice of the first start, to read again: the same text, Close alone.
+    if root.safety-open: VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: root.compact ? end : center;
+        padding-left: (root.width - root.sheet-width) / 2;
+        padding-right: self.padding-left;
+        padding-bottom: Theme.space-page;
+        padding-top: Theme.space-page;
+
+        safety-sheet := SafetyNoticeSheet {
+            title: root.safety-title;
+            lead: root.safety-lead;
+            points: root.safety-points;
+            close: root.safety-close;
+            reading: true;
+            stacked: root.compact;
+            close-clicked => {
+                root.safety-open = false;
             }
         }
     }

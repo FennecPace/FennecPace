@@ -1,0 +1,309 @@
+//! Workout files in the library, end to end through the model: export, import, the flag, and an
+//! imported workout above the machine's maximum on the simulator.
+
+use std::time::Duration;
+
+use fennecpace_core::units::Speed;
+use fennecpace_core::workout::model::{Block, Step, StepEnd, StepKind, Target, Workout, WorkoutId};
+use fennecpace_ftms::codec::control_point::Request;
+use fennecpace_sim::SimConfig;
+
+use super::{Rig, secs};
+use crate::model::view::{RunMode, ToastTone};
+use crate::model::workout_share::{FileAnswer, ShareIntent};
+use crate::model::{App, Command, Settings, UiIntent};
+use crate::workout_file::{self, Incoming, WorkoutFile};
+
+fn timed(minutes: u64, centi_kmh: u16) -> Block {
+    Block::Step(Step::new(
+        StepKind::Work,
+        StepEnd::Time(Duration::from_secs(minutes * 60)),
+        Target::Speed(Speed::from_centi_kmh(centi_kmh)),
+    ))
+}
+
+fn mine() -> Vec<Workout> {
+    vec![
+        Workout {
+            id: WorkoutId::from_u128(0x100),
+            name: "Hills".to_owned(),
+            blocks: vec![timed(5, 900)],
+        },
+        Workout {
+            id: WorkoutId::from_u128(0x101),
+            name: "Tempo".to_owned(),
+            blocks: vec![timed(20, 1100)],
+        },
+    ]
+}
+
+fn with_workouts(mut rig: Rig, list: Vec<Workout>) -> Rig {
+    let app = std::mem::replace(&mut rig.app, App::new(Settings::default(), None));
+    rig.app = app.with_workouts(list);
+    rig
+}
+
+fn share(rig: &mut Rig, intent: ShareIntent) {
+    rig.ui(UiIntent::WorkoutShare(intent));
+}
+
+/// Picks a file holding `workouts` (name, blocks) through "Import workouts".
+fn import(rig: &mut Rig, workouts: Vec<(&str, Vec<Block>)>) {
+    rig.workout_pick = Some(FileAnswer::Read(Ok((
+        "coach.fpworkouts".to_owned(),
+        WorkoutFile {
+            workouts: workouts
+                .into_iter()
+                .map(|(name, blocks)| Incoming {
+                    name: name.to_owned(),
+                    blocks: Ok(blocks),
+                })
+                .collect(),
+        },
+    ))));
+    share(rig, ShareIntent::Import);
+}
+
+fn last_toast(rig: &Rig) -> (String, String, ToastTone) {
+    let toast = rig
+        .view()
+        .notices
+        .toasts
+        .last()
+        .cloned()
+        .unwrap_or_default();
+    (toast.title, toast.message, toast.tone)
+}
+
+#[test]
+fn on_in_a_fresh_install_and_hidden_when_switched_off() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    assert!(rig.view().share.enabled);
+    rig.ui(UiIntent::SetFeature("workout-sharing".to_owned(), false));
+    assert!(!rig.view().share.enabled);
+    let before = rig.commands.len();
+    share(&mut rig, ShareIntent::Import);
+    share(&mut rig, ShareIntent::StartSelecting);
+    share(&mut rig, ShareIntent::ExportOne(0));
+    assert_eq!(
+        rig.commands.len(),
+        before,
+        "no entry works with the flag off"
+    );
+    assert!(!rig.view().share.selecting);
+}
+
+#[test]
+fn an_import_only_adds_and_leaves_every_workout_as_it_was() {
+    let rig = Rig::new(SimConfig::full_control());
+    let mut rig = with_workouts(rig, mine());
+    let before = rig.app.view();
+    import(
+        &mut rig,
+        vec![
+            ("hills", vec![timed(3, 2400)]),
+            ("Hills", vec![timed(4, 1000)]),
+            ("Skip me", vec![timed(1, 800)]),
+            ("Tempo", vec![timed(20, 1100)]),
+        ],
+    );
+    let view = rig.view().share;
+    assert!(view.review_open);
+    let names: Vec<_> = view.rows.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["hills #2", "Hills #3", "Skip me", "Tempo #2"]);
+    assert!(!view.rows[3].ticked, "already there");
+    share(&mut rig, ShareIntent::SetTicked(2, false));
+    share(&mut rig, ShareIntent::Rename(1, "Short hills".to_owned()));
+    share(&mut rig, ShareIntent::Confirm);
+    let Some(Command::SaveWorkouts(stored)) = rig.commands.last().cloned() else {
+        panic!("stored");
+    };
+    // The two saved workouts are exactly as before, ids included; the two ticked ones follow.
+    assert_eq!(stored[..2], mine()[..]);
+    assert_eq!(stored.len(), 4);
+    assert_eq!(stored[2].name, "hills #2");
+    assert_eq!(stored[2].blocks, vec![timed(3, 2400)], "stored as written");
+    assert_eq!(stored[3].name, "Short hills");
+    assert!(stored[2].id != stored[3].id && stored[2].id.as_u128() > 0x101);
+    assert!(!rig.view().share.review_open);
+    assert_eq!(
+        last_toast(&rig),
+        (
+            "Workouts imported".to_owned(),
+            "2 workouts added to your library.".to_owned(),
+            ToastTone::Info
+        )
+    );
+    // The settings and the caps are not touched.
+    assert_eq!(rig.app.view().settings, before.settings);
+}
+
+#[test]
+fn nothing_is_stored_before_the_confirmation_or_after_cancel() {
+    let mut rig = with_workouts(Rig::new(SimConfig::full_control()), mine());
+    import(&mut rig, vec![("New", vec![timed(1, 800)])]);
+    share(&mut rig, ShareIntent::Cancel);
+    assert!(
+        !rig.commands
+            .iter()
+            .any(|c| matches!(c, Command::SaveWorkouts(_)))
+    );
+    assert_eq!(rig.app.view().workouts.workouts.len(), 2);
+}
+
+#[test]
+fn an_import_is_refused_while_a_run_is_open() {
+    let mut rig = Rig::connected();
+    rig.ui(UiIntent::StartFreeRun);
+    let before = rig.commands.len();
+    share(&mut rig, ShareIntent::Import);
+    assert!(
+        !rig.commands[before..]
+            .iter()
+            .any(|c| matches!(c, Command::FindWorkoutFile))
+    );
+    assert_eq!(
+        last_toast(&rig),
+        (
+            "Workouts not imported".to_owned(),
+            "Workouts cannot be imported while a run is open.".to_owned(),
+            ToastTone::Warning
+        )
+    );
+    // A file read before the run opened is let go when it arrives.
+    let mut rig = Rig::connected();
+    share(&mut rig, ShareIntent::Import);
+    rig.ui(UiIntent::StartFreeRun);
+    assert_eq!(rig.view().run.mode, RunMode::Free);
+    rig.input(crate::model::Input::WorkoutFile(FileAnswer::Read(Ok((
+        "late.fpworkouts".to_owned(),
+        WorkoutFile {
+            workouts: vec![Incoming {
+                name: "Late".to_owned(),
+                blocks: Ok(vec![timed(1, 800)]),
+            }],
+        },
+    )))));
+    assert!(!rig.view().share.review_open);
+}
+
+#[test]
+fn a_ticked_set_and_a_template_are_exported_as_workouts() {
+    let mut rig = with_workouts(Rig::new(SimConfig::full_control()), mine());
+    rig.ui(UiIntent::ShowTemplates(true));
+    share(&mut rig, ShareIntent::StartSelecting);
+    share(&mut rig, ShareIntent::Toggle(1));
+    share(&mut rig, ShareIntent::Toggle(2));
+    let view = rig.view().share;
+    assert_eq!(view.export_label, "Export 2");
+    assert_eq!(view.ticked[..3], [false, true, true]);
+    share(&mut rig, ShareIntent::ExportSelected);
+    let file = workout_file::parse(
+        std::str::from_utf8(rig.workout_files.last().expect("written")).expect("text"),
+    )
+    .expect("readable");
+    let names: Vec<_> = file.workouts.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Tempo", "Anaerobic intervals"],
+        "the template as a workout"
+    );
+    assert_eq!(last_toast(&rig).0, "Workouts exported");
+    assert!(!rig.view().share.selecting);
+    // One workout from the editor.
+    share(&mut rig, ShareIntent::ExportOne(0));
+    let file = workout_file::parse(
+        std::str::from_utf8(rig.workout_files.last().expect("written")).expect("text"),
+    )
+    .expect("readable");
+    assert_eq!(file.workouts.len(), 1);
+    assert_eq!(file.workouts[0].blocks, Ok(mine()[0].blocks.clone()));
+}
+
+/// An imported step above the machine's maximum: the belt is held at the machine maximum,
+/// the step ends by its time and the workout carries on.
+#[test]
+fn an_imported_step_above_the_machine_runs_at_its_maximum_and_the_workout_carries_on() {
+    // Cap 25.0 km/h; the simulator's maximum is 20.0 km/h.
+    let settings = Settings {
+        cap_speed: 2500,
+        ..Settings::default()
+    };
+    let mut rig = Rig::with(
+        settings,
+        Some("simulated-treadmill"),
+        SimConfig::full_control(),
+    );
+    rig.connect();
+    import(
+        &mut rig,
+        vec![("Fast", vec![timed(1, 2400), timed(1, 800)])],
+    );
+    let note = rig.view().share.rows[0].note.clone();
+    assert_eq!(
+        note,
+        "Goes up to 24.0 km/h. Your treadmill goes up to 20.0 km/h: the belt stops rising there."
+    );
+    share(&mut rig, ShareIntent::Confirm);
+    rig.start_belt();
+    rig.ui(UiIntent::SelectWorkout(0));
+    rig.ui(UiIntent::StartSelected);
+    let sheet = rig.view().notices.start_confirm;
+    assert!(sheet.visible && !sheet.over_cap);
+    let before = rig.write_count();
+    rig.ui(UiIntent::ConfirmStart);
+    rig.advance(secs(50));
+    let highest = rig
+        .writes_since(before)
+        .iter()
+        .filter_map(|r| match r {
+            Request::SetTargetSpeed(speed) => Some(*speed),
+            _ => None,
+        })
+        .max();
+    assert_eq!(highest, Some(2000), "held at the machine maximum");
+    assert_eq!(rig.sim_target(), 2000);
+    assert_eq!(rig.view().run.workout.step_index, 0);
+    // The step ends by its time and the next one runs.
+    rig.advance(secs(20));
+    assert_eq!(rig.view().run.workout.step_index, 1);
+    rig.advance(secs(15));
+    assert_eq!(rig.sim_target(), 800, "ramped down to the next step");
+    rig.advance(secs(40));
+    assert_eq!(rig.view().run.mode, RunMode::None, "finished");
+}
+
+/// An imported step above the user's limit is stored as written and runs held at the limit
+/// (the rule for every workout, `held.rs`); the limit itself is untouched.
+#[test]
+fn an_imported_step_above_the_user_limit_runs_held_at_the_limit() {
+    let mut rig = Rig::connected();
+    import(&mut rig, vec![("Fast", vec![timed(1, 1500)])]);
+    assert_eq!(
+        rig.view().share.rows[0].note,
+        "Goes up to 15.0 km/h. Your limit is 12.0 km/h: the belt stops rising there."
+    );
+    share(&mut rig, ShareIntent::Confirm);
+    rig.start_belt();
+    rig.ui(UiIntent::SelectWorkout(0));
+    assert!(rig.view().workouts.can_start);
+    rig.ui(UiIntent::StartSelected);
+    assert!(rig.view().notices.start_confirm.over_cap);
+    let before = rig.write_count();
+    rig.ui(UiIntent::ConfirmStart);
+    rig.advance(secs(40));
+    let highest = rig
+        .writes_since(before)
+        .iter()
+        .filter_map(|r| match r {
+            Request::SetTargetSpeed(speed) => Some(*speed),
+            _ => None,
+        })
+        .max();
+    assert_eq!(highest, Some(1200), "held at the limit");
+    assert_eq!(
+        rig.view().settings.cap_speed,
+        1200,
+        "the limit is untouched"
+    );
+}

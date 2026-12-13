@@ -1,0 +1,33 @@
+// Preview only: a workout run on a phone whose current and later steps are held at the
+// user's limit. The list shows what the workout asks and where the belt is held.
+
+import { Theme } from "../theme/tokens.slint";
+import { Run } from "../globals.slint";
+import { RunMode, StepKind, StepEnd, StepState } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 780px;
+
+    init => {
+        Theme.phone-layout = true;
+        Run.mode = RunMode.workout;
+        Run.workout.step-index = 1;
+        Run.workout.step-count = 5;
+        Run.telemetry.speed = 1200;
+        Run.targets.speed = 1200;
+        Run.lap-flash.serial = 0;
+        Run.steps = [
+            { kind: StepKind.warmup, end: StepEnd.time, duration-s: 600, speed: 800, incline: 10, state: StepState.done },
+            { kind: StepKind.work, end: StepEnd.distance, distance-m: 1000, speed: 2400, incline: 10, state: StepState.current, speed-held: true, held-speed: 1200 },
+            { kind: StepKind.recover, end: StepEnd.time, duration-s: 120, speed: 700, incline: 10, state: StepState.upcoming },
+            { kind: StepKind.work, end: StepEnd.time, duration-s: 180, speed: 1000, incline: 120, state: StepState.upcoming, incline-held: true, held-incline: 100 },
+            { kind: StepKind.cooldown, end: StepEnd.time, duration-s: 420, speed: 600, incline: 0, state: StepState.upcoming },
+        ];
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

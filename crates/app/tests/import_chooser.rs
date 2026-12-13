@@ -10,6 +10,8 @@
     reason = "test code: a failed expectation is a failed test"
 )]
 
+mod support;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -85,7 +87,7 @@ fn a_file_chosen_in_the_list_is_checked_and_a_cancelled_list_says_nothing() {
     let controller = attach(
         &window,
         Options {
-            settings_path: Some(dir.join("settings.json")),
+            settings_path: Some(support::agreed(&dir.join("settings.json"))),
             features: None,
             exporter: None,
             import_from: Some(Arc::new(picker)),
@@ -93,6 +95,7 @@ fn a_file_chosen_in_the_list_is_checked_and_a_cancelled_list_says_nothing() {
             speaker: None,
             foot_pod: None,
             zone: None,
+            transfer_address: None,
         },
     )
     .expect("controller");

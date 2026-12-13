@@ -1,0 +1,21 @@
+// Preview only: the safety notice of the first start over the Devices page, 360x780.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, SafetyNotice } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 780px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.devices;
+        SafetyNotice.shown = true;
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

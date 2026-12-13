@@ -173,6 +173,12 @@ export struct RunStep {
     speed: int,               // belt speed after pace conversion, 0.01 km/h
     incline: int,
     state: StepState,
+    // The step asks for more than the user's limit or the machine's maximum: the belt is held
+    // at `held-speed` (0.01 km/h) or `held-incline` (0.1 %) for it.
+    speed-held: bool,
+    held-speed: int,
+    incline-held: bool,
+    held-incline: int,
 }
 
 // Short state of the belt speed, shown in the speed tile's detail line.
@@ -228,11 +234,11 @@ export struct StartConfirm {
     cap-speed: int,
     cap-incline: int,
     today-offset-s: int,
-    // The workout goes above a cap: Start stays off until the cap is raised on purpose.
+    // The workout goes above a cap: its highest figure is marked. Start stays on.
     over-cap: bool,
-    // The workout is within the caps but above what this machine can do: says where the belt
-    // is held. Empty otherwise.
-    machine-note: string,
+    // The workout goes above the user's limit or above what this machine can do: says where
+    // the belt is held. Empty otherwise.
+    held-note: string,
 }
 
 // The console changed a target (machine status event). The machine wins (safety rule).
@@ -584,4 +590,23 @@ export struct Watch {
 export struct LicenceRow {
     name: string,
     detail: string,
+}
+
+// Phone transfer (see `PhoneTransfer`): where the "Send to phone" sheet stands.
+export enum TransferSend {
+    closed,
+    preparing,  // the data is written, the listener opened
+    waiting,    // the code is shown; no device fetches yet
+    sending,    // a device is fetching
+    done,       // the other device confirmed the file
+    failed,     // nothing (confirmed) was sent
+}
+
+// Phone transfer: where the "Receive from another device" sheet stands.
+export enum TransferReceive {
+    closed,
+    paste,     // the field for a pasted link
+    ask,       // the question: fetch from this address?
+    fetching,
+    failed,    // nothing was received
 }

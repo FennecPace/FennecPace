@@ -33,7 +33,7 @@ fn rig_with(settings: Settings, ready: &[VoiceChoice]) -> Rig {
         None,
         fennecpace_sim::SimConfig::full_control(),
     );
-    rig.app = App::new(settings, None)
+    rig.app = App::new(super::agreed(settings), None)
         .with_voice(true)
         .with_voices(true, Some(Kathleen), ready);
     rig
@@ -90,7 +90,7 @@ fn without_the_built_in_voice_the_row_is_hidden_and_the_system_speaks() {
         None,
         fennecpace_sim::SimConfig::full_control(),
     );
-    rig.app = App::new(Settings::default(), None)
+    rig.app = App::new(super::agreed(Settings::default()), None)
         .with_voice(true)
         .with_voices(false, Some(Kathleen), &[]);
     assert!(!rig.view().settings.voices_shown);
@@ -339,7 +339,7 @@ fn phone(ready: &[VoiceChoice]) -> Rig {
         None,
         fennecpace_sim::SimConfig::full_control(),
     );
-    rig.app = App::new(settings, None)
+    rig.app = App::new(super::agreed(settings), None)
         .with_voice(true)
         .with_voices(true, None, ready);
     rig

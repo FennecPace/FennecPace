@@ -482,6 +482,27 @@ mod tests {
     }
 
     #[test]
+    fn a_file_without_the_safety_notice_key_never_agreed_and_an_agreement_loads_back() {
+        let path = temp_dir().join(FILE_NAME);
+        fs::write(&path, r#"{"version":2,"units":"metric"}"#).expect("written");
+        let Loaded::Read(settings) = load(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(settings.safety_notice, 0);
+        assert_eq!(
+            Settings::default().safety_notice,
+            0,
+            "a fresh install never agreed"
+        );
+        let agreed = Settings {
+            safety_notice: 1,
+            ..Settings::default()
+        };
+        save(&path, &agreed).expect("saved");
+        assert!(matches!(load(&path), Loaded::Read(s) if s.safety_notice == 1));
+    }
+
+    #[test]
     fn a_file_without_the_profile_key_shows_the_profile() {
         let path = temp_dir().join(FILE_NAME);
         fs::write(&path, r#"{"units":"metric"}"#).expect("written");

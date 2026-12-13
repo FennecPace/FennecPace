@@ -1,0 +1,43 @@
+// A QR code for a phone's camera: dark modules on a light ground, in every theme, because
+// scanners expect that.
+//   code    the image of the code with its light border of four modules (the host draws it:
+//           black on white, a whole number of pixels a module)
+//   size    side length; a phone reads a code of some 50 modules from a monitor at 220 px up
+//   active  false: no code is shown (none yet, or it is spent) and the slot keeps its size, so
+//           nothing around it moves. Children are drawn over the slot (a line that says why).
+//
+//     QrCode { code: PhoneTransfer.code; size: 264px; active: waiting; }
+
+import { Theme } from "../theme/tokens.slint";
+
+export component QrCode inherits Rectangle {
+    in property <image> code;
+    in property <length> size: 240px;
+    in property <bool> active: true;
+    in property <string> label: "QR code";
+
+    width: root.size;
+    height: root.size;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: Theme.radius-sm;
+    border-width: root.active ? 0 : Theme.border-width;
+    border-color: Theme.border;
+    background: root.active ? Theme.code-ground : Theme.surface-sunken;
+    clip: true;
+    accessible-role: AccessibleRole.image;
+    accessible-label: root.label;
+
+    if root.active: Image {
+        x: 0;
+        y: 0;
+        width: root.size;
+        height: root.size;
+        source: root.code;
+        image-fit: contain;
+        // Module edges stay sharp when the code is scaled.
+        image-rendering: pixelated;
+    }
+
+    @children
+}

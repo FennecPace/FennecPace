@@ -1,0 +1,18 @@
+// Preview only: the workout library on the desktop with the export and import entries.
+
+import { Nav, WorkoutShare } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.workouts;
+        WorkoutShare.enabled = true;
+    }
+
+    AppRoot {
+    }
+}

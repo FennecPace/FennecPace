@@ -12,6 +12,8 @@
     reason = "test code: a failed expectation is a failed test"
 )]
 
+mod support;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -86,7 +88,7 @@ fn check_export_and_control_test_with_the_simulator_in_the_real_window() {
     let controller = attach(
         &window,
         Options {
-            settings_path: Some(settings.clone()),
+            settings_path: Some(support::agreed(&settings)),
             features: Some("simulated-treadmill,machine-check".to_owned()),
             exporter: Some(Arc::clone(&kept) as Arc<dyn ReportExporter>),
             import_from: None,
@@ -94,6 +96,7 @@ fn check_export_and_control_test_with_the_simulator_in_the_real_window() {
             speaker: None,
             foot_pod: None,
             zone: None,
+            transfer_address: None,
         },
     )
     .expect("controller");

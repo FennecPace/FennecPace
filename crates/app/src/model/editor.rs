@@ -401,7 +401,7 @@ fn step_row(
     }
 }
 
-/// "Step 2 (Run) asks 16.7 km/h; your speed cap is 12.0 km/h."
+/// "Step 2 (Run) asks 16.7 km/h; it is held at your speed cap of 12.0 km/h."
 fn cap_text(number: usize, step: &Step, ctx: RowContext) -> String {
     let kind = match step.kind {
         StepKind::Warmup => "Warm-up",
@@ -413,7 +413,7 @@ fn cap_text(number: usize, step: &Step, ctx: RowContext) -> String {
     let (speed_over, _) = over_cap(step, ctx);
     if speed_over {
         format!(
-            "Step {number} ({kind}) asks {}; your speed cap is {}.",
+            "Step {number} ({kind}) asks {}; it is held at your speed cap of {}.",
             fields::speed_label(
                 Speed::from_centi_kmh(belt_speed(step, ctx.increment)),
                 ctx.units
@@ -422,7 +422,7 @@ fn cap_text(number: usize, step: &Step, ctx: RowContext) -> String {
         )
     } else {
         format!(
-            "Step {number} ({kind}) asks {}; your incline cap is {}.",
+            "Step {number} ({kind}) asks {}; it is held at your incline cap of {}.",
             step.incline.map_or_else(String::new, fields::incline_label),
             fields::incline_label(ctx.caps.max_incline()),
         )
@@ -610,7 +610,7 @@ mod tests {
         assert!(rows[4].can_move_up && !rows[4].can_move_down);
         assert_eq!(
             cap,
-            "Step 2 (Run) asks 16.7 km/h; your speed cap is 12.0 km/h."
+            "Step 2 (Run) asks 16.7 km/h; it is held at your speed cap of 12.0 km/h."
         );
     }
 
@@ -634,7 +634,7 @@ mod tests {
         assert!(rows[1].over_cap);
         assert_eq!(
             cap,
-            "Step 2 (Cool-down) asks 12 %; your incline cap is 10 %."
+            "Step 2 (Cool-down) asks 12 %; it is held at your incline cap of 10 %."
         );
     }
 

@@ -436,6 +436,10 @@ pub struct RunStep {
     pub speed: i32,
     pub incline: i32,
     pub state: StepState,
+    pub speed_held: bool,
+    pub held_speed: i32,
+    pub incline_held: bool,
+    pub held_incline: i32,
 }
 
 /// The `Run` global.
@@ -527,10 +531,11 @@ pub struct StartConfirm {
     pub cap_speed: i32,
     pub cap_incline: i32,
     pub today_offset_s: i32,
+    /// A step asks for more than the user's limits. It marks the figure; Start stays on.
     pub over_cap: bool,
-    /// Says that this machine cannot reach the workout's highest step, which is within the
-    /// caps; empty otherwise.
-    pub machine_note: String,
+    /// Says where steps above the user's limit or the machine's maximum are held; empty when
+    /// every step runs as written.
+    pub held_note: String,
 }
 
 /// `ConsoleOverride`.
@@ -1133,10 +1138,34 @@ pub struct View {
     pub quit: bool,
     pub troubleshooting: TroubleshootingView,
     pub data: DataView,
+    pub transfer: TransferView,
+    /// Workout files of the library (feature `workout-sharing`).
+    pub share: WorkoutShareView,
     pub update: UpdateView,
     /// The display should stay on now ([`super::App::screen_on_wanted`]). Read by the
     /// platform's screen keeper, not shown.
     pub screen_on: bool,
+    pub safety_notice: SafetyNoticeView,
+}
+
+/// The `SafetyNotice` global: the notice over the whole app, and its text for Settings, About.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SafetyNoticeView {
+    /// Up over every page until the user agrees. Never while a run is open.
+    pub shown: bool,
+    /// Title of the sheet.
+    pub title: String,
+    /// The line under the title.
+    pub lead: String,
+    /// The five points, in order.
+    pub points: Vec<String>,
+    /// The primary button: "I understand and agree".
+    pub agree: String,
+    /// The second button beside agree; empty where the platform has none (Android: the
+    /// system's Back and Home leave the app).
+    pub quit: String,
+    /// The button of the notice opened again from Settings.
+    pub close: String,
 }
 
 /// Whether the session log is being written. `LogStatus` in ui/types.slint.
@@ -1167,6 +1196,66 @@ pub struct TroubleshootingView {
     pub export_ok: bool,
     /// Where the zip went, or why it could not be written. Empty: nothing to say.
     pub export_message: String,
+}
+
+/// The `WorkoutShare` global: workout files in the library (feature `workout-sharing`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror the `WorkoutShare` global")]
+pub struct WorkoutShareView {
+    /// The feature is on: the library offers export and import.
+    pub enabled: bool,
+    /// The list is a selection for "Export n".
+    pub selecting: bool,
+    /// Per list entry, in the order of [`WorkoutsView::workouts`]: ticked in the selection.
+    pub ticked: Vec<bool>,
+    /// "Export", "Export 3".
+    pub export_label: String,
+    pub can_export_selected: bool,
+    /// A file is being written or read; `busy_text` says which.
+    pub busy: bool,
+    pub busy_text: String,
+    /// The desktop's chooser of workout files.
+    pub choose_open: bool,
+    pub choose_files: Vec<ImportFileRow>,
+    /// Shown instead of the list when it is empty: where the app looked.
+    pub choose_empty: String,
+    /// The import sheet.
+    pub review_open: bool,
+    /// The file, as shown.
+    pub review_file: String,
+    pub rows: Vec<ShareRow>,
+    /// "Import 2 workouts".
+    pub confirm_text: String,
+    pub can_confirm: bool,
+}
+
+/// `ShareRow`: one workout of the file being imported.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `ShareRow` in globals.slint")]
+pub struct ShareRow {
+    /// The name as typed (at first the proposal).
+    pub name: String,
+    /// The name in the file.
+    pub original: String,
+    pub ticked: bool,
+    /// The file's checks passed: it can be ticked.
+    pub importable: bool,
+    /// Planned time, s; 0: not known (a step ends by distance or is open).
+    pub duration_s: i32,
+    /// Planned distance, m; 0: not known.
+    pub distance_m: i32,
+    /// Top speed, 0.01 km/h.
+    pub peak_speed: i32,
+    /// Top incline, 0.1 %.
+    pub peak_incline: i32,
+    /// Under the name: why it cannot be imported under this name (`name_error`), or that the
+    /// name was changed because it was taken; "" for nothing.
+    pub name_note: String,
+    pub name_error: bool,
+    /// About the workout: already there, above the limits, or why it cannot be imported.
+    pub note: String,
+    /// `note` says the workout cannot be imported.
+    pub note_warning: bool,
 }
 
 /// The `Updates` global: Settings, "About".
@@ -1213,6 +1302,62 @@ pub struct DataView {
     pub choose_open: bool,
     pub choose_files: Vec<ImportFileRow>,
     pub choose_empty: String,
+}
+
+/// Where the "Send to phone" sheet stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TransferSend {
+    /// Not open.
+    #[default]
+    Closed,
+    /// The data is written and the listener opened.
+    Preparing,
+    /// The code is shown; no device fetches yet.
+    Waiting,
+    /// A device is fetching.
+    Sending,
+    /// The other device confirmed the file.
+    Done,
+    /// Nothing (confirmed) was sent: `send_message` says why.
+    Failed,
+}
+
+/// Where the "Receive from another device" sheet stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TransferReceive {
+    /// Not open.
+    #[default]
+    Closed,
+    /// The field for a pasted link.
+    Paste,
+    /// The question: fetch from `receive_from`?
+    Ask,
+    /// Fetching from `receive_from`.
+    Fetching,
+    /// Nothing was received: `receive_message` says why.
+    Failed,
+}
+
+/// `PhoneTransfer`: the two sheets of the phone transfer and its two Settings rows.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror the `PhoneTransfer` global")]
+pub struct TransferView {
+    /// The feature is on and this platform sends: the "Send to phone" row is shown.
+    pub send_offered: bool,
+    /// The feature is on: the "Receive from another device" row is shown.
+    pub receive_offered: bool,
+    pub send: TransferSend,
+    /// The link of the code, with the offer's secret; prints without it.
+    pub send_link: crate::transfer::link::LinkText,
+    /// This device's address on the local network.
+    pub send_address: String,
+    /// Why nothing was sent.
+    pub send_message: String,
+    pub receive: TransferReceive,
+    /// The address the link names.
+    pub receive_from: String,
+    /// Why nothing was received.
+    pub receive_message: String,
 }
 
 /// A data file in the desktop's chooser.

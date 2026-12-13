@@ -1,0 +1,22 @@
+// Preview only: the workout import sheet (conflict) on a small phone, 360 x 780.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+import { ImportPreview } from "workout-import-data.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 780px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.workouts;
+        ImportPreview.fill("conflict");
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

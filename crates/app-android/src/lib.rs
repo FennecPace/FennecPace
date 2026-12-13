@@ -19,6 +19,9 @@
 //! - "Import data" opens the system's document picker (`pick`): the activity copies the chosen
 //!   document into its cache and hands the copy back here; it is checked exactly as on the
 //!   desktop.
+//! - Phone transfer (feature `phone-transfer`): the system opens a `fennecpace://receive` link,
+//!   read by the camera from the QR code a computer shows, in the activity; it hands the text
+//!   here (`link`) and the app asks the user. The phone offers no "Send to phone".
 //! - "Send speed to a watch" (feature `foot-pod`) runs the app's own GATT server and advertiser
 //!   (`foot_pod`, `FootPodServer.kt`): the phone acts as a foot pod. Desktops have none.
 //! - Updates (Settings, "About"): the APK of a newer release is downloaded into the app's own
@@ -34,6 +37,8 @@
 mod android;
 #[cfg(target_os = "android")]
 mod foot_pod;
+#[cfg(target_os = "android")]
+mod link;
 #[cfg(target_os = "android")]
 mod pick;
 #[cfg(target_os = "android")]

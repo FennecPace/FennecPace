@@ -88,16 +88,18 @@ struct WorkoutDto {
     blocks: Vec<BlockDto>,
 }
 
+/// One block as the file writes it. Also the block of a workout file
+/// ([`crate::workout_file`]).
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-enum BlockDto {
+pub(crate) enum BlockDto {
     Step(StepDto),
     Repeat(RepeatDto),
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-struct RepeatDto {
+pub(crate) struct RepeatDto {
     count: u16,
     skip_last_recovery: bool,
     steps: Vec<StepDto>,
@@ -105,7 +107,7 @@ struct RepeatDto {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-struct StepDto {
+pub(crate) struct StepDto {
     kind: KindDto,
     end: EndDto,
     target: TargetDto,
@@ -117,7 +119,7 @@ struct StepDto {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-enum KindDto {
+pub(crate) enum KindDto {
     Warmup,
     Work,
     Recover,
@@ -127,7 +129,7 @@ enum KindDto {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-enum EndDto {
+pub(crate) enum EndDto {
     TimeMs(u64),
     DistanceM(u32),
     Open,
@@ -135,7 +137,7 @@ enum EndDto {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-enum TargetDto {
+pub(crate) enum TargetDto {
     PaceSPerKm(u16),
     SpeedCentiKmh(u16),
     Keep,
@@ -203,6 +205,34 @@ fn step(dto: StepDto) -> Result<Step, String> {
     })
 }
 
+/// A block as the file writes it.
+pub(crate) fn block_dto(block: &Block) -> BlockDto {
+    match block {
+        Block::Step(s) => BlockDto::Step(step_dto(s)),
+        Block::Repeat(r) => BlockDto::Repeat(RepeatDto {
+            count: r.count.get(),
+            skip_last_recovery: r.skip_last_recovery,
+            steps: r.steps.iter().map(step_dto).collect(),
+        }),
+    }
+}
+
+/// A block read from the file.
+///
+/// # Errors
+///
+/// A repeat count of 0 or a named pace id that is not 32 hex digits.
+pub(crate) fn block(dto: BlockDto) -> Result<Block, String> {
+    match dto {
+        BlockDto::Step(s) => step(s).map(Block::Step),
+        BlockDto::Repeat(r) => Ok(Block::Repeat(Repeat {
+            count: NonZeroU16::new(r.count).ok_or_else(|| "a repeat count of 0".to_owned())?,
+            skip_last_recovery: r.skip_last_recovery,
+            steps: r.steps.into_iter().map(step).collect::<Result<_, _>>()?,
+        })),
+    }
+}
+
 fn to_dto(workouts: &[Workout]) -> FileDto {
     FileDto {
         version: FORMAT_VERSION,
@@ -211,18 +241,7 @@ fn to_dto(workouts: &[Workout]) -> FileDto {
             .map(|w| WorkoutDto {
                 id: hex(w.id.as_u128()),
                 name: w.name.clone(),
-                blocks: w
-                    .blocks
-                    .iter()
-                    .map(|b| match b {
-                        Block::Step(s) => BlockDto::Step(step_dto(s)),
-                        Block::Repeat(r) => BlockDto::Repeat(RepeatDto {
-                            count: r.count.get(),
-                            skip_last_recovery: r.skip_last_recovery,
-                            steps: r.steps.iter().map(step_dto).collect(),
-                        }),
-                    })
-                    .collect(),
+                blocks: w.blocks.iter().map(block_dto).collect(),
             })
             .collect(),
     }
@@ -237,19 +256,7 @@ fn from_dto(file: FileDto) -> Result<Vec<Workout>, String> {
             if !ids.insert(id) {
                 return Err(format!("two workouts have the id {}", w.id));
             }
-            let blocks = w
-                .blocks
-                .into_iter()
-                .map(|b| match b {
-                    BlockDto::Step(s) => step(s).map(Block::Step),
-                    BlockDto::Repeat(r) => Ok(Block::Repeat(Repeat {
-                        count: NonZeroU16::new(r.count)
-                            .ok_or_else(|| "a repeat count of 0".to_owned())?,
-                        skip_last_recovery: r.skip_last_recovery,
-                        steps: r.steps.into_iter().map(step).collect::<Result<_, _>>()?,
-                    })),
-                })
-                .collect::<Result<_, _>>()?;
+            let blocks = w.blocks.into_iter().map(block).collect::<Result<_, _>>()?;
             Ok(Workout {
                 id: WorkoutId::from_u128(id),
                 name: w.name,

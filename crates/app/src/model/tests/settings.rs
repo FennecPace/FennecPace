@@ -70,9 +70,10 @@ fn the_switch_lists_hold_only_experiments() {
     let keys = |list: &[crate::model::view::FeatureFlag]| {
         list.iter().map(|f| f.key.clone()).collect::<Vec<_>>()
     };
+    assert_eq!(keys(&view.features), ["phone-transfer"]);
     assert!(
-        keys(&view.features).is_empty(),
-        "no experiment in Experimental"
+        view.features.iter().all(|f| !f.enabled),
+        "an experiment is off by default"
     );
     assert_eq!(
         keys(&view.developer_features),

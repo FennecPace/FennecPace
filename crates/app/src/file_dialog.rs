@@ -32,11 +32,30 @@ const ALL_FILES: &str = "All files";
 /// The import: one data file, from anywhere on the computer.
 #[must_use]
 pub fn open_data_file() -> Picked {
+    open_file("Import data", DATA_FILES, "json")
+}
+
+/// The import of workouts: one workout file, from anywhere on the computer.
+#[must_use]
+pub fn open_workout_file() -> Picked {
+    open_file(
+        "Import workouts",
+        WORKOUT_FILES,
+        crate::workout_file::EXTENSION,
+    )
+}
+
+/// The filter name of the user's data file.
+const DATA_FILES: &str = "FennecPace data files";
+/// The filter name of a workout file.
+const WORKOUT_FILES: &str = "FennecPace workout files";
+
+fn open_file(title: &str, files: &str, extension: &str) -> Picked {
     let filter = Filter {
-        name: "FennecPace data files".to_owned(),
-        extension: "json".to_owned(),
+        name: files.to_owned(),
+        extension: extension.to_owned(),
     };
-    match platform::open("Import data", &filter) {
+    match platform::open(title, &filter) {
         DialogAnswer::Path(path) => Picked::File(PickedFile {
             name: path.display().to_string(),
             path,
@@ -60,6 +79,7 @@ fn title(kind: Option<FileKind>) -> &'static str {
         Some(FileKind::Run) => "Export run",
         Some(FileKind::CheckReport) => "Export check report",
         Some(FileKind::DebugInfo) => "Export debug info",
+        Some(FileKind::Workouts) => "Export workouts",
         None => "Save file",
     }
 }
@@ -72,7 +92,8 @@ fn filter_for(kind: Option<FileKind>, name: &str) -> Filter {
         .map(|(_, e)| e.to_owned())
         .unwrap_or_default();
     let name = match kind {
-        Some(FileKind::Data) => "FennecPace data files".to_owned(),
+        Some(FileKind::Data) => DATA_FILES.to_owned(),
+        Some(FileKind::Workouts) => WORKOUT_FILES.to_owned(),
         _ if extension.is_empty() => ALL_FILES.to_owned(),
         _ => format!("{} files", extension.to_uppercase()),
     };

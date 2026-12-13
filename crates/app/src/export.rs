@@ -143,11 +143,19 @@ pub enum FileKind {
     Run,
     /// The user's data file: `fennecpace-data-….json`.
     Data,
+    /// Workouts to share: `fennecpace-workouts-….fpworkouts`.
+    Workouts,
 }
 
 impl FileKind {
     /// Every kind.
-    pub const ALL: [Self; 4] = [Self::CheckReport, Self::DebugInfo, Self::Run, Self::Data];
+    pub const ALL: [Self; 5] = [
+        Self::CheckReport,
+        Self::DebugInfo,
+        Self::Run,
+        Self::Data,
+        Self::Workouts,
+    ];
 
     /// The start of every file name of this kind.
     #[must_use]
@@ -157,10 +165,12 @@ impl FileKind {
             Self::DebugInfo => "fennecpace-debug-",
             Self::Run => "fennecpace-run-",
             Self::Data => "fennecpace-data-",
+            Self::Workouts => "fennecpace-workouts-",
         }
     }
 
-    /// A short stable name of the kind, for platform code (`check`, `debug`, `run`, `data`).
+    /// A short stable name of the kind, for platform code (`check`, `debug`, `run`, `data`,
+    /// `workouts`).
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
@@ -168,6 +178,7 @@ impl FileKind {
             Self::DebugInfo => "debug",
             Self::Run => "run",
             Self::Data => "data",
+            Self::Workouts => "workouts",
         }
     }
 
@@ -543,6 +554,10 @@ mod tests {
             (&file_name(at, None, RunFormat::Fit), FileKind::Run),
             (&file_name(at, None, RunFormat::Tcx), FileKind::Run),
             (&crate::backup::file_name(at, None), FileKind::Data),
+            (
+                &crate::workout_file::file_name(at, None),
+                FileKind::Workouts,
+            ),
         ] {
             assert_eq!(FileKind::of(name), Some(kind), "{name}");
         }

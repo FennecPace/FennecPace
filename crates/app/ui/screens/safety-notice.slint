@@ -1,0 +1,263 @@
+// The safety notice (see `crate::model::safety_notice`): a title, a lead line and five points,
+// and its buttons. Two uses:
+//
+// - At the first start (and once more whenever its text changes) over the whole app, until the
+//   user taps "I understand and agree" (`SafetyNoticeOverlay`). The desktop offers "Quit"
+//   beside it (`quit` not empty); Android has the agree button alone (its Back and Home leave
+//   the app; Back never dismisses the notice).
+// - Read again from Settings, About (`reading`): the same text with "Close" alone.
+//
+// The text scrolls inside the sheet when the window is too low for it; the title and the
+// buttons stay in view. Buttons: agree is the primary one. On a phone they are stacked full
+// width (agree on top), on a desktop side by side at the right (agree right).
+
+import { Theme } from "../theme/tokens.slint";
+import { Body, Button, ButtonKind, Scrim, ScrollThumb, Sheet } from "../components/kit.slint";
+
+export component SafetyNoticeSheet {
+    in property <string> title;
+    in property <string> lead;
+    in property <[string]> points;
+    in property <string> agree;
+    // Empty: no second button.
+    in property <string> quit;
+    in property <string> close;
+    // Opened again from Settings: only Close.
+    in property <bool> reading;
+    // Buttons stacked full width (phone).
+    in property <bool> stacked;
+    callback agree-clicked();
+    callback quit-clicked();
+    callback close-clicked();
+
+    property <string> primary-text: root.reading ? root.close : root.agree;
+    property <bool> second: !root.reading && root.quit != "";
+
+    // Keyboard: which button Tab gave the focus to (0 the primary, 1 the second), and a count
+    // of the moves, so each move reaches the button even when the index stays the same.
+    property <int> focused: -1;
+    property <int> focus-moves: 0;
+
+    // Tab (or Shift+Tab: `back`) moves the focus to the next of the sheet's buttons, and only
+    // between them.
+    public function tab(back: bool) {
+        root.focused = !root.second ? 0
+            : root.focused < 0 ? (back ? 1 : 0)
+            : Math.mod(root.focused + 1, 2);
+        root.focus-moves += 1;
+    }
+
+    // What the text needs; the scroll box is never taller.
+    property <length> text-height: body.preferred-height;
+
+    Sheet {
+        title: root.title;
+
+        flick := Flickable {
+            preferred-height: root.text-height;
+            // Some text always shows; below this the sheet itself is cut by the window.
+            min-height: min(root.text-height, 3 * Theme.row-height);
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: root.text-height;
+            accessible-role: none;
+
+            body := VerticalLayout {
+                x: 0;
+                y: 0;
+                width: flick.width - Theme.space-sm;
+                spacing: Theme.space-md;
+
+                Body {
+                    text: root.lead;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                for point in root.points: HorizontalLayout {
+                    spacing: Theme.space-sm;
+
+                    Body {
+                        text: "•";
+                        vertical-alignment: top;
+                        accessible-role: none;
+                    }
+
+                    Body {
+                        text: point;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+
+            ScrollThumb {
+                view-width: flick.width;
+                view-height: flick.height;
+                content-height: flick.content-height;
+                content-y: flick.content-y;
+            }
+        }
+
+        if root.stacked: VerticalLayout {
+            spacing: Theme.gap;
+
+            Button {
+                property <int> moves: root.focus-moves;
+                changed moves => {
+                    if (root.focused == 0) {
+                        self.take-keyboard-focus();
+                    }
+                }
+                text: root.primary-text;
+                kind: ButtonKind.primary;
+                clicked => {
+                    if (root.reading) {
+                        root.close-clicked();
+                    } else {
+                        root.agree-clicked();
+                    }
+                }
+            }
+
+            if root.second: Button {
+                property <int> moves: root.focus-moves;
+                changed moves => {
+                    if (root.focused == 1) {
+                        self.take-keyboard-focus();
+                    }
+                }
+                text: root.quit;
+                clicked => {
+                    root.quit-clicked();
+                }
+            }
+        }
+
+        if !root.stacked: HorizontalLayout {
+            spacing: Theme.gap;
+            alignment: end;
+
+            if root.second: Button {
+                property <int> moves: root.focus-moves;
+                changed moves => {
+                    if (root.focused == 1) {
+                        self.take-keyboard-focus();
+                    }
+                }
+                text: root.quit;
+                clicked => {
+                    root.quit-clicked();
+                }
+            }
+
+            Button {
+                property <int> moves: root.focus-moves;
+                changed moves => {
+                    if (root.focused == 0) {
+                        self.take-keyboard-focus();
+                    }
+                }
+                text: root.primary-text;
+                kind: ButtonKind.primary;
+                clicked => {
+                    if (root.reading) {
+                        root.close-clicked();
+                    } else {
+                        root.agree-clicked();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The notice over the whole app at start: a scrim that swallows every pointer and wheel
+// event, and a focus scope that keeps the keyboard inside the sheet. Tab and Shift+Tab move
+// only between the sheet's buttons; no other key reaches the pages (no shortcut, no field).
+// Back (Android) is left to the system, which leaves the app. Enter or Space act only on a
+// button that has the focus, so no key agrees by accident.
+export component SafetyNoticeOverlay inherits FocusScope {
+    in property <string> title;
+    in property <string> lead;
+    in property <[string]> points;
+    in property <string> agree;
+    in property <string> quit;
+    // Phone layout: the sheet at the bottom, buttons stacked.
+    in property <bool> phone;
+    callback agree-clicked();
+    callback quit-clicked();
+
+    property <length> sheet-width: min(root.width - 2 * Theme.space-page, 560px * Theme.zoom);
+
+    init => {
+        self.focus();
+    }
+
+    key-pressed(event) => {
+        if (event.text == Key.Back) {
+            return reject;
+        }
+        if (event.text == Key.Tab) {
+            sheet.tab(event.modifiers.shift);
+            return accept;
+        }
+        if (event.text == Key.Backtab) {
+            sheet.tab(true);
+            return accept;
+        }
+        accept
+    }
+
+    key-released(event) => {
+        if (event.text == Key.Back) {
+            return reject;
+        }
+        accept
+    }
+
+    Scrim {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    // The scrim takes clicks; the wheel stops here too, so nothing behind scrolls.
+    TouchArea {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        scroll-event(event) => {
+            accept
+        }
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: root.phone ? end : center;
+        padding-left: (root.width - root.sheet-width) / 2;
+        padding-right: self.padding-left;
+        padding-top: Theme.space-page;
+        padding-bottom: Theme.space-page;
+
+        sheet := SafetyNoticeSheet {
+            title: root.title;
+            lead: root.lead;
+            points: root.points;
+            agree: root.agree;
+            quit: root.quit;
+            stacked: root.phone;
+            agree-clicked => {
+                root.agree-clicked();
+            }
+            quit-clicked => {
+                root.quit-clicked();
+            }
+        }
+    }
+}

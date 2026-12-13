@@ -1,8 +1,8 @@
-// Choice controls: `Segmented`, `Switch`, `Stepper`. Built from `Pressable` and `Button`, so
+// Choice controls: `Segmented`, `Switch`, `CheckBox`, `Stepper`. Built from `Pressable` and `Button`, so
 // hover, press, focus and disabled look the same as everywhere else.
 
 import { Theme } from "../theme/tokens.slint";
-import { IconName } from "icon.slint";
+import { Icon, IconName } from "icon.slint";
 import { Pressable, FocusRing, InteractionStyle } from "pressable.slint";
 import { Button, ButtonSize, ButtonMetrics } from "button.slint";
 import { Numeral } from "text.slint";
@@ -151,6 +151,69 @@ export component Switch {
 
         FocusRing {
             radius: track.height / 2;
+            shown: press.focus-visible;
+        }
+    }
+
+    press := Pressable {
+        enabled: root.enabled;
+        activated => {
+            root.toggled(!root.checked);
+        }
+    }
+}
+
+// Tick box: one of several things chosen or not (workouts to export or import). The label
+// lives beside it (a `ListRow` title, a field); `label` names it for assistive technology.
+// The hit area is a square of `Theme.height-sm` (44 px on touch), the box inside it smaller.
+//   checked, enabled, label; toggled(new-value)
+//
+//     CheckBox { label: "Import Hills"; checked: row.ticked; toggled(v) => { ... } }
+export component CheckBox {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback toggled(bool);
+
+    property <length> box: Theme.dense ? 18px * Theme.zoom : 24px;
+
+    min-width: Theme.height-sm;
+    preferred-width: Theme.height-sm;
+    horizontal-stretch: 0;
+    min-height: Theme.height-sm;
+    vertical-stretch: 0;
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.toggled(!root.checked);
+        }
+    }
+
+    square := Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: root.box;
+        height: root.box;
+        border-radius: Theme.radius-sm / 2;
+        border-width: root.checked ? 0 : Theme.border-width-strong;
+        border-color: press.hovered && root.enabled ? Theme.text-muted : Theme.control-border;
+        background: root.checked ? InteractionStyle.fill(Theme.primary, press.hovered, press.pressed) : Theme.surface-sunken;
+        opacity: root.enabled ? 1 : Theme.faded;
+        animate background { duration: Theme.motion-fast; }
+
+        if root.checked: Icon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            name: IconName.check;
+            size: root.box * 0.8;
+            color: Theme.on-primary;
+        }
+
+        FocusRing {
+            radius: Theme.radius-sm / 2;
             shown: press.focus-visible;
         }
     }

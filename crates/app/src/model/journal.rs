@@ -496,6 +496,14 @@ impl Journal {
         }));
     }
 
+    /// The safety notice of `version` was shown, or (`agreed`) agreed to. A plain `note`.
+    pub fn safety_notice(&mut self, agreed: &bool, version: &u32) {
+        if self.on {
+            let what = if *agreed { "agreed" } else { "shown" };
+            self.note(&format!("safety notice version {version} {what}"));
+        }
+    }
+
     /// The app closes the treadmill link.
     pub fn closing(&mut self) {
         if self.on {

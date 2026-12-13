@@ -129,7 +129,13 @@ pub fn export(
     // The head without its closing brace; the parts follow.
     let mut out = head.strip_suffix('}').unwrap_or(&head).to_owned();
     out.push_str(",\"settings\":");
-    out.push_str(&serde_json::to_string(settings).map_err(error)?);
+    // The agreement to the safety notice belongs to this device: not in the file (and an
+    // import ignores one, see the model).
+    let settings = Settings {
+        safety_notice: 0,
+        ..settings.clone()
+    };
+    out.push_str(&serde_json::to_string(&settings).map_err(error)?);
     out.push_str(",\"workouts\":");
     out.push_str(&workouts::to_text(workouts).map_err(error)?);
     out.push_str(",\"devices\":");
@@ -205,6 +211,13 @@ fn part<T>(name: &str, parsed: Result<Result<T, u64>, String>) -> Result<T, Stri
 pub fn parse(text: &str) -> Result<DataFile, String> {
     let envelope: Envelope = serde_json::from_str(text)
         .map_err(|e| format!("this is not a FennecPace data file ({e})"))?;
+    if envelope.format == crate::workout_file::FORMAT {
+        return Err(
+            "this is a FennecPace workout file, not a data file. Import it in \
+                    Workouts with Import workouts."
+                .to_owned(),
+        );
+    }
     if envelope.format != FORMAT {
         return Err("this is not a FennecPace data file".to_owned());
     }

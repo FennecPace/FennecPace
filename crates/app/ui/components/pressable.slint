@@ -44,6 +44,13 @@ export component Pressable inherits Rectangle {
         focus.focus();
     }
 
+    // Gives it the keyboard focus as Tab would, with the ring shown: for a dialog that moves
+    // Tab between its own buttons (the safety notice). Does nothing while it cannot take it.
+    public function take-keyboard-focus() {
+        focus.focus();
+        root.from-keyboard = focus.has-focus;
+    }
+
     focus := FocusScope {
         enabled: root.enabled && root.focusable;
         focus-on-click: false;

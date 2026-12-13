@@ -96,6 +96,11 @@ export component Button {
     in property <string> description;
     callback clicked();
 
+    // Takes the keyboard focus with its ring shown, as Tab would (see `Pressable`).
+    public function take-keyboard-focus() {
+        press.take-keyboard-focus();
+    }
+
     property <length> h: ButtonMetrics.height(root.size) * root.scale;
     property <length> radius: root.round ? root.h / 2 : ButtonMetrics.radius(root.size) * root.scale;
     property <length> font-size: ButtonMetrics.font(root.size) * root.scale;

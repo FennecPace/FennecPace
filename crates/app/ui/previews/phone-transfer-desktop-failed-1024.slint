@@ -1,0 +1,25 @@
+// Preview only: Settings on the desktop, the Data tab, "Send to phone": nobody fetched the data in time. In the smallest window.
+// The code is a sample (`sample-qr.png`), not a link that works.
+
+import { Nav, PhoneTransfer, Settings } from "../globals.slint";
+import { Page, TransferSend } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1024px;
+    height: 640px;
+
+    init => {
+        Nav.page = Page.settings;
+        Settings.page-tab = 4;
+        PhoneTransfer.send-offered = true;
+        PhoneTransfer.receive-offered = true;
+        PhoneTransfer.send = TransferSend.failed;
+        PhoneTransfer.code = @image-url("sample-qr.png");
+        PhoneTransfer.send-address = "192.168.1.20";
+        PhoneTransfer.send-message = "No device fetched the data within five minutes. Nothing was sent. Open \"Send to phone\" again for a new code.";
+    }
+
+    AppRoot {
+    }
+}

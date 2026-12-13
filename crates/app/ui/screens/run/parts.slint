@@ -36,6 +36,21 @@ export global RunText {
         Format.speed-short(speed) + " " + Format.speed-unit() + " · " + Format.incline-short(incline) + " %"
     }
 
+    // "Held at 12.0 km/h" for the current step's line.
+    public pure function held-at(s: RunStep) -> string {
+        s.speed-held && s.incline-held ? "Held at " + RunText.belt(s.held-speed, s.held-incline)
+            : s.speed-held ? "Held at " + Format.speed(s.held-speed) + " " + Format.speed-unit()
+            : "Held at " + Format.incline-short(s.held-incline) + " %"
+    }
+
+    // " · held at 12.0" for a step above a limit (what the belt does for it), else nothing.
+    public pure function held(s: RunStep) -> string {
+        s.speed-held && s.incline-held ? " · held at " + Format.speed(s.held-speed) + " · " + Format.incline-short(s.held-incline) + " %"
+            : s.speed-held ? " · held at " + Format.speed(s.held-speed)
+            : s.incline-held ? " · held at " + Format.incline-short(s.held-incline) + " %"
+            : ""
+    }
+
     public pure function step-length(s: RunStep) -> string {
         s.end == StepEnd.time ? Format.minutes(s.duration-s)
             : s.end == StepEnd.distance ? Format.length(s.distance-m)
@@ -384,6 +399,7 @@ component IntervalCard inherits Panel {
         height: root.line-size * 1.4;
         text: root.stale ? "Timer paused until the link is back."
             : root.workout.target-overridden ? "Following the console until the next step."
+            : root.current.speed-held || root.current.incline-held ? RunText.held-at(root.current) + " for this step."
             : root.has-next ? "Next: " + RunText.step-target(root.next.speed, root.next.incline) + " for " + RunText.step-length(root.next)
             : "Last step";
         font-size: root.line-size;
@@ -521,8 +537,8 @@ export component WorkoutPane inherits VerticalLayout {
 
                 for s[i] in root.steps: StepBar {
                     duration: RunText.step-length(s);
-                    text: i == 0 ? RunText.step-target(s.speed, s.incline)
-                        : Format.speed-short(s.speed) + " · " + Format.incline-short(s.incline) + " %";
+                    text: (i == 0 ? RunText.step-target(s.speed, s.incline)
+                        : Format.speed-short(s.speed) + " · " + Format.incline-short(s.incline) + " %") + RunText.held(s);
                     kind: s.kind;
                     state: s.state;
                     scale: root.bar-scale;
@@ -881,16 +897,9 @@ component StartConfirmSheet inherits Sheet {
 
     KeyValue { scale: root.scale; key: "Your caps"; value: RunText.belt(root.data.cap-speed, root.data.cap-incline); }
 
-    if root.data.over-cap: Small {
+    if root.data.held-note != "": Small {
         font-size: Theme.font-small * max(1, root.scale);
-        text: "This workout goes above your caps. Raise them in Settings first, on purpose.";
-        color: Theme.warning-text;
-        wrap: word-wrap;
-    }
-
-    if root.data.machine-note != "": Small {
-        font-size: Theme.font-small * max(1, root.scale);
-        text: root.data.machine-note;
+        text: root.data.held-note;
         color: Theme.warning-text;
         wrap: word-wrap;
     }
@@ -908,7 +917,6 @@ component StartConfirmSheet inherits Sheet {
         scale: root.scale;
         text: "Start · belt ramps to " + Format.speed(root.data.first-speed);
         kind: ButtonKind.primary;
-        enabled: !root.data.over-cap;
         clicked => { root.confirm(); }
     }
 

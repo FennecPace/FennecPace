@@ -18,6 +18,8 @@
     reason = "test code: a failed expectation is a failed test"
 )]
 
+mod support;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -366,7 +368,7 @@ fn a_stepper_value_is_typed_with_the_keyboard() {
     let controller = attach(
         &window,
         Options {
-            settings_path: Some(dir.join("settings.json")),
+            settings_path: Some(support::agreed(&dir.join("settings.json"))),
             features: None,
             exporter: None,
             import_from: None,
@@ -374,6 +376,7 @@ fn a_stepper_value_is_typed_with_the_keyboard() {
             speaker: None,
             foot_pod: None,
             zone: None,
+            transfer_address: None,
         },
     )
     .expect("controller");

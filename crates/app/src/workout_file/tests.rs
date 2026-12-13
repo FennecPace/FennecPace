@@ -1,0 +1,481 @@
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a failed expectation is a failed test"
+)]
+
+use std::num::NonZeroU16;
+use std::time::Duration;
+
+use fennecpace_core::units::{Distance, Incline, Pace, Speed};
+use fennecpace_core::workout::model::{
+    Block, PaceId, Repeat, Step, StepEnd, StepKind, Target, Workout, WorkoutId,
+};
+
+use super::*;
+
+/// A fresh folder of its own for one test.
+fn scratch(tag: u32) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "fennecpace-workout-file-{tag}-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("scratch folder");
+    dir
+}
+
+fn step(target: Target) -> Step {
+    Step::new(
+        StepKind::Work,
+        StepEnd::Time(Duration::from_secs(60)),
+        target,
+    )
+}
+
+fn speed(centi: u16) -> Target {
+    Target::Speed(Speed::from_centi_kmh(centi))
+}
+
+fn workout(name: &str, blocks: Vec<Block>) -> Workout {
+    Workout {
+        id: WorkoutId::from_u128(0x1234),
+        name: name.to_owned(),
+        blocks,
+    }
+}
+
+fn hills() -> Workout {
+    let mut noted = step(Target::Pace(Pace::from_secs_per_km(300)))
+        .with_incline(Incline::from_deci_percent(60));
+    noted.note = Some("steady «arms»".to_owned());
+    workout(
+        "Hills",
+        vec![
+            Block::Step(Step::new(
+                StepKind::Warmup,
+                StepEnd::Time(Duration::from_secs(600)),
+                speed(800),
+            )),
+            Block::Repeat(Repeat {
+                count: NonZeroU16::new(6).expect("6"),
+                skip_last_recovery: true,
+                steps: vec![
+                    noted,
+                    Step::new(
+                        StepKind::Recover,
+                        StepEnd::Distance(Distance::from_metres(200)),
+                        Target::Keep,
+                    ),
+                ],
+            }),
+            Block::Step(Step::new(StepKind::Cooldown, StepEnd::Open, Target::Keep)),
+        ],
+    )
+}
+
+fn text(workouts: &[&Workout]) -> String {
+    String::from_utf8(export(workouts).expect("exported")).expect("utf-8")
+}
+
+/// The file with one workout whose blocks are `blocks` (JSON).
+fn file_with_blocks(blocks: &str) -> String {
+    format!(
+        r#"{{"format":"fennecpace-workouts","version":1,"workouts":[{{"name":"W","blocks":{blocks}}}]}}"#
+    )
+}
+
+/// The outcome of the only workout of `text`.
+fn only(text: &str) -> Result<Vec<Block>, String> {
+    let file = parse(text).expect("the file passes");
+    assert_eq!(file.workouts.len(), 1);
+    file.workouts.into_iter().next().expect("one").blocks
+}
+
+fn one_step(fields: &str) -> String {
+    file_with_blocks(&format!(r#"[{{"step":{{"kind":"work",{fields}}}}}]"#))
+}
+
+#[test]
+fn one_workout_round_trips_without_its_id() {
+    let hills = hills();
+    let text = text(&[&hills]);
+    assert!(text.starts_with("{\n  \"format\": \"fennecpace-workouts\",\n  \"version\": 1,"));
+    assert!(!text.contains("1234"), "no id: {text}");
+    let file = parse(&text).expect("parsed");
+    assert_eq!(
+        file.workouts,
+        [Incoming {
+            name: "Hills".to_owned(),
+            blocks: Ok(hills.blocks)
+        }]
+    );
+}
+
+#[test]
+fn several_workouts_round_trip_in_order() {
+    let a = hills();
+    let b = workout("Easy", vec![Block::Step(step(speed(900)))]);
+    let file = parse(&text(&[&a, &b, &a])).expect("parsed");
+    let names: Vec<_> = file.workouts.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(names, ["Hills", "Easy", "Hills"]);
+    assert_eq!(file.workouts[1].blocks, Ok(b.blocks));
+}
+
+#[test]
+fn the_file_holds_workouts_only() {
+    let text = text(&[&hills()]);
+    let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let keys: Vec<_> = value.as_object().expect("object").keys().cloned().collect();
+    assert_eq!(keys, ["format", "version", "workouts"]);
+    let workout = &value["workouts"][0];
+    let keys: Vec<_> = workout
+        .as_object()
+        .expect("object")
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(keys, ["blocks", "name"]);
+}
+
+#[test]
+fn file_name_has_its_own_extension_and_kind() {
+    let name = file_name(UnixMillis(1_796_801_415_000), None);
+    assert_eq!(name, "fennecpace-workouts-20261209-073015Z.fpworkouts");
+    assert!(is_workout_file_name(&name));
+    assert!(!is_workout_file_name(
+        "fennecpace-data-20261209-073015.json"
+    ));
+    assert!(!is_workout_file_name(".fpworkouts"));
+    assert!(is_workout_file_name("from coach.FPWORKOUTS"));
+}
+
+#[test]
+fn whole_file_failures_say_what_is_wrong() {
+    let cases = [
+        ("", "the file is empty"),
+        ("  \n", "the file is empty"),
+        (
+            r#"{"format":"fennecpace-workouts","version":1,"work"#,
+            "the file is cut short",
+        ),
+        (
+            r#"{"format":"other","version":1,"workouts":[]}"#,
+            "this is not a FennecPace workout file",
+        ),
+        ("[1, 2]", "this is not a FennecPace workout file"),
+        (
+            r#"{"format":"fennecpace-workouts","version":2,"workouts":[]}"#,
+            "the file comes from a newer FennecPace (workout file version 2); update the app first",
+        ),
+        (
+            r#"{"format":"fennecpace-workouts","version":1,"workouts":[]}"#,
+            "the file holds no workout",
+        ),
+    ];
+    for (text, expected) in cases {
+        let error = parse(text).expect_err(text);
+        assert!(error.starts_with(expected), "{text}: {error}");
+    }
+    // Keys the format does not have: refused, so a file never carries more than workouts.
+    let extra = r#"{"format":"fennecpace-workouts","version":1,"settings":{},"workouts":[]}"#;
+    assert!(
+        parse(extra)
+            .expect_err("extra")
+            .starts_with("the file is damaged")
+    );
+}
+
+#[test]
+fn a_data_file_is_refused_with_a_sentence_and_the_reverse() {
+    let error = parse(r#"{"format":"fennecpace-data","version":1}"#).expect_err("data file");
+    assert_eq!(
+        error,
+        "this is a FennecPace data file with all your data, not a workout file. Import it under \
+         Settings, Data."
+    );
+    let error = crate::backup::parse(&text(&[&hills()])).expect_err("workout file");
+    assert_eq!(
+        error,
+        "this is a FennecPace workout file, not a data file. Import it in Workouts with Import \
+         workouts."
+    );
+}
+
+#[test]
+fn the_number_of_workouts_is_bounded() {
+    let w = workout("W", vec![Block::Step(step(speed(800)))]);
+    let at_max: Vec<&Workout> = std::iter::repeat_n(&w, MAX_WORKOUTS).collect();
+    assert_eq!(
+        parse(&text(&at_max)).expect("at max").workouts.len(),
+        MAX_WORKOUTS
+    );
+    let mut past = at_max;
+    past.push(&w);
+    assert_eq!(
+        export(&past).expect_err("export past"),
+        "at most 100 workouts fit in one file"
+    );
+    // A file written by hand with one more.
+    let one = r#"{"name":"W","blocks":[{"step":{"kind":"work","end":"open","target":"keep"}}]}"#;
+    let many = vec![one; MAX_WORKOUTS + 1].join(",");
+    let text = format!(r#"{{"format":"fennecpace-workouts","version":1,"workouts":[{many}]}}"#);
+    assert_eq!(
+        parse(&text).expect_err("past max"),
+        "the file holds 101 workouts; at most 100 can be imported at once"
+    );
+}
+
+#[test]
+fn the_file_size_is_bounded() {
+    let dir = scratch(line!());
+    let at_max = dir.join("at-max.fpworkouts");
+    let head = r#"{"format":"fennecpace-workouts","version":1,"workouts":[{"name":"W","blocks":[{"step":{"kind":"work","end":"open","target":"keep"}}]}]}"#;
+    let pad = usize::try_from(MAX_FILE_BYTES).expect("fits") - head.len();
+    let content = format!("{head}{}", " ".repeat(pad));
+    std::fs::write(&at_max, &content).expect("written");
+    assert_eq!(read(&at_max).expect("at max").workouts.len(), 1);
+    let past = dir.join("past.fpworkouts");
+    std::fs::write(&past, format!("{content} ")).expect("written");
+    assert_eq!(
+        read(&past).expect_err("past max"),
+        "the file is too big for a workout file (1025 kB; at most 1024 kB)"
+    );
+    let binary = dir.join("binary.fpworkouts");
+    std::fs::write(&binary, [0xff, 0xfe, 0x00]).expect("written");
+    assert_eq!(
+        read(&binary).expect_err("binary"),
+        "this is not a FennecPace workout file (not text)"
+    );
+}
+
+#[test]
+fn steps_per_workout_are_bounded() {
+    let step = r#"{"step":{"kind":"work","end":"open","target":"keep"}}"#;
+    let blocks = |n: usize| format!("[{}]", vec![step; n].join(","));
+    assert_eq!(
+        only(&file_with_blocks(&blocks(MAX_STEPS)))
+            .expect("max")
+            .len(),
+        MAX_STEPS
+    );
+    assert_eq!(
+        only(&file_with_blocks(&blocks(MAX_STEPS + 1))),
+        Err("it has 501 steps; at most 500 are allowed".to_owned())
+    );
+    assert_eq!(
+        only(&file_with_blocks("[]")),
+        Err("it has no steps".to_owned())
+    );
+}
+
+#[test]
+fn repeat_counts_and_nesting_are_bounded() {
+    let repeat = |count: u32| {
+        file_with_blocks(&format!(
+            r#"[{{"repeat":{{"count":{count},"skip-last-recovery":false,"steps":[{{"kind":"work","end":"open","target":"keep"}}]}}}}]"#
+        ))
+    };
+    assert!(only(&repeat(u32::from(MAX_REPEAT_COUNT))).is_ok());
+    assert_eq!(
+        only(&repeat(u32::from(MAX_REPEAT_COUNT) + 1)),
+        Err("a repeat group runs 1000 times; at most 999 are allowed".to_owned())
+    );
+    assert_eq!(only(&repeat(0)), Err("a repeat count of 0".to_owned()));
+    // Past the type: the workout is not importable, the file still is.
+    assert!(
+        only(&repeat(70_000))
+            .expect_err("u16")
+            .starts_with("it cannot be read")
+    );
+    let nested = file_with_blocks(
+        r#"[{"repeat":{"count":2,"skip-last-recovery":false,"steps":[{"repeat":{"count":2,"skip-last-recovery":false,"steps":[]}}]}}]"#,
+    );
+    assert!(
+        only(&nested)
+            .expect_err("nested")
+            .starts_with("it cannot be read")
+    );
+    let empty =
+        file_with_blocks(r#"[{"repeat":{"count":2,"skip-last-recovery":false,"steps":[]}}]"#);
+    assert_eq!(only(&empty), Err("a repeat group has no steps".to_owned()));
+}
+
+#[test]
+fn names_and_notes_are_bounded() {
+    let named = |name: &str| {
+        format!(
+            r#"{{"format":"fennecpace-workouts","version":1,"workouts":[{{"name":{},"blocks":[{{"step":{{"kind":"work","end":"open","target":"keep"}}}}]}}]}}"#,
+            serde_json::to_string(name).expect("json")
+        )
+    };
+    let at_max = "é".repeat(MAX_NAME_CHARS);
+    assert!(only(&named(&at_max)).is_ok());
+    let past = "é".repeat(MAX_NAME_CHARS + 1);
+    let file = parse(&named(&past)).expect("file");
+    assert_eq!(
+        file.workouts[0].blocks,
+        Err("its name is longer than 60 characters".to_owned())
+    );
+    assert_eq!(
+        file.workouts[0].name.chars().count(),
+        MAX_NAME_CHARS,
+        "shown cut"
+    );
+    assert_eq!(
+        only(&named("a\u{1b}[2Jb")),
+        Err("its name holds control characters".to_owned())
+    );
+    let note = |n: usize| {
+        one_step(&format!(
+            r#""end":"open","target":"keep","note":"{}""#,
+            "n".repeat(n)
+        ))
+    };
+    assert!(only(&note(MAX_NOTE_CHARS)).is_ok());
+    assert_eq!(
+        only(&note(MAX_NOTE_CHARS + 1)),
+        Err("its note is longer than 120 characters".to_owned())
+    );
+}
+
+#[test]
+fn step_lengths_are_bounded() {
+    let time = |ms: u64| one_step(&format!(r#""end":{{"time-ms":{ms}}},"target":"keep""#));
+    assert!(only(&time(MAX_STEP_TIME_MS)).is_ok());
+    let too_long = Err("a step's time is 0 or longer than 24 hours".to_owned());
+    assert_eq!(only(&time(MAX_STEP_TIME_MS + 1)), too_long);
+    assert_eq!(only(&time(0)), too_long);
+    let distance = |m: u32| one_step(&format!(r#""end":{{"distance-m":{m}}},"target":"keep""#));
+    assert!(only(&distance(MAX_STEP_DISTANCE_M)).is_ok());
+    let too_far = Err("a step's distance is 0 or longer than 1000 km".to_owned());
+    assert_eq!(only(&distance(MAX_STEP_DISTANCE_M + 1)), too_far);
+    assert_eq!(only(&distance(0)), too_far);
+}
+
+#[test]
+fn speeds_paces_and_inclines_are_bounded_generously() {
+    let target = |t: &str| one_step(&format!(r#""end":"open","target":{t}"#));
+    // 40 km/h and more is a real machine; 60.0 km/h is the bound.
+    assert!(only(&target(r#"{"speed-centi-kmh":4000}"#)).is_ok());
+    assert!(only(&target(r#"{"speed-centi-kmh":6000}"#)).is_ok());
+    assert_eq!(
+        only(&target(r#"{"speed-centi-kmh":6001}"#)),
+        Err("a step asks for more than 60 km/h".to_owned())
+    );
+    assert!(only(&target(r#"{"pace-s-per-km":60}"#)).is_ok());
+    assert!(only(&target(r#"{"pace-s-per-km":3600}"#)).is_ok());
+    let pace_error = |p: &str| {
+        Err(format!(
+            "a step asks for a pace of {p}; paces from 1:00 /km to 60:00 /km are allowed"
+        ))
+    };
+    assert_eq!(
+        only(&target(r#"{"pace-s-per-km":59}"#)),
+        pace_error("0:59 /km")
+    );
+    assert_eq!(
+        only(&target(r#"{"pace-s-per-km":3601}"#)),
+        pace_error("60:01 /km")
+    );
+    let incline = |d: i32| {
+        one_step(&format!(
+            r#""end":"open","target":"keep","incline-deci-percent":{d}"#
+        ))
+    };
+    assert!(only(&incline(i32::from(MAX_INCLINE_DECI))).is_ok());
+    assert!(only(&incline(i32::from(MIN_INCLINE_DECI))).is_ok());
+    assert_eq!(
+        only(&incline(i32::from(MAX_INCLINE_DECI) + 1)),
+        Err("a step asks for an incline of 60.1 %; −30 % to 60 % are allowed".to_owned())
+    );
+    assert_eq!(
+        only(&incline(i32::from(MIN_INCLINE_DECI) - 1)),
+        Err("a step asks for an incline of −30.1 %; −30 % to 60 % are allowed".to_owned())
+    );
+    // Not integers of the unit: fractions, negatives, NaN or infinities do not parse.
+    for bad in [
+        r#"{"speed-centi-kmh":1200.5}"#,
+        r#"{"speed-centi-kmh":-5}"#,
+        r#"{"speed-centi-kmh":NaN}"#,
+        r#"{"speed-centi-kmh":Infinity}"#,
+        r#"{"speed-centi-kmh":1e400}"#,
+    ] {
+        let outcome = parse(&target(bad))
+            .map(|f| f.workouts[0].blocks.clone())
+            .unwrap_or_else(Err);
+        assert!(outcome.is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_named_pace_cannot_be_shared() {
+    let named = workout(
+        "Named",
+        vec![Block::Step(step(Target::Named(PaceId::from_u128(7))))],
+    );
+    assert_eq!(
+        export(&[&named]).expect_err("named"),
+        "“Named” cannot be shared: a step uses a named pace, which only the app it came from knows"
+    );
+    let file = one_step(r#""end":"open","target":{"named":"00000000000000000000000000000007"}"#);
+    assert!(only(&file).expect_err("named").contains("named pace"));
+}
+
+#[test]
+fn one_bad_workout_does_not_refuse_the_file() {
+    let good =
+        r#"{"name":"Good","blocks":[{"step":{"kind":"work","end":"open","target":"keep"}}]}"#;
+    let bad =
+        r#"{"name":"Bad","blocks":[{"step":{"kind":"sprint","end":"open","target":"keep"}}]}"#;
+    let junk = r#"{"blocks":7}"#;
+    let text = format!(
+        r#"{{"format":"fennecpace-workouts","version":1,"workouts":[{good},{bad},{junk}]}}"#
+    );
+    let file = parse(&text).expect("the file passes");
+    assert!(file.workouts[0].blocks.is_ok());
+    assert_eq!(file.workouts[1].name, "Bad");
+    assert!(
+        file.workouts[1]
+            .blocks
+            .as_ref()
+            .expect_err("bad")
+            .starts_with("it cannot be read")
+    );
+    assert_eq!(file.workouts[2].name, "Workout 3");
+    assert!(file.workouts[2].blocks.is_err());
+}
+
+#[test]
+fn files_are_listed_by_extension() {
+    let dir = scratch(line!());
+    std::fs::write(dir.join("coach.fpworkouts"), "{}").expect("written");
+    std::fs::write(dir.join("fennecpace-data-1.json"), "{}").expect("written");
+    let found = list_files(&[dir.clone(), dir.join("missing")]);
+    let names: Vec<_> = found
+        .iter()
+        .map(|f| {
+            f.path
+                .file_name()
+                .expect("name")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(names, ["coach.fpworkouts"]);
+}
+
+#[test]
+fn export_refuses_what_the_import_would() {
+    let empty = workout("Empty", vec![]);
+    assert_eq!(
+        export(&[&empty]).expect_err("empty"),
+        "“Empty” cannot be shared: it has no steps"
+    );
+    assert_eq!(export(&[]).expect_err("none"), "no workout chosen");
+    let fast = workout("Fast", vec![Block::Step(step(speed(6001)))]);
+    assert!(export(&[&fast]).is_err());
+    match parse(&text(&[&hills()])) {
+        Ok(file) => assert!(file.workouts[0].blocks.is_ok()),
+        Err(e) => panic!("{e}"),
+    }
+}

@@ -69,7 +69,38 @@ class MainActivity : NativeActivity() {
         if (!hasBluetoothPermission()) {
             requestPermissions(requestedPermissions(), REQUEST_PERMISSIONS)
         }
+        // A link that started the app. Not again when the system recreates the activity, and
+        // not when the app is reopened from the list of recent apps: a link is good once.
+        val fromHistory = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !fromHistory) {
+            handleLink(intent)
+        }
     }
+
+    /** A link opened while the app runs (the activity is `singleTask`). */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleLink(intent)
+    }
+
+    /**
+     * Phone transfer: hands the text of a `fennecpace://receive` link to the native side, which
+     * checks it and asks the user. Anything else is ignored. The link holds a secret: it is not
+     * logged, and it is dropped from the activity's intent.
+     */
+    private fun handleLink(intent: Intent?) {
+        if (intent == null || intent.action != Intent.ACTION_VIEW) {
+            return
+        }
+        val data = intent.data ?: return
+        if (data.scheme != LINK_SCHEME) {
+            return
+        }
+        nativeTransferLink(data.toString().take(MAX_LINK_CHARS))
+        intent.data = null
+    }
+
+    private external fun nativeTransferLink(link: String)
 
     override fun onResume() {
         super.onResume()
@@ -528,6 +559,10 @@ class MainActivity : NativeActivity() {
 
     private companion object {
         const val LIBRARY = "fennecpace_android"
+        const val LINK_SCHEME = "fennecpace"
+
+        // More than any real link has (160 bytes); the native side refuses longer ones.
+        const val MAX_LINK_CHARS = 512
         const val REQUEST_PERMISSIONS = 1
 
         /** Suffix of the FileProvider authority in the manifest (after the application id). */

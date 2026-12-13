@@ -90,6 +90,17 @@ pub enum Feature {
     /// watch" on the Devices page is the one switch. Data out only: nothing the watch writes
     /// reaches the belt, and it gates no control of the belt.
     FootPod,
+    /// Phone transfer: a computer offers the user's data once on the local network, started by
+    /// a QR code on its screen, and another device with the app fetches it and imports it after
+    /// the user's confirmation. Gates only the entry points (the two Settings rows and the
+    /// handling of an incoming link). The import it ends in is the ordinary one, refused while
+    /// a treadmill is connected or a run is open; it gates no control of the belt.
+    PhoneTransfer,
+    /// Workout files: export one or several workouts from the workout library and import the
+    /// workouts of such a file, chosen and renamed by the user, as new workouts. Gates only the
+    /// library's export and import entries. An imported workout is stored as written and runs
+    /// like any other: every target is clamped to the machine's range and the user's caps.
+    WorkoutSharing,
 }
 
 /// Whether a feature is still opt-in or always on.
@@ -117,6 +128,8 @@ impl Feature {
         Self::QuickButtonEditor,
         Self::VoiceCues,
         Self::FootPod,
+        Self::PhoneTransfer,
+        Self::WorkoutSharing,
     ];
 
     /// Stable kebab-case key, used in the store and in [`ENV_VAR`]. Never changes.
@@ -133,6 +146,8 @@ impl Feature {
             Self::QuickButtonEditor => "quick-button-editor",
             Self::VoiceCues => "voice-cues",
             Self::FootPod => "foot-pod",
+            Self::PhoneTransfer => "phone-transfer",
+            Self::WorkoutSharing => "workout-sharing",
         }
     }
 
@@ -150,6 +165,8 @@ impl Feature {
             Self::QuickButtonEditor => "Quick button editor",
             Self::VoiceCues => "Voice cues",
             Self::FootPod => "Watch as foot pod",
+            Self::PhoneTransfer => "Phone transfer",
+            Self::WorkoutSharing => "Workout files",
         }
     }
 
@@ -167,6 +184,8 @@ impl Feature {
             Self::QuickButtonEditor => "Change the quick speed and incline buttons.",
             Self::VoiceCues => "Says the next step, each step start and the end of a workout.",
             Self::FootPod => "Sends the treadmill's speed and distance to a watch.",
+            Self::PhoneTransfer => "Sends your data to a phone on the same network by QR code.",
+            Self::WorkoutSharing => "Export and import workouts as files, to share them.",
         }
     }
 
@@ -174,8 +193,8 @@ impl Feature {
     #[must_use]
     pub const fn stage(self) -> Stage {
         match self {
-            Self::SimulatedTreadmill | Self::RunLog => Stage::Experimental,
-            Self::MachineCheck => Stage::Preview,
+            Self::SimulatedTreadmill | Self::RunLog | Self::PhoneTransfer => Stage::Experimental,
+            Self::MachineCheck | Self::WorkoutSharing => Stage::Preview,
             Self::RampLead
             | Self::HeartRateZones
             | Self::HeartRateSensor
@@ -471,6 +490,22 @@ mod tests {
     }
 
     #[test]
+    fn workout_sharing_is_preview_and_on_by_default() {
+        let feature = Feature::WorkoutSharing;
+        assert_eq!(feature.key(), "workout-sharing");
+        assert_eq!("workout-sharing".parse::<Feature>(), Ok(feature));
+        assert_eq!(feature.stage(), Stage::Preview);
+        assert!(FeatureFlags::default().is_enabled(feature));
+        let mut flags = FeatureFlags::default();
+        flags.set(feature, false);
+        assert!(!flags.is_enabled(feature));
+        assert_eq!(
+            flags.persisted_off_keys().collect::<Vec<_>>(),
+            ["workout-sharing"]
+        );
+    }
+
+    #[test]
     fn machine_check_switched_on_while_experimental_still_loads() {
         // A store written while the feature was experimental lists it as switched on.
         let (flags, skipped) = FeatureFlags::from_persisted(["machine-check"]);
@@ -521,7 +556,22 @@ mod tests {
             .filter(|f| f.stage() == Stage::Experimental)
             .map(|f| f.key())
             .collect();
-        assert_eq!(experimental, ["simulated-treadmill", "run-log"]);
+        assert_eq!(
+            experimental,
+            ["simulated-treadmill", "run-log", "phone-transfer"]
+        );
+    }
+
+    #[test]
+    fn phone_transfer_is_experimental_and_off_by_default() {
+        let feature = Feature::PhoneTransfer;
+        assert_eq!(feature.key(), "phone-transfer");
+        assert_eq!("phone-transfer".parse::<Feature>(), Ok(feature));
+        assert_eq!(feature.stage(), Stage::Experimental);
+        let mut flags = FeatureFlags::default();
+        assert!(!flags.is_enabled(feature));
+        assert!(flags.apply_env_override("phone-transfer").is_empty());
+        assert!(flags.is_enabled(feature));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use fennecpace_core::control::belt::StopState;
 use fennecpace_core::cues::SpeedNote as CueNote;
 use fennecpace_core::features::{Feature, Stage};
 use fennecpace_core::safety::link::GateState;
-use fennecpace_core::units::{Incline, Speed};
+use fennecpace_core::units::Incline;
 use fennecpace_core::workout::engine::{Phase as EnginePhase, Remaining};
 use fennecpace_core::workout::model::StepEnd;
 use fennecpace_ftms::codec::feature::TargetSettingFeatures;
@@ -58,8 +58,33 @@ impl App {
             quit: self.close_outcome().is_some(),
             troubleshooting: self.troubleshooting_view(),
             data: self.data.view(),
+            transfer: self.transfer_view(),
+            share: self.share_view(),
             update: self.update_view(),
             screen_on: self.screen_on_wanted(),
+            safety_notice: self.safety_notice_view(),
+        }
+    }
+
+    /// The safety notice: up or not, and its text (the third point follows "Check my
+    /// treadmill").
+    pub(super) fn safety_notice_view(&self) -> view::SafetyNoticeView {
+        use super::safety_notice as notice;
+        view::SafetyNoticeView {
+            shown: self.safety_notice_shown(),
+            title: notice::TITLE.to_owned(),
+            lead: notice::LEAD.to_owned(),
+            points: notice::points(self.feature(Feature::MachineCheck))
+                .iter()
+                .map(|p| (*p).to_owned())
+                .collect(),
+            agree: notice::AGREE.to_owned(),
+            quit: if cfg!(target_os = "android") {
+                String::new()
+            } else {
+                notice::QUIT.to_owned()
+            },
+            close: notice::CLOSE.to_owned(),
         }
     }
 
@@ -641,6 +666,7 @@ impl App {
         let snapshot = w.engine.snapshot();
         let current = snapshot.current.map(|info| info.index);
         let increment = self.speed_increment();
+        let hold = self.hold();
         w.engine
             .plan()
             .steps()
@@ -652,17 +678,23 @@ impl App {
                     StepEnd::Distance(d) => (0, int(d.metres())),
                     StepEnd::Open => (0, 0),
                 };
+                // The list shows what the workout asks; a step the belt controller holds at
+                // a limit says where.
+                let speed = target_speed(planned.step.target, snapshot.today_offset, increment);
+                let incline = planned.step.incline.map_or(0, Incline::deci_percent);
+                let held_speed = hold.held_speed(speed);
+                let held_incline = hold.held_incline(incline);
                 RunStep {
                     kind: workouts::step_kind(planned.step.kind),
                     end: workouts::step_end(planned.step.end),
                     duration_s,
                     distance_m,
-                    speed: int(target_speed(
-                        planned.step.target,
-                        snapshot.today_offset,
-                        increment,
-                    )),
-                    incline: planned.step.incline.map_or(0, |i| int(i.deci_percent())),
+                    speed: int(speed),
+                    incline: int(incline),
+                    speed_held: held_speed.is_some(),
+                    held_speed: held_speed.map_or(0, int),
+                    incline_held: held_incline.is_some(),
+                    held_incline: held_incline.map_or(0, int),
                     state: match current {
                         Some(c) if index < c => StepState::Done,
                         Some(c) if index == c => StepState::Current,
@@ -776,35 +808,26 @@ impl App {
         let caps = self.settings.caps();
         let first = snapshot.current;
         let over_cap = figures.over(&caps);
-        // A cap may lie above what this machine can do (it is the user's choice for every
-        // machine). The sheet then shows what the belt controller will write, not the plan's
-        // number: a step above the machine maximum is held at that maximum.
-        let speed_max = self.speed_range().map(|r| r.maximum());
-        let incline_max = self.incline_range().map(|r| r.maximum());
-        let mut machine_note = Vec::new();
-        if let Some(max) = speed_max.filter(|&max| !over_cap && figures.peak_speed > max) {
-            machine_note.push(format!(
-                "This treadmill goes up to {}; faster steps are held there.",
-                super::fields::speed_label(Speed::from_centi_kmh(max), self.settings.units)
-            ));
-        }
-        if let Some(max) = incline_max.filter(|&max| !over_cap && figures.peak_incline > max) {
-            machine_note.push(format!(
-                "This treadmill goes up to {}; steeper steps are held there.",
-                super::fields::incline_label(Incline::from_deci_percent(max))
-            ));
-        }
+        // The sheet shows what the belt controller will write, not the plan's number: a step
+        // above the user's limit or above the machine's maximum is held at the lower of the
+        // two (the controller's clamp). The note names the one that holds the step.
+        let hold = self.hold();
+        let held_note = hold.note(
+            figures.peak_speed,
+            figures.peak_incline,
+            self.settings.units,
+        );
         StartConfirm {
             visible: true,
             workout_name: w.workout.name.clone(),
             belt_speed,
             belt_incline,
-            first_speed: first.and_then(|info| info.speed.speed()).map_or(0, |s| {
-                int(speed_max.map_or(s.centi_kmh(), |max| s.centi_kmh().min(max)))
-            }),
-            first_incline: first.and_then(|info| info.incline).map_or(0, |i| {
-                int(incline_max.map_or(i.deci_percent(), |max| i.deci_percent().min(max)))
-            }),
+            first_speed: first
+                .and_then(|info| info.speed.speed())
+                .map_or(0, |s| int(s.centi_kmh().min(hold.speed))),
+            first_incline: first
+                .and_then(|info| info.incline)
+                .map_or(0, |i| int(i.deci_percent().min(hold.incline))),
             first_duration_s: first.map_or(0, |info| match info.end {
                 StepEnd::Time(t) => secs(t),
                 StepEnd::Distance(_) | StepEnd::Open => 0,
@@ -815,7 +838,7 @@ impl App {
             cap_incline: int(caps.max_incline().deci_percent()),
             today_offset_s: int(snapshot.today_offset.secs_per_km()),
             over_cap,
-            machine_note: machine_note.join(" "),
+            held_note,
         }
     }
 
@@ -941,7 +964,6 @@ impl App {
                     caps,
                 },
             );
-            let any_over = rows.iter().any(|r| r.over_cap);
             view.selected_builtin = entry.builtin;
             view.selected_name.clone_from(&workout.name);
             if self.start_wanted {
@@ -951,7 +973,7 @@ impl App {
             view.selected_distance_m = figures.distance_m.map_or(0, int);
             view.selected_peak_speed = int(figures.peak_speed);
             view.selected_within_limits = !figures.over(&caps);
-            view.can_start = workout.validate().is_ok() && !any_over;
+            view.can_start = workout.validate().is_ok();
             view.cap_message = cap_message;
             view.shorthand = workouts::shorthand(workout);
             view.editor_rows = rows;

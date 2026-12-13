@@ -1,0 +1,22 @@
+// Preview only: the safety notice read again from Settings, About, 1536x864.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, SafetyNotice, Settings } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Theme.phone-layout = false;
+        Nav.page = Page.settings;
+        Settings.page-tab = 5;
+        SafetyNotice.reading = true;
+    }
+
+    AppRoot {
+        phone: false;
+    }
+}

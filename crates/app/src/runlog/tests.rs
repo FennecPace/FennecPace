@@ -788,7 +788,7 @@ fn the_driver_records_a_session_and_exports_it_while_it_runs() {
 
     let dir = scratch("driver");
     let logs = dir.join("logs");
-    let app = App::new(recording(), Some(FLAGS));
+    let app = App::new(crate::model::tests::agreed(recording()), Some(FLAGS));
     let (messages, rx) = tokio::sync::mpsc::unbounded_channel();
     let latest: Arc<Mutex<Option<View>>> = Arc::new(Mutex::new(None));
     let seen = Arc::clone(&latest);
@@ -814,6 +814,7 @@ fn the_driver_records_a_session_and_exports_it_while_it_runs() {
                 updates: None,
                 voices: None,
                 zone: None,
+                transfer_address: None,
             },
         )
         .expect("the driver ran");

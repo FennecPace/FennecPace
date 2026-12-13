@@ -850,7 +850,7 @@ fn debug_info_holds_no_device_id() {
         hr_sensor: Some(ID.replace(':', "-")),
         ..recording()
     };
-    let app = App::new(settings, Some(WITH_LOG)).with_saved_devices(saved);
+    let app = App::new(super::agreed(settings), Some(WITH_LOG)).with_saved_devices(saved);
     let info = app.debug_info();
     assert_no_id(&info, "info.json");
     let value: serde_json::Value = serde_json::from_str(&info).unwrap();
@@ -943,7 +943,7 @@ fn a_failed_export_is_shown_and_can_be_retried() {
 
 #[test]
 fn a_second_export_waits_for_the_first_and_a_stray_answer_is_ignored() {
-    let mut app = App::new(Settings::default(), Some(WITH_LOG));
+    let mut app = App::new(super::agreed(Settings::default()), Some(WITH_LOG));
     // Nothing was asked: an answer changes nothing.
     app.handle(Input::DebugExported(Ok("stray".to_owned())));
     assert_eq!(app.view().troubleshooting.export_message, "");
@@ -960,7 +960,7 @@ fn a_second_export_waits_for_the_first_and_a_stray_answer_is_ignored() {
 
 #[test]
 fn notes_nobody_takes_are_bounded_and_the_loss_is_counted() {
-    let mut app = App::new(recording(), Some(WITH_LOG));
+    let mut app = App::new(super::agreed(recording()), Some(WITH_LOG));
     for _ in 0..crate::model::journal::MAX_NOTES + 50 {
         app.handle(Input::ScanResult(Vec::new()));
     }

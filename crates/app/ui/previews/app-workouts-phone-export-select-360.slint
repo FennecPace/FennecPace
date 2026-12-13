@@ -1,0 +1,25 @@
+// Preview only: the workout library as a selection for "Export n" on a small phone, 360 x 780.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, WorkoutShare } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 780px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.workouts;
+        WorkoutShare.enabled = true;
+        WorkoutShare.selecting = true;
+        WorkoutShare.ticked = [true, true, false, false, false, false, false];
+        WorkoutShare.export-label = "Export 2";
+        WorkoutShare.can-export-selected = true;
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

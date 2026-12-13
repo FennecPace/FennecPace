@@ -196,6 +196,10 @@ pub struct Settings {
     /// "Check for updates" (Settings, About): the release feed is asked at start and every two
     /// hours. On unless the user switches it off.
     pub check_updates: bool,
+    /// The version of the safety notice the user agreed to on this device
+    /// ([`super::safety_notice`]); 0, and absent in older files: never. A data export does not
+    /// carry it and an import keeps this device's own, so the notice shows on a new device.
+    pub safety_notice: u32,
 }
 
 impl Default for Settings {
@@ -233,6 +237,8 @@ impl Default for Settings {
             workout_profile_collapsed: false,
             foot_pod: false,
             check_updates: true,
+            // A fresh install has agreed to nothing: the notice shows at its first start.
+            safety_notice: 0,
         }
     }
 }

@@ -54,9 +54,14 @@ fn imported(settings: Settings) -> Imported {
 /// A rig with no treadmill, a file waiting to be found, and two saved devices.
 fn idle_rig(settings: Settings) -> Rig {
     let mut rig = Rig::new(SimConfig::full_control());
-    rig.app = App::new(Settings::default(), Some("simulated-treadmill")).with_saved_devices(
-        SavedDevices::from_list(vec![device("a", "mine", 5), device("b", "kept", 4)]),
-    );
+    rig.app = App::new(
+        super::agreed(Settings::default()),
+        Some("simulated-treadmill"),
+    )
+    .with_saved_devices(SavedDevices::from_list(vec![
+        device("a", "mine", 5),
+        device("b", "kept", 4),
+    ]));
     rig.import_ready = Ok(preview());
     rig.import_applied = Some(imported(settings));
     rig
@@ -273,7 +278,7 @@ fn a_failed_apply_changes_nothing_in_the_model() {
 #[test]
 fn without_a_place_to_import_from_the_import_is_not_offered() {
     let mut rig = idle_rig(Settings::default());
-    rig.app = App::new(Settings::default(), None).with_data_import(None);
+    rig.app = App::new(super::agreed(Settings::default()), None).with_data_import(None);
     assert!(!rig.view().data.import_available);
     rig.ui(UiIntent::ImportData);
     assert!(rig.commands.is_empty());
@@ -289,12 +294,12 @@ fn the_import_row_says_what_the_platform_picker_does() {
         crate::backup::pick::DIALOG_HINT
     );
     // A platform with its own picker says so.
-    rig.app =
-        App::new(Settings::default(), None).with_data_import(Some("Pick a data file.".to_owned()));
+    rig.app = App::new(super::agreed(Settings::default()), None)
+        .with_data_import(Some("Pick a data file.".to_owned()));
     assert!(rig.view().data.import_available);
     assert_eq!(rig.view().data.import_hint, "Pick a data file.");
     // No picker: nothing to say.
-    rig.app = App::new(Settings::default(), None).with_data_import(None);
+    rig.app = App::new(super::agreed(Settings::default()), None).with_data_import(None);
     assert_eq!(rig.view().data.import_hint, "");
 }
 

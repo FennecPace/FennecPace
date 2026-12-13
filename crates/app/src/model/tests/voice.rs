@@ -25,7 +25,7 @@ fn voice_settings() -> Settings {
 /// A rig whose platform can (`available`) or cannot speak, not connected yet.
 fn rig(settings: Settings, env: &str, available: bool) -> Rig {
     let mut rig = Rig::with(settings.clone(), Some(env), SimConfig::full_control());
-    rig.app = App::new(settings, Some(env)).with_voice(available);
+    rig.app = App::new(super::agreed(settings), Some(env)).with_voice(available);
     rig
 }
 
@@ -329,7 +329,7 @@ fn switching_voice_cues_off_silences_the_voice_once() {
 fn without_speech_settings_say_what_to_install() {
     let hint = "Install espeak-ng.";
     let mut missing = rig(voice_settings(), ENV, false);
-    missing.app = App::new(voice_settings(), Some(ENV))
+    missing.app = App::new(super::agreed(voice_settings()), Some(ENV))
         .with_voice(false)
         .with_voice_hint(Some(hint.to_owned()));
     let view = missing.view().settings;
@@ -337,7 +337,7 @@ fn without_speech_settings_say_what_to_install() {
     assert_eq!(view.voice_unavailable, hint);
     // A hint never makes the platform speak, and is not shown where it can.
     let mut speaking = rig(voice_settings(), ENV, true);
-    speaking.app = App::new(voice_settings(), Some(ENV))
+    speaking.app = App::new(super::agreed(voice_settings()), Some(ENV))
         .with_voice(true)
         .with_voice_hint(Some(hint.to_owned()));
     assert_eq!(speaking.view().settings.voice_unavailable, "");

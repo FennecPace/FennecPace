@@ -21,7 +21,7 @@ fn rig() -> Rig {
         ..Settings::default()
     };
     let mut rig = Rig::with(settings.clone(), Some(ENV), SimConfig::full_control());
-    rig.app = App::new(settings, Some(ENV)).with_voice(true);
+    rig.app = App::new(super::agreed(settings), Some(ENV)).with_voice(true);
     rig
 }
 

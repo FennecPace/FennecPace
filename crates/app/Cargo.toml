@@ -38,6 +38,10 @@ ureq.workspace = true
 rustls.workspace = true
 flate2.workspace = true
 tar.workspace = true
+# Phone transfer (Settings, "Send to phone"): keys, proof and sealing of the transfer, and the
+# QR code of its link.
+ring.workspace = true
+qrcode.workspace = true
 
 # Desktop windows are drawn with Skia (Direct3D on Windows, OpenGL or Vulkan on Linux): smoother
 # than the default renderer, which stays compiled in as the fallback.
@@ -77,6 +81,8 @@ i-slint-backend-testing.workspace = true
 i-slint-core.workspace = true
 # A paused clock: the 20 s listen of a check runs at once in tests.
 tokio = { workspace = true, features = ["test-util"] }
+# Reads the QR code of a transfer link back, as a phone's camera would.
+rqrr.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true

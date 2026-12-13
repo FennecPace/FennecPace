@@ -76,6 +76,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The signature of a release's checksums (Ed25519): the library the TLS stack already brings.
 ring = "0.17"
 flate2 = "1"
+# Phone transfer: the QR code of the link, modules only (no image, SVG or text renderers).
+qrcode = { version = "0.15", default-features = false }
+# Test-only: reads the generated QR code back, as a scanner would. No image library.
+rqrr = { version = "0.11", default-features = false }
 tar = { version = "0.4", default-features = false }
 # The system's "Open" and "Save as" dialogs on Windows (the common item dialog). Windows only:
 # on Linux the app asks the XDG desktop portal over the session bus itself (through `dbus`),
