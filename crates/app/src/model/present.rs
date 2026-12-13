@@ -694,6 +694,9 @@ impl App {
             ..NoticesView::default()
         };
         let Some(run) = &self.run else {
+            // The one sheet there is outside a run: the offer to set the deck level, after a
+            // Stop that was held during a link loss.
+            notices.reconnect = self.level_view();
             return notices;
         };
         let (belt_speed, belt_incline) = self.measured();
@@ -845,6 +848,15 @@ impl App {
                     to: int(incline.target.deci_percent()),
                 });
             }
+            // Left open by a Stop that was held during a link loss: confirming sets the deck
+            // level. Never together with an incline to take up again.
+            if let Some(level) = offer.level {
+                sheet.writes.push(PendingWrite {
+                    target: TargetKind::Incline,
+                    from: belt_incline,
+                    to: int(level.deci_percent()),
+                });
+            }
         }
         if let Some(w) = &run.workout {
             let snapshot = w.engine.snapshot();
@@ -858,6 +870,30 @@ impl App {
             }
         }
         sheet
+    }
+
+    /// The reconnect sheet in its "belt stopped" form, outside a run: the offer to set the
+    /// deck level ([`App::level_due`]). Its one line is exactly the incline write that
+    /// confirming would send.
+    fn level_view(&self) -> ReconnectConfirm {
+        let Some(level) = self.level_due() else {
+            return ReconnectConfirm::default();
+        };
+        // Where the deck is by the machine's word on this link, not by an older one.
+        let deck = self.belt.machine().measured_incline();
+        let from = deck.map_or(0, |incline| int(incline.deci_percent()));
+        ReconnectConfirm {
+            visible: true,
+            stopped: true,
+            deck_known: deck.is_some(),
+            belt_incline: from,
+            writes: vec![PendingWrite {
+                target: TargetKind::Incline,
+                from,
+                to: int(level.deci_percent()),
+            }],
+            ..ReconnectConfirm::default()
+        }
     }
 
     fn workouts_view(&self) -> WorkoutsView {

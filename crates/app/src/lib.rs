@@ -67,6 +67,8 @@
 //! - [`speech`]: where voice cues are said (feature `voice-cues`): the platform's
 //!   [`speech::Speaker`]; on the desktop the built-in voice (cargo feature `voice`, when its
 //!   files are installed) with a speech program (Linux) or SAPI (Windows) behind it.
+//! - [`stop_touch`]: Stop on a touch screen with several fingers on it: which of them the UI
+//!   toolkit hears of. Plain logic; the Android app feeds it.
 //! - [`foot_pod`]: where the foot pod runs (feature `foot-pod`, "Send speed to a watch"):
 //!   the platform's [`foot_pod::FootPodLink`]: BlueZ on Linux, WinRT on Windows.
 //! - [`voices`]: the voices downloaded on demand (Settings, "Voice"): download, checks,
@@ -108,6 +110,7 @@ mod search;
 pub mod simulator;
 pub mod sound;
 pub mod speech;
+pub mod stop_touch;
 pub mod third_party;
 pub mod update;
 pub mod voices;

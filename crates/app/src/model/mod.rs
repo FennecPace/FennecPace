@@ -36,15 +36,21 @@
 //! it the belt controller sets the deck level again
 //! ([`fennecpace_core::control::belt::ControlConfig::level_after_stop`]); a pause does not.
 //! A run ended with the link down, or by a Stop that waited for the link, leaves the deck as
-//! it is: no incline is written before the reconnect is confirmed, nor afterwards for it.
+//! it is: no incline is written before the reconnect is confirmed. Once that Stop was carried
+//! out and the belt is stopped, the reconnect sheet comes up in its "belt stopped" form, over
+//! the summary or whatever page is open, and offers to set the deck level
+//! ([`App::level_due`]). "Level the deck" is the confirmation, and the sheet lists the one
+//! incline write it sends; "Leave the deck as it is" confirms too and sends nothing. The run
+//! is ended and saved before the sheet is shown, so the sheet holds back neither.
 //!
 //! A Stop held while the link is down is latched by the belt controller and carried out when
 //! the link is back, before the reconnect confirmation (the one exception to "no target writes after a
 //! reconnect until the user confirms", see
 //! [`fennecpace_core::safety::link`]). The run then ends as after any stop, and the reconnect
-//! sheet is not shown for it. The latch lasts one minute. If the belt could not be reached in
-//! that time the Stop is dropped and nothing is written for it; the run is ended and saved all
-//! the same, and the reconnect that follows is like any other.
+//! sheet is not shown while it is being stopped. The latch lasts one minute. If the belt could
+//! not be reached in that time the Stop is dropped and nothing is written for it; the run is
+//! ended and saved all the same, and the reconnect that follows is like any other: no
+//! levelling is offered for a Stop that was dropped.
 //!
 //! # Closing the window
 //!
@@ -122,7 +128,7 @@ use fennecpace_core::control::belt::{
     BeltCommand, BeltController, Effect, Input as BeltInput, Intent, ReconnectOffer, StopState,
     TargetView,
 };
-use fennecpace_core::control::follow::MachineChange;
+use fennecpace_core::control::follow::{MachineChange, Motion};
 use fennecpace_core::control::targets::RampRate;
 use fennecpace_core::cues::{Cue, CueInput, CueTracker};
 use fennecpace_core::features::{Feature, FeatureFlags};
@@ -3409,13 +3415,54 @@ impl App {
                 .is_some_and(|r| r.workout.as_ref().is_none_or(|w| w.confirmed))
     }
 
+    /// The incline of a level deck, if the sheet that offers it outside a run is due: a Stop
+    /// held during a link loss was carried out, and the belt controller offers to set the
+    /// deck level once the reconnect is confirmed
+    /// ([`fennecpace_core::control::belt::ReconnectOffer::level`]).
+    ///
+    /// Only with no run open (the run was ended and saved by then, and a run that is being
+    /// stopped keeps its screen with Stop on it), the link up, that Stop over, and the belt
+    /// stopped by the machine's word: it confirmed or reported the stop, or reports the belt
+    /// standing. That is when the belt controller would write the incline at once. Not while
+    /// the window is closing.
+    pub(super) fn level_due(&self) -> Option<Incline> {
+        let machine = self.belt.machine();
+        let stopped =
+            machine.motion() == Motion::Stopped || machine.measured_speed() == Some(Speed::ZERO);
+        let due = self.run.is_none()
+            && self.closing == Closing::No
+            && self.link == Link::Up
+            && self.session_ready()
+            && self.belt.gate() == GateState::AwaitingConfirmation
+            && self.belt.stop_state() == StopState::Idle
+            && stopped;
+        self.offer.filter(|_| due).and_then(|offer| offer.level)
+    }
+
     fn answer_reconnect(&mut self, resume: bool) {
+        if self.run.is_none() {
+            // Outside a run there is one sheet to answer: the offer to set the deck level.
+            // Either answer is the reconnect confirmation; only "Level the deck" sends
+            // anything, and what it sends is the one line the sheet shows.
+            if self.level_due().is_some() {
+                let answer = Intent::ConfirmReconnect { resume };
+                if let Some(offer) = self.offer.take() {
+                    self.journal.level_answered(&offer, &answer);
+                }
+                self.intent_to_belt(answer);
+            }
+            return;
+        }
         // Not while the belt is being stopped: the reconnect sheet is not shown then, and
         // there is nothing to resume.
         if self.run.as_ref().is_none_or(|run| run.stopping)
             || self.belt.gate() != GateState::AwaitingConfirmation
         {
             return;
+        }
+        if let Some(offer) = self.offer {
+            self.journal
+                .level_answered(&offer, &Intent::ConfirmReconnect { resume });
         }
         if !resume && let Some(w) = self.run.as_mut().and_then(|r| r.workout.as_mut()) {
             // The belt stays as it is for the rest of this step; the next step sends its own

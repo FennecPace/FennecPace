@@ -119,13 +119,16 @@ pub enum Effect {
         /// The answer is a list (pre-releases included).
         list: bool,
     },
-    /// Download `file`, check it against `sums` ([`crate::sums::trusted`]), report
+    /// Download `file`, check `sums` against `signature` ([`crate::signature::verified`]) and
+    /// the file against the sums ([`crate::sums::trusted`]), report
     /// [`Input::Progress`] and [`Input::Downloaded`]. Nothing is replaced yet.
     Download {
         /// The release's file for this kind.
         file: Asset,
         /// The release's `SHA256SUMS`.
         sums: Asset,
+        /// The release's `SHA256SUMS.asc`, the signature of the sums.
+        signature: Asset,
         /// The release's label (`0.7.2`), for the archive's folder name.
         label: String,
     },
@@ -332,16 +335,23 @@ impl Checker {
         }
     }
 
-    /// The offered release's file and sums for this kind, if it has them.
-    fn files(&self) -> Option<(&Release, &Asset, &Asset)> {
+    /// The offered release's file, sums and signature for this kind, if it has them all.
+    fn files(&self) -> Option<(&Release, asset::Picked<'_>)> {
         let offer = self.offer.as_ref()?;
         if !self.kind.updates_in_place() {
             return None;
         }
-        let (file, sums) = asset::pick(offer, self.kind)?;
+        let picked = asset::pick(offer, self.kind)?;
         self.policy
-            .asset_ok(&file.url, &file.name)
-            .then_some((offer, file, sums))
+            .asset_ok(&picked.file.url, &picked.file.name)
+            .then_some((offer, picked))
+    }
+
+    /// The offered release lacks the signature of its sums: it is shown, never installed.
+    fn unsigned(&self) -> bool {
+        self.offer
+            .as_ref()
+            .is_some_and(|offer| offer.asset(crate::SIGNATURE_NAME).is_none())
     }
 
     fn label(release: &Release) -> String {
@@ -365,10 +375,11 @@ impl Checker {
         if !self.can_update(false) {
             return None;
         }
-        let (release, file, sums) = self.files()?;
+        let (release, picked) = self.files()?;
         let effect = Effect::Download {
-            file: file.clone(),
-            sums: sums.clone(),
+            file: picked.file.clone(),
+            sums: picked.sums.clone(),
+            signature: picked.signature.clone(),
             label: Self::label(release),
         };
         self.status = Status::Downloading { percent: 0 };
@@ -380,10 +391,10 @@ impl Checker {
             return None;
         }
         let staged = self.staged.clone()?;
-        let (release, file, _) = self.files()?;
+        let (release, picked) = self.files()?;
         let effect = Effect::Apply {
             staged,
-            name: file.name.clone(),
+            name: picked.file.name.clone(),
             label: Self::label(release),
         };
         self.status = Status::Installing;
@@ -499,6 +510,7 @@ impl Checker {
                 Kind::SystemPackage => "Update it with your package manager.",
                 Kind::ReadOnly => "The program folder cannot be written.",
                 Kind::Unsupported => "No file for this system.",
+                _ if self.unsigned() => "This release is not signed.",
                 _ if self.files().is_none() => "No file for this system.",
                 _ if blocked => "Finish the run first.",
                 _ => "",
@@ -529,7 +541,9 @@ mod tests {
                {{"name":"fennecpace-{label}-linux-x86_64.tar.gz","size":10,
                  "browser_download_url":"https://github.com/Dardrai/FennecPace/releases/download/{tag}/fennecpace-{label}-linux-x86_64.tar.gz"}},
                {{"name":"SHA256SUMS","size":100,
-                 "browser_download_url":"https://github.com/Dardrai/FennecPace/releases/download/{tag}/SHA256SUMS"}}]}}"#,
+                 "browser_download_url":"https://github.com/Dardrai/FennecPace/releases/download/{tag}/SHA256SUMS"}},
+               {{"name":"SHA256SUMS.asc","size":228,
+                 "browser_download_url":"https://github.com/Dardrai/FennecPace/releases/download/{tag}/SHA256SUMS.asc"}}]}}"#,
             tag.contains('-')
         );
         parse_one(body.as_bytes()).expect("release")
@@ -702,11 +716,20 @@ mod tests {
     fn update_now_downloads_then_applies_then_offers_restart() {
         let mut c = found(Kind::LinuxArchive, "v0.7.2");
         let effects = c.handle(Input::UpdateNow { blocked: false });
-        let [Effect::Download { file, sums, label }] = &effects[..] else {
+        let [
+            Effect::Download {
+                file,
+                sums,
+                signature,
+                label,
+            },
+        ] = &effects[..]
+        else {
             panic!("{effects:?}");
         };
         assert_eq!(file.name, "fennecpace-0.7.2-linux-x86_64.tar.gz");
         assert_eq!(sums.name, "SHA256SUMS");
+        assert_eq!(signature.name, "SHA256SUMS.asc");
         assert_eq!(label, "0.7.2");
         c.handle(Input::Progress {
             done: 42,
@@ -792,6 +815,20 @@ mod tests {
             assert!(c.handle(Input::UpdateNow { blocked: false }).is_empty());
             assert!(c.page().is_some());
         }
+    }
+
+    #[test]
+    fn a_release_without_a_signature_is_shown_and_never_installed() {
+        let mut c = found(Kind::LinuxArchive, "v0.7.2");
+        c.offer = c.offer.take().map(|mut r| {
+            r.assets.retain(|a| a.name != "SHA256SUMS.asc");
+            r
+        });
+        assert_eq!(c.status(), Status::Available);
+        assert!(!c.can_update(false));
+        assert_eq!(c.note(false), "This release is not signed.");
+        assert!(c.handle(Input::UpdateNow { blocked: false }).is_empty());
+        assert!(c.page().is_some());
     }
 
     #[test]

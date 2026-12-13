@@ -1,8 +1,10 @@
 name: CI
 
-# Every push to main or a dev branch is checked and packaged. The packages are attached to the
-# workflow run as artifacts, so a change can be tried before anything is tagged.
-# A tag `v*` also publishes them as a GitHub release. Packaging is described in packaging/README.md.
+# Every push to main or a dev branch is checked. A push to main, a tag and a run started by hand
+# are also packaged, beside the checks: the packages are attached to the workflow run as
+# artifacts, so a change can be tried before anything is tagged. A dev branch gets no packages
+# (start a run by hand for them). A tag `v*` publishes the packages as a GitHub release, and only
+# when the checks and every package succeeded. Packaging is described in packaging/README.md.
 on:
   push:
     branches: [main, "dev/**"]
@@ -28,7 +30,8 @@ env:
 
 jobs:
   # A branch is landed on main by fast-forward, so main receives a commit that CI has already
-  # built on the branch. Skip the rebuild in that case. Tags always build: a release needs files.
+  # checked on the branch. Skip the checks in that case; the packages are still built, a branch
+  # has none. Tags always run everything.
   gate:
     name: Already verified?
     runs-on: ubuntu-24.04
@@ -49,15 +52,14 @@ jobs:
               --json databaseId --jq length)
             if (( passed > 0 )); then
               skip=true
-              echo "Commit $GITHUB_SHA already passed CI; nothing to rebuild." >> "$GITHUB_STEP_SUMMARY"
+              echo "Commit $GITHUB_SHA already passed CI; the checks are not repeated." >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
 
-  check:
-    name: Format, lint, test
-    needs: gate
-    if: needs.gate.outputs.skip != 'true'
+  # First, so a tag that does not match the workspace version fails before anything is built.
+  versions:
+    name: Package versions
     runs-on: ubuntu-24.04
     outputs:
       label: ${{ steps.version.outputs.label }}
@@ -71,7 +73,6 @@ jobs:
       android_code: ${{ steps.version.outputs.android_code }}
     steps:
       - uses: actions/checkout@v7
-      # First, so a tag that does not match the workspace version fails before anything is built.
       - name: Package versions
         id: version
         shell: bash # -o pipefail: a failing version.sh must fail the step despite the tee
@@ -81,29 +82,37 @@ jobs:
           else
             bash packaging/version.sh | tee -a "$GITHUB_OUTPUT"
           fi
-      # The debug build of every test program links the whole UI and its renderer: together with
-      # the second pass for `sound` and `voice` that fills the runner's disk. These preinstalled tool sets are
-      # not used here and give back about 20 GB.
+
+  check:
+    name: Format, lint, test
+    needs: [gate, versions]
+    if: needs.gate.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      # The debug build of every test program links the whole UI and its renderer, which fills
+      # the runner's disk. These preinstalled tool sets are not used here and give back about
+      # 20 GB. Removed in the background (it takes over a minute): the space is needed only
+      # once the tests are built, minutes later.
       - name: Free disk space
         run: |
           df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
-          df -h /
+          nohup sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
       - name: Install system packages
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LINUX_PACKAGES
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $LINUX_PACKAGES mold
       - name: Install Rust toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
-      # A new key number starts from an empty `target`: a restored one keeps every older build of
-      # each crate and only grows.
+      # Only the downloaded crates. `target` is not cached: measured 2026-12-13, restoring and
+      # saving it took six minutes and saved two of compiling.
       - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target
-          key: check-v3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: check-v3-${{ runner.os }}-
+          key: check-crates-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: check-crates-${{ runner.os }}-
       # The third-party licence list (packaging/licences): generated from Cargo.lock, so it must
       # match it, and every licence must be on the allow-list. Reads the crates' sources and
       # licence files only; nothing is built.
@@ -114,19 +123,19 @@ jobs:
           python3 -m unittest discover -s packaging/licences
           python3 packaging/licences/generate.py check
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
       # The audio output (cargo feature `sound`, ALSA on Linux) and the built-in voice (`voice`,
-      # which needs `sound`) are off by default; the release builds turn them on, so check them
-      # here too, both in one second pass. The voice's tests use a fake model: nothing is
-      # downloaded.
+      # which needs `sound`) are off by default and on in every package. Both forms are linted;
+      # the tests run once, in the form that ships (the voice's tests use a fake model: nothing
+      # is downloaded). The test programs each link the whole UI: `mold` links them faster.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo clippy -p fennecpace --all-targets --locked --features sound,voice -- -D warnings
-      - run: cargo test -p fennecpace --locked --features sound,voice
+      - run: mold -run cargo test --workspace --locked --features fennecpace/sound,fennecpace/voice
 
   # One release build per OS; every package of that OS is made from it.
   package:
     name: Package (${{ matrix.name }})
-    needs: check
+    needs: versions
+    if: github.ref == 'refs/heads/main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -138,12 +147,12 @@ jobs:
             os: windows-2025
     runs-on: ${{ matrix.os }}
     env:
-      LABEL: ${{ needs.check.outputs.label }}
-      DEB_VERSION: ${{ needs.check.outputs.deb }}
-      RPM_VERSION: ${{ needs.check.outputs.rpm }}
-      ARCH_VERSION: ${{ needs.check.outputs.arch }}
-      WIN_VERSION: ${{ needs.check.outputs.win }}
-      WIN_VERSION_NUMERIC: ${{ needs.check.outputs.win_numeric }}
+      LABEL: ${{ needs.versions.outputs.label }}
+      DEB_VERSION: ${{ needs.versions.outputs.deb }}
+      RPM_VERSION: ${{ needs.versions.outputs.rpm }}
+      ARCH_VERSION: ${{ needs.versions.outputs.arch }}
+      WIN_VERSION: ${{ needs.versions.outputs.win }}
+      WIN_VERSION_NUMERIC: ${{ needs.versions.outputs.win_numeric }}
     steps:
       - uses: actions/checkout@v7
       - name: Install system packages
@@ -312,12 +321,13 @@ jobs:
   # The runner image ships the pinned NDK, platform and build tools; sdkmanager only fills gaps.
   android:
     name: Package (android-arm64)
-    needs: check
+    needs: versions
+    if: github.ref == 'refs/heads/main' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     env:
-      LABEL: ${{ needs.check.outputs.label }}
-      ANDROID_NAME: ${{ needs.check.outputs.android_name }}
-      ANDROID_CODE: ${{ needs.check.outputs.android_code }}
+      LABEL: ${{ needs.versions.outputs.label }}
+      ANDROID_NAME: ${{ needs.versions.outputs.android_name }}
+      ANDROID_CODE: ${{ needs.versions.outputs.android_code }}
       NDK_VERSION: 30.0.16248370
       BUILD_TOOLS: 37.0.0
       CARGO_NDK_VERSION: 4.1.2
@@ -422,26 +432,43 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Waits for the checks too: nothing unchecked is published.
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [check, package, android]
+    needs: [versions, check, package, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      # Only the signing script and the public key it checks its own signature against.
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            packaging/sign-sums.sh
+            packaging/keys
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
+      # SHA256SUMS lists every file; SHA256SUMS.asc is its signature, made with the project's
+      # signing subkey from the repository secrets (packaging/README.md). No signature, no
+      # release: the step fails without the key or with one the public key does not match.
+      - name: Checksums and their signature
+        env:
+          GPG_SIGNING_SUBKEY: ${{ secrets.GPG_SIGNING_SUBKEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          bash packaging/sign-sums.sh dist
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PRERELEASE: ${{ needs.check.outputs.prerelease }}
+          PRERELEASE: ${{ needs.versions.outputs.prerelease }}
         # A tag with a suffix (v0.2.0-rc.1) becomes a pre-release.
         run: |
           flags=()
           if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
-          (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag "${flags[@]}"

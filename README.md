@@ -62,6 +62,18 @@ Packages are attached to each [release](https://github.com/Dardrai/FennecPace/re
 The Linux packages need glibc 2.39 or newer, so RHEL 9 and its rebuilds are not supported.
 Plain `.tar.gz` and `.zip` archives are there too.
 
+Each release lists the SHA-256 sum of every file in `SHA256SUMS`, signed in `SHA256SUMS.asc`
+(releases after 0.1.0). To check a download, with the key from
+[`packaging/keys/`](packaging/keys/fennecpace-release-key.asc):
+
+```sh
+gpg --import fennecpace-release-key.asc
+gpg --verify SHA256SUMS.asc SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+The key's fingerprint is `748A B3F5 874E 910B 0AE0  CBB8 E592 434F 81BE 4316`.
+
 ## Building
 
 You need a stable Rust toolchain. On Debian or Ubuntu, also:

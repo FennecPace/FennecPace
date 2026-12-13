@@ -64,9 +64,13 @@ voice = ["sound", "dep:ort"]
 
 [dev-dependencies]
 fennecpace-fit = { workspace = true, features = ["test-support"] }
+# Test-only: signs the checksums of the update tests' releases.
+fennecpace-update = { workspace = true, features = ["test-support"] }
 # Test-only: the app against a replayed session log. Never a normal dependency.
 fennecpace-replay.workspace = true
 i-slint-backend-testing.workspace = true
+# Touch events of several fingers, for the Stop tests.
+i-slint-core.workspace = true
 # A paused clock: the 20 s listen of a check runs at once in tests.
 tokio = { workspace = true, features = ["test-util"] }
 

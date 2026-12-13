@@ -261,6 +261,8 @@ export struct ReconnectConfirm {
     step-incline: int,
     step-remaining-s: int,
     writes: [PendingWrite],   // exactly what "send" would write
+    stopped: bool,            // outside a run: a held Stop stopped the belt; only levelling the deck is offered
+    deck-known: bool,         // with `stopped`: the treadmill has said where the deck is (`belt-incline`)
 }
 
 // What the close sheet asks.

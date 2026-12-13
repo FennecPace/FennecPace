@@ -500,8 +500,6 @@ export component SettingsPage inherits Rectangle {
             tabs := Tabs {
                 label: "Settings sections";
                 options: root.tab-names;
-                columns: 6;
-                scrolling: root.compact;
                 size: root.control-size;
                 selected: root.tab;
                 activated(i) => {

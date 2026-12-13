@@ -85,14 +85,28 @@ impl Kind {
     }
 }
 
-/// The file of `release` for `kind`, and the release's `SHA256SUMS`. `None` if either is
-/// missing: nothing is downloaded then.
+/// What is fetched to install a release: its file for this kind of installation, its
+/// `SHA256SUMS` and the signature of that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Picked<'a> {
+    /// The release's file for this kind.
+    pub file: &'a Asset,
+    /// The release's `SHA256SUMS`.
+    pub sums: &'a Asset,
+    /// The release's `SHA256SUMS.asc`.
+    pub signature: &'a Asset,
+}
+
+/// The files of `release` for `kind`. `None` if one of the three is missing: nothing is
+/// downloaded then. A release without a signature is never installed.
 #[must_use]
-pub fn pick(release: &Release, kind: Kind) -> Option<(&Asset, &Asset)> {
+pub fn pick(release: &Release, kind: Kind) -> Option<Picked<'_>> {
     let label = release.tag.strip_prefix('v').unwrap_or(&release.tag);
-    let file = release.asset(&kind.file_name(label)?)?;
-    let sums = release.asset(crate::SUMS_NAME)?;
-    Some((file, sums))
+    Some(Picked {
+        file: release.asset(&kind.file_name(label)?)?,
+        sums: release.asset(crate::SUMS_NAME)?,
+        signature: release.asset(crate::SIGNATURE_NAME)?,
+    })
 }
 
 /// The operating system, as far as updates care.
@@ -196,6 +210,7 @@ mod tests {
             "fennecpace-0.7.2-windows-x86_64-setup.exe",
             "fennecpace-0.7.2-android-arm64.apk",
             "SHA256SUMS",
+            "SHA256SUMS.asc",
         ];
         let assets: Vec<String> = names
             .iter()
@@ -225,9 +240,10 @@ mod tests {
             (Kind::AppImage, "fennecpace-0.7.2-x86_64.AppImage"),
             (Kind::Android, "fennecpace-0.7.2-android-arm64.apk"),
         ] {
-            let (file, sums) = pick(&r, kind).expect("a file");
-            assert_eq!(file.name, name);
-            assert_eq!(sums.name, "SHA256SUMS");
+            let picked = pick(&r, kind).expect("a file");
+            assert_eq!(picked.file.name, name);
+            assert_eq!(picked.sums.name, "SHA256SUMS");
+            assert_eq!(picked.signature.name, "SHA256SUMS.asc");
         }
     }
 
@@ -246,6 +262,15 @@ mod tests {
         assert_eq!(pick(&r, Kind::Android), None);
         r.assets.retain(|a| a.name != "SHA256SUMS");
         assert_eq!(pick(&r, Kind::LinuxArchive), None);
+    }
+
+    #[test]
+    fn a_release_without_a_signature_gives_none() {
+        let mut r = release();
+        r.assets.retain(|a| a.name != "SHA256SUMS.asc");
+        for kind in [Kind::Android, Kind::LinuxArchive, Kind::WindowsSetup] {
+            assert_eq!(pick(&r, kind), None, "{kind:?}");
+        }
     }
 
     #[test]

@@ -40,7 +40,9 @@
 //!   [`Intent::Pause`].
 //!
 //! One thing the controller does without being asked for it by an intent of its own: after a
-//! Stop it sets the deck level again, see [`ControlConfig::level_after_stop`].
+//! Stop it sets the deck level again, see [`ControlConfig::level_after_stop`]. After a latched
+//! Stop it does not: it offers that in the reconnect confirmation ([`ReconnectOffer::level`])
+//! and writes the incline only once the user has confirmed.
 //!
 //! Two further choices, both on the careful side:
 //!
@@ -156,14 +158,40 @@ pub struct ControlConfig {
     ///
     /// - It never holds back, delays or replaces a Stop. The write is handed over only when
     ///   the stop sequence is over and the session has nothing in flight and nothing queued.
-    /// - It is not part of the exception to rule 3. A Stop asked for while the gate is closed
-    ///   levels nothing, and neither does a stop that a link loss interrupted, not even after
-    ///   the reconnect was confirmed: only a latched Stop's speed reduction passes
-    ///   [`LinkGate::authorize_reduction`], and that path cannot build an incline write.
+    /// - It is not part of the exception to rule 3. A latched Stop (asked for while the gate
+    ///   is closed, or interrupted by a link loss) levels nothing by itself: only its speed
+    ///   reduction passes [`LinkGate::authorize_reduction`], and that path cannot build an
+    ///   incline write. See below for what the reconnect confirmation offers instead.
     /// - It is not repeated. A refused or unanswered write is reported once as
     ///   [`Effect::LevelFailed`], which is not a failure of the stop: the belt stopped.
     /// - It does not fight (rule 4): a start, an incline set on the console or asked for by
     ///   an intent, a reset, lost control or a lost link before the write drop it.
+    ///
+    /// # After a latched Stop: offered, and written only once the user confirmed
+    ///
+    /// A latched Stop leaves the deck where it is. What it leaves open is offered in the
+    /// reconnect confirmation instead: [`ReconnectOffer::level`] carries the incline of a level
+    /// deck, and [`Intent::ConfirmReconnect`] with `resume: true` is the user's word for it
+    /// (rule 3: the confirmation shows what will be sent). That answer opens the gate and arms
+    /// the same levelling as after any Stop: one write through [`LinkGate::authorize`], handed
+    /// over once the stop sequence is over and the belt is stopped, never repeated, dropped by
+    /// everything listed above. With `resume: false` the gate opens and the deck stays.
+    ///
+    /// The offer is made while all of this holds:
+    ///
+    /// - this setting is on, and a Stop was latched that has not expired
+    ///   ([`LATCHED_STOP_EXPIRY`]): after an expired Stop the belt may be running on purpose;
+    /// - the Stop still waits or is being carried out, or it was carried out (or the belt
+    ///   found standing) on the link that is up now. A link lost after that ends the offer:
+    ///   what the machine did meanwhile is not known;
+    /// - the confirmation is pending and proposes no target of its own;
+    /// - the machine takes incline targets and the app holds control;
+    /// - the deck is not level as far as the machine has said (as for the write above);
+    /// - since the Stop was latched nobody started the belt, set the incline on the console
+    ///   or reset the machine, control was not lost, and no [`Intent::Start`] was asked for.
+    ///
+    /// When one of these changes while the confirmation is pending,
+    /// [`Effect::ConfirmReconnect`] is sent again with the offer as it is then.
     pub level_after_stop: bool,
 }
 
@@ -208,7 +236,8 @@ pub enum Intent {
     /// during a gentle ramp stops at once.
     ///
     /// Once the belt is stopped the deck is set level again, if the write gate was open when
-    /// the Stop was asked for: see [`ControlConfig::level_after_stop`].
+    /// the Stop was asked for. If it was not, levelling is offered in the reconnect
+    /// confirmation and waits for the user's answer: see [`ControlConfig::level_after_stop`].
     ///
     /// A `Stop` is never lost. While the link is down nothing can be sent, so it is latched
     /// ([`StopState::Latched`]) and [`Effect::StopOnConsole`] asks the user meanwhile. When the
@@ -218,7 +247,8 @@ pub enum Intent {
     /// the machine's Stop is sent, or the speed is ramped down to the machine minimum. There is
     /// no gentle ramp first. If the machine reports the belt standing, nothing is written. The
     /// same holds for a `Stop` during the pending confirmation, and for a stop that a link loss
-    /// interrupted. After it the reconnect confirmation offers nothing to resume.
+    /// interrupted. After it the reconnect confirmation offers no old target to resume; what it
+    /// may offer is to level the deck ([`ReconnectOffer::level`]).
     ///
     /// The latch lasts [`LATCHED_STOP_EXPIRY`], counted in the time fed in as elapsed events
     /// while the Stop waits: while the link is down, and while the link is up but nothing
@@ -232,9 +262,11 @@ pub enum Intent {
     /// Stop without the gentle ramp.
     StopNow,
     /// The user's answer to [`Effect::ConfirmReconnect`] (safety rule 3). `resume: true` takes
-    /// up what was shown; `false` opens the gate for new requests and sends nothing.
+    /// up what was shown: the offered targets, or the levelling of the deck after a latched
+    /// Stop ([`ReconnectOffer::level`]), which is then written once the stop sequence is over
+    /// and the belt is stopped. `false` opens the gate for new requests and sends nothing.
     ConfirmReconnect {
-        /// Whether to request the offered targets again.
+        /// Whether to request what was offered.
         resume: bool,
     },
     /// Ask the machine for control again after it was lost or refused.
@@ -373,6 +405,11 @@ pub struct ReconnectOffer {
     pub speed: Option<ResolvedSpeed>,
     /// The incline that would be written, or `None` if none would be sent.
     pub incline: Option<ResolvedIncline>,
+    /// After a latched Stop: the incline of a level deck ([`InclineBounds::level`]), which
+    /// confirming would write once the belt is stopped. `None` if the deck would not be
+    /// moved. Never set together with `speed` or `incline`: it is not a target taken up
+    /// again but what the Stop left open, see [`ControlConfig::level_after_stop`].
+    pub level: Option<Incline>,
 }
 
 /// One consequence of an input.
@@ -398,7 +435,8 @@ pub enum Effect {
     },
     /// Reconnected: nothing is written until the user answers with
     /// [`Intent::ConfirmReconnect`]. Shows what would be sent (safety rule 3). Sent again when
-    /// a new request changes the offer.
+    /// a new request is made, and whenever the offer changes for another reason (the caps,
+    /// what the machine takes, whether levelling the deck is still offered).
     ConfirmReconnect(ReconnectOffer),
     /// Treadmill Data arrived.
     Data(TreadmillData),
@@ -536,9 +574,16 @@ pub struct BeltController {
     machine_start_usable: bool,
     speed_write: Option<PendingWrite<BoundedSpeed>>,
     incline_write: Option<PendingWrite<BoundedIncline>>,
-    /// A Stop was asked for with the gate open: the deck is set level once the belt is
-    /// stopped ([`ControlConfig::level_after_stop`]).
+    /// The deck is set level once the belt is stopped ([`ControlConfig::level_after_stop`]):
+    /// a Stop was asked for with the gate open, or the user confirmed the reconnect that
+    /// offered it after a latched Stop.
     level_armed: bool,
+    /// A Stop was latched, so its levelling could not be armed: the reconnect confirmation
+    /// may offer it ([`Self::offer`]). This flag writes nothing and arms nothing by itself;
+    /// only [`Intent::ConfirmReconnect`] with `resume: true` turns it into `level_armed`.
+    level_offer: bool,
+    /// The offer the app was told last on this link, so a changed one is told again.
+    offered: Option<ReconnectOffer>,
     /// The incline write that sets the deck level, in flight.
     level_write: Option<PendingWrite<BoundedIncline>>,
     stop_command: Option<CommandId>,
@@ -583,6 +628,8 @@ impl BeltController {
             speed_write: None,
             incline_write: None,
             level_armed: false,
+            level_offer: false,
+            offered: None,
             level_write: None,
             stop_command: None,
             pause_command: None,
@@ -751,20 +798,33 @@ impl BeltController {
             Intent::Pause => self.pause(fx),
             Intent::Stop => self.stop(false, fx),
             Intent::StopNow => self.stop(true, fx),
-            Intent::ConfirmReconnect { resume } => match self.gate.confirm(resume) {
-                Some(proposal) => {
-                    if let Some(speed) = proposal.speed {
-                        self.set_speed(speed, fx);
+            Intent::ConfirmReconnect { resume } => {
+                // Whether levelling the deck is offered right now: what the user was shown.
+                let level = self.offer().level.is_some();
+                match self.gate.confirm(resume) {
+                    Some(proposal) => {
+                        // Answered. The offer to level is not made again for this Stop.
+                        self.level_offer = false;
+                        self.offered = None;
+                        if let Some(speed) = proposal.speed {
+                            self.set_speed(speed, fx);
+                        }
+                        if let Some(incline) = proposal.incline {
+                            self.set_incline(incline, fx);
+                        }
+                        if resume && level {
+                            // The user's word for the incline write (rule 3). Nothing is
+                            // written here: the gate is open now, and `level_due` hands the
+                            // write over once the stop sequence is over and the belt stopped.
+                            self.level_armed = true;
+                        }
                     }
-                    if let Some(incline) = proposal.incline {
-                        self.set_incline(incline, fx);
-                    }
+                    None => fx.push(Effect::NotWritten {
+                        intent,
+                        reason: Refusal::NothingToConfirm,
+                    }),
                 }
-                None => fx.push(Effect::NotWritten {
-                    intent,
-                    reason: Refusal::NothingToConfirm,
-                }),
-            },
+            }
             Intent::RequestControl => match self.submit_safe(SafeCommand::RequestControl) {
                 Ok(id) => self.control_command = Some(id),
                 Err(error) => fx.push(Effect::NotWritten {
@@ -797,7 +857,7 @@ impl BeltController {
                 reason: Refusal::Gate(closed),
             });
             if closed == GateClosed::AwaitingConfirmation {
-                fx.push(Effect::ConfirmReconnect(self.offer()));
+                self.push_offer(fx);
             }
             return;
         }
@@ -822,7 +882,7 @@ impl BeltController {
                 reason: Refusal::Gate(closed),
             });
             if closed == GateClosed::AwaitingConfirmation {
-                fx.push(Effect::ConfirmReconnect(self.offer()));
+                self.push_offer(fx);
             }
             return;
         }
@@ -879,8 +939,10 @@ impl BeltController {
             });
             return;
         }
-        // The belt is to run again: the deck is not moved for a stop that is over.
+        // The belt is to run again: the deck is not moved for a stop that is over, and
+        // moving it is not offered any more either.
         self.level_armed = false;
+        self.level_offer = false;
         if self.start_command.is_some() {
             return;
         }
@@ -923,15 +985,15 @@ impl BeltController {
         // After a stop, confirming a reconnect must not speed the belt up again.
         self.gate.withdraw_speed();
         self.stop_expired = false;
-        if self.gate.state() != GateState::Open {
-            // The exception to rule 3: a Stop asked for while the gate is closed is latched, so
-            // it is carried out as soon as the link allows, without the confirmation.
-            self.gate.latch_stop();
-        }
+        // The exception to rule 3: a Stop asked for while the gate is closed is latched, so
+        // it is carried out as soon as the link allows, without the confirmation.
+        let latched = self.gate.state() != GateState::Open && self.gate.latch_stop();
         // The deck is set level after this stop only if the gate is open now. With the gate
         // closed the Stop is latched, and levelling is not part of that exception: no incline
-        // is written before the user confirmed the reconnect, and none after it for this Stop.
+        // is written before the user confirmed the reconnect. The confirmation offers it
+        // instead, and only the user's answer arms it.
         self.level_armed = self.config.level_after_stop && self.gate.state() == GateState::Open;
+        self.level_offer = self.config.level_after_stop && latched;
         if self.level_armed {
             // An incline still on its way to the machine is not sent after the Stop.
             self.incline_plan.cancel();
@@ -1091,8 +1153,12 @@ impl BeltController {
                 )
             {
                 // Too late to be the stop the user asked for: dropped, nothing is written.
+                // The belt may be running on purpose by now, so the deck is not levelled for
+                // this Stop either, offered or already confirmed.
                 self.end_stop();
                 self.stop_expired = true;
+                self.level_offer = false;
+                self.level_armed = false;
             }
         }
         match self.stop {
@@ -1277,8 +1343,9 @@ impl BeltController {
         changed
     }
 
-    /// Whether the deck is to be set level now: a Stop was asked for with the gate open, its
-    /// stop sequence is over, and the machine has confirmed or reported the stop or reports
+    /// Whether the deck is to be set level now: a Stop was asked for with the gate open, or
+    /// the user confirmed the reconnect that offered the levelling after a latched Stop; the
+    /// stop sequence is over; and the machine has confirmed or reported the stop or reports
     /// the belt standing. Never while a Stop is being carried out or is latched, and never
     /// with the gate closed.
     fn level_due(&self) -> bool {
@@ -1299,11 +1366,7 @@ impl BeltController {
             return false;
         };
         let level = bounds.level();
-        let known = self
-            .follower
-            .incline_target()
-            .or(self.follower.measured_incline());
-        if known == Some(level.incline()) {
+        if self.deck_is_level(level) {
             return false;
         }
         let ticket = self.follower.incline_ticket();
@@ -1318,6 +1381,16 @@ impl BeltController {
             ticket,
         });
         true
+    }
+
+    /// Whether the deck is level already as far as the machine has said: it holds that
+    /// target, or it holds no known target and reports that incline.
+    fn deck_is_level(&self, level: BoundedIncline) -> bool {
+        let known = self
+            .follower
+            .incline_target()
+            .or(self.follower.measured_incline());
+        known == Some(level.incline())
     }
 
     /// Gate, then session: the only path of a target to the machine.
@@ -1424,7 +1497,7 @@ impl BeltController {
             mode,
         });
         if gate == GateState::AwaitingConfirmation {
-            fx.push(Effect::ConfirmReconnect(self.offer()));
+            self.push_offer(fx);
         }
         if self.gate.stop_latched() {
             // The exception to rule 3: the latched Stop does not wait for the confirmation. It
@@ -1442,6 +1515,16 @@ impl BeltController {
             self.stop,
             StopPhase::None | StopPhase::AwaitingReport { .. }
         );
+        // Levelling the deck stays on offer only with a Stop that is still to be finished on
+        // the next link: one that waits latched, or one that was being written and is latched
+        // below (then also if its levelling was armed, by the open gate or by the user's
+        // answer). A Stop that was carried out is over: what the machine does while the link
+        // is down is not known, so its offer ends here.
+        let level_offer = if writing {
+            self.level_offer || self.level_armed
+        } else {
+            self.level_offer && self.gate.stop_latched()
+        };
         // What the app was pursuing: its goal if it had one, else the target the machine held.
         let pursued = Proposal {
             speed: if stopping {
@@ -1463,12 +1546,15 @@ impl BeltController {
             fx.push(Effect::StopOnConsole);
         }
         // Rule 3: nothing pending survives the link. That includes the levelling of the deck
-        // after a Stop: it is not written on the next link, confirmed or not.
+        // after a Stop: whatever armed it, it is not armed on the next link. At most it is
+        // offered there, and then written only after the user confirmed that reconnect.
         self.speed_plan.cancel();
         self.incline_plan.cancel();
         self.speed_write = None;
         self.incline_write = None;
         self.level_armed = false;
+        self.level_offer = level_offer;
+        self.offered = None;
         self.level_write = None;
         self.stop_command = None;
         self.pause_command = None;
@@ -1511,10 +1597,12 @@ impl BeltController {
             self.incline_plan.cancel();
             // The console set the incline, or the machine was reset: the deck is the machine's.
             self.level_armed = false;
+            self.level_offer = false;
         }
         if change == MachineChange::Started {
             // The belt runs again: the stop the deck was to be levelled for is over.
             self.level_armed = false;
+            self.level_offer = false;
         }
         match change {
             MachineChange::Started if self.pause == PauseState::Machine => {
@@ -1532,6 +1620,7 @@ impl BeltController {
         if matches!(control, ControlState::Denied(_)) {
             // Nothing can be written now, and the deck is not moved whenever control returns.
             self.level_armed = false;
+            self.level_offer = false;
             match self.stop {
                 StopPhase::GentleRamp { .. }
                 | StopPhase::GentleSettle { .. }
@@ -1808,9 +1897,20 @@ impl BeltController {
     }
 
     /// What confirming the reconnect would request, under the bounds in force now.
+    ///
+    /// Levelling the deck is part of it only after a latched Stop (`level_offer`), only if no
+    /// target is proposed, the incline can be written, and the deck is not level already as
+    /// far as the machine has said. See [`ControlConfig::level_after_stop`].
     fn offer(&self) -> ReconnectOffer {
         let proposal = self.gate.proposal();
         ReconnectOffer {
+            level: match self.incline_axis {
+                Axis::Available(bounds) if self.level_offer && proposal.is_empty() => {
+                    let level = bounds.level();
+                    (!self.deck_is_level(level)).then_some(level.incline())
+                }
+                _ => None,
+            },
             speed: match (self.speed_axis, proposal.speed) {
                 (Axis::Available(bounds), Some(speed)) => Some(bounds.resolve(speed)),
                 _ => None,
@@ -1822,8 +1922,22 @@ impl BeltController {
         }
     }
 
-    /// Reports the view and the mode if they changed since the last input.
+    /// Tells the app what confirming the reconnect would request.
+    fn push_offer(&mut self, fx: &mut Vec<Effect>) {
+        let offer = self.offer();
+        self.offered = Some(offer);
+        fx.push(Effect::ConfirmReconnect(offer));
+    }
+
+    /// Reports the view and the mode if they changed since the last input, and the reconnect
+    /// offer if it is not what the app was told last (rule 3: the confirmation shows what
+    /// will be sent).
     fn publish(&mut self, fx: &mut Vec<Effect>) {
+        if self.gate.state() == GateState::AwaitingConfirmation
+            && self.offered.is_some_and(|told| told != self.offer())
+        {
+            self.push_offer(fx);
+        }
         let view = self.view();
         if view != self.shown {
             self.shown = view;

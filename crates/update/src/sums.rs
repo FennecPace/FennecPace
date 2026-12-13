@@ -5,11 +5,14 @@
 //! line ending in CR LF too. A line that is not of this form is skipped; a name that appears
 //! twice with different sums makes the whole file untrusted.
 //!
-//! This protects against a broken or cut download, not against a taken-over repository: whoever
-//! can publish a release can publish a matching `SHA256SUMS`. A signature checked with a key
-//! built into the app would; [`trusted`] is the one place where it would go.
+//! The sums alone protect against a broken or cut download, not against a taken-over
+//! repository: whoever can publish a release can publish a matching `SHA256SUMS`. So
+//! [`trusted`] takes only sums whose signature was checked with a key built into the app
+//! ([`crate::signature`]).
 
 use sha2::{Digest, Sha256};
+
+use crate::signature::Signed;
 
 /// A SHA-256 digest.
 pub type Sum = [u8; 32];
@@ -122,16 +125,17 @@ pub fn of(bytes: &[u8]) -> Sum {
 }
 
 /// Whether the downloaded file `name` of `size` bytes with digest `sum` may be used: it is
-/// listed in `sums` with that digest, and has the size the release states (`expected_size`).
+/// listed in the signed `sums` with that digest, and has the size the release states
+/// (`expected_size`).
 ///
-/// The one place that decides "this file is trusted". A signature check of `sums` with a key
-/// built into the app would be added here.
+/// The one place that decides "this file is trusted". Its `sums` exist only after their
+/// signature was checked ([`crate::signature::verified`]).
 ///
 /// # Errors
 ///
 /// See [`Untrusted`].
 pub fn trusted(
-    sums: &str,
+    sums: &Signed<'_>,
     name: &str,
     sum: &Sum,
     size: u64,
@@ -140,7 +144,7 @@ pub fn trusted(
     if size != expected_size {
         return Err(Untrusted::WrongSize);
     }
-    if listed(sums, name)? == *sum {
+    if listed(sums.text(), name)? == *sum {
         Ok(())
     } else {
         Err(Untrusted::Mismatch)
@@ -174,14 +178,17 @@ mod tests {
     #[test]
     fn a_matching_file_is_trusted() {
         let sums = sums_for(b"payload");
-        assert_eq!(trusted(&sums, NAME, &of(b"payload"), 7, 7), Ok(()));
+        assert_eq!(
+            trusted(&Signed::unchecked(&sums), NAME, &of(b"payload"), 7, 7),
+            Ok(())
+        );
     }
 
     #[test]
     fn a_different_file_is_not() {
         let sums = sums_for(b"payload");
         assert_eq!(
-            trusted(&sums, NAME, &of(b"payloaX"), 7, 7),
+            trusted(&Signed::unchecked(&sums), NAME, &of(b"payloaX"), 7, 7),
             Err(Untrusted::Mismatch)
         );
     }
@@ -191,7 +198,7 @@ mod tests {
         let sums = sums_for(b"payload");
         assert_eq!(
             trusted(
-                &sums,
+                &Signed::unchecked(&sums),
                 "fennecpace-0.7.2-x86_64.AppImage",
                 &of(b"payload"),
                 7,
@@ -211,7 +218,7 @@ mod tests {
     fn a_cut_download_is_not() {
         let sums = sums_for(b"payload");
         assert_eq!(
-            trusted(&sums, NAME, &of(b"payl"), 4, 7),
+            trusted(&Signed::unchecked(&sums), NAME, &of(b"payl"), 4, 7),
             Err(Untrusted::WrongSize)
         );
     }

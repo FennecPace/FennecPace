@@ -457,6 +457,49 @@ fn a_deck_not_set_level_after_the_stop_is_noted() {
 }
 
 #[test]
+fn the_offer_to_level_the_deck_and_its_answer_are_noted() {
+    let mut rig = Rig::with(recording(), Some(WITH_LOG), SimConfig::full_control());
+    let (tap, incoming) = capture();
+    rig.tap = tap;
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(1000));
+    rig.ui(UiIntent::RequestIncline(20));
+    rig.advance(secs(30));
+    rig.ui(UiIntent::Sim(SimOp::DropLink));
+    rig.advance(secs(3));
+    rig.ui(UiIntent::Stop);
+    rig.ui(UiIntent::Sim(SimOp::RestoreLink));
+    rig.advance(secs(5));
+    assert!(rig.view().notices.reconnect.stopped);
+    rig.ui(UiIntent::SendAndResume);
+    rig.advance(secs(5));
+    let records = records(&incoming);
+    let position = |pred: &dyn Fn(&Record) -> bool| records.iter().position(|(_, r)| pred(r));
+    let offer = position(&|r| {
+        matches!(r, Record::Link(l) if l.event == LinkEvent::ConfirmOffer
+            && l.detail.as_deref() == Some("offer speed None, incline None, level the deck Some(0)"))
+    });
+    let answer = position(&|r| {
+        matches!(r, Record::Note(note)
+            if note.text == "deck after the held stop: level the deck (incline 0)")
+    });
+    let intent = position(
+        &|r| matches!(r, Record::Intent(i) if i.intent == "confirm_reconnect" && i.value_raw == Some(1)),
+    );
+    let write = position(
+        &|r| matches!(r, Record::Tx(tx) if tx.op == TxOp::Write && tx.hex.as_deref() == Some("030000")),
+    );
+    // In this order: offered, answered, and only then written.
+    assert!(offer.is_some() && offer < answer, "{offer:?} {answer:?}");
+    assert!(
+        answer < intent && intent < write,
+        "{answer:?} {intent:?} {write:?}"
+    );
+}
+
+#[test]
 fn the_check_is_named_as_a_source_and_a_connect_changes_no_caps() {
     let mut rig = Rig::with(
         Settings {

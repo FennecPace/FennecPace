@@ -1,17 +1,16 @@
-// `Tabs`: one view out of a few (the Settings tabs). The tabs share the width equally whatever
-// their text and sit in fixed cells: `columns` per row, more tabs wrap onto the next row (a
-// phone shows six tabs as two rows of three, all in view). The chosen one is raised, like the
-// chosen segment of `Segmented`; colour only, never size.
+// `Tabs`: one view out of a few (the Settings tabs). A row of names on the page itself, each
+// as wide as its text, over a hairline; the chosen one is brighter and carries a bar in the
+// accent colour on that line. Not a box of segments: `Segmented` is a choice inside a row,
+// this is the page's own sections. Colour and the bar only, never size.
+//
+// A row that does not fit (a phone) scrolls sideways: it is cut at the edge, with a fade,
+// where more tabs follow, and the chosen tab is brought into view.
 //
 // Keyboard: the bar is one Tab stop (only while `Theme.keyboard-nav`); left and right arrows
 // (also Home and End) choose the neighbouring tab at once, the Tab key moves on into the
 // content. The focus ring sits on the chosen tab. Accessible roles: tab-list and tab.
 //   options   tab names.
 //   selected  index of the chosen tab.
-//   columns   tabs per row (default: all in one row).
-//   scrolling one row of tabs as wide as their text that scrolls sideways (a phone): the row is
-//             cut at the edge, with a fade, where more tabs follow; the chosen tab is brought
-//             into view. `columns` is not used then.
 //   size      ButtonSize.small or .regular: the height of a `Button` of that size.
 //   label     accessible name of the bar.
 //   activated(index)
@@ -25,26 +24,23 @@ import { ButtonMetrics, ButtonSize } from "button.slint";
 export component Tabs {
     in property <[string]> options;
     in property <int> selected;
-    in property <int> columns: root.options.length;
-    in property <bool> scrolling;
     in property <string> label;
     in property <ButtonSize> size: ButtonSize.regular;
     callback activated(int);
 
     property <int> count: root.options.length;
-    property <int> per-row: max(1, min(root.columns, root.count));
-    property <int> rows: root.scrolling ? 1 : max(1, ceil(root.count / root.per-row));
-    property <length> inner: 3px;
-    property <length> cell-h: ButtonMetrics.height(root.size);
-    property <length> cell-w: (root.width - 2 * root.inner - (root.per-row - 1) * root.inner) / root.per-row;
+    // The row is as high as a button with its old frame, so the page below does not move.
+    property <length> row-h: ButtonMetrics.height(root.size) + 6px;
+    property <length> rule: Theme.border-width;
+    property <length> marker: 3px;
     property <length> radius: ButtonMetrics.radius(root.size);
     property <bool> from-keyboard;
 
-    min-height: root.rows * root.cell-h + (root.rows + 1) * root.inner;
+    min-height: root.row-h;
     preferred-height: self.min-height;
     max-height: self.min-height;
     vertical-stretch: 0;
-    min-width: root.per-row * root.cell-h;
+    min-width: root.row-h;
     horizontal-stretch: 1;
     accessible-role: tab-list;
     accessible-label: root.label;
@@ -53,13 +49,6 @@ export component Tabs {
         if root.count > 0 {
             root.activated(mod(root.selected + by + root.count, root.count));
         }
-    }
-
-    Rectangle {
-        border-radius: root.radius + root.inner;
-        border-width: Theme.border-width;
-        border-color: Theme.border;
-        background: Theme.surface-sunken;
     }
 
     focus := FocusScope {
@@ -92,58 +81,14 @@ export component Tabs {
         }
     }
 
-    for option[index] in root.options: Rectangle {
-        visible: !root.scrolling;
-        x: root.inner + mod(index, root.per-row) * (root.cell-w + root.inner);
-        y: root.inner + floor(index / root.per-row) * (root.cell-h + root.inner);
-        width: root.cell-w;
-        height: root.cell-h;
-        border-radius: root.radius;
-        background: index == root.selected ? Theme.control-selected
-            : InteractionStyle.fill(transparent, press.hovered, press.pressed);
-        accessible-role: tab;
-        accessible-label: option;
-        accessible-item-selected: index == root.selected;
-        accessible-action-default => {
-            root.activated(index);
-        }
-
-        HorizontalLayout {
-            padding-left: Theme.space-sm;
-            padding-right: Theme.space-sm;
-
-            Text {
-                text: option;
-                vertical-alignment: center;
-                horizontal-alignment: center;
-                font-size: root.size == ButtonSize.small ? Theme.font-small : Theme.font-body;
-                font-weight: Theme.weight-bold;
-                overflow: elide;
-                color: index == root.selected ? Theme.text : Theme.text-secondary;
-            }
-        }
-
-        // The chosen tab carries the bar's focus ring.
-        FocusRing {
-            radius: root.radius;
-            shown: index == root.selected && focus.has-focus && root.from-keyboard;
-        }
-
-        press := Pressable {
-            focusable: false;
-            activated => {
-                root.activated(index);
-            }
-        }
+    // The line the tabs stand on.
+    Rectangle {
+        y: parent.height - self.height;
+        height: root.rule;
+        background: Theme.border;
     }
 
-    // The scrolling form: one row, each tab as wide as its text.
-    if root.scrolling: Rectangle {
-        x: root.inner;
-        y: root.inner;
-        width: root.width - 2 * root.inner;
-        height: root.cell-h;
-        border-radius: root.radius;
+    Rectangle {
         clip: true;
 
         flick := Flickable {
@@ -157,14 +102,10 @@ export component Tabs {
             strip := HorizontalLayout {
                 width: flick.content-width;
                 height: flick.height;
-                spacing: root.inner;
+                alignment: start;
 
                 for option[index] in root.options: Rectangle {
                     property <bool> chosen: index == root.selected;
-                    horizontal-stretch: 1;
-                    border-radius: root.radius;
-                    background: self.chosen ? Theme.control-selected
-                        : InteractionStyle.fill(transparent, scroll-press.hovered, scroll-press.pressed);
                     accessible-role: tab;
                     accessible-label: option;
                     accessible-item-selected: self.chosen;
@@ -182,6 +123,16 @@ export component Tabs {
                         }
                     }
 
+                    // Hover and press: a soft fill that ends on the line.
+                    Rectangle {
+                        y: 2px;
+                        height: parent.height - 2px - root.rule;
+                        border-top-left-radius: root.radius;
+                        border-top-right-radius: root.radius;
+                        background: parent.chosen ? transparent
+                            : InteractionStyle.fill(transparent, press.hovered, press.pressed);
+                    }
+
                     HorizontalLayout {
                         padding-left: Theme.space-lg;
                         padding-right: Theme.space-lg;
@@ -192,16 +143,30 @@ export component Tabs {
                             horizontal-alignment: center;
                             font-size: root.size == ButtonSize.small ? Theme.font-small : Theme.font-body;
                             font-weight: Theme.weight-bold;
-                            color: index == root.selected ? Theme.text : Theme.text-secondary;
+                            color: index == root.selected || press.hovered ? Theme.text : Theme.text-secondary;
                         }
                     }
 
+                    // The chosen tab's bar, on the line.
+                    Rectangle {
+                        x: Theme.space-sm;
+                        y: parent.height - self.height;
+                        width: parent.width - 2 * Theme.space-sm;
+                        height: root.marker;
+                        border-top-left-radius: root.marker;
+                        border-top-right-radius: root.marker;
+                        background: Theme.primary;
+                        opacity: parent.chosen ? 1 : 0;
+                        animate opacity { duration: 120ms; easing: ease-out; }
+                    }
+
+                    // The chosen tab carries the bar's focus ring.
                     FocusRing {
                         radius: root.radius;
                         shown: parent.chosen && focus.has-focus && root.from-keyboard;
                     }
 
-                    scroll-press := Pressable {
+                    press := Pressable {
                         focusable: false;
                         activated => {
                             root.activated(index);
@@ -216,14 +181,14 @@ export component Tabs {
             x: 0;
             width: Theme.space-lg;
             visible: flick.content-x < 0;
-            background: @linear-gradient(90deg, Theme.surface-sunken 0%, Theme.surface-sunken.transparentize(1) 100%);
+            background: @linear-gradient(90deg, Theme.background 0%, Theme.background.transparentize(1) 100%);
         }
 
         Rectangle {
             x: parent.width - self.width;
             width: Theme.space-lg;
             visible: flick.content-x > flick.width - flick.content-width;
-            background: @linear-gradient(90deg, Theme.surface-sunken.transparentize(1) 0%, Theme.surface-sunken 100%);
+            background: @linear-gradient(90deg, Theme.background.transparentize(1) 0%, Theme.background 100%);
         }
     }
 }

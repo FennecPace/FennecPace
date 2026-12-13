@@ -8,7 +8,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Signing for tests (`signature::testing`), for the app's update tests. Never in a shipped build.
+test-support = []
+
 [dependencies]
+ring.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true

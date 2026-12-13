@@ -303,6 +303,7 @@ export global Notices {
         belt-speed: 1000, belt-incline: 50,
         step-number: 3, step-speed: 1100, step-incline: 50, step-remaining-s: 161,
         writes: [{ target: TargetKind.speed, from: 1000, to: 1100 }],
+        stopped: false, deck-known: true,
     };
     in property <CommandFailure> command-failure: {
         visible: false,
@@ -317,6 +318,8 @@ export global Notices {
     callback retry-link();
     callback end-run-and-save();
     // Reconnect sheet: send exactly `reconnect.writes` and resume, or keep the belt as it is.
+    // In its "belt stopped" form (`reconnect.stopped`, outside a run) the same two answers
+    // read "Level the deck" and "Leave the deck as it is".
     callback send-and-resume();
     callback keep-belt-as-is();
     callback dismiss-command-failure();

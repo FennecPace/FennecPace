@@ -157,6 +157,9 @@ object FootPodServer {
     private var server: BluetoothGattServer? = null
     private var advertiser: BluetoothLeAdvertiser? = null
     private var advertising = false
+
+    /** Advertising was asked for and the system has not answered yet: never ask twice. */
+    private var advertiseRequested = false
     private var advertiseWithName = true
     private var reported = -1
     private var receiver: BroadcastReceiver? = null
@@ -468,7 +471,8 @@ object FootPodServer {
         clearHint("the pod stopped")
         bondedLinks.clear()
         try {
-            if (advertising) {
+            // Also a request still on its way: it must not start after the stop.
+            if (advertising || advertiseRequested) {
                 advertiser?.stopAdvertising(advertiseCallback)
                 note("advertising stopped")
             }
@@ -476,6 +480,7 @@ object FootPodServer {
             Log.w(TAG, "foot pod: stop advertising", e)
         }
         advertising = false
+        advertiseRequested = false
         advertiser = null
         val open = server
         server = null
@@ -720,8 +725,17 @@ object FootPodServer {
 
     // --- advertising -------------------------------------------------------------------------
 
+    /**
+     * Asks the system to advertise, unless it does already or was asked and has not answered:
+     * a second request with the same callback fails with "already started" (seen when a watch
+     * linked while the services were still being added).
+     */
     private fun advertise() {
         val le = advertiser ?: return
+        if (advertising || advertiseRequested) {
+            return
+        }
+        advertiseRequested = true
         val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
@@ -755,7 +769,10 @@ object FootPodServer {
                     return@post
                 }
                 note("advertising started (name in scan response: ${yesNo(advertisedWithName)})")
+                advertiseRequested = false
                 advertising = true
+                // The limit may have been reached while the request was on its way.
+                followClients()
                 reportProgress()
                 checkHint()
             }
@@ -767,6 +784,7 @@ object FootPodServer {
                     return@post
                 }
                 note("advertising failed: code $errorCode (name in scan response: ${yesNo(advertisedWithName)})")
+                advertiseRequested = false
                 when (errorCode) {
                     ADVERTISE_FAILED_ALREADY_STARTED -> {
                         advertising = true
@@ -798,7 +816,7 @@ object FootPodServer {
             }
             advertising = false
             note("advertising paused: ${clients.size} devices served")
-        } else if (clients.size < MAX_CLIENTS && !advertising) {
+        } else if (clients.size < MAX_CLIENTS && !advertising && !advertiseRequested) {
             note("advertising restarted: ${clients.size} devices served")
             advertise()
         }

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# A copy of a library with one addition, see `[patch.crates-io]` below. Not ours to lint.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -29,6 +31,12 @@ slint-build = "1.19"
 winresource = "0.1"
 # Headless Slint platform for the app smoke test; must match the slint version exactly.
 i-slint-backend-testing = "=1.19.1"
+# Test-only: touch events of several fingers for the Stop tests, as a touch screen's backend
+# delivers them. Internal to Slint; must match the slint version exactly.
+i-slint-core = "=1.19.1"
+# Android only: the app gives the backend its touch filter (Stop with several fingers on the
+# screen). This is the copy in `vendor/`, see `[patch.crates-io]`.
+i-slint-backend-android-activity = { version = "=1.19.1", default-features = false }
 btleplug = "0.13"
 # Audio output of the app's cue sounds (feature `sound`); links ALSA on Linux.
 cpal = "0.18"
@@ -62,6 +70,8 @@ sha2 = "0.11"
 # TLS through rustls with ring (no C build system needed) and the bundled web PKI roots.
 ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# The signature of a release's checksums (Ed25519): the library the TLS stack already brings.
+ring = "0.17"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
 
@@ -81,3 +91,12 @@ dbg_macro = "warn"
 lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
+
+# Slint's Android backend with one addition: a filter that every touch point passes before
+# the toolkit sees it (`set_touch_filter`). The toolkit follows one finger only, and Stop must
+# work with several on the screen; the backend offers no way in. What was added and how to
+# carry it to a new Slint version: `vendor/i-slint-backend-android-activity/FENNECPACE.md`.
+# `crates/app-android` calls the addition, so a build without this copy fails instead of
+# silently losing it.
+[patch.crates-io]
+i-slint-backend-android-activity = { path = "vendor/i-slint-backend-android-activity" }

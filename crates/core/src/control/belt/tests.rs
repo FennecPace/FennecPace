@@ -1984,30 +1984,34 @@ fn stop_before_the_first_link_is_not_latched() {
 }
 
 #[test]
-fn reconnect_offers_nothing_to_resume_after_a_latched_stop() {
+fn reconnect_offers_no_old_target_to_resume_after_a_latched_stop() {
     let mut rig = stop_latched_at(SimConfig::full_control(), ControlConfig::default(), 800);
     // Requests made while the Stop is latched are not kept for later either.
     rig.intent(Intent::SetIncline(percent(70)));
     rig.intent(Intent::SetSpeed(kmh(1200)));
     rig.connect();
-    let nothing = ReconnectOffer {
-        speed: None,
-        incline: None,
-    };
-    assert!(rig.saw(&Effect::ConfirmReconnect(nothing)));
-    assert!(
-        !rig.effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::ConfirmReconnect(offer) if *offer != nothing))
-    );
     rig.run(5000);
     assert_eq!(rig.sim.state().belt, BeltState::Stopped);
-    // Confirming with "resume" takes up nothing: the old 8.00 km/h and 2.0 % are gone.
+    // No old target in any offer. The one thing offered is to set the deck level.
+    let offers = offers(&rig.effects);
+    assert!(!offers.is_empty());
+    for offer in offers {
+        assert_eq!(
+            offer,
+            ReconnectOffer {
+                speed: None,
+                incline: None,
+                level: Some(percent(0)),
+            }
+        );
+    }
+    // Confirming with "resume" takes up none of them: the old 8.00 km/h and 2.0 % are gone,
+    // and so are the 12.00 km/h and 7.0 % asked for meanwhile.
     rig.clear();
     rig.intent(Intent::ConfirmReconnect { resume: true });
     assert_eq!(rig.belt.gate(), GateState::Open);
     rig.run(30_000);
-    assert_eq!(rig.writes, vec![]);
+    assert_eq!(rig.writes, vec![LEVEL]);
     assert_eq!(rig.belt.view().speed_goal, None);
     assert_eq!(rig.belt.view().incline_goal, None);
 }
@@ -2236,6 +2240,7 @@ fn latched_stop_expires_at_sixty_seconds_and_then_nothing_is_written() {
             .contains(&Effect::ConfirmReconnect(ReconnectOffer {
                 speed: None,
                 incline: None,
+                level: None,
             }))
     );
     script.intent(Intent::SetSpeed(kmh(900)));
@@ -2583,21 +2588,27 @@ fn pause_keeps_the_incline() {
 }
 
 #[test]
-fn latched_stop_reduces_the_speed_and_levels_nothing_before_or_after_the_confirmation() {
+fn latched_stop_reduces_the_speed_and_levels_nothing_before_the_confirmation_or_if_declined() {
     // The deck is at 2.0 %. The Stop was asked for with the link down.
     let mut rig = stop_latched_at(SimConfig::full_control(), without_machine_commands(), 800);
     rig.connect();
-    rig.clear();
     rig.run(30_000);
     // The exception to rule 3 as it was: the speed comes down unconfirmed, and nothing else.
     assert_eq!(rig.belt.gate(), GateState::AwaitingConfirmation);
     assert_eq!(rig.unconfirmed_reductions, 14);
     assert_eq!(rig.speed_writes().last(), Some(&100));
     assert_eq!(rig.incline_writes(), vec![]);
-    // The belt is stopped on the console and the user confirms the reconnect: the gate is
-    // open, and still no incline is written for that Stop.
+    // The belt is stopped on the console, and still nothing is written, however long the
+    // confirmation is left unanswered. Levelling is offered, no more.
     rig.sim.console_stop();
     rig.pump();
+    rig.run(30_000);
+    assert_eq!(rig.incline_writes(), vec![]);
+    assert_eq!(
+        offers(&rig.effects).last().map(|offer| offer.level),
+        Some(Some(percent(0)))
+    );
+    // The user declines: the gate is open, and no incline is written for that Stop.
     rig.intent(Intent::ConfirmReconnect { resume: false });
     assert_eq!(rig.belt.gate(), GateState::Open);
     rig.run(30_000);
@@ -2607,7 +2618,7 @@ fn latched_stop_reduces_the_speed_and_levels_nothing_before_or_after_the_confirm
 }
 
 #[test]
-fn stop_interrupted_by_a_link_loss_is_finished_after_the_reconnect_and_levels_nothing() {
+fn stop_interrupted_by_a_link_loss_is_finished_after_the_reconnect_and_levels_only_if_confirmed() {
     let mut rig = running_on_an_incline(SimConfig::full_control(), ControlConfig::default());
     // Asked for with the gate open; the link drops during the gentle ramp.
     rig.intent(Intent::Stop);
@@ -2618,10 +2629,18 @@ fn stop_interrupted_by_a_link_loss_is_finished_after_the_reconnect_and_levels_no
     rig.run(5000);
     assert_eq!(rig.writes, vec![Request::RequestControl, STOP]);
     assert_eq!(rig.sim.state().belt, BeltState::Stopped);
-    rig.intent(Intent::ConfirmReconnect { resume: false });
+    // The levelling that the open gate had armed did not survive the link. It is offered.
     rig.run(30_000);
     assert_eq!(rig.writes, vec![Request::RequestControl, STOP]);
     assert_eq!(rig.sim.state().target_incline, 50);
+    assert_eq!(
+        offers(&rig.effects).last().map(|offer| offer.level),
+        Some(Some(percent(0)))
+    );
+    rig.intent(Intent::ConfirmReconnect { resume: true });
+    rig.run(30_000);
+    assert_eq!(rig.writes, vec![Request::RequestControl, STOP, LEVEL]);
+    assert_eq!(rig.sim.state().incline, 0);
 }
 
 #[test]
@@ -2852,6 +2871,441 @@ fn levelling_goes_through_the_gate_and_never_through_the_reduce_only_path() {
     // The reduce-only path is still entered at one site, with a speed.
     assert_eq!(controller.matches(".authorize_reduction(").count(), 1);
     assert_eq!(controller.matches("BeltWrite::Incline(").count(), 2);
+}
+
+// --- after a latched Stop the levelling is offered, and written only once confirmed ---------
+
+/// Every reconnect offer the app was told, in order.
+fn offers(effects: &[Effect]) -> Vec<ReconnectOffer> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::ConfirmReconnect(offer) => Some(*offer),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether levelling the deck is offered, by the offer the app was told last.
+fn level_offered(rig: &Rig) -> Option<Incline> {
+    let offers = offers(&rig.effects);
+    let Some(last) = offers.last() else {
+        unreachable!("no reconnect offer was made")
+    };
+    last.level
+}
+
+const CONFIRM: Intent = Intent::ConfirmReconnect { resume: true };
+
+/// A Stop held with the link down was carried out on the reconnect: the belt is stopped, the
+/// deck is still at 2.0 %, and the confirmation is pending.
+fn stopped_by_a_latched_stop() -> Rig {
+    let mut rig = stop_latched_at(SimConfig::full_control(), ControlConfig::default(), 800);
+    rig.connect();
+    rig.run(5000);
+    assert_eq!(rig.sim.state().belt, BeltState::Stopped);
+    assert_eq!(rig.sim.state().incline, 20);
+    assert_eq!(rig.belt.gate(), GateState::AwaitingConfirmation);
+    assert_eq!(rig.belt.stop_state(), StopState::Idle);
+    assert_eq!(rig.incline_writes(), vec![]);
+    assert_eq!(level_offered(&rig), Some(percent(0)));
+    rig.clear();
+    rig
+}
+
+#[test]
+fn levelling_offered_after_a_latched_stop_is_written_once_after_the_confirmation() {
+    let mut rig = stopped_by_a_latched_stop();
+    // Unanswered, nothing happens.
+    rig.run(60_000);
+    assert_eq!(rig.writes, vec![]);
+    rig.intent(CONFIRM);
+    assert_eq!(rig.belt.gate(), GateState::Open);
+    // Exactly one incline write, at once: the belt is stopped already.
+    assert_eq!(rig.writes, vec![LEVEL]);
+    rig.run(60_000);
+    assert_eq!(rig.writes, vec![LEVEL]);
+    assert_eq!(rig.sim.state().incline, 0);
+    assert_eq!(rig.belt.view().incline, Some(percent(0)));
+    assert_eq!(level_failures(&rig.effects), vec![]);
+    assert_eq!(command_failures(&rig.effects), 0);
+}
+
+#[test]
+fn levelling_confirmed_while_the_stop_is_in_progress_waits_until_the_belt_is_stopped() {
+    // No machine Stop: the latched Stop ramps down to the machine minimum.
+    let mut rig = stop_latched_at(SimConfig::full_control(), without_machine_commands(), 800);
+    rig.connect();
+    rig.run(3000);
+    assert_eq!(rig.belt.stop_state(), StopState::InProgress);
+    assert_eq!(level_offered(&rig), Some(percent(0)));
+    rig.intent(CONFIRM);
+    assert_eq!(rig.belt.gate(), GateState::Open);
+    // The ramp goes on to its end, one step at a time, and nothing else is written: not
+    // during the ramp, and not while the belt still runs at the minimum.
+    rig.run(60_000);
+    assert_eq!(rig.belt.stop_state(), StopState::Idle);
+    assert_eq!(rig.speed_writes().last(), Some(&100));
+    assert_eq!(rig.sim.state().belt, BeltState::Running);
+    assert_eq!(rig.incline_writes(), vec![]);
+    // The user stops the belt on the console: now the deck is set level, once.
+    rig.clear();
+    rig.sim.console_stop();
+    rig.pump();
+    assert_eq!(rig.writes, vec![LEVEL]);
+    rig.run(30_000);
+    assert_eq!(rig.writes, vec![LEVEL]);
+}
+
+#[test]
+fn levelling_is_not_offered_after_the_latched_stop_expired() {
+    let mut rig = stop_latched_at(SimConfig::full_control(), ControlConfig::default(), 800);
+    rig.run(60_000);
+    assert!(rig.belt.stop_expired());
+    rig.clear();
+    rig.connect();
+    rig.run(5000);
+    // The Stop was dropped: the belt runs, maybe on purpose, and the deck is left alone.
+    assert_eq!(rig.sim.state().belt, BeltState::Running);
+    assert!(
+        offers(&rig.effects)
+            .iter()
+            .all(|offer| offer.level.is_none())
+    );
+    // Not even once the belt is stopped by hand and the user confirms with "resume".
+    rig.sim.console_stop();
+    rig.pump();
+    rig.intent(CONFIRM);
+    rig.run(30_000);
+    assert_eq!(rig.incline_writes(), vec![]);
+    assert_eq!(rig.sim.state().target_incline, 20);
+}
+
+#[test]
+fn levelling_confirmed_for_a_stop_that_then_expires_is_dropped() {
+    let mut script = Script::running();
+    script.link_down();
+    script.intent(Intent::Stop);
+    // No Stop of its own and no belt speed reported: the Stop keeps waiting with the link up.
+    script.answer = Answer::Result(0x02);
+    script.link_up();
+    script.elapse(2000);
+    script.answer = Answer::Result(0x01);
+    assert_eq!(script.belt.stop_state(), StopState::InProgress);
+    script.intent(CONFIRM);
+    assert_eq!(script.belt.gate(), GateState::Open);
+    // 60 s after the Stop was held it expires, one millisecond after it had not.
+    script.elapse(57_999);
+    assert!(!script.belt.stop_expired());
+    script.elapse(1);
+    assert!(script.belt.stop_expired());
+    // The belt is reported standing later: no incline is written for the dropped Stop.
+    script.data(0);
+    script.elapse(30_000);
+    assert!(
+        !script
+            .writes
+            .iter()
+            .any(|value| value.first() == Some(&0x03))
+    );
+}
+
+#[test]
+fn link_lost_while_the_stop_is_still_latched_keeps_the_levelling_on_offer() {
+    let mut rig = stop_latched_at(SimConfig::full_control(), ControlConfig::default(), 800);
+    // The link returns and is gone again before the machine reported anything.
+    rig.connect();
+    assert_eq!(level_offered(&rig), Some(percent(0)));
+    rig.drop_link();
+    assert_eq!(rig.belt.stop_state(), StopState::Latched);
+    rig.clear();
+    rig.connect();
+    rig.run(5000);
+    assert_eq!(rig.sim.state().belt, BeltState::Stopped);
+    assert_eq!(level_offered(&rig), Some(percent(0)));
+    assert_eq!(rig.incline_writes(), vec![]);
+    rig.intent(CONFIRM);
+    assert_eq!(rig.incline_writes(), vec![0]);
+}
+
+#[test]
+fn link_lost_after_the_stop_was_carried_out_ends_the_offer() {
+    let mut rig = stopped_by_a_latched_stop();
+    rig.drop_link();
+    rig.connect();
+    rig.run(5000);
+    // A second reconnect, never confirmed. What the machine did meanwhile is not known:
+    // nothing is offered for the old Stop, and confirming writes nothing.
+    assert_eq!(rig.belt.gate(), GateState::AwaitingConfirmation);
+    assert!(
+        offers(&rig.effects)
+            .iter()
+            .all(|offer| offer.level.is_none())
+    );
+    rig.intent(CONFIRM);
+    rig.run(30_000);
+    assert_eq!(rig.incline_writes(), vec![]);
+    assert_eq!(rig.sim.state().target_incline, 20);
+}
+
+#[test]
+fn link_lost_after_the_confirmation_drops_the_levelling_that_was_not_written_yet() {
+    let mut rig = stop_latched_at(SimConfig::full_control(), without_machine_commands(), 800);
+    rig.connect();
+    rig.run(30_000);
+    // Ramped down, confirmed, but the belt still runs at the minimum: nothing written yet.
+    rig.intent(CONFIRM);
+    assert_eq!(rig.incline_writes(), vec![]);
+    rig.drop_link();
+    rig.clear();
+    rig.connect();
+    rig.sim.console_stop();
+    rig.run(5000);
+    // Not written on the next link, and not offered there again.
+    assert!(
+        offers(&rig.effects)
+            .iter()
+            .all(|offer| offer.level.is_none())
+    );
+    rig.intent(CONFIRM);
+    rig.run(30_000);
+    assert_eq!(rig.incline_writes(), vec![]);
+}
+
+#[test]
+fn levelling_is_not_offered_when_the_machine_reports_the_deck_level() {
+    let mut rig = Rig::running(SimConfig::full_control());
+    rig.intent(Intent::SetSpeed(kmh(800)));
+    rig.run(20_000);
+    rig.drop_link();
+    rig.intent(Intent::Stop);
+    rig.clear();
+    rig.connect();
+    // Until the machine has said where the deck is, it is not known to be level.
+    assert_eq!(level_offered(&rig), Some(percent(0)));
+    rig.run(5000);
+    // It reports 0.0 %: the offer is taken back.
+    assert_eq!(rig.sim.state().belt, BeltState::Stopped);
+    assert_eq!(level_offered(&rig), None);
+    rig.intent(CONFIRM);
+    rig.run(30_000);
+    assert_eq!(rig.incline_writes(), vec![]);
+}
+
+#[test]
+fn levelling_is_not_offered_on_a_machine_without_incline_control() {
+    let config = SimConfig {
+        inclination_target: Support::Refused(ResultCode::OpCodeNotSupported),
+        ..SimConfig::full_control()
+    };
+    let mut rig = Rig::running(config);
+    rig.sim.console_set_incline(50);
+    rig.pump();
+    rig.run(12_000);
+    assert_eq!(rig.sim.state().incline, 50);
+    rig.drop_link();
+    rig.intent(Intent::Stop);
+    rig.clear();
+    rig.connect();
+    rig.run(5000);
+    assert_eq!(rig.sim.state().belt, BeltState::Stopped);
+    assert!(
+        offers(&rig.effects)
+            .iter()
+            .all(|offer| offer.level.is_none())
+    );
+    rig.intent(CONFIRM);
+    rig.run(30_000);
+    assert_eq!(rig.incline_writes(), vec![]);
+    assert_eq!(rig.sim.state().incline, 50);
+}
+
+#[test]
+fn levelling_is_not_offered_when_the_setting_is_off() {
+    let control = ControlConfig {
+        level_after_stop: false,
+        ..ControlConfig::default()
+    };
+    let mut rig = stop_latched_at(SimConfig::full_control(), control, 800);
+    rig.clear();
+    rig.connect();
+    rig.run(5000);
+    assert_eq!(rig.sim.state().belt, BeltState::Stopped);
+    assert!(
+        offers(&rig.effects)
+            .iter()
+            .all(|offer| offer.level.is_none())
+    );
+    rig.intent(CONFIRM);
+    rig.run(30_000);
+    assert_eq!(rig.incline_writes(), vec![]);
+}
+
+#[test]
+fn rule_4_belt_started_on_the_console_before_the_confirmation_withdraws_the_offer() {
+    let mut rig = stopped_by_a_latched_stop();
+    rig.sim.console_start();
+    rig.pump();
+    assert_eq!(level_offered(&rig), None);
+    // Stopped again by hand: the offer belonged to the Stop that is over, and stays gone.
+    rig.sim.console_stop();
+    rig.pump();
+    rig.run(5000);
+    rig.intent(CONFIRM);
+    rig.run(30_000);
+    assert_eq!(rig.incline_writes(), vec![]);
+    assert_eq!(rig.sim.state().target_incline, 20);
+}
+
+#[test]
+fn rule_4_console_incline_change_before_the_confirmation_withdraws_the_offer() {
+    let mut rig = stopped_by_a_latched_stop();
+    rig.sim.console_set_incline(80);
+    rig.pump();
+    assert_eq!(level_offered(&rig), None);
+    rig.intent(CONFIRM);
+    rig.run(30_000);
+    assert_eq!(rig.writes, vec![]);
+    assert_eq!(rig.sim.state().target_incline, 80);
+}
+
+#[test]
+fn start_asked_for_before_the_confirmation_withdraws_the_offer() {
+    let mut rig = stopped_by_a_latched_stop();
+    rig.intent(Intent::Start);
+    assert!(rig.saw(&Effect::NotWritten {
+        intent: Intent::Start,
+        reason: Refusal::Gate(GateClosed::AwaitingConfirmation),
+    }));
+    assert_eq!(level_offered(&rig), None);
+    rig.intent(CONFIRM);
+    rig.run(30_000);
+    assert_eq!(rig.writes, vec![]);
+}
+
+#[test]
+fn incline_asked_for_before_the_confirmation_is_offered_in_place_of_the_levelling() {
+    let mut rig = stopped_by_a_latched_stop();
+    rig.intent(Intent::SetIncline(percent(30)));
+    let offers = offers(&rig.effects);
+    let Some(offer) = offers.last() else {
+        unreachable!("the request changes the offer")
+    };
+    assert_eq!(offer.level, None);
+    assert_eq!(
+        offer.incline.map(|incline| incline.target.incline()),
+        Some(percent(30))
+    );
+    rig.intent(CONFIRM);
+    rig.run(30_000);
+    // The one thing that was shown is the one thing written.
+    assert_eq!(rig.writes, vec![Request::SetTargetInclination(30)]);
+}
+
+#[test]
+fn levelling_refused_after_the_confirmation_is_reported_once_and_not_repeated() {
+    let mut script = script_on_an_incline();
+    script.link_down();
+    script.intent(Intent::Stop);
+    script.writes.clear();
+    script.link_up();
+    script.data(500);
+    assert_eq!(script.writes, [vec![0x00], vec![0x08, 0x01]]);
+    assert!(script.effects.contains(&Effect::Stopped));
+    // The machine has not said where the deck is on this link: levelling is offered.
+    assert_eq!(
+        offers(&script.effects).last().map(|offer| offer.level),
+        Some(Some(percent(0)))
+    );
+    script.incline_answer = Some(Answer::Result(0x04));
+    script.intent(CONFIRM);
+    script.elapse(30_000);
+    assert_eq!(
+        script.writes,
+        [vec![0x00], vec![0x08, 0x01], vec![0x03, 0, 0]]
+    );
+    assert_eq!(
+        level_failures(&script.effects),
+        vec![CommandOutcome::OperationFailed]
+    );
+    assert_eq!(command_failures(&script.effects), 0);
+}
+
+#[test]
+fn no_incline_is_written_before_the_confirmation_whatever_is_offered_or_asked_for() {
+    for control in [ControlConfig::default(), without_machine_commands()] {
+        let mut rig = stop_latched_at(SimConfig::full_control(), control, 800);
+        rig.connect();
+        let mut offered = false;
+        // Everything but the confirmation, with time passing in between.
+        for round in 0..9 {
+            rig.run(4000);
+            offered |= offers(&rig.effects)
+                .iter()
+                .any(|offer| offer.level.is_some());
+            match round {
+                0 => rig.intent(Intent::Stop),
+                1 => {
+                    rig.sim.console_stop();
+                    rig.pump();
+                }
+                2 => rig.intent(Intent::StopNow),
+                3 => rig.intent(Intent::SetCaps(caps(1500, 150))),
+                4 => rig.intent(Intent::RequestControl),
+                5 => {
+                    rig.drop_link();
+                    rig.intent(Intent::Stop);
+                    rig.connect();
+                }
+                6 => rig.intent(Intent::SetIncline(percent(0))),
+                7 => rig.intent(Intent::SetSpeed(kmh(600))),
+                _ => rig.intent(Intent::Start),
+            }
+            assert_eq!(rig.belt.gate(), GateState::AwaitingConfirmation, "{round}");
+            assert_eq!(rig.incline_writes(), vec![], "round {round}");
+        }
+        rig.run(60_000);
+        assert!(offered, "the levelling was on offer meanwhile");
+        assert_eq!(rig.incline_writes(), vec![]);
+        assert_eq!(rig.wrote(Request::StartOrResume), 0);
+        assert_eq!(rig.sim.state().target_incline, 20);
+    }
+}
+
+#[test]
+fn levelling_after_a_latched_stop_is_armed_only_by_the_confirmation_and_due_only_with_the_gate_open()
+ {
+    let controller = include_str!("mod.rs");
+    // One place arms the levelling outright, and it lies behind the gate's `confirm`, in the
+    // arm that handles the user's answer.
+    assert_eq!(controller.matches("self.level_armed = true;").count(), 1);
+    let answer = controller
+        .split("Intent::ConfirmReconnect { resume } => {")
+        .nth(1)
+        .and_then(|rest| rest.split("Intent::RequestControl =>").next())
+        .unwrap_or("");
+    let confirmed = answer
+        .split("match self.gate.confirm(resume) {")
+        .nth(1)
+        .and_then(|rest| rest.split("None => fx.push").next())
+        .unwrap_or("");
+    assert!(confirmed.contains("if resume && level {\n"));
+    assert_eq!(confirmed.matches("self.level_armed = true;").count(), 1);
+    // The offer flag leads to a write nowhere else: it is read by `offer` and by the link
+    // loss that carries it over, and that is all.
+    assert_eq!(controller.matches("if self.level_offer").count(), 1);
+    assert!(controller.contains("if self.level_offer && proposal.is_empty() => {"));
+    assert_eq!(controller.matches("self.level_offer &&").count(), 2);
+    assert_eq!(controller.matches("self.level_offer ||").count(), 1);
+    // The write is due only with the gate open.
+    let due = controller
+        .split("fn level_due(&self) -> bool {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n    }\n").next())
+        .unwrap_or("");
+    assert!(due.contains("&& self.gate.state() == GateState::Open"));
+    assert!(due.contains("&& !self.gate.stop_latched()"));
+    assert!(due.contains("&& self.stop == StopPhase::None"));
 }
 
 // --- the write gate cannot be bypassed ----------------------------------------------------

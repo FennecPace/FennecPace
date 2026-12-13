@@ -909,15 +909,21 @@ component StartConfirmSheet inherits Sheet {
 }
 
 // After a reconnect: shows exactly what would be written (safety rule).
+//
+// `data.stopped` is its "belt stopped" form, shown outside a run: a Stop held while the
+// connection was lost has stopped the belt and left the deck where it was. The one line under
+// "Will send" is the incline write that "Level the deck" sends; nothing is sent before.
 component ReconnectSheet inherits Sheet {
     in property <ReconnectConfirm> data;
     callback send();
     callback keep();
 
     title: "Reconnected";
-    text: "Nothing has been sent to the belt. Choose what happens next.";
+    text: !root.data.stopped ? "Nothing has been sent to the belt. Choose what happens next."
+        : root.data.deck-known ? "The belt was stopped. The deck is still at \{Format.incline-short(root.data.belt-incline)} %."
+        : "The belt was stopped. The deck was not set level.";
 
-    KeyValue { scale: root.scale; key: "Belt now"; value: RunText.belt(root.data.belt-speed, root.data.belt-incline); }
+    if !root.data.stopped: KeyValue { scale: root.scale; key: "Belt now"; value: RunText.belt(root.data.belt-speed, root.data.belt-incline); }
 
     if root.data.step-number > 0: KeyValue {
         scale: root.scale;
@@ -929,19 +935,24 @@ component ReconnectSheet inherits Sheet {
     SectionLabel { scale: root.scale; text: root.data.writes.length == 0 ? "Nothing would change" : "Will send"; }
 
     for w in root.data.writes: Lead {
-        text: RunText.write(w);
+        // Where the deck is has not been reported: the line names the target only.
+        text: root.data.stopped && !root.data.deck-known ? "incline to " + Format.incline-short(w.to) + " %" : RunText.write(w);
         font-size: Theme.font-lead * max(1, root.scale);
         color: w.target == TargetKind.speed ? Theme.speed-text : Theme.incline-text;
     }
 
     Button {
         scale: root.scale;
-        text: root.data.writes.length == 0 ? "Resume" : "Send and resume";
+        text: root.data.stopped ? "Level the deck" : root.data.writes.length == 0 ? "Resume" : "Send and resume";
         kind: ButtonKind.primary;
         clicked => { root.send(); }
     }
 
-    Button { scale: root.scale; text: "Keep the belt as it is, stay paused"; clicked => { root.keep(); } }
+    Button {
+        scale: root.scale;
+        text: root.data.stopped ? "Leave the deck as it is" : "Keep the belt as it is, stay paused";
+        clicked => { root.keep(); }
+    }
 }
 
 // The user asked to close the window during a run. Closing ends the run as Stop would; when
@@ -987,6 +998,10 @@ component CloseSheet inherits Sheet {
 // The safety sheets of the run over a scrim: close, else reconnect, else start. Desktop: a
 // centred dialog over the area it is given (never over Stop); phone (`bottom`): a bottom sheet
 // over the content above the control row.
+//
+// Outside a run the app root shows it too, with `reconnect` alone, for the "belt stopped"
+// form of the reconnect sheet (the offer to set the deck level). No run is open then, so
+// there is no Stop to cover.
 export component RunSheets inherits Rectangle {
     in property <bool> bottom;
     in property <StartConfirm> start;

@@ -17,6 +17,11 @@
 //! editor's draft (`Workouts.flush-draft`), as Back or a page change would; the draft itself is
 //! stored only on Save.
 //!
+//! Stop with several fingers on the screen: the toolkit follows one finger only, so every
+//! touch point passes `fennecpace::stop_touch` first ([`guard_stop`]), which gives a finger
+//! that comes down on the Stop button the screen to itself. The backend's way in for that is
+//! the one addition of the copy in `vendor/i-slint-backend-android-activity`.
+//!
 //! Neither link sends anything to a treadmill: belt commands only ever come from the
 //! controller's belt controller, exactly as on the desktop.
 
@@ -28,7 +33,9 @@ use std::time::Duration;
 
 use fennecpace::export::{FileKind, ReportExporter, write_new_bytes};
 use fennecpace::speech::Speaker;
+use fennecpace::stop_touch::{Phase, StopArea, StopTouchFilter, Touch};
 use fennecpace::{Options, persist, ui};
+use i_slint_backend_android_activity::{TouchPhase, TouchPoint, set_touch_filter};
 use jni::objects::{JObject, JValue};
 use jni::{jni_sig, jni_str};
 use slint::ComponentHandle as _;
@@ -121,6 +128,7 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
     let window = ui::AppWindow::new()?;
     *shown.borrow_mut() = Some(window.as_weak());
     window.global::<ui::Theme>().set_compact(true);
+    guard_stop(&window);
     let exporter = ShareExporter {
         app: app.clone(),
         folder: app.internal_data_path().map(|dir| dir.join(REPORTS)),
@@ -161,6 +169,57 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
     controller.shut_down();
     crate::voice::close();
     result
+}
+
+/// Stop with several fingers on the screen (see `fennecpace::stop_touch`): from here on
+/// every touch point passes the filter before the toolkit sees it, and the Stop button tells
+/// the filter where it is. Both run on this thread, the UI thread.
+///
+/// While no Stop button has told its place, and with one finger on the screen, the filter
+/// passes everything on unchanged.
+fn guard_stop(window: &ui::AppWindow) {
+    let filter = Rc::new(RefCell::new(StopTouchFilter::default()));
+    let placed = Rc::clone(&filter);
+    window
+        .global::<ui::StopTouch>()
+        .on_area(move |x, y, width, height, slack| {
+            placed.borrow_mut().set_area(Some(StopArea {
+                x,
+                y,
+                width,
+                height,
+                slack,
+            }));
+        });
+    set_touch_filter(Some(Box::new(move |point: TouchPoint| {
+        let touch = Touch {
+            id: point.id,
+            x: point.x,
+            y: point.y,
+            phase: match point.phase {
+                TouchPhase::Started => Phase::Down,
+                TouchPhase::Moved => Phase::Move,
+                TouchPhase::Ended => Phase::Up,
+                TouchPhase::Cancelled => Phase::Cancel,
+            },
+        };
+        filter
+            .borrow_mut()
+            .feed(touch)
+            .into_iter()
+            .map(|touch| TouchPoint {
+                id: touch.id,
+                x: touch.x,
+                y: touch.y,
+                phase: match touch.phase {
+                    Phase::Down => TouchPhase::Started,
+                    Phase::Move => TouchPhase::Moved,
+                    Phase::Up => TouchPhase::Ended,
+                    Phase::Cancel => TouchPhase::Cancelled,
+                },
+            })
+            .collect()
+    })));
 }
 
 /// The licence notice among the APK's assets (`licenses/voice-NOTICE.txt`, built from

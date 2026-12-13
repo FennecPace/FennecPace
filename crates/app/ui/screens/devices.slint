@@ -70,7 +70,7 @@ component DeviceCard inherits ListRow {
 
     property <length> action-width: (Theme.dense ? Theme.height-sm * 3.75 : Theme.height-sm * 2.75);
     property <bool> idle: root.status == DeviceStatus.available || root.status == DeviceStatus.failed;
-    // Connecting: the action slot cancels. A run's treadmill reconnect keeps the slot, disabled.
+    // Connecting: the action slot cancels. A run's treadmill reconnect keeps the slot, empty.
     property <bool> connecting: root.status == DeviceStatus.connecting || root.status == DeviceStatus.reconnecting;
 
     style: ListRowStyle.card;
@@ -115,8 +115,10 @@ component DeviceCard inherits ListRow {
         }
     }
 
-    // Connecting or reconnecting: the same slot cancels it (not during a run).
+    // Connecting: the same slot cancels it. During a run's reconnect the button is hidden and
+    // its slot stays, so nothing moves and nothing dead is on offer.
     if DeviceText.linked(root.status) || root.connecting: Button {
+        visible: root.status != DeviceStatus.reconnecting;
         min-width: root.stacked ? 0 : root.action-width;
         max-width: root.stacked ? 100000px : root.action-width;
         fill: root.stacked;

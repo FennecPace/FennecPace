@@ -1,0 +1,28 @@
+// Preview only: phone, the reconnect sheet in its "belt stopped" form over the run summary. A
+// Stop held while the connection was lost has stopped the belt; the deck is still at 6 %.
+
+import { Theme } from "../theme/tokens.slint";
+import { History, Notices, Run } from "../globals.slint";
+import { TargetKind } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Run.finished = { visible: true, detail: History.detail };
+        Notices.reconnect = {
+            visible: true,
+            stopped: true,
+            deck-known: true,
+            belt-incline: 60,
+            writes: [{ target: TargetKind.incline, from: 60, to: 0 }],
+        };
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

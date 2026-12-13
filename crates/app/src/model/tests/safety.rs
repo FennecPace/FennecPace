@@ -10,7 +10,7 @@ use fennecpace_sim::{BeltState, SimConfig};
 
 use super::{Rig, no_machine_stop, running_free, running_free_on, secs};
 use crate::model::settings::Settings;
-use crate::model::view::{RunMode, TargetKind};
+use crate::model::view::{PendingWrite, RunMode, TargetKind};
 use crate::model::{SimOp, UiIntent};
 
 fn drop_and_restore(rig: &mut Rig) {
@@ -284,8 +284,9 @@ fn stop_held_while_the_link_is_down_is_sent_on_reconnect_and_ends_the_run_normal
     rig.ui(UiIntent::Sim(SimOp::RestoreLink));
     for _ in 0..50 {
         rig.advance(Duration::from_millis(100));
+        let view = rig.view();
         assert!(
-            !rig.view().notices.reconnect.visible,
+            view.run.mode == RunMode::None || !view.notices.reconnect.visible,
             "the reconnect sheet is not shown for a run that is being stopped"
         );
     }
@@ -304,6 +305,9 @@ fn stop_held_while_the_link_is_down_is_sent_on_reconnect_and_ends_the_run_normal
     assert_eq!(view.history.runs.len(), 1);
     assert!(view.history.runs[0].note.starts_with("link lost"));
     assert!(!view.run.stop_latched);
+    // Only now, with the belt stopped and the run saved, the sheet offers to set the deck
+    // level. Nothing was sent for it (see `tests/level.rs`).
+    assert!(view.notices.reconnect.visible && view.notices.reconnect.stopped);
 }
 
 #[test]
@@ -316,17 +320,31 @@ fn reconnect_sheet_offers_no_resume_after_a_latched_stop() {
     rig.advance(secs(5));
     assert_eq!(rig.view().run.mode, RunMode::None);
 
-    // The next run still has to confirm the reconnect, but the old 10 km/h and 2 %
-    // are not offered. (It starts once the summary of the ended run was left.)
+    // The sheet that offers to set the deck level is left unanswered, and a new run is
+    // started. (It starts once the summary of the ended run was left.) That run still has
+    // to confirm the reconnect. The old 10 km/h and 2 % are not offered: the one line is
+    // the levelling the Stop left open, as an incline write like any other.
     rig.ui(UiIntent::FinishRun);
     rig.ui(UiIntent::StartFreeRun);
     let sheet = rig.view().notices.reconnect;
     assert!(sheet.visible);
-    assert_eq!(sheet.writes, vec![]);
+    assert!(!sheet.stopped, "in a run the sheet has its usual form");
+    assert_eq!(
+        sheet.writes,
+        vec![PendingWrite {
+            target: TargetKind::Incline,
+            from: 20,
+            to: 0,
+        }]
+    );
     let before = rig.write_count();
     rig.ui(UiIntent::SendAndResume);
     rig.advance(secs(20));
-    assert!(rig.moving_writes_since(before).is_empty());
+    // Exactly what the sheet listed.
+    assert_eq!(
+        rig.moving_writes_since(before),
+        vec![Request::SetTargetInclination(0)]
+    );
     assert_eq!(rig.device.sim.state().belt, BeltState::Stopped);
 }
 

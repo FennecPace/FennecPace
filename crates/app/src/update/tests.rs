@@ -10,16 +10,18 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fennecpace_update::checker::{CheckError, Failure};
 use fennecpace_update::release::Asset;
+use fennecpace_update::signature::PublicKey;
+use fennecpace_update::signature::testing::Signer;
 use fennecpace_update::url::Policy;
 use fennecpace_update::{Effect, sums};
 
-use super::{Client, HttpError, Installer, Report, Updates, check, download};
+use super::{Client, HttpError, Installer, Report, SignedSums, Updates, check, download};
 
 /// One canned answer: raw status line and headers, then the body. `cut`: the connection
 /// closes after this many body bytes. `delay`: waits this long first.
@@ -138,19 +140,70 @@ fn sums_text() -> String {
     )
 }
 
-fn assets(server: &Server, path: &str, size: u64) -> (Asset, Asset) {
+/// The key the test releases are signed with, and another one.
+const SEED: u8 = 7;
+const FOREIGN_SEED: u8 = 8;
+
+fn keys() -> &'static [PublicKey] {
+    static KEYS: std::sync::OnceLock<[PublicKey; 1]> = std::sync::OnceLock::new();
+    KEYS.get_or_init(|| [Signer::new(SEED).public()])
+}
+
+/// The route of a `SHA256SUMS.asc`: `sums` signed with the key of `seed`.
+fn signature_of(sums: &[u8], seed: u8) -> (String, Answer) {
     (
-        Asset {
-            name: NAME.to_owned(),
-            url: server.url(&format!("{path}/{NAME}")),
-            size,
-        },
-        Asset {
-            name: "SHA256SUMS".to_owned(),
-            url: server.url("/dl/SHA256SUMS"),
-            size: 0,
-        },
+        "/dl/SHA256SUMS.asc".to_owned(),
+        ok(Signer::new(seed).sign(sums).as_bytes()),
     )
+}
+
+/// The routes of the test release's sums and their signature.
+fn signed_sums() -> [(String, Answer); 2] {
+    let sums = sums_text();
+    [
+        ("/dl/SHA256SUMS".to_owned(), ok(sums.as_bytes())),
+        signature_of(sums.as_bytes(), SEED),
+    ]
+}
+
+/// The file at `path` of `size` bytes, and the release's sums and signature under `/dl`.
+struct Files {
+    file: Asset,
+    sums: Asset,
+    signature: Asset,
+}
+
+impl Files {
+    fn new(server: &Server, path: &str, size: u64) -> Self {
+        let small = |name: &str| Asset {
+            name: name.to_owned(),
+            url: server.url(&format!("/dl/{name}")),
+            size: 0,
+        };
+        Self {
+            file: Asset {
+                name: NAME.to_owned(),
+                url: server.url(&format!("{path}/{NAME}")),
+                size,
+            },
+            sums: small("SHA256SUMS"),
+            signature: small("SHA256SUMS.asc"),
+        }
+    }
+
+    fn download(
+        &self,
+        server: &Server,
+        dir: &Path,
+        progress: &mut dyn FnMut(u64),
+    ) -> Result<PathBuf, Failure> {
+        let from = SignedSums {
+            sums: &self.sums,
+            signature: &self.signature,
+            keys: keys(),
+        };
+        download(&server.client(), &self.file, &from, dir, progress)
+    }
 }
 
 fn release_json(server: &Server) -> String {
@@ -206,17 +259,21 @@ fn a_rate_limit_is_reported_with_its_wait() {
 #[test]
 fn a_download_follows_a_redirect_to_an_allowed_host_and_is_checked() {
     let store = Server::start(vec![(format!("/blob/{NAME}"), ok(CONTENT))]);
-    let server = Server::start(vec![
-        (
+    let server = Server::start(
+        vec![(
             format!("/dl/{NAME}"),
             redirect(&store.url(&format!("/blob/{NAME}"))),
-        ),
-        ("/dl/SHA256SUMS".to_owned(), ok(sums_text().as_bytes())),
-    ]);
+        )]
+        .into_iter()
+        .chain(signed_sums())
+        .collect(),
+    );
     let dir = temp_dir("redirect");
-    let (file, sums) = assets(&server, "/dl", CONTENT.len() as u64);
+    let files = Files::new(&server, "/dl", CONTENT.len() as u64);
     let mut seen = 0;
-    let path = download(&server.client(), &file, &sums, &dir, &mut |n| seen = n).expect("ok");
+    let path = files
+        .download(&server, &dir, &mut |n| seen = n)
+        .expect("ok");
     assert_eq!(std::fs::read(&path).expect("read"), CONTENT);
     assert_eq!(seen, CONTENT.len() as u64);
     assert!(!dir.join(format!("{NAME}.part")).exists());
@@ -247,14 +304,16 @@ fn plain_http_is_refused_outside_the_test_server() {
 
 #[test]
 fn a_damaged_download_leaves_nothing_behind() {
-    let server = Server::start(vec![
-        (format!("/dl/{NAME}"), ok(b"something else entirely!!!!")),
-        ("/dl/SHA256SUMS".to_owned(), ok(sums_text().as_bytes())),
-    ]);
+    let server = Server::start(
+        vec![(format!("/dl/{NAME}"), ok(b"something else entirely!!!!"))]
+            .into_iter()
+            .chain(signed_sums())
+            .collect(),
+    );
     let dir = temp_dir("damaged");
-    let (file, sums) = assets(&server, "/dl", CONTENT.len() as u64);
+    let files = Files::new(&server, "/dl", CONTENT.len() as u64);
     assert_eq!(
-        download(&server.client(), &file, &sums, &dir, &mut |_| {}),
+        files.download(&server, &dir, &mut |_| {}),
         Err(Failure::Damaged)
     );
     assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 0);
@@ -265,16 +324,20 @@ fn a_damaged_download_leaves_nothing_behind() {
 fn a_cut_or_oversized_download_is_damaged() {
     let mut cut = ok(CONTENT);
     cut.cut = Some(5);
-    let server = Server::start(vec![
-        (format!("/cut/{NAME}"), cut),
-        (format!("/big/{NAME}"), ok(&[CONTENT, CONTENT].concat())),
-        ("/dl/SHA256SUMS".to_owned(), ok(sums_text().as_bytes())),
-    ]);
+    let server = Server::start(
+        vec![
+            (format!("/cut/{NAME}"), cut),
+            (format!("/big/{NAME}"), ok(&[CONTENT, CONTENT].concat())),
+        ]
+        .into_iter()
+        .chain(signed_sums())
+        .collect(),
+    );
     let dir = temp_dir("cut");
     for path in ["/cut", "/big"] {
-        let (file, sums) = assets(&server, path, CONTENT.len() as u64);
+        let files = Files::new(&server, path, CONTENT.len() as u64);
         assert_eq!(
-            download(&server.client(), &file, &sums, &dir, &mut |_| {}),
+            files.download(&server, &dir, &mut |_| {}),
             Err(Failure::Damaged),
             "{path}"
         );
@@ -282,16 +345,106 @@ fn a_cut_or_oversized_download_is_damaged() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Counts as proof that the big file was never asked for: its route does not exist, which
+/// would be `Failure::Failed`, not `Damaged`.
+#[test]
+fn sums_signed_by_a_foreign_key_are_refused_before_the_file_is_fetched() {
+    let sums = sums_text();
+    let server = Server::start(vec![
+        ("/dl/SHA256SUMS".to_owned(), ok(sums.as_bytes())),
+        signature_of(sums.as_bytes(), FOREIGN_SEED),
+    ]);
+    let dir = temp_dir("foreign");
+    let files = Files::new(&server, "/dl", CONTENT.len() as u64);
+    assert_eq!(
+        files.download(&server, &dir, &mut |_| {}),
+        Err(Failure::Damaged)
+    );
+    assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sums_changed_after_signing_are_refused() {
+    let signed = sums_text();
+    // The attacker's file and its sum in the list; the signature is the real one.
+    let forged = format!(
+        "{}  {NAME}\n",
+        sums::hex(&sums::of(b"something else entirely!!!!"))
+    );
+    let server = Server::start(vec![
+        (format!("/dl/{NAME}"), ok(b"something else entirely!!!!")),
+        ("/dl/SHA256SUMS".to_owned(), ok(forged.as_bytes())),
+        signature_of(signed.as_bytes(), SEED),
+    ]);
+    let dir = temp_dir("forged");
+    let files = Files::new(&server, "/dl", CONTENT.len() as u64);
+    assert_eq!(
+        files.download(&server, &dir, &mut |_| {}),
+        Err(Failure::Damaged)
+    );
+    assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_release_without_a_signature_file_is_not_installed() {
+    let server = Server::start(vec![
+        (format!("/dl/{NAME}"), ok(CONTENT)),
+        ("/dl/SHA256SUMS".to_owned(), ok(sums_text().as_bytes())),
+    ]);
+    let dir = temp_dir("unsigned");
+    let files = Files::new(&server, "/dl", CONTENT.len() as u64);
+    assert_eq!(
+        files.download(&server, &dir, &mut |_| {}),
+        Err(Failure::Failed)
+    );
+    assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_signature_file_that_is_no_signature_or_too_big_is_refused() {
+    for (tag, body) in [
+        ("text", b"not a signature\n".to_vec()),
+        ("binary", vec![0xff; 16]),
+        ("big", vec![b'A'; 5000]),
+    ] {
+        let server = Server::start(vec![
+            (format!("/dl/{NAME}"), ok(CONTENT)),
+            ("/dl/SHA256SUMS".to_owned(), ok(sums_text().as_bytes())),
+            ("/dl/SHA256SUMS.asc".to_owned(), ok(&body)),
+        ]);
+        let dir = temp_dir(tag);
+        let files = Files::new(&server, "/dl", CONTENT.len() as u64);
+        assert_eq!(
+            files.download(&server, &dir, &mut |_| {}),
+            Err(Failure::Damaged),
+            "{tag}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn the_app_trusts_the_project_keys_unless_a_test_says_otherwise() {
+    let server = Server::start(vec![]);
+    let updates = Updates::with_policy(Arc::new(NoInstall), server.policy());
+    assert_eq!(updates.keys, fennecpace_update::signature::RELEASE_KEYS);
+    assert_eq!(updates.trusting(keys()).keys, keys());
+}
+
 #[test]
 fn a_file_missing_from_the_sums_is_damaged() {
     let server = Server::start(vec![
         (format!("/dl/{NAME}"), ok(CONTENT)),
         ("/dl/SHA256SUMS".to_owned(), ok(b"no lines for it\n")),
+        signature_of(b"no lines for it\n", SEED),
     ]);
     let dir = temp_dir("unlisted");
-    let (file, sums) = assets(&server, "/dl", CONTENT.len() as u64);
+    let files = Files::new(&server, "/dl", CONTENT.len() as u64);
     assert_eq!(
-        download(&server.client(), &file, &sums, &dir, &mut |_| {}),
+        files.download(&server, &dir, &mut |_| {}),
         Err(Failure::Damaged)
     );
     let _ = std::fs::remove_dir_all(&dir);

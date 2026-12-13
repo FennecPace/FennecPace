@@ -1,8 +1,9 @@
 # Packaging
 
 How FennecPace is packaged, for maintainers. CI (`.github/workflows/ci.yml`) builds every package
-on each push and attaches them to the workflow run (14 days); a tag `vX.Y.Z` also publishes them
-as a GitHub release with `SHA256SUMS`.
+on each push to `main` (and for a run started by hand on any branch) and attaches them to the
+workflow run (14 days); a push to a `dev/**` branch is only checked. A tag `vX.Y.Z` also
+publishes the packages as a GitHub release with `SHA256SUMS`.
 
 All Linux packages are made from **one** release build on the `ubuntu-24.04` runner; the Windows
 packages from one build on `windows-2025`. Nothing is compiled twice.
@@ -23,6 +24,29 @@ Every package contains the three programs: `fennecpace` (desktop app), `fennecpa
 (`linux/fennecpace.desktop`), the icon in the hicolor theme (PNG 16 to 512 px) and the
 license; the installer adds a Start menu entry with the icon. It installs per user
 (`%LOCALAPPDATA%\Programs\FennecPace`) and never asks for administrator rights.
+
+## Signature of a release
+
+The release job writes `SHA256SUMS` and signs it: `SHA256SUMS.asc`, a detached OpenPGP
+signature made by `packaging/sign-sums.sh`. The script then checks its own signature against
+the public key in `packaging/keys/fennecpace-release-key.asc` and fails the release if that
+does not verify, or if the key is missing.
+
+- Primary key (certify only): `748A B3F5 874E 910B 0AE0  CBB8 E592 434F 81BE 4316`, expires
+  2028-12-12. Held by the owner, off line. It is never in CI or in this repository.
+- Signing subkey: `B9F2 F057 9692 6FFA C4F6  845D 47A0 38FA AA7C AB73`, expires 2027-12-13.
+  CI holds it in the repository secrets `GPG_SIGNING_SUBKEY` (armoured, from
+  `gpg --export-secret-subkeys`) and `GPG_PASSPHRASE`.
+- Before the subkey expires: extend it or add a new one with the primary key
+  (`gpg --quick-set-expire <fingerprint> 1y '*'` or `gpg --quick-add-key <fingerprint> ed25519
+  sign 1y`), export the public key again into `packaging/keys/`, export the subkey again
+  into the secret.
+- The app's updater installs a release only if its `SHA256SUMS` is signed by a key it has
+  built in (`crates/update/src/signature.rs`, `RELEASE_KEYS`: the signing subkey's 32 bytes).
+  It does not read expiry dates or revocations. A new subkey must be added there at least
+  one release before the release job signs with it, or installed apps refuse the update.
+- The packages themselves are not signed (no signed `.deb`, `.rpm` or Arch package, no
+  Authenticode on Windows); the APK is signed with the Android release key.
 
 ## Versions
 

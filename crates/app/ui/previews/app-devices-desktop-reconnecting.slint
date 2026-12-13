@@ -1,0 +1,22 @@
+// Preview only: Devices page while the treadmill of an active run reconnects. The card's
+// action slot stays, empty: no cancel is offered there during a run.
+
+import { Connection, Nav } from "../globals.slint";
+import { DeviceKind, DeviceStatus, Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.devices;
+        Connection.devices = [
+            { id: "tm-1", name: "Treadmill", detail: "FTMS · −54 dBm", kind: DeviceKind.treadmill, status: DeviceStatus.reconnecting },
+            { id: "hr-1", name: "Chest strap", detail: "Heart rate · −71 dBm", kind: DeviceKind.heart-rate, status: DeviceStatus.connected },
+        ];
+    }
+
+    AppRoot {
+    }
+}

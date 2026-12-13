@@ -17,11 +17,26 @@
 // `busy` (a Stop is being carried out) only changes the look: the button stays live, and
 // another full hold asks for Stop again.
 //
+// Several fingers on a touch screen: the toolkit follows one finger only, so a second finger
+// anywhere would end a hold, and Stop pressed while another finger rests on the screen would
+// do nothing. The button therefore tells the host where it is (`StopTouch.area`), and the
+// phone app gives a finger that comes down on it the screen to itself
+// (`crates/app/src/stop_touch.rs`). Nothing of the hold changes by that: this button still
+// sees one finger press, move and lift, and counts as before.
+//
 // Assistive technology: the default accessible action stops at once. A screen reader user
 // cannot hold, and the action is a deliberate one, not a stray touch.
 
 import { Theme } from "../theme/tokens.slint";
 import { Icon, IconName } from "icon.slint";
+
+// Host interface of the Stop button, for touch screens (see above). Nothing to set.
+export global StopTouch {
+    // Called when a Stop button appears, moves, changes size or is switched on or off: its
+    // place in the window and how far around it a holding finger may stray. A width of 0: no
+    // button to press. A button that goes away says nothing; the next one tells its place.
+    callback area(x: length, y: length, width: length, height: length, slack: length);
+}
 
 export component HoldStopButton {
     in property <bool> enabled: true;
@@ -59,6 +74,20 @@ export component HoldStopButton {
     out property <bool> cancelled;
     // 0 to 1, for the fill.
     out property <float> progress: root.fired ? 1 : min(1, root.held / Theme.hold-to-stop);
+
+    // The place in the window, for `StopTouch`. A button that is switched off has none.
+    property <length> window-x: root.absolute-position.x;
+    property <length> window-y: root.absolute-position.y;
+    function tell-area() {
+        StopTouch.area(root.window-x, root.window-y, root.enabled ? root.width : 0, root.height, root.slack);
+    }
+    init => { root.tell-area(); }
+    changed window-x => { root.tell-area(); }
+    changed window-y => { root.tell-area(); }
+    changed width => { root.tell-area(); }
+    changed height => { root.tell-area(); }
+    changed slack => { root.tell-area(); }
+    changed enabled => { root.tell-area(); }
 
     function start-over() {
         root.held = 0;

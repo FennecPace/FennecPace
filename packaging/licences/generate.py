@@ -279,7 +279,10 @@ def crates(
         if package is None:
             errors.append(f"{key[0]} {key[1]}: not in cargo metadata")
             continue
-        if package["id"] in ours or package.get("source") is None:
+        # Ours are the workspace's members only. A copy of a library carried in the repository
+        # (`vendor/`, built through `[patch.crates-io]`) has no registry source either, and is
+        # still somebody else's work under its own licence.
+        if package["id"] in ours:
             continue
         name, version = key
         expr = overrides.get(key) or package.get("license")

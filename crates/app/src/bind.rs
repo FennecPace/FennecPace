@@ -378,6 +378,8 @@ fn notices(w: &ui::AppWindow, n: &view::NoticesView, p: Option<&view::NoticesVie
                 from: w.from,
                 to: w.to,
             }),
+            stopped: r.stopped,
+            deck_known: r.deck_known,
         },
         command_failure => set_command_failure via |f: &view::CommandFailure| {
             ui::CommandFailure {

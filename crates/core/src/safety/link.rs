@@ -45,6 +45,13 @@
 //! So an unconfirmed write can slow the belt and can never speed it up, move the deck or start
 //! it. Everything else still waits for the confirmation. Pause is not latched.
 //!
+//! That includes setting the deck level after the Stop
+//! ([`ControlConfig::level_after_stop`](crate::control::belt::ControlConfig::level_after_stop)).
+//! The latched Stop leaves the deck where it is. The controller offers the levelling in the
+//! reconnect confirmation, and writes it only after the user confirmed: through
+//! [`LinkGate::authorize`] with the gate open, like every incline target. The gate has no part
+//! in that offer and no path for it.
+//!
 //! The latch does not last: [`LATCHED_STOP_EXPIRY`] after it was set, a Stop that still waits
 //! is dropped and nothing is written for it. The gate keeps the clock
 //! ([`LinkGate::latch_elapsed`], [`LinkGate::latch_expired`]); the controller feeds it while
@@ -52,8 +59,8 @@
 //! the link coming and going, only by the user asking for Stop again or by a link loss that
 //! interrupts a stop already being written.
 //!
-//! While a Stop is latched the gate keeps no [`Proposal`]: after the stop there is nothing old
-//! to offer again.
+//! While a Stop is latched the gate keeps no [`Proposal`]: after the stop no old target is
+//! offered again.
 //!
 //! The gate also remembers what the app was pursuing when the link dropped, as a
 //! [`Proposal`]. It is only ever shown to the user and, if they confirm, fed back in as a new
@@ -673,6 +680,34 @@ mod tests {
         assert_eq!(
             gate.authorize_reduction(incline_write(), measured(900)),
             Err(ReductionRefused::Incline)
+        );
+    }
+
+    #[test]
+    fn incline_is_authorized_only_with_the_gate_open_latched_stop_or_not() {
+        // Setting the deck level after a latched Stop is an incline write like any other: no
+        // state of the latch lets one through before the user confirmed.
+        let mut gate = LinkGate::new();
+        gate.link_ready();
+        gate.link_lost(pursued());
+        gate.latch_stop();
+        assert_eq!(gate.authorize(incline_write()), Err(GateClosed::LinkDown));
+        gate.link_ready();
+        assert_eq!(
+            gate.authorize(incline_write()),
+            Err(GateClosed::AwaitingConfirmation)
+        );
+        // The Stop was carried out: still closed.
+        gate.release_stop();
+        assert_eq!(
+            gate.authorize(incline_write()),
+            Err(GateClosed::AwaitingConfirmation)
+        );
+        // Either answer opens the gate; what is written then is the controller's to decide.
+        assert_eq!(gate.confirm(false), Some(Proposal::default()));
+        assert_eq!(
+            gate.authorize(incline_write()).map(|w| w.request()),
+            Ok(Request::SetTargetInclination(0))
         );
     }
 

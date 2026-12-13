@@ -2,7 +2,7 @@
 //!
 //! The app asks the project's release feed for the newest release, compares its version with
 //! the running one, and on the user's tap downloads the file for this kind of installation,
-//! checks it against the release's `SHA256SUMS` and puts it in place. This crate holds every
+//! checks it against the release's signed `SHA256SUMS` and puts it in place. This crate holds every
 //! decision of that; the app does the HTTP requests, the file work and the hand-over to the
 //! system installer behind small interfaces of its own.
 //!
@@ -10,8 +10,10 @@
 //! - [`release`]: the release feed's JSON, read with limits.
 //! - [`asset`]: the kind of installation ([`Kind`], decided from facts passed in) and the file
 //!   of a release that fits it.
+//! - [`signature`]: the signature of `SHA256SUMS`, checked with the release keys built into
+//!   the app ([`signature::verified`]).
 //! - [`sums`]: `SHA256SUMS` and the one place that decides whether a downloaded file is trusted
-//!   ([`sums::trusted`]).
+//!   ([`sums::trusted`]), which takes only sums whose signature was checked.
 //! - [`url`]: which URLs may be fetched: HTTPS to the feed's and the download hosts only.
 //! - [`checker`]: the schedule and the states (events in, effects out, time passed in).
 //!
@@ -21,6 +23,7 @@
 pub mod asset;
 pub mod checker;
 pub mod release;
+pub mod signature;
 pub mod sums;
 pub mod url;
 pub mod version;
@@ -58,6 +61,8 @@ pub const MAX_DOWNLOAD_BYTES: u64 = 400 * 1024 * 1024;
 
 /// Name of the checksum file of a release.
 pub const SUMS_NAME: &str = "SHA256SUMS";
+
+pub use signature::{MAX_SIGNATURE_BYTES, SIGNATURE_NAME};
 
 /// The only thing a request says about its sender.
 #[must_use]

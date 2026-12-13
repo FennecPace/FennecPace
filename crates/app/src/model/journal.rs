@@ -21,12 +21,12 @@
 use std::time::Duration;
 
 use fennecpace_core::control::belt::{
-    BeltCommand, Effect, Intent, ProductMode, StopState, TargetView,
+    BeltCommand, Effect, Intent, ProductMode, ReconnectOffer, StopState, TargetView,
 };
 use fennecpace_core::features::Feature;
 use fennecpace_core::safety::caps::Adjustment;
 use fennecpace_core::safety::link::GateState;
-use fennecpace_core::units::Speed;
+use fennecpace_core::units::{Incline, Speed};
 use fennecpace_core::workout::engine::{Engine, StepInfo};
 use fennecpace_core::workout::model::StepEnd;
 use fennecpace_core::workout::target::TargetSpeed;
@@ -305,9 +305,10 @@ impl Journal {
             })),
             Effect::ConfirmReconnect(offer) => self.push(Record::Link(Link {
                 detail: Some(format!(
-                    "offer speed {:?}, incline {:?}",
+                    "offer speed {:?}, incline {:?}, level the deck {:?}",
                     offer.speed.map(|s| s.target.centi_kmh()),
                     offer.incline.map(|i| i.target.deci_percent()),
+                    offer.level.map(Incline::deci_percent),
                 )),
                 ..Link::event(LinkEvent::ConfirmOffer)
             })),
@@ -361,6 +362,25 @@ impl Journal {
                 "deck not set level after the stop: incline {} not confirmed ({outcome:?})",
                 incline.deci_percent(),
             )),
+        }
+    }
+
+    /// The user answered a reconnect sheet. Noted if `offer` was to set the deck level after
+    /// a Stop held during a link loss: which of the two answers it was. The answer itself
+    /// follows as the `confirm_reconnect` intent, like every answer to the reconnect sheet.
+    pub fn level_answered(&mut self, offer: &ReconnectOffer, answer: &Intent) {
+        if let (true, Some(level), Intent::ConfirmReconnect { resume }) =
+            (self.on, offer.level, answer)
+        {
+            self.note(&format!(
+                "deck after the held stop: {} (incline {})",
+                if *resume {
+                    "level the deck"
+                } else {
+                    "leave the deck as it is"
+                },
+                level.deci_percent(),
+            ));
         }
     }
 

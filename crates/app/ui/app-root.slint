@@ -13,6 +13,7 @@ import { HistoryPage } from "screens/history.slint";
 import { SettingsPage } from "screens/settings.slint";
 import { RunScreen, RunMetrics } from "screens/run-screen.slint";
 import { RunSummaryScreen } from "screens/run/summary.slint";
+import { RunSheets } from "screens/run/parts.slint";
 import { ToastStack } from "components/toasts.slint";
 import { SimConsolePanel, SimConsoleMetrics } from "screens/sim-console.slint";
 import { Sidebar } from "screens/desktop/sidebar.slint";
@@ -801,6 +802,26 @@ export component AppRoot inherits Rectangle {
         }
         cancel-close => {
             Notices.cancel-close();
+        }
+    }
+
+    // ---------------------------------------------------------------- level the deck
+
+    // A Stop held while the connection was lost has stopped the belt and the run is over and
+    // saved: the reconnect sheet in its "belt stopped" form offers to set the deck level. Over
+    // the summary or the page that is open; during a run the run screen has its own sheets.
+    if !root.in-run && Notices.reconnect.visible: RunSheets {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        bottom: root.phone;
+        reconnect: Notices.reconnect;
+        send-and-resume => {
+            Notices.send-and-resume();
+        }
+        keep-belt-as-is => {
+            Notices.keep-belt-as-is();
         }
     }
 

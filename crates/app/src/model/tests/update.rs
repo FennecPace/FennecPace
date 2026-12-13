@@ -22,7 +22,8 @@ fn release() -> Release {
         r#"{{"tag_name":"{TAG}","html_url":"https://github.com/Dardrai/FennecPace/releases/tag/{TAG}",
            "assets":[
            {{"name":"fennecpace-0.7.2-linux-x86_64.tar.gz","size":10,"browser_download_url":"{base}/fennecpace-0.7.2-linux-x86_64.tar.gz"}},
-           {{"name":"SHA256SUMS","size":10,"browser_download_url":"{base}/SHA256SUMS"}}]}}"#
+           {{"name":"SHA256SUMS","size":10,"browser_download_url":"{base}/SHA256SUMS"}},
+           {{"name":"SHA256SUMS.asc","size":10,"browser_download_url":"{base}/SHA256SUMS.asc"}}]}}"#
     );
     fennecpace_update::release::parse_one(body.as_bytes()).expect("release")
 }

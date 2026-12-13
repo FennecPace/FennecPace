@@ -1,0 +1,27 @@
+// Preview only: phone, the "belt stopped" reconnect sheet when the treadmill has not said
+// where the deck is, over a page (the run was too short to be saved, so there is no summary).
+
+import { Theme } from "../theme/tokens.slint";
+import { Notices } from "../globals.slint";
+import { TargetKind } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Notices.reconnect = {
+            visible: true,
+            stopped: true,
+            deck-known: false,
+            belt-incline: 0,
+            writes: [{ target: TargetKind.incline, from: 0, to: 0 }],
+        };
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

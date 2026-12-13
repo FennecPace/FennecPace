@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use fennecpace_update::checker::{CheckError, Failure};
 use fennecpace_update::release::{self, Asset, Release};
+use fennecpace_update::signature::{self, PublicKey};
 use fennecpace_update::url::Policy;
 use fennecpace_update::{Effect, Kind, sums};
 
@@ -102,11 +103,13 @@ pub enum Report {
     PageFailed(String),
 }
 
-/// The updater's side of the driver: the platform and the HTTP client.
+/// The updater's side of the driver: the platform, the HTTP client and the keys a release
+/// must be signed with.
 #[derive(Debug, Clone)]
 pub struct Updates {
     installer: Arc<dyn Installer>,
     client: Client,
+    keys: &'static [PublicKey],
 }
 
 impl Updates {
@@ -125,7 +128,15 @@ impl Updates {
         Self {
             installer,
             client: Client::new(policy, agent),
+            keys: signature::RELEASE_KEYS,
         }
+    }
+
+    /// The same, trusting `keys` instead of the project's: tests sign with a key of their own.
+    #[cfg(test)]
+    fn trusting(mut self, keys: &'static [PublicKey]) -> Self {
+        self.keys = keys;
+        self
     }
 
     /// The kind of installation.
@@ -170,9 +181,19 @@ impl Updates {
     fn perform(&self, effect: Effect, report: &dyn Fn(Report)) {
         match effect {
             Effect::Check { url, list } => report(Report::Checked(check(&self.client, &url, list))),
-            Effect::Download { file, sums, .. } => {
+            Effect::Download {
+                file,
+                sums,
+                signature,
+                ..
+            } => {
+                let from = SignedSums {
+                    sums: &sums,
+                    signature: &signature,
+                    keys: self.keys,
+                };
                 let result = match self.installer.staging() {
-                    Some(dir) => download(&self.client, &file, &sums, &dir, &mut |done| {
+                    Some(dir) => download(&self.client, &file, &from, &dir, &mut |done| {
                         report(Report::Progress(done, file.size));
                     }),
                     None => Err(Failure::Failed),
@@ -237,23 +258,40 @@ impl Write for Hashing<'_> {
     }
 }
 
-/// Downloads `file` of a release into `dir` and checks it against the release's `sums`.
-/// Returns the checked file. Nothing installed is touched.
+/// Where the sums of a release come from and whose signature makes them trusted.
+#[derive(Debug, Clone, Copy)]
+pub struct SignedSums<'a> {
+    /// The release's `SHA256SUMS`.
+    pub sums: &'a Asset,
+    /// The release's `SHA256SUMS.asc`.
+    pub signature: &'a Asset,
+    /// The keys one of which must have signed the sums.
+    pub keys: &'a [PublicKey],
+}
+
+/// Downloads `file` of a release into `dir` and checks it: the release's sums against their
+/// signature first (before anything big is fetched), then the file against the sums. Returns
+/// the checked file. Nothing installed is touched.
 ///
 /// # Errors
 ///
-/// [`Failure::Damaged`]: the file does not match `SHA256SUMS`, is not listed, was cut short or
-/// is bigger than allowed (the partial file is removed). [`Failure::Failed`]: the network or
-/// the disk failed, or a link is not one of the release's.
+/// [`Failure::Damaged`]: the sums are not signed by one of the keys, or the file does not
+/// match them, is not listed, was cut short or is bigger than allowed (the partial file is
+/// removed). [`Failure::Failed`]: the network or the disk failed, or a link is not one of the
+/// release's.
 pub fn download(
     client: &Client,
     file: &Asset,
-    sums: &Asset,
+    from: &SignedSums<'_>,
     dir: &Path,
     progress: &mut dyn FnMut(u64),
 ) -> Result<PathBuf, Failure> {
+    let (sums, signature) = (from.sums, from.signature);
     let policy = client.policy();
-    if !policy.asset_ok(&file.url, &file.name) || !policy.asset_ok(&sums.url, &sums.name) {
+    if !policy.asset_ok(&file.url, &file.name)
+        || !policy.asset_ok(&sums.url, &sums.name)
+        || !policy.asset_ok(&signature.url, &signature.name)
+    {
         return Err(Failure::Failed);
     }
     // Only a plain file name is written: no folder in it.
@@ -263,13 +301,19 @@ pub fn download(
     if file.size > fennecpace_update::MAX_DOWNLOAD_BYTES {
         return Err(Failure::Damaged);
     }
-    let listed = client
-        .fetch(&sums.url, "text/plain", fennecpace_update::MAX_SUMS_BYTES)
-        .map_err(|e| match e {
-            HttpError::TooBig => Failure::Damaged,
-            _ => Failure::Failed,
-        })?;
-    let listed = String::from_utf8(listed).map_err(|_| Failure::Damaged)?;
+    let small = |asset: &Asset, max: u64| {
+        client
+            .fetch(&asset.url, "text/plain", max)
+            .map_err(|e| match e {
+                HttpError::TooBig => Failure::Damaged,
+                _ => Failure::Failed,
+            })
+    };
+    let listed = small(sums, fennecpace_update::MAX_SUMS_BYTES)?;
+    let signed_by = small(signature, fennecpace_update::MAX_SIGNATURE_BYTES)?;
+    let signed_by = String::from_utf8(signed_by).map_err(|_| Failure::Damaged)?;
+    let listed =
+        signature::verified(&listed, &signed_by, from.keys).map_err(|_| Failure::Damaged)?;
     std::fs::create_dir_all(dir).map_err(|_| Failure::Failed)?;
     let part = dir.join(format!("{}.part", file.name));
     let done = dir.join(&file.name);

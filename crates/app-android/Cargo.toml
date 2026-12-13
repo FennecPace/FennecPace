@@ -22,6 +22,8 @@ fennecpace = { workspace = true, features = ["sound", "voice"] }
 fennecpace-ble.workspace = true
 # Skia draws the window here too, as on the desktop.
 slint = { workspace = true, features = ["backend-android-activity-06", "renderer-skia"] }
+# The backend itself, for its touch filter: the copy in `vendor/` (see the workspace manifest).
+i-slint-backend-android-activity.workspace = true
 jni.workspace = true
 fennecpace-update.workspace = true
 

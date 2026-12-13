@@ -585,6 +585,11 @@ pub struct ReconnectConfirm {
     pub step_incline: i32,
     pub step_remaining_s: i32,
     pub writes: Vec<PendingWrite>,
+    /// The "belt stopped" form, shown outside a run: a Stop held during the link loss was
+    /// carried out, and the sheet only offers to set the deck level.
+    pub stopped: bool,
+    /// In that form: the machine has said where the deck is (`belt_incline`).
+    pub deck_known: bool,
 }
 
 /// `CommandFailure`, also used for other notices about commands (clamps, console prompts).

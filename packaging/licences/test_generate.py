@@ -98,8 +98,8 @@ class Fixture(unittest.TestCase):
     def tearDown(self):
         self.dir.cleanup()
 
-    def run_crates(self, packages, sets):
-        metadata = {"packages": packages, "workspace_members": []}
+    def run_crates(self, packages, sets, members=()):
+        metadata = {"packages": packages, "workspace_members": list(members)}
         return g.crates(metadata, sets, ALLOWED, {})
 
     def test_dual_licence_keeps_only_the_text_we_use(self):
@@ -151,7 +151,14 @@ class Fixture(unittest.TestCase):
     def test_workspace_crates_are_left_out(self):
         ours = crate(self.root, "ours", "0.1.0", "GPL-3.0-or-later", {})
         ours["source"] = None
-        self.assertEqual(self.run_crates([ours], {"L": {("ours", "0.1.0")}}), [])
+        sets = {"L": {("ours", "0.1.0")}}
+        self.assertEqual(self.run_crates([ours], sets, members=[ours["id"]]), [])
+
+    def test_a_carried_copy_of_a_library_is_listed(self):
+        copy = crate(self.root, "carried", "1.0.0", "MIT", {"LICENSE": MIT})
+        copy["source"] = None
+        parts = self.run_crates([copy], {"A": {("carried", "1.0.0")}})
+        self.assertEqual([(p.name, p.used) for p in parts], [("carried", ["MIT"])])
 
     def test_the_list_is_sorted_by_name_then_version(self):
         parts = [
