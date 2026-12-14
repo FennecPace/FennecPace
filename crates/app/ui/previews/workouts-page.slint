@@ -61,6 +61,7 @@ export component WorkoutsHost inherits Rectangle {
         selected-name: root.template ? Workouts.workouts[2].name : Workouts.selected-name;
         rows: root.long ? root.long-rows : Workouts.editor-rows;
         zone-names: Workouts.zone-names;
+        zone-ranges: Workouts.zone-ranges;
         profile-collapsed: root.collapsed;
         editor-scroll: -root.scroll;
         dirty: root.dirty;

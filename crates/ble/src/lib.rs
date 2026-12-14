@@ -33,6 +33,7 @@ pub mod heart_rate;
 pub mod peripheral;
 pub mod rsc;
 mod scan;
+pub mod trace;
 mod transport;
 
 pub use error::BleError;

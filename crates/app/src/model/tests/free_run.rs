@@ -116,7 +116,7 @@ fn target_limited_toast_reads_in_the_display_units() {
     ] {
         let settings = Settings {
             units,
-            ..Settings::default()
+            ..super::rig_settings()
         };
         let mut rig = Rig::with(
             settings,
@@ -162,7 +162,7 @@ fn quick_buttons_are_held_to_the_machine_maximum_when_the_cap_is_higher() {
     let settings = Settings {
         cap_speed: 2500,
         cap_incline: 400,
-        ..Settings::default()
+        ..super::rig_settings()
     };
     let mut rig = Rig::with(
         settings,

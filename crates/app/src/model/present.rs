@@ -931,6 +931,10 @@ impl App {
                 .collect(),
             templates_shown: catalogue.templates_shown(),
             zone_names: zones.iter().map(|(_, zone)| zone.name.clone()).collect(),
+            zone_ranges: zones
+                .iter()
+                .map(|(_, zone)| super::pace_zones::range_text(zone.range, self.settings.units))
+                .collect(),
             // -1: nothing selected (empty list).
             selected_index: if catalogue.selected().is_some() {
                 int(catalogue.selected_index())
@@ -1093,12 +1097,13 @@ impl App {
     }
 
     /// The switch rows of the experimental features that pass `keep`, in [`Feature::ALL`]
-    /// order. Preview and stable features have their switch where they live, not here.
+    /// order. Preview and stable features have their switch where they live, not here. The
+    /// session log lives here, under Developer: its row stays whatever its stage.
     fn flag_rows(&self, keep: impl Fn(Feature) -> bool) -> Vec<FeatureFlag> {
         Feature::ALL
             .iter()
             .copied()
-            .filter(|&f| f.stage() == Stage::Experimental && keep(f))
+            .filter(|&f| (f.stage() == Stage::Experimental || f == Feature::RunLog) && keep(f))
             .map(|f| FeatureFlag {
                 key: f.key().to_owned(),
                 name: f.name().to_owned(),

@@ -191,7 +191,7 @@ impl App {
             "format": INFO_FORMAT,
             "version": INFO_VERSION,
             "app": "fennecpace",
-            "app-version": env!("CARGO_PKG_VERSION"),
+            "app-version": crate::update::build_version(),
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "created-unix-ms": self.now.0,

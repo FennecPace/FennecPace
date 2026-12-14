@@ -837,6 +837,109 @@ fn retention_never_deletes_the_current_file() {
 }
 
 #[test]
+fn a_log_name_gives_its_start_back() {
+    for secs in [
+        0,
+        59,
+        86_399,
+        86_400,
+        951_782_400,
+        1_797_214_116,
+        4_102_444_799,
+    ] {
+        assert_eq!(started_at(&file_name(secs)), Some(secs), "{secs}");
+    }
+    // A second log within the same second.
+    let second = file_name(1000).replace(".jsonl", "-2.jsonl");
+    assert_eq!(started_at(&second), Some(1000));
+    for bad in [
+        "",
+        "notes.txt",
+        "fennecpace-log-.jsonl",
+        "fennecpace-log-old.jsonl",
+        "fennecpace-log-20260101-12000.jsonl",
+        "fennecpace-log-20260101-1200000.jsonl",
+        "fennecpace-log-20260101x120000.jsonl",
+        "fennecpace-log-20261301-120000.jsonl",
+        "fennecpace-log-20260431-120000.jsonl",
+        "fennecpace-log-20260101-240000.jsonl",
+        "fennecpace-log-19691231-235959.jsonl",
+        "fennecpace-log-2026010a-120000.jsonl",
+    ] {
+        assert_eq!(started_at(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn purge_deletes_logs_past_the_age_and_keeps_one_at_it() {
+    let dir = TempDir::new();
+    let now = 1_000_000;
+    for secs in [now - 101, now - 100, now - 1] {
+        dir.touch(&file_name(secs));
+    }
+    // A log from the future has age zero; a name without a time has no age.
+    dir.touch(&file_name(now + 50));
+    dir.touch("fennecpace-log-old.jsonl");
+    let limits = Limits {
+        max_age_secs: 100,
+        ..Limits::newest(usize::MAX)
+    };
+    let out = purge(&dir.0, limits, now, None).unwrap();
+    assert_eq!(out.deleted, [dir.0.join(file_name(now - 101))]);
+    assert_eq!(dir.names().len(), 4);
+}
+
+#[test]
+fn purge_keeps_the_newest_logs_that_fit_the_total_size() {
+    let dir = TempDir::new();
+    for secs in [100, 200, 300, 400] {
+        std::fs::write(dir.0.join(file_name(secs)), [0_u8; 10]).unwrap();
+    }
+    let limits = Limits {
+        max_total_bytes: 25,
+        ..Limits::newest(usize::MAX)
+    };
+    let out = purge(&dir.0, limits, 0, None).unwrap();
+    assert_eq!(out.deleted.len(), 2);
+    assert_eq!(dir.names(), [file_name(300), file_name(400)]);
+    // Exactly at the total: kept. One octet less: the older one goes.
+    let exact = Limits {
+        max_total_bytes: 20,
+        ..limits
+    };
+    assert!(purge(&dir.0, exact, 0, None).unwrap().deleted.is_empty());
+    let less = Limits {
+        max_total_bytes: 19,
+        ..limits
+    };
+    purge(&dir.0, less, 0, None).unwrap();
+    assert_eq!(dir.names(), [file_name(400)]);
+    // No room at all: everything goes but the current file, whose size still counts.
+    std::fs::write(dir.0.join(file_name(500)), [0_u8; 10]).unwrap();
+    let none = Limits {
+        max_total_bytes: 0,
+        ..limits
+    };
+    let current = dir.0.join(file_name(400));
+    purge(&dir.0, none, 0, Some(&current)).unwrap();
+    assert_eq!(dir.names(), [file_name(400)]);
+}
+
+#[test]
+fn once_the_total_is_passed_every_older_log_goes_even_a_small_one() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join(file_name(300)), [0_u8; 10]).unwrap();
+    std::fs::write(dir.0.join(file_name(200)), [0_u8; 30]).unwrap();
+    std::fs::write(dir.0.join(file_name(100)), [0_u8; 1]).unwrap();
+    let limits = Limits {
+        max_total_bytes: 20,
+        ..Limits::newest(usize::MAX)
+    };
+    purge(&dir.0, limits, 0, None).unwrap();
+    assert_eq!(dir.names(), [file_name(300)]);
+}
+
+#[test]
 fn retention_with_fewer_than_n_an_empty_or_a_missing_directory() {
     let dir = TempDir::new();
     assert!(retain_newest(&dir.0, 3, None).unwrap().deleted.is_empty());

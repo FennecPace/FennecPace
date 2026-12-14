@@ -36,13 +36,16 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 app="$work/AppDir"
 
-install -d -m 0755 "$app/usr/bin" "$app/usr/share/applications"
+install -d -m 0755 "$app/usr/bin" "$app/usr/share/applications" "$app/usr/share/mime/packages"
 for bin in fennecpace fennecpace-scan fennecpace-dev; do
   install -m 0755 "$bindir/$bin" "$app/usr/bin/$bin"
 done
 install -m 0755 "$here/AppRun" "$app/AppRun"
 install -m 0644 "$here/fennecpace.desktop" "$app/fennecpace.desktop"
 install -m 0644 "$here/fennecpace.desktop" "$app/usr/share/applications/fennecpace.desktop"
+# The workout file type (*.fpworkouts), for desktop integration tools; the app also writes it
+# into the user's own data directory when it starts.
+install -m 0644 "$here/fennecpace.xml" "$app/usr/share/mime/packages/fennecpace.xml"
 for dir in "$root"/packaging/icons/hicolor/*x*; do
   size="$(basename "$dir")"
   install -d -m 0755 "$app/usr/share/icons/hicolor/$size/apps"

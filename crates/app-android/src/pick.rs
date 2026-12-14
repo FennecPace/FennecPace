@@ -114,7 +114,7 @@ fn open_picker(app: &AndroidApp) -> jni::errors::Result<()> {
 }
 
 /// The Java strings as Rust strings; `None` if one cannot be read (logged).
-fn strings<'caller>(
+pub(crate) fn strings<'caller>(
     env: &mut EnvUnowned<'caller>,
     a: &JString<'caller>,
     b: &JString<'caller>,
@@ -161,14 +161,18 @@ extern "system" fn Java_io_fennecpace_app_MainActivity_nativeDataFileFailed<'cal
     name: JString<'caller>,
     reason: JString<'caller>,
 ) {
-    let message = match strings(&mut env, &name, &reason) {
+    answer(Picked::Failed(failure(strings(&mut env, &name, &reason))));
+}
+
+/// The text for a document that could not be copied: its name (empty if unknown) and why.
+pub(crate) fn failure(name_and_reason: Option<(String, String)>) -> String {
+    match name_and_reason {
         Some((name, reason)) if name.is_empty() => {
             format!("The file cannot be imported: {reason}")
         }
         Some((name, reason)) => format!("{name} cannot be imported: {reason}"),
         None => "The chosen file cannot be imported.".to_owned(),
-    };
-    answer(Picked::Failed(message));
+    }
 }
 
 /// Called by `MainActivity.nativeDataFileCancelled()` when the picker was closed without a

@@ -5,6 +5,11 @@
 //! notification stream, a once-per-second `is_connected` check while waiting for a notification,
 //! and an `is_connected` check after any failed operation. Once seen, the link stays
 //! disconnected.
+//!
+//! An adapter event alone does not end the link: the event stream belongs to the adapter, not
+//! to this link, so the `DeviceDisconnected` of an earlier link to the same device can arrive
+//! after a new link is up. The platform is asked, and only "still connected" keeps the link
+//! (see [`event_ends_link`]). What ended the link is kept as text in [`BleTransport::link_end`].
 
 use std::pin::Pin;
 use std::time::Duration;
@@ -15,6 +20,8 @@ use fennecpace_ftms::transport::{Notification, Transport, TransportError};
 use futures_util::{FutureExt as _, Stream, StreamExt as _, stream};
 
 use crate::error::BleError;
+use crate::scan::answer;
+use crate::trace;
 
 type Events = Pin<Box<dyn Stream<Item = CentralEvent> + Send>>;
 type Notifications = Pin<Box<dyn Stream<Item = ValueNotification> + Send>>;
@@ -48,6 +55,21 @@ pub struct BleTransport {
     events: Events,
     notifications: Notifications,
     disconnected: bool,
+    link_end: Option<String>,
+    stale_events: u32,
+    /// This link's name in the trace.
+    label: String,
+    opened: std::time::Instant,
+    /// Characteristics a notification was traced for (the first of each only).
+    notified: Vec<u128>,
+    notifications_seen: u64,
+}
+
+/// Whether a `DeviceDisconnected` event for this device ends the link, given the platform's
+/// answer to "is it connected?" asked after the event. Only a clear "yes" keeps the link: the
+/// event was then left over from an earlier link. No answer counts as disconnected.
+const fn event_ends_link<E>(connected: &Result<bool, E>) -> bool {
+    !matches!(connected, Ok(true))
 }
 
 impl std::fmt::Debug for BleTransport {
@@ -60,28 +82,108 @@ impl std::fmt::Debug for BleTransport {
 }
 
 impl BleTransport {
-    pub(crate) async fn new(peripheral: Peripheral, events: Events) -> Result<Self, BleError> {
-        let notifications = peripheral
-            .notifications()
-            .await
-            .map_err(BleError::backend("notification stream"))?;
+    pub(crate) async fn new(
+        peripheral: Peripheral,
+        events: Events,
+        label: String,
+    ) -> Result<Self, BleError> {
+        let notifications = match peripheral.notifications().await {
+            Ok(notifications) => notifications,
+            Err(error) => {
+                trace::note(format!("{label}: notification stream failed: {error}"));
+                return Err(BleError::backend("notification stream")(error));
+            }
+        };
         Ok(Self {
             id: peripheral.id(),
             peripheral,
             events,
             notifications,
             disconnected: false,
+            link_end: None,
+            stale_events: 0,
+            label,
+            opened: std::time::Instant::now(),
+            notified: Vec::new(),
+            notifications_seen: 0,
         })
     }
 
-    /// Takes every adapter event that is already queued, without waiting, and notes a
-    /// disconnect of this peripheral.
-    fn drain_events(&mut self) {
+    /// What ended the link, in words for a report or a log; `None` while it is up or when this
+    /// side closed it.
+    #[must_use]
+    pub fn link_end(&self) -> Option<&str> {
+        self.link_end.as_deref()
+    }
+
+    /// How many `DeviceDisconnected` events for this device arrived while the platform still
+    /// reported the link as connected (events of an earlier link).
+    #[must_use]
+    pub const fn stale_disconnect_events(&self) -> u32 {
+        self.stale_events
+    }
+
+    fn end(&mut self, why: impl Into<String>) -> TransportError {
+        self.disconnected = true;
+        if self.link_end.is_none() {
+            let why = why.into();
+            trace::note(format!(
+                "{}: LINK ENDED {} ms after setup, {} notification(s) seen: {why}",
+                self.label,
+                self.opened.elapsed().as_millis(),
+                self.notifications_seen
+            ));
+            self.link_end = Some(why);
+        }
+        TransportError::Disconnected
+    }
+
+    /// Traces the result of one GATT operation.
+    fn traced<R>(
+        &self,
+        what: &str,
+        started: std::time::Instant,
+        result: &Result<R, TransportError>,
+        ok: impl FnOnce(&R) -> String,
+    ) {
+        let outcome = match result {
+            Ok(value) => format!("ok{}", ok(value)),
+            Err(error) => format!("FAILED: {error}"),
+        };
+        trace::note(format!(
+            "{}: {what}: {outcome} ({} ms)",
+            self.label,
+            started.elapsed().as_millis()
+        ));
+    }
+
+    /// Handles a `DeviceDisconnected` event for this device: asks the platform, and ends the
+    /// link unless it is still connected.
+    async fn disconnect_event(&mut self) -> Result<(), TransportError> {
+        let connected = self.peripheral.is_connected().await;
+        if event_ends_link(&connected) {
+            return Err(self.end(match connected {
+                Ok(_) => "the adapter reported the device as disconnected".to_owned(),
+                Err(e) => format!(
+                    "the adapter reported the device as disconnected (asking the platform failed: {e})"
+                ),
+            }));
+        }
+        self.stale_events = self.stale_events.saturating_add(1);
+        trace::note(format!(
+            "{}: a disconnect event arrived but the platform says connected: ignored as an earlier link's ({} so far)",
+            self.label, self.stale_events
+        ));
+        Ok(())
+    }
+
+    /// Takes every adapter event that is already queued, without waiting. Returns whether one
+    /// of them was a disconnect of this peripheral.
+    fn drain_events(&mut self) -> bool {
+        let mut seen = false;
         while let Some(event) = self.events.next().now_or_never() {
             match event {
-                Some(CentralEvent::DeviceDisconnected(id)) if id == self.id => {
-                    self.disconnected = true;
-                }
+                Some(CentralEvent::DeviceDisconnected(id)) if id == self.id => seen = true,
                 Some(_) => {}
                 None => {
                     // The adapter event stream ended; rely on the other checks from here.
@@ -90,15 +192,17 @@ impl BleTransport {
                 }
             }
         }
+        seen
     }
 
-    fn check_link(&mut self) -> Result<(), TransportError> {
-        self.drain_events();
+    async fn check_link(&mut self) -> Result<(), TransportError> {
         if self.disconnected {
-            Err(TransportError::Disconnected)
-        } else {
-            Ok(())
+            return Err(TransportError::Disconnected);
         }
+        if self.drain_events() {
+            self.disconnect_event().await?;
+        }
+        Ok(())
     }
 
     fn find(&self, uuid: u128) -> Result<Characteristic, TransportError> {
@@ -113,11 +217,16 @@ impl BleTransport {
 
     /// Maps a btleplug error, asking the platform whether the link is still up first.
     async fn map_error(&mut self, error: btleplug::Error) -> TransportError {
-        if matches!(error, btleplug::Error::NotConnected)
-            || matches!(self.peripheral.is_connected().await, Ok(false))
-        {
-            self.disconnected = true;
-            return TransportError::Disconnected;
+        let connected = self.peripheral.is_connected().await;
+        trace::note(format!(
+            "{}: platform error: {error}; platform says connected: {}",
+            self.label,
+            answer(&connected)
+        ));
+        if matches!(error, btleplug::Error::NotConnected) || matches!(connected, Ok(false)) {
+            return self.end(format!(
+                "an operation failed and the link was down: {error}"
+            ));
         }
         match att_error_code(&error.to_string()) {
             Some(code) => TransportError::ErrorResponse { code },
@@ -128,64 +237,100 @@ impl BleTransport {
 
 impl Transport for BleTransport {
     async fn read(&mut self, characteristic: u128) -> Result<Vec<u8>, TransportError> {
-        self.check_link()?;
-        let c = self.find(characteristic)?;
-        match self.peripheral.read(&c).await {
-            Ok(value) => Ok(value),
-            Err(error) => Err(self.map_error(error).await),
+        let started = std::time::Instant::now();
+        let what = format!("read {}", trace::short(characteristic));
+        let result = async {
+            self.check_link().await?;
+            let c = self.find(characteristic)?;
+            match self.peripheral.read(&c).await {
+                Ok(value) => Ok(value),
+                Err(error) => Err(self.map_error(error).await),
+            }
         }
+        .await;
+        self.traced(&what, started, &result, |v| {
+            format!(", {} octet(s): {}", v.len(), trace::hex(v))
+        });
+        result
     }
 
     async fn write(&mut self, characteristic: u128, value: &[u8]) -> Result<(), TransportError> {
-        self.check_link()?;
-        let c = self.find(characteristic)?;
-        match self
-            .peripheral
-            .write(&c, value, WriteType::WithResponse)
-            .await
-        {
-            Ok(()) => Ok(()),
-            Err(error) => Err(self.map_error(error).await),
+        let started = std::time::Instant::now();
+        let what = format!(
+            "write {} value {}",
+            trace::short(characteristic),
+            trace::hex(value)
+        );
+        let result = async {
+            self.check_link().await?;
+            let c = self.find(characteristic)?;
+            match self
+                .peripheral
+                .write(&c, value, WriteType::WithResponse)
+                .await
+            {
+                Ok(()) => Ok(()),
+                Err(error) => Err(self.map_error(error).await),
+            }
         }
+        .await;
+        self.traced(&what, started, &result, |()| String::new());
+        result
     }
 
     async fn subscribe(&mut self, characteristic: u128) -> Result<(), TransportError> {
-        self.check_link()?;
-        let c = self.find(characteristic)?;
-        match self.peripheral.subscribe(&c).await {
-            Ok(()) => Ok(()),
-            Err(error) => Err(self.map_error(error).await),
+        let started = std::time::Instant::now();
+        let what = format!("subscribe {}", trace::short(characteristic));
+        let result = async {
+            self.check_link().await?;
+            let c = self.find(characteristic)?;
+            match self.peripheral.subscribe(&c).await {
+                Ok(()) => Ok(()),
+                Err(error) => Err(self.map_error(error).await),
+            }
         }
+        .await;
+        self.traced(&what, started, &result, |()| String::new());
+        result
     }
 
     async fn next_notification(&mut self) -> Result<Notification, TransportError> {
-        self.check_link()?;
+        self.check_link().await?;
         loop {
             tokio::select! {
                 value = self.notifications.next() => {
                     return match value {
-                        Some(n) => Ok(Notification {
-                            characteristic: n.uuid.as_u128(),
-                            value: n.value,
-                        }),
-                        None => {
-                            self.disconnected = true;
-                            Err(TransportError::Disconnected)
+                        Some(n) => {
+                            let characteristic = n.uuid.as_u128();
+                            self.notifications_seen = self.notifications_seen.saturating_add(1);
+                            if !self.notified.contains(&characteristic) {
+                                self.notified.push(characteristic);
+                                trace::note(format!(
+                                    "{}: first notification of {}: {} octet(s): {}",
+                                    self.label,
+                                    trace::short(characteristic),
+                                    n.value.len(),
+                                    trace::hex(&n.value)
+                                ));
+                            }
+                            Ok(Notification {
+                                characteristic,
+                                value: n.value,
+                            })
                         }
+                        None => Err(self.end("the notification stream ended")),
                     };
                 }
                 event = self.events.next() => match event {
                     Some(CentralEvent::DeviceDisconnected(id)) if id == self.id => {
-                        self.disconnected = true;
-                        return Err(TransportError::Disconnected);
+                        self.disconnect_event().await?;
                     }
                     Some(_) => {}
                     None => self.events = Box::pin(stream::pending()),
                 },
                 () = tokio::time::sleep(LINK_CHECK_INTERVAL) => {
                     if matches!(self.peripheral.is_connected().await, Ok(false)) {
-                        self.disconnected = true;
-                        return Err(TransportError::Disconnected);
+                        return Err(self.end("the platform reported the link as down"));
                     }
                 }
             }
@@ -198,6 +343,17 @@ impl Transport for BleTransport {
         }
         let result = self.peripheral.disconnect().await;
         self.disconnected = true;
+        trace::note(format!(
+            "{}: closed by the app {} ms after setup, {} notification(s) seen{}",
+            self.label,
+            self.opened.elapsed().as_millis(),
+            self.notifications_seen,
+            result
+                .as_ref()
+                .err()
+                .map(|e| format!("; the platform's disconnect failed: {e}"))
+                .unwrap_or_default()
+        ));
         result.map_err(|e| TransportError::Backend(Box::new(e)))
     }
 }
@@ -238,6 +394,15 @@ mod tests {
         assert_eq!(att_error_code("ATT error: 0x00"), Some(0x00));
         assert_eq!(att_error_code("ATT error: 0xFF trailing"), Some(0xFF));
         assert_eq!(att_error_code("ATT error: 0x3"), Some(0x03));
+    }
+
+    #[test]
+    fn a_disconnect_event_ends_the_link_unless_the_platform_says_connected() {
+        // Left over from an earlier link: the link stays.
+        assert!(!event_ends_link(&Ok::<bool, ()>(true)));
+        assert!(event_ends_link(&Ok::<bool, ()>(false)));
+        // No answer: taken as disconnected, never as connected.
+        assert!(event_ends_link(&Err::<bool, ()>(())));
     }
 
     #[test]

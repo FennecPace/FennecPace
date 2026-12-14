@@ -27,7 +27,7 @@ trap 'rm -rf "$work"' EXIT
 
 sed "s/^pkgver=.*/pkgver=$ARCH_VERSION/" "$here/PKGBUILD" > "$work/PKGBUILD"
 cp "$bindir/fennecpace" "$bindir/fennecpace-scan" "$bindir/fennecpace-dev" "$work/"
-cp "$root/packaging/linux/fennecpace.desktop" "$root/LICENSE" \
+cp "$root/packaging/linux/fennecpace.desktop" "$root/packaging/linux/fennecpace.xml" "$root/LICENSE" \
   "$root/packaging/licences/THIRD-PARTY-LICENSES.txt" "$work/"
 # The built-in voice (packaging/voice/fetch.sh linux).
 for file in voice.onnx voice.onnx.json libonnxruntime.so NOTICE.txt onnxruntime-ThirdPartyNotices.txt; do

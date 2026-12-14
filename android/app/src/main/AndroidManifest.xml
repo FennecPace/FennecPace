@@ -92,6 +92,59 @@
                     android:host="receive"
                     android:scheme="fennecpace" />
             </intent-filter>
+            <!-- Workout files (*.fpworkouts) that another app opens ("Open with") or shares
+                 with this one. Only content:// addresses: a file:// path needs a storage
+                 permission the app does not have. Not BROWSABLE: no web page can start it.
+                 The app copies the document with the import's size limit, decides by its
+                 name whether it is a workout file and checks its content exactly as a
+                 picked one; nothing is stored before the user confirms in the import sheet.
+
+                 1. Labelled JSON, as the app's own export shares it, so chat and mail apps
+                    pass it on that way: offered for any JSON document, whose address rarely
+                    carries the file's name. Another JSON file gets "not a workout file". -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/json" />
+            </intent-filter>
+            <!-- "Share" with one JSON document: the address comes in EXTRA_STREAM, not as the
+                 intent's data, so this filter names the type only. Not for unknown binary
+                 types: the app would be offered for every such share. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/json" />
+            </intent-filter>
+            <!-- 2. Labelled as unknown binary (a file manager that does not know the
+                    extension): only when the address ends in the extension, so the app is
+                    not offered for every unknown file. pathPattern matches lazily and the
+                    case as written, hence one pattern per number of dots in the path
+                    (Android 8 up); pathSuffix is exact (Android 12 up). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:pathPattern=".*\\.fpworkouts" />
+                <data android:pathPattern=".*\\..*\\.fpworkouts" />
+                <data android:pathPattern=".*\\..*\\..*\\.fpworkouts" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.fpworkouts" />
+                <data android:pathSuffix=".fpworkouts" />
+            </intent-filter>
+            <!-- 3. No type at all: the same address rule. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.fpworkouts" />
+                <data android:pathPattern=".*\\..*\\.fpworkouts" />
+                <data android:pathPattern=".*\\..*\\..*\\.fpworkouts" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.fpworkouts" />
+                <data android:pathSuffix=".fpworkouts" />
+            </intent-filter>
         </activity>
 
         <!-- Exported reports of "Check my treadmill": the share sheet's target reads the one

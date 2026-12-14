@@ -231,7 +231,7 @@ const fn speed_of(secs_per_km: u16) -> Speed {
 /// The range a built-in zone starts with, in seconds per kilometre (slow end, fast end).
 ///
 /// A beginner's table, slow on purpose: the tempo zone ends at 6:00 /km, the sprint zone at
-/// 5:00 /km (12.0 km/h, the app's default speed limit), and each zone begins where the one
+/// 5:00 /km (12.0 km/h, below the app's default speed limit), and each zone begins where the one
 /// before it ends. The user changes it to their own paces.
 const DEFAULT_RANGES: [(u16, u16); 8] = [
     (600, 540), // recovery   10:00 to 9:00

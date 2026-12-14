@@ -29,6 +29,7 @@ mod level;
 mod limits;
 mod mute;
 mod notices;
+mod open_with;
 mod pace;
 mod profiles;
 mod quick;
@@ -199,6 +200,17 @@ pub(crate) fn agreed(settings: Settings) -> Settings {
     }
 }
 
+/// Speed limit the tests run with, 0.01 km/h: their own number, whatever the app starts with.
+pub const RIG_CAP_SPEED: u16 = 1200;
+
+/// The settings of a test: the defaults, with the tests' own speed limit.
+pub fn rig_settings() -> Settings {
+    Settings {
+        cap_speed: RIG_CAP_SPEED,
+        ..Settings::default()
+    }
+}
+
 impl Rig {
     /// These settings as they are, the safety notice included: a first start when it was
     /// never agreed to.
@@ -210,7 +222,7 @@ impl Rig {
 
     /// Default settings, simulator switched on by the environment override.
     pub fn new(config: SimConfig) -> Self {
-        Self::with(Settings::default(), Some("simulated-treadmill"), config)
+        Self::with(rig_settings(), Some("simulated-treadmill"), config)
     }
 
     pub fn with(settings: Settings, env: Option<&str>, config: SimConfig) -> Self {
@@ -433,6 +445,22 @@ impl Rig {
                 vec![Input::WorkoutFile(
                     super::workout_share::FileAnswer::Exported(result),
                 )]
+            }
+            // A file from outside: read and checked by the driver's own code, as on a phone.
+            Command::OpenWorkoutFile {
+                path,
+                name,
+                copy: true,
+            } => vec![Input::WorkoutFile(crate::driver::share::open(
+                crate::backup::pick::Picked::File(crate::backup::pick::PickedFile {
+                    path,
+                    name,
+                    copy: true,
+                }),
+            ))],
+            Command::DiscardWorkoutFile(path) => {
+                let _ = std::fs::remove_file(path);
+                Vec::new()
             }
             Command::FindWorkoutFile | Command::OpenWorkoutFile { .. } => self
                 .workout_pick

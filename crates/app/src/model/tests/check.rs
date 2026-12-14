@@ -129,7 +129,8 @@ fn summary_of(speed: &str, incline: &str, stop: &str) -> Vec<(String, String)> {
 #[test]
 fn switched_off_there_is_no_entry_and_no_check() {
     let mut rig = Rig::new(SimConfig::full_control());
-    assert!(rig.view().check.enabled, "preview: on by default");
+    rig.ui(UiIntent::SetFeature("machine-check".to_owned(), true));
+    assert!(rig.view().check.enabled, "switched on: the entry is there");
     rig.ui(UiIntent::SetFeature("machine-check".to_owned(), false));
     assert!(
         !rig.view().settings.machine_check,

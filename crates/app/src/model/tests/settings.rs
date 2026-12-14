@@ -65,29 +65,26 @@ fn environment_override_still_switches_the_flags_that_remain() {
 }
 
 #[test]
-fn the_switch_lists_hold_only_experiments() {
+fn the_switch_lists_follow_each_features_stage() {
+    // No feature is named here: the lists are built from the stages, so moving a feature to
+    // another stage or changing its default needs no edit of this test.
+    use fennecpace_core::features::{Feature, Stage};
     let view = Rig::new(SimConfig::full_control()).view().settings;
+    let developer = [Feature::SimulatedTreadmill, Feature::RunLog];
     let keys = |list: &[crate::model::view::FeatureFlag]| {
         list.iter().map(|f| f.key.clone()).collect::<Vec<_>>()
     };
-    assert_eq!(keys(&view.features), ["phone-transfer"]);
-    assert!(
-        view.features.iter().all(|f| !f.enabled),
-        "an experiment is off by default"
-    );
+    let experiments: Vec<_> = Feature::ALL
+        .iter()
+        .filter(|f| f.stage() == Stage::Experimental && !developer.contains(f))
+        .map(|f| f.key().to_owned())
+        .collect();
+    assert_eq!(keys(&view.features), experiments);
+    // The two developer switches stay under Developer whatever their stage.
     assert_eq!(
         keys(&view.developer_features),
-        ["simulated-treadmill", "run-log"]
+        developer.map(|f| f.key().to_owned())
     );
-    assert!(
-        view.developer_features
-            .iter()
-            .any(|f| f.key == "run-log" && !f.enabled),
-        "session log: off by default"
-    );
-    assert!(!view.ramp_lead, "ramp lead: off by default");
-    assert!(view.machine_check, "preview: on by default");
-    assert!(view.heart_rate_sensors && view.heart_rate_zones && view.hr_zones_enabled);
 }
 
 #[test]

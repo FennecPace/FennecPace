@@ -47,6 +47,15 @@
 //!
 //! An import is refused while a run is open; it never starts a workout and never connects to
 //! anything.
+//!
+//! # A file from outside
+//!
+//! "Open with" or "Share" on a workout file in another app ([`crate::open_with`]) leads to
+//! the same sheet: the file is read and checked by the same code, and nothing is stored
+//! before the user confirms. It only starts the import when "Import workouts" could start
+//! one: the flag on, no run open, nothing else under way here; otherwise a notice says why
+//! and the file is let go. Its name has to end in `.fpworkouts`; that is the only use of the
+//! name besides showing it.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -118,6 +127,10 @@ pub enum ShareIntent {
     Confirm,
     /// The import sheet: closed without importing.
     Cancel,
+    /// A file handed to the app from outside ("Open with", "Share"; see
+    /// [`crate::open_with`]): offered as if it had been picked with "Import workouts", when
+    /// that may happen now.
+    Opened(crate::backup::pick::Picked),
 }
 
 /// The driver's answers about workout files.
@@ -175,6 +188,17 @@ enum Stage {
 
 /// Shown when an import is asked for while a run is open.
 pub const REFUSED: &str = "Workouts cannot be imported while a run is open.";
+
+/// Shown when a file from outside arrives while another import or export is under way.
+pub const BUSY: &str = "Finish or close the workout export or import that is open, then \
+                        open this file again.";
+
+/// Shown when a file from outside arrives while workout files are switched off.
+pub const SWITCHED_OFF: &str = "Workout files are switched off in Settings.";
+
+/// Why a file from outside whose name is not a workout file's is not read.
+pub const NOT_A_WORKOUT_FILE: &str = "this is not a FennecPace workout file (its name does \
+                                      not end in .fpworkouts)";
 
 /// Shown under a row whose name is empty.
 pub const NAME_EMPTY: &str = "A workout needs a name.";

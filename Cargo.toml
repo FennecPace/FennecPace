@@ -37,7 +37,8 @@ i-slint-core = "=1.19.1"
 # Android only: the app gives the backend its touch filter (Stop with several fingers on the
 # screen). This is the copy in `vendor/`, see `[patch.crates-io]`.
 i-slint-backend-android-activity = { version = "=1.19.1", default-features = false }
-btleplug = "0.13"
+# Exact: this is the copy in `vendor/`, see `[patch.crates-io]`.
+btleplug = "=0.13.5"
 # Audio output of the app's cue sounds (feature `sound`); links ALSA on Linux.
 cpal = "0.18"
 # The built-in voice (app feature `voice`): ONNX Runtime, loaded at run time from the library
@@ -112,3 +113,7 @@ strip = "debuginfo"
 # silently losing it.
 [patch.crates-io]
 i-slint-backend-android-activity = { path = "vendor/i-slint-backend-android-activity" }
+# btleplug with two changes on its Android side: the link is opened on the Low Energy
+# transport by name, and no larger MTU is asked for after the connect. Why, and how to carry
+# it to a new version: `vendor/btleplug/FENNECPACE.md`.
+btleplug = { path = "vendor/btleplug" }

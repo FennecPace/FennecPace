@@ -30,7 +30,7 @@ src="$work/sources"
 mkdir -p "$src"
 
 cp "$bindir/fennecpace" "$bindir/fennecpace-scan" "$bindir/fennecpace-dev" "$src/"
-cp "$root/packaging/linux/fennecpace.desktop" "$root/LICENSE" \
+cp "$root/packaging/linux/fennecpace.desktop" "$root/packaging/linux/fennecpace.xml" "$root/LICENSE" \
   "$root/packaging/licences/THIRD-PARTY-LICENSES.txt" "$src/"
 tar -C "$root/packaging/icons" -cf "$src/icons.tar" hicolor
 for file in voice.onnx voice.onnx.json libonnxruntime.so NOTICE.txt onnxruntime-ThirdPartyNotices.txt; do

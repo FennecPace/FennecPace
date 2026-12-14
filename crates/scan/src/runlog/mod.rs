@@ -35,7 +35,9 @@ mod writer;
 #[cfg(test)]
 mod tests;
 
-pub use files::{FILE_PREFIX, FILE_SUFFIX, Retention, file_name, retain_newest};
+pub use files::{
+    FILE_PREFIX, FILE_SUFFIX, Limits, Retention, file_name, purge, retain_newest, started_at,
+};
 pub use reader::{Entry, ReadError, RunLogReader};
 pub use record::{
     Axis, CommandFailed, Context, ControlSettings, DeviceInfo, DeviceKind, Gap, Gate, GateAnswer,

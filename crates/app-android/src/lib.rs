@@ -19,6 +19,9 @@
 //! - "Import data" opens the system's document picker (`pick`): the activity copies the chosen
 //!   document into its cache and hands the copy back here; it is checked exactly as on the
 //!   desktop.
+//! - "Open with" and "Share" on a workout file in another app (`opened`): the activity copies
+//!   the document as for the picker and hands the copy here; it goes the picker's way from
+//!   there (`fennecpace::open_with`), up to the same import sheet.
 //! - Phone transfer (feature `phone-transfer`): the system opens a `fennecpace://receive` link,
 //!   read by the camera from the QR code a computer shows, in the activity; it hands the text
 //!   here (`link`) and the app asks the user. The phone offers no "Send to phone".
@@ -39,6 +42,8 @@ mod android;
 mod foot_pod;
 #[cfg(target_os = "android")]
 mod link;
+#[cfg(target_os = "android")]
+mod opened;
 #[cfg(target_os = "android")]
 mod pick;
 #[cfg(target_os = "android")]

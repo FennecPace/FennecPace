@@ -298,7 +298,19 @@ fn decoded_value<T>(
     };
     let mut typed = None;
     match reads.iter().find(|(u, _)| *u == uuid).map(|(_, r)| r) {
-        None => value.read_error = Some("characteristic has no read property".to_owned()),
+        None => {
+            let readable = gatt
+                .characteristic(uuid)
+                .is_some_and(|(_, c)| c.properties.contains(Properties::READ));
+            value.read_error = Some(
+                if readable {
+                    "not read: the check ended before this value's turn"
+                } else {
+                    "characteristic has no read property"
+                }
+                .to_owned(),
+            );
+        }
         Some(Err(e)) => value.read_error = Some(e.clone()),
         Some(Ok(bytes)) => {
             value.raw_hex = Some(names::hex(bytes));
@@ -358,7 +370,12 @@ async fn run<T: Transport>(
     // Reads.
     let mut reads = Vec::new();
     let mut raw_reads: Vec<(u128, Result<Vec<u8>, String>)> = Vec::new();
-    for (service, c) in gatt.characteristics() {
+    // The Fitness Machine service first: its values decide the verdict, and a link that does
+    // not last should spend its time on them.
+    let ftms_first = expand(uuid::FITNESS_MACHINE_SERVICE);
+    let mut readable: Vec<_> = gatt.characteristics().collect();
+    readable.sort_by_key(|(service, _)| service.uuid != ftms_first);
+    for (service, c) in readable {
         if !c.properties.contains(Properties::READ) || !link_up || abort.is_set() {
             continue;
         }

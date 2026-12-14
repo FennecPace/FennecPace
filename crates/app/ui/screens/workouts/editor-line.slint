@@ -96,8 +96,9 @@ export component EditorLine inherits VerticalLayout {
     in property <EditorRow> data;
     in property <bool> read-only;
     in property <RowMode> mode;
-    // The pace zones a step can ask for (Settings, Pace).
+    // The pace zones a step can ask for (Settings, Pace), and each one's pace range.
     in property <[string]> zone-names;
+    in property <[string]> zone-ranges;
     callback set-kind(StepKind);
     callback set-end(StepEnd);
     callback set-target(TargetMode);
@@ -223,6 +224,8 @@ export component EditorLine inherits VerticalLayout {
             label: "Pace zone";
             enabled: !root.read-only;
             options: root.zone-names;
+            // The open list says what each zone means: its pace range beside its name.
+            notes: root.zone-ranges;
             selected: root.data.zone-index;
             fallback: root.data.target-text;
             activated(i) => {
@@ -518,6 +521,7 @@ export component StepRows inherits VerticalLayout {
     in property <RowMode> mode;
     in property <bool> read-only;
     in property <[string]> zone-names;
+    in property <[string]> zone-ranges;
     // Line being edited (focus) and the line under the pointer on the chart.
     in property <int> active-row: -1;
     in property <int> hover-row: -1;
@@ -576,7 +580,11 @@ export component StepRows inherits VerticalLayout {
                 selected: lit;
                 title: r.kind == EditorRowKind.repeat ? "Repeat"
                     : (r.in-repeat ? "In repeat · " : "") + StepColors.name(r.step-kind) + (r.end-text != "" ? " · " + r.end-text : "");
-                subtitle: r.kind == EditorRowKind.repeat ? "" : EditorText.belt(r);
+                // A zone step says its zone's pace range before the speed the belt gets.
+                subtitle: r.kind == EditorRowKind.repeat ? ""
+                    : r.target == TargetMode.zone && r.zone-index >= 0 && r.zone-index < root.zone-ranges.length
+                        ? root.zone-ranges[r.zone-index] + " · " + EditorText.belt(r)
+                    : EditorText.belt(r);
                 subtitle-color: r.over-cap ? Theme.warning : Theme.text-muted;
                 tag: r.over-cap ? "over cap" : "";
 
@@ -584,6 +592,7 @@ export component StepRows inherits VerticalLayout {
                     data: r;
                     read-only: root.read-only;
                     zone-names: root.zone-names;
+                    zone-ranges: root.zone-ranges;
                     mode: RowMode.stacked;
                     set-kind(k) => { root.set-kind(r.block, r.step, k); }
                     set-end(e) => { root.set-end(r.block, r.step, e); }
@@ -602,6 +611,7 @@ export component StepRows inherits VerticalLayout {
                 data: r;
                 read-only: root.read-only;
                 zone-names: root.zone-names;
+                zone-ranges: root.zone-ranges;
                 mode: root.mode;
                 set-kind(k) => { root.set-kind(r.block, r.step, k); }
                 set-end(e) => { root.set-end(r.block, r.step, e); }

@@ -165,6 +165,8 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
         .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
     // Transfer links the system opens in the app (see `link`), one that started the app too.
     crate::link::attach(controller.link_opener());
+    // Workout files handed to the app from outside (see `opened`), one that started it too.
+    crate::opened::attach(controller.workout_file_opener());
     // About, "Licences": the notice the APK carries (the built-in text where it cannot be read).
     if let Some(notice) = notice_asset(&app) {
         fennecpace::licences::show(&window, &notice);
@@ -180,6 +182,7 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
     let _run_watch = watch_run(&window, app);
     let result = window.run();
     crate::link::detach();
+    crate::opened::detach();
     controller.shut_down();
     crate::voice::close();
     result

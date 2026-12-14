@@ -8,14 +8,18 @@ use fennecpace::model::safety_notice::VERSION;
 use fennecpace::model::settings::Settings;
 use fennecpace::persist;
 
-/// Writes the default settings with the notice agreed to at `path` (its folder made first) and
-/// returns the path, for `Options::settings_path`.
+/// Speed limit the tests run with, 0.01 km/h: their own number, whatever the app starts with.
+pub const CAP_SPEED: u16 = 1200;
+
+/// Writes the default settings with the notice agreed to and the tests' own speed limit at
+/// `path` (its folder made first) and returns the path, for `Options::settings_path`.
 pub fn agreed(path: &Path) -> PathBuf {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).expect("settings folder");
     }
     let settings = Settings {
         safety_notice: VERSION,
+        cap_speed: CAP_SPEED,
         ..Settings::default()
     };
     persist::save(path, &settings).expect("settings written");

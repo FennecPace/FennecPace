@@ -155,6 +155,8 @@ jobs:
     runs-on: [self-hosted, agent-box]
     env:
       LABEL: ${{ needs.versions.outputs.label }}
+      # The programs carry this as their version (About, reports, logs).
+      FENNECPACE_VERSION_LABEL: ${{ needs.versions.outputs.label }}
       DEB_VERSION: ${{ needs.versions.outputs.deb }}
       RPM_VERSION: ${{ needs.versions.outputs.rpm }}
       ARCH_VERSION: ${{ needs.versions.outputs.arch }}
@@ -210,15 +212,18 @@ jobs:
           holds "$(dpkg-deb --contents "$deb")" /usr/bin/fennecpace /usr/bin/fennecpace-scan \
             /usr/bin/fennecpace-dev /usr/lib/fennecpace/voice/voice.onnx \
             /usr/lib/fennecpace/voice/libonnxruntime.so \
-            /usr/share/doc/fennecpace/THIRD-PARTY-LICENSES.txt
+            /usr/share/doc/fennecpace/THIRD-PARTY-LICENSES.txt \
+            /usr/share/mime/packages/fennecpace.xml
           rpm="$DIST/fennecpace-$LABEL-1.x86_64.rpm"
           holds "$(rpm -qpl "$rpm" 2>/dev/null)" /usr/bin/fennecpace /usr/bin/fennecpace-scan \
             /usr/bin/fennecpace-dev /usr/lib/fennecpace/voice/voice.onnx \
-            /usr/share/licenses/fennecpace/THIRD-PARTY-LICENSES.txt
+            /usr/share/licenses/fennecpace/THIRD-PARTY-LICENSES.txt \
+            /usr/share/mime/packages/fennecpace.xml
           arch="$DIST/fennecpace-$ARCH_VERSION-1-x86_64.pkg.tar.zst"
           holds "$(bsdtar -tf "$arch")" usr/bin/fennecpace usr/bin/fennecpace-scan \
             usr/bin/fennecpace-dev usr/lib/fennecpace/voice/voice.onnx \
-            usr/share/licenses/fennecpace/THIRD-PARTY-LICENSES.txt
+            usr/share/licenses/fennecpace/THIRD-PARTY-LICENSES.txt \
+            usr/share/mime/packages/fennecpace.xml
           "$BIN/fennecpace-scan" --simulate --listen 1 --output "$RUNNER_TEMP/scan.json"
           "$BIN/fennecpace-dev" --version
           appimage="$DIST/fennecpace-$LABEL-x86_64.AppImage"
@@ -226,6 +231,7 @@ jobs:
           (cd "$RUNNER_TEMP/appimage" && "$appimage" --appimage-extract > /dev/null)
           test -f "$RUNNER_TEMP/appimage/squashfs-root/usr/lib/fennecpace/voice/voice.onnx"
           test -f "$RUNNER_TEMP/appimage/squashfs-root/usr/share/doc/fennecpace/THIRD-PARTY-LICENSES.txt"
+          test -f "$RUNNER_TEMP/appimage/squashfs-root/usr/share/mime/packages/fennecpace.xml"
           "$RUNNER_TEMP/appimage/squashfs-root/AppRun" fennecpace-scan --version
           "$RUNNER_TEMP/appimage/squashfs-root/AppRun" fennecpace-dev --version
 
@@ -269,6 +275,8 @@ jobs:
     runs-on: [self-hosted, agent-box]
     env:
       LABEL: ${{ needs.versions.outputs.label }}
+      # The programs carry this as their version (About, reports, logs).
+      FENNECPACE_VERSION_LABEL: ${{ needs.versions.outputs.label }}
       ANDROID_NAME: ${{ needs.versions.outputs.android_name }}
       ANDROID_CODE: ${{ needs.versions.outputs.android_code }}
       BUILD_TOOLS: 37.0.0
@@ -341,13 +349,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      # Only the signing script and the public key it checks its own signature against.
+      # The whole tree, although only the signing script and the public key are used: the
+      # runner keeps its checkout between jobs, and a sparse one here left the next run's
+      # jobs without their files.
       - uses: actions/checkout@v7
-        with:
-          sparse-checkout: |
-            packaging/sign-sums.sh
-            packaging/keys
-          sparse-checkout-cone-mode: false
       - name: Collect the packages of this run
         run: |
           mkdir -p dist

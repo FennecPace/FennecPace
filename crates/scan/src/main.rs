@@ -83,7 +83,9 @@ async fn run(args: Args, consent: Option<ControlConsent>) -> ExitCode {
         Some(profile) => run_simulated(&args, profile, consent, &mut abort).await.0,
         None => {
             let mut report = new_report(&args, started.iso.clone());
+            let mark = fennecpace_ble::trace::mark();
             bluetooth(&args, consent, &mut abort, &mut report).await;
+            report.link_trace = link_trace(mark);
             report
         }
     };
@@ -239,4 +241,17 @@ async fn bluetooth(
     )
     .await;
     apply_inspection(report, inspection);
+    if let Some(why) = connection.transport.link_end() {
+        report
+            .errors
+            .push(fennecpace_scan::report::StepError::new("link ended", why));
+    }
+}
+
+/// The Bluetooth trace since `mark`, with addresses removed, for the report.
+fn link_trace(mark: u64) -> Vec<String> {
+    fennecpace_ble::trace::lines(&fennecpace_ble::trace::since(mark))
+        .iter()
+        .map(|line| fennecpace_scan::runlog::scrub(line))
+        .collect()
 }

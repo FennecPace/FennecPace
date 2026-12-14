@@ -17,7 +17,7 @@ const WORKOUT: &str = "2:00@8kmh + 2:00@12kmh";
 fn running(lead: bool) -> Rig {
     let settings = Settings {
         ramp_lead: lead,
-        ..Settings::default()
+        ..super::rig_settings()
     };
     let mut rig = Rig::with(
         settings,
@@ -125,7 +125,7 @@ fn flag_changes_neither_the_cap_nor_the_start_confirmation() {
     for lead in [false, true] {
         let settings = Settings {
             ramp_lead: lead,
-            ..Settings::default()
+            ..super::rig_settings()
         };
         let mut rig = Rig::with(
             settings,

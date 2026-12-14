@@ -820,14 +820,20 @@ pub enum Command {
     /// and report [`Input::WorkoutFile`]; or (the desktop) list the workout files found for
     /// the app's own chooser. Nothing is written.
     FindWorkoutFile,
-    /// Read and check the workout file the user chose in the app's chooser and report
-    /// [`Input::WorkoutFile`]. Nothing is written.
+    /// Read and check the workout file the user chose in the app's chooser, or one handed to
+    /// the app from outside, and report [`Input::WorkoutFile`]. Nothing is written; a copy is
+    /// removed once read.
     OpenWorkoutFile {
         /// Where it is.
         path: std::path::PathBuf,
         /// How it is shown.
         name: String,
+        /// It is a copy the platform made for the app: removed once read.
+        copy: bool,
     },
+    /// Remove this copy of a file handed to the app from outside that is not read (the import
+    /// was refused). Only ever a copy the platform made in the app's own storage.
+    DiscardWorkoutFile(std::path::PathBuf),
     /// Start the platform's foot pod (or start it over) and report its states with
     /// [`Input::FootPod`]. Data out only: nothing a watch writes comes back.
     FootPodStart,

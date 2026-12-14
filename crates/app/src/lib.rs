@@ -58,6 +58,8 @@
 //! - [`export`]: where an exported file goes (on the desktop where the user says in the system's
 //!   "Save as" dialog; the Android crate brings its own).
 //! - `file_dialog`: the system's own "Open" and "Save as" dialogs on Linux and Windows.
+//! - `handoff`: a workout file opened on the desktop (`fennecpace <path>`, a double click):
+//!   its path from the command line, and to the running instance instead of a second window.
 //! - [`runlog`]: the session log (feature `run-log`): the driver's tap, the writer thread and
 //!   the debug export. It only observes.
 //! - [`run_export`]: a stored run as a FIT or TCX file, through the same exporter.
@@ -103,9 +105,12 @@ pub mod export;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod file_dialog;
 pub mod foot_pod;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod handoff;
 pub mod licences;
 pub mod local_time;
 pub mod model;
+pub mod open_with;
 pub mod persist;
 pub mod run_export;
 pub mod runlog;
@@ -183,6 +188,17 @@ impl Controller {
     #[must_use]
     pub fn link_opener(&self) -> LinkOpener {
         LinkOpener {
+            messages: self.messages.clone(),
+        }
+    }
+}
+
+impl Controller {
+    /// The way in for workout files handed to the app from outside ("Open with", "Share"):
+    /// see [`open_with`].
+    #[must_use]
+    pub fn workout_file_opener(&self) -> open_with::WorkoutFileOpener {
+        open_with::WorkoutFileOpener {
             messages: self.messages.clone(),
         }
     }
@@ -520,23 +536,47 @@ fn report_workouts(loaded: &persist::workouts::Loaded) {
     }
 }
 
-/// Opens the main window and runs the UI event loop until the window closes.
+/// Opens the main window and runs the UI event loop until the window closes. No file is
+/// opened: see [`run_with_file`].
 ///
 /// # Errors
 ///
 /// Returns an error if no windowing backend can be created, the controller cannot start or the
 /// event loop fails.
 pub fn run() -> Result<(), slint::PlatformError> {
+    run_with_file(None)
+}
+
+/// As [`run`], with a workout file from the command line (`fennecpace <path>`, a double click
+/// on the file). If an instance of this user is running already, the file goes there and this
+/// start ends without a window (see `handoff`); otherwise this window offers it as "Import
+/// workouts" would. A start without a file never asks for a running instance.
+///
+/// # Errors
+///
+/// As [`run`].
+pub fn run_with_file(file: Option<std::path::PathBuf>) -> Result<(), slint::PlatformError> {
+    #[cfg(any(windows, target_os = "linux"))]
+    let place = handoff::Place::from_env();
+    #[cfg(any(windows, target_os = "linux"))]
+    let file = file.map(|file| handoff::absolute(&file));
+    #[cfg(any(windows, target_os = "linux"))]
+    if let (Some(place), Some(file)) = (&place, &file)
+        && handoff::hand_over(place, file)
+    {
+        return Ok(());
+    }
     let window = ui::AppWindow::new()?;
     // Lets desktops match the window to the installed desktop entry and its icon. Must come after
     // the window is created (that selects the platform; before it this call fails) and before it
     // is shown.
     slint::set_xdg_app_id("fennecpace")?;
     // Unpacked from an archive there is no desktop entry: write the user's own, so the window
-    // gets its icon and the launcher lists the program.
+    // gets its icon and the launcher lists the program, and workout files open with it.
     #[cfg(target_os = "linux")]
     if let Some(places) = desktop_entry::Places::from_env() {
         let _ = desktop_entry::ensure(&places);
+        let _ = desktop_entry::ensure_mime(&places, &desktop_entry::refresh_mime);
     }
     let options = Options::from_env();
     // Downloads go next to the settings file, in a folder of their own.
@@ -548,6 +588,36 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let installer = update::desktop::platform(staging);
     let controller = attach_with_updates(&window, options, installer)
         .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
+    // Files opened while this window is up come here, if no other instance receives already.
+    #[cfg(any(windows, target_os = "linux"))]
+    let _listening = place.and_then(|place| {
+        let opener = controller.workout_file_opener();
+        let weak = window.as_weak();
+        let deliver = move |path: std::path::PathBuf| {
+            opener.open(handoff::picked(path));
+            // To the front, as far as the desktop lets a program do that.
+            let weak = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(window) = weak.upgrade() {
+                    window.window().set_minimized(false);
+                    let _ = window.show();
+                }
+            });
+        };
+        match handoff::listen(&place, Box::new(deliver)) {
+            Ok(listening) => listening,
+            Err(error) => {
+                eprintln!("fennecpace: files opened later get a window of their own: {error}");
+                None
+            }
+        }
+    });
+    #[cfg(any(windows, target_os = "linux"))]
+    if let Some(file) = file {
+        controller.workout_file_opener().open(handoff::picked(file));
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = file;
     let result = window.run();
     controller.shut_down();
     result

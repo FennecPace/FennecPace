@@ -793,7 +793,7 @@ fn the_exported_settings_carry_the_switches_and_their_version() {
     let (_, _, _, _, text) = full_export();
     let value: serde_json::Value = serde_json::from_str(&text).expect("JSON");
     let settings = &value["settings"];
-    assert_eq!(settings["version"], 2);
+    assert_eq!(settings["version"], 3);
     assert_eq!(settings["ramp-lead"], true);
     assert_eq!(settings["heart-rate-sensors"], true);
     assert_eq!(settings["heart-rate-zones"], false);
@@ -823,7 +823,8 @@ fn an_older_data_file_is_migrated_on_import() {
     });
     let file = parse(&value.to_string()).expect("parsed");
     let settings = file.settings;
-    assert_eq!(settings.version, 2);
+    assert_eq!(settings.version, 3);
+    assert!(settings.record_logs, "the session log is switched on");
     assert!(settings.voice_cues);
     assert!(!settings.keep_screen_on);
     assert!(settings.heart_rate_sensors);

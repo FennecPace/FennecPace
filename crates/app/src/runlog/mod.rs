@@ -442,7 +442,7 @@ impl Tap {
             self.origin = now_ms;
             let start = LogStart {
                 heart_rate_included: true,
-                ..LogStart::new(wall_ms(), "fennecpace", env!("CARGO_PKG_VERSION"))
+                ..LogStart::new(wall_ms(), "fennecpace", crate::update::build_version())
             };
             self.send(0, Record::LogStart(start));
         }

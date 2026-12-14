@@ -58,6 +58,11 @@ pub struct Report {
     pub classification: Classification,
     /// Every step that failed, in order.
     pub errors: Vec<StepError>,
+    /// The Bluetooth layer's own trace of this run, one line per step: connect, MTU, service
+    /// discovery, each read, write and subscription with its duration and result, and what
+    /// ended the link. Time is in seconds since the tool's first Bluetooth step. Empty for
+    /// the simulator.
+    pub link_trace: Vec<String>,
 }
 
 /// Tool name and version.

@@ -517,9 +517,31 @@ async fn link_already_dropped_is_recorded() {
     )
     .await;
     assert_eq!(i.reads.len(), 1, "reading stops at the first Disconnected");
+    // The Fitness Machine service is read first: its values decide the verdict.
+    assert_eq!(
+        i.reads[0].service,
+        crate::names::uuid_text(expand(uuid::FITNESS_MACHINE_SERVICE))
+    );
     assert!(!i.errors.is_empty());
     assert_eq!(i.listen.ended_by, "not_run");
     assert!(i.control.is_some_and(|c| c.steps.is_empty()));
+    // A readable value the check never reached says so, not "no read property".
+    let unread = [
+        i.ftms.feature.as_ref(),
+        i.ftms.speed_range.as_ref(),
+        i.ftms.inclination_range.as_ref(),
+    ];
+    let reasons: Vec<&str> = unread
+        .iter()
+        .filter_map(|v| v.and_then(|v| v.read_error.as_deref()))
+        .collect();
+    assert_eq!(reasons.len(), 3);
+    assert!(
+        reasons
+            .iter()
+            .all(|r| !r.contains("no read property") && !r.is_empty()),
+        "{reasons:?}"
+    );
 }
 
 // --- serialisation ----------------------------------------------------------------------------
@@ -556,6 +578,7 @@ async fn report_serialises_with_hex_and_every_field() {
         "control",
         "classification",
         "errors",
+        "link_trace",
     ] {
         assert!(v.get(key).is_some(), "missing {key}");
     }

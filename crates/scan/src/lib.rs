@@ -222,6 +222,7 @@ pub fn blank_report(info: RunInfo, started_at_utc: String) -> Report {
         control: None,
         classification: classify::not_inspected("not run", !info.control),
         errors: Vec::new(),
+        link_trace: Vec::new(),
     }
 }
 

@@ -226,13 +226,36 @@ fn the_same_session_is_identical_with_the_log_off_on_and_failing() {
 }
 
 #[test]
-fn off_by_default_nothing_is_noted_started_or_shown() {
-    // The feature is on; the setting is off, as on a fresh install.
+fn on_by_default_a_session_is_recorded_and_switched_off_nothing_is() {
+    // A fresh install: the session log is on, no environment override needed.
+    let mut rig = Rig::with(
+        Settings::default(),
+        Some(WITHOUT_LOG),
+        SimConfig::full_control(),
+    );
+    let (tap, incoming) = capture();
+    rig.tap = tap;
+    assert!(rig.app.settings().record_logs);
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(800));
+    rig.advance(secs(5));
+    assert!(rig.app.recording());
+    assert!(!records(&incoming).is_empty());
+    let view = rig.view();
+    assert_eq!(view.troubleshooting.status, LogStatus::Recording);
+    assert!(view.troubleshooting.enabled);
+    assert!(view.troubleshooting.recording);
+
+    // Switched off by its one switch, with the feature kept on by the environment: nothing
+    // is noted, started or shown.
     let mut rig = Rig::with(
         Settings::default(),
         Some(WITH_LOG),
         SimConfig::full_control(),
     );
+    rig.ui(UiIntent::SetRecordLogs(false));
     let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = Arc::clone(&started);
     rig.tap = Tap::new(Box::new(move || {
@@ -256,7 +279,13 @@ fn off_by_default_nothing_is_noted_started_or_shown() {
 
 #[test]
 fn the_setting_alone_records_nothing_without_the_feature() {
-    let mut rig = Rig::with(recording(), Some(WITHOUT_LOG), SimConfig::full_control());
+    // The choice on, the flag stored off: only a hand-edited file holds this, as the one
+    // switch moves both together.
+    let settings = Settings {
+        features_off: vec!["run-log".to_owned()],
+        ..recording()
+    };
+    let mut rig = Rig::with(settings, Some(WITHOUT_LOG), SimConfig::full_control());
     let (tap, incoming) = capture();
     rig.tap = tap;
     rig.connect();
@@ -286,31 +315,39 @@ fn the_one_session_log_switch_sets_flag_and_choice_together() {
         SimConfig::full_control(),
     );
     rig.ui(UiIntent::SetFeature("run-log".to_owned(), true));
-    assert!(rig.app.recording(), "one switch, no second one");
+    assert!(rig.app.recording());
+    rig.ui(UiIntent::SetFeature("run-log".to_owned(), false));
+    assert!(!rig.app.recording(), "one switch, no second one");
+    assert!(!rig.app.settings().record_logs);
+    assert_eq!(rig.app.settings().features_off, ["run-log"]);
+    assert!(rig.app.settings().features.is_empty());
+    let row = rig.view().settings.developer_features;
+    assert!(row.iter().any(|f| f.key == "run-log" && !f.enabled));
+    rig.ui(UiIntent::SetFeature("run-log".to_owned(), true));
+    assert!(rig.app.recording());
     assert!(rig.app.settings().record_logs);
-    assert_eq!(rig.app.settings().features, ["run-log"]);
+    assert!(rig.app.settings().features.is_empty());
+    assert!(rig.app.settings().features_off.is_empty());
     let row = rig.view().settings.developer_features;
     assert!(row.iter().any(|f| f.key == "run-log" && f.enabled));
-    rig.ui(UiIntent::SetFeature("run-log".to_owned(), false));
-    assert!(!rig.app.recording());
-    assert!(!rig.app.settings().record_logs);
-    assert!(rig.app.settings().features.is_empty());
     // With the environment override the flag stays on; the switch still governs.
     let mut rig = Rig::with(
         Settings::default(),
         Some(WITH_LOG),
         SimConfig::full_control(),
     );
-    rig.ui(UiIntent::SetRecordLogs(true));
-    assert!(rig.app.settings().record_logs);
-    assert!(matches!(
-        rig.commands.last(),
-        Some(Command::SaveSettings(s)) if s.record_logs
-    ));
-    assert!(rig.view().troubleshooting.recording);
     rig.ui(UiIntent::SetRecordLogs(false));
     assert!(!rig.app.settings().record_logs);
+    assert!(matches!(
+        rig.commands.last(),
+        Some(Command::SaveSettings(s)) if !s.record_logs
+    ));
     assert!(!rig.app.recording());
+    assert!(!rig.view().troubleshooting.recording);
+    rig.ui(UiIntent::SetRecordLogs(true));
+    assert!(rig.app.settings().record_logs);
+    assert!(rig.app.recording());
+    assert!(rig.view().troubleshooting.recording);
 }
 
 #[test]
@@ -887,6 +924,7 @@ fn export_works_with_recording_off_and_carries_the_check_report() {
         Some("simulated-treadmill,run-log,machine-check"),
         SimConfig::full_control(),
     );
+    rig.ui(UiIntent::SetRecordLogs(false));
     assert!(!rig.app.recording());
     rig.ui(UiIntent::ExportDebug);
     let (name, info, report) = rig.debug_exports.last().cloned().unwrap();

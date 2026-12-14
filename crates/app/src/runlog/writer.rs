@@ -19,8 +19,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, sync_channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fennecpace_scan::runlog::{
-    DEFAULT_BOUND, DEFAULT_RESERVE, FILE_PREFIX, FILE_SUFFIX, LinkEvent, Record, RunEvent,
-    RunLogWriter, file_name, retain_newest,
+    DEFAULT_BOUND, DEFAULT_RESERVE, FILE_PREFIX, FILE_SUFFIX, Limits, LinkEvent, Record, RunEvent,
+    RunLogWriter, file_name, purge,
 };
 
 use super::{CHANNEL_CAPACITY, Msg, Shared, Sink};
@@ -33,6 +33,38 @@ pub const KEEP: usize = 10;
 
 /// Longest time written records stay unflushed.
 pub const FLUSH_EVERY: Duration = Duration::from_secs(1);
+
+/// Oldest session log kept: 30 days.
+pub const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
+
+/// Most bytes all session logs on disk have together (64 MiB): four logs at their size bound.
+pub const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+
+/// What stays on disk: at most `keep` logs, none older than [`MAX_AGE`], together at most
+/// [`MAX_TOTAL_BYTES`].
+#[must_use]
+pub const fn limits(keep: usize) -> Limits {
+    Limits {
+        keep,
+        max_age_secs: MAX_AGE.as_secs(),
+        max_total_bytes: MAX_TOTAL_BYTES,
+    }
+}
+
+/// Deletes the session logs in `dir` that are past the limits. Run at every start of the app,
+/// whether it records or not: logs of an earlier recording must not stay for ever once the
+/// switch is off. On a thread of its own, since it touches files; nothing waits for it.
+pub fn purge_at_start(dir: PathBuf) {
+    // A thread that cannot be started costs disk space until the next start, nothing else.
+    let _ = std::thread::Builder::new()
+        .name("fennecpace-log-purge".to_owned())
+        .spawn(move || {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let _ = purge(&dir, limits(KEEP), now, None);
+        });
+}
 
 /// Where and how a log file is written.
 #[derive(Debug, Clone)]
@@ -95,7 +127,7 @@ fn run(config: &Config, incoming: &Receiver<Msg>, shared: &Shared) {
         return;
     };
     // Older logs go; a failure here costs disk space, not this log.
-    let _ = retain_newest(&config.dir, config.keep, Some(&path));
+    let _ = purge(&config.dir, limits(config.keep), secs, Some(&path));
     let log = RunLogWriter::with_bound(BufWriter::new(file), config.bound, config.reserve);
     pump(incoming, log, shared);
 }

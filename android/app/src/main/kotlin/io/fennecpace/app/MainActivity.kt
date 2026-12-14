@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.NativeActivity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ContentResolver
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
@@ -27,6 +28,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 /**
@@ -40,6 +42,8 @@ import kotlin.concurrent.thread
  * - says the library's voice cues with the system's text to speech,
  * - opens the system document picker for "Import data" and hands a copy of the chosen file to
  *   the library,
+ * - takes a workout file another app opens or shares with this one ("Open with", "Share") and
+ *   hands a copy of it to the library the same way,
  * - starts and stops the foot pod ([FootPodServer], "Send speed to a watch") and asks for the
  *   advertise permission it needs,
  * - turns Back into "move to the background", so Back never ends the app (and with it the link
@@ -69,29 +73,66 @@ class MainActivity : NativeActivity() {
         if (!hasBluetoothPermission()) {
             requestPermissions(requestedPermissions(), REQUEST_PERMISSIONS)
         }
-        // A link that started the app. Not again when the system recreates the activity, and
-        // not when the app is reopened from the list of recent apps: a link is good once.
+        if (savedInstanceState == null) {
+            // Copies of opened files left by an earlier start that never got to the library.
+            File(cacheDir, OPENED_FOLDER).deleteRecursively()
+        }
+        // A link or a workout file that started the app. Not again when the system recreates
+        // the activity, and not when the app is reopened from the list of recent apps: each
+        // is good once.
         val fromHistory = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
         if (savedInstanceState == null && !fromHistory) {
-            handleLink(intent)
+            handleIntent(intent)
         }
     }
 
-    /** A link opened while the app runs (the activity is `singleTask`). */
+    /**
+     * A link or a workout file opened while the app runs: the activity is `singleTask`, so
+     * the one instance gets it here and comes to the front; no second activity or task.
+     */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleLink(intent)
+        handleIntent(intent)
     }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent == null) {
+            return
+        }
+        when (intent.action) {
+            Intent.ACTION_VIEW -> when (intent.data?.scheme) {
+                LINK_SCHEME -> handleLink(intent)
+                ContentResolver.SCHEME_CONTENT -> {
+                    val uri = intent.data ?: return
+                    intent.data = null
+                    openWorkoutFile(uri)
+                }
+            }
+            Intent.ACTION_SEND -> {
+                val uri = sharedStream(intent) ?: return
+                intent.removeExtra(Intent.EXTRA_STREAM)
+                if (uri.scheme == ContentResolver.SCHEME_CONTENT) {
+                    openWorkoutFile(uri)
+                }
+            }
+        }
+    }
+
+    /** The one document an `ACTION_SEND` carries, if any. */
+    private fun sharedStream(intent: Intent): Uri? =
+        if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
 
     /**
      * Phone transfer: hands the text of a `fennecpace://receive` link to the native side, which
      * checks it and asks the user. Anything else is ignored. The link holds a secret: it is not
      * logged, and it is dropped from the activity's intent.
      */
-    private fun handleLink(intent: Intent?) {
-        if (intent == null || intent.action != Intent.ACTION_VIEW) {
-            return
-        }
+    private fun handleLink(intent: Intent) {
         val data = intent.data ?: return
         if (data.scheme != LINK_SCHEME) {
             return
@@ -414,17 +455,7 @@ class MainActivity : NativeActivity() {
         val failure: String? = try {
             val (shown, size) = describe(uri)
             name = shown
-            if (size != null && size > MAX_IMPORT_BYTES) {
-                tooBig()
-            } else {
-                folder.mkdirs()
-                val input = contentResolver.openInputStream(uri)
-                    ?: throw IOException("the file could not be opened")
-                val complete = input.use { source ->
-                    copy.outputStream().use { target -> copyAtMost(source, target) }
-                }
-                if (complete) null else tooBig()
-            }
+            copyInto(uri, size, copy)
         } catch (e: Exception) {
             // IOException, SecurityException (grant gone), IllegalArgumentException (bad uri).
             e.message ?: e.javaClass.simpleName
@@ -436,6 +467,70 @@ class MainActivity : NativeActivity() {
             nativeDataFileFailed(name, failure)
         }
     }
+
+    /**
+     * Copies the document at [uri] (of [size] bytes, if the provider knows) into [copy], at
+     * most [MAX_IMPORT_BYTES]: null, or why not. Never reads more than that from the stream.
+     */
+    private fun copyInto(uri: Uri, size: Long?, copy: File): String? {
+        if (size != null && size > MAX_IMPORT_BYTES) {
+            return tooBig()
+        }
+        copy.parentFile?.mkdirs()
+        val input = contentResolver.openInputStream(uri)
+            ?: throw IOException("the file could not be opened")
+        val complete = input.use { source ->
+            copy.outputStream().use { target -> copyAtMost(source, target) }
+        }
+        return if (complete) null else tooBig()
+    }
+
+    // --- workout files from other apps ("Open with", "Share") ----------------------------
+
+    /**
+     * A document another app opened or shared with this one: the read grant came with the
+     * intent. Copied off the UI thread, as for the picker.
+     */
+    private fun openWorkoutFile(uri: Uri) {
+        thread(name = "fennecpace-open-with") { copyOpenedFile(uri) }
+    }
+
+    /**
+     * Copies the document into `cache/opened/` under a name of its own (several may be on
+     * their way; the library removes each copy once read or refused) and hands it to the
+     * library, which decides whether it may be offered now and checks it exactly as a picked
+     * workout file. A document whose name is not a workout file's is not copied: the library
+     * gets its name only (empty path) and says so. The name is used for nothing else.
+     */
+    private fun copyOpenedFile(uri: Uri) {
+        val copy = File(
+            File(cacheDir, OPENED_FOLDER),
+            "${System.currentTimeMillis()}-${openedCount.incrementAndGet()}.$WORKOUT_EXTENSION",
+        )
+        var name = ""
+        val failure: String? = try {
+            val (shown, size) = describe(uri)
+            name = shown
+            if (!isWorkoutFileName(name)) {
+                nativeWorkoutFileOpened("", name)
+                return
+            }
+            copyInto(uri, size, copy)
+        } catch (e: Exception) {
+            // IOException, SecurityException (grant gone), IllegalArgumentException (bad uri).
+            e.message ?: e.javaClass.simpleName
+        }
+        if (failure == null) {
+            nativeWorkoutFileOpened(copy.path, name)
+        } else {
+            copy.delete()
+            nativeWorkoutFileOpenFailed(name, failure)
+        }
+    }
+
+    private external fun nativeWorkoutFileOpened(path: String, name: String)
+
+    private external fun nativeWorkoutFileOpenFailed(name: String, reason: String)
 
     /** The document's display name and its size if the provider knows them. */
     private fun describe(uri: Uri): Pair<String, Long?> {
@@ -585,6 +680,27 @@ class MainActivity : NativeActivity() {
         /** Folder in the cache dir that holds the copy of the document being imported. */
         const val IMPORT_FOLDER = "import"
         const val IMPORT_COPY = "data.json"
+
+        /** Folder in the cache dir that holds copies of workout files other apps opened. */
+        const val OPENED_FOLDER = "opened"
+
+        /**
+         * A workout file's extension: `EXTENSION` in `crates/app/src/workout_file.rs`. Only
+         * to skip copying what cannot be one; the library checks the name again.
+         */
+        const val WORKOUT_EXTENSION = "fpworkouts"
+
+        /** Numbers the copies of opened files within this process. */
+        val openedCount = AtomicLong()
+
+        /**
+         * Whether [name] ends in `.fpworkouts` (any case) after a name of at least one
+         * character: the rule of `is_workout_file_name` in `crates/app/src/workout_file.rs`.
+         */
+        fun isWorkoutFileName(name: String): Boolean {
+            val dot = name.lastIndexOf('.')
+            return dot > 0 && name.substring(dot + 1).equals(WORKOUT_EXTENSION, ignoreCase = true)
+        }
 
         fun tooBig(): String = "the file is too big (more than ${MAX_IMPORT_BYTES / (1024 * 1024)} MB)"
 

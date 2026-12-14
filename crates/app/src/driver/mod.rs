@@ -26,7 +26,7 @@ mod ble;
 pub(crate) mod check;
 mod link;
 mod sensor;
-mod share;
+pub(crate) mod share;
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -272,6 +272,10 @@ pub fn run<P: FnMut(View)>(
         zone,
         transfer_address,
     } = folders;
+    if let Some(dir) = &logs {
+        // Old session logs go at every start, whether this one records or not.
+        runlog::writer::purge_at_start(dir.clone());
+    }
     let Audio { player, voice, pod } = audio;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -391,8 +395,10 @@ impl<P: FnMut(View)> Driver<P> {
                 let log_ms = self.log_ms();
                 self.tap.input(log_ms, &input);
                 let commands = self.app.handle(input);
-                self.tap
-                    .notes(log_ms, self.app.recording(), self.app.take_notes());
+                let recording = self.app.recording();
+                // The Bluetooth trace follows the same switch as the session log.
+                fennecpace_ble::trace::set_enabled(recording);
+                self.tap.notes(log_ms, recording, self.app.take_notes());
                 for command in commands {
                     self.perform(command);
                 }
@@ -1022,14 +1028,17 @@ impl<P: FnMut(View)> Driver<P> {
                     }
                 }
             }
-            Command::OpenWorkoutFile { path, name } => {
-                let picked = Picked::File(pick::PickedFile {
-                    path,
-                    name,
-                    copy: false,
-                });
+            Command::OpenWorkoutFile { path, name, copy } => {
+                let picked = Picked::File(pick::PickedFile { path, name, copy });
                 self.queue
                     .push_back(Input::WorkoutFile(share::open(picked)));
+            }
+            Command::DiscardWorkoutFile(path) => {
+                crate::open_with::discard(Picked::File(pick::PickedFile {
+                    path,
+                    name: String::new(),
+                    copy: true,
+                }));
             }
             Command::FootPodStart => {
                 // States, notes and hints come from the platform's threads; they reach the model as

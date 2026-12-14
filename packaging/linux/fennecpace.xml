@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- FennecPace workout files: installed as share/mime/packages/fennecpace.xml -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-fennecpace-workouts">
+    <comment>FennecPace workouts</comment>
+    <sub-class-of type="application/json"/>
+    <icon name="fennecpace"/>
+    <glob pattern="*.fpworkouts"/>
+  </mime-type>
+</mime-info>

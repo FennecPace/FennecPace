@@ -47,10 +47,20 @@ pub fn running_version() -> semver::Version {
     .unwrap_or_else(|| semver::Version::new(0, 0, 0))
 }
 
-/// The version shown in Settings: `v0.7.0`.
+/// The version shown in Settings: `v0.7.0`, or `v0.7.1-pre.4.g8777c2e` for a build between
+/// two releases.
 #[must_use]
 pub fn shown_version() -> String {
     format!("v{}", running_version())
+}
+
+/// The version of this build for reports, logs and exported files: the label the packaging
+/// gave it (`FENNECPACE_VERSION_LABEL`, from `packaging/version.sh`), else the workspace
+/// version. A build between two releases must be told from the release before it.
+#[must_use]
+pub fn build_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION.get_or_init(|| running_version().to_string())
 }
 
 /// What a platform does to put an update in place. Called on an updater thread, never on the

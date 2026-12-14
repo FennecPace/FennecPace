@@ -7,7 +7,11 @@ use super::super::App;
 use super::super::toasts::ToastKey;
 use super::super::types::Command;
 use super::super::view::{ToastTone, WorkoutShareView};
-use super::{Context, FileAnswer, MachineRange, REFUSED, ShareIntent};
+use super::{
+    BUSY, Context, FileAnswer, MachineRange, NOT_A_WORKOUT_FILE, REFUSED, SWITCHED_OFF, ShareIntent,
+};
+use crate::backup::pick::Picked;
+use crate::workout_file::is_workout_file_name;
 
 impl App {
     /// The library's export and import entries are offered.
@@ -115,12 +119,17 @@ impl App {
                         REFUSED.to_owned(),
                     )));
                 } else if let Some((path, name)) = self.share.choose(index) {
-                    self.out.push(Command::OpenWorkoutFile { path, name });
+                    self.out.push(Command::OpenWorkoutFile {
+                        path,
+                        name,
+                        copy: false,
+                    });
                 }
             }
             ShareIntent::CancelSelecting | ShareIntent::CancelChoice | ShareIntent::Cancel => {
                 self.share.cancel();
             }
+            ShareIntent::Opened(picked) => self.share_opened(picked),
             ShareIntent::SetTicked(index, on) => self.share.set_ticked(index, on),
             ShareIntent::Rename(index, name) => self.share.rename(index, name),
             ShareIntent::Confirm => {
@@ -150,6 +159,49 @@ impl App {
                 self.share_toast(Ok(("Workouts imported".to_owned(), text)));
             }
         }
+    }
+
+    /// A file handed to the app from outside: read and offered in the import sheet as if it
+    /// had been picked with "Import workouts", or refused with a notice (that covers nothing
+    /// on the run screen) and let go. Nothing is read during a run.
+    fn share_opened(&mut self, picked: Picked) {
+        let file = match picked {
+            Picked::Cancelled => return,
+            Picked::Failed(why) | Picked::Unavailable(why) => {
+                self.share_toast(Err(("Workouts not imported".to_owned(), why)));
+                return;
+            }
+            Picked::File(file) => file,
+        };
+        let named = !file.path.as_os_str().is_empty() && is_workout_file_name(&file.name);
+        let refused = if !self.sharing_on() {
+            Some(SWITCHED_OFF.to_owned())
+        } else if self.run.is_some() {
+            Some(REFUSED.to_owned())
+        } else if !named {
+            Some(if file.name.is_empty() {
+                format!("The file cannot be imported: {NOT_A_WORKOUT_FILE}.")
+            } else {
+                format!("{} cannot be imported: {NOT_A_WORKOUT_FILE}.", file.name)
+            })
+        } else if !self.share.idle() {
+            Some(BUSY.to_owned())
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            if file.copy && !file.path.as_os_str().is_empty() {
+                self.out.push(Command::DiscardWorkoutFile(file.path));
+            }
+            self.share_toast(Err(("Workouts not imported".to_owned(), why)));
+            return;
+        }
+        self.share.finding();
+        self.out.push(Command::OpenWorkoutFile {
+            path: file.path,
+            name: file.name,
+            copy: file.copy,
+        });
     }
 
     pub(in crate::model) fn share_answer(&mut self, answer: FileAnswer) {

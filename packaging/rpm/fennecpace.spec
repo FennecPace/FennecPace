@@ -21,6 +21,8 @@ Source0:        fennecpace
 Source1:        fennecpace-scan
 Source2:        fennecpace-dev
 Source3:        fennecpace.desktop
+# The workout file type (*.fpworkouts); shared-mime-info's file trigger updates the database.
+Source4:        fennecpace.xml
 Source5:        LICENSE
 Source6:        icons.tar
 # The built-in voice (packaging/voice/fetch.sh linux): data and the runtime library the app
@@ -77,6 +79,7 @@ install -Dpm 0755 %{SOURCE2} %{buildroot}%{_bindir}/fennecpace-dev
 strip --strip-unneeded %{buildroot}%{_bindir}/fennecpace %{buildroot}%{_bindir}/fennecpace-scan \
   %{buildroot}%{_bindir}/fennecpace-dev
 install -Dpm 0644 %{SOURCE3} %{buildroot}%{_datadir}/applications/fennecpace.desktop
+install -Dpm 0644 %{SOURCE4} %{buildroot}%{_datadir}/mime/packages/fennecpace.xml
 for dir in hicolor/*x*; do
   install -Dpm 0644 "$dir/fennecpace.png" \
     "%{buildroot}%{_datadir}/icons/hicolor/${dir#hicolor/}/apps/fennecpace.png"
@@ -97,6 +100,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/fennecpace.desktop
 %{_bindir}/fennecpace-scan
 %{_bindir}/fennecpace-dev
 %{_datadir}/applications/fennecpace.desktop
+%{_datadir}/mime/packages/fennecpace.xml
 %{_datadir}/icons/hicolor/*/apps/fennecpace.png
 %{_prefix}/lib/fennecpace
 

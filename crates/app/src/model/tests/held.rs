@@ -57,7 +57,7 @@ fn inclines(writes: &[Request]) -> Vec<i16> {
 #[test]
 fn a_step_above_the_user_limit_starts_and_runs_held_at_the_limit() {
     // Limit 12.0 km/h (the default) on a 20.0 km/h machine; the step asks for 24.0.
-    let mut rig = rig_with(Settings::default());
+    let mut rig = rig_with(super::rig_settings());
     rig.ui(UiIntent::PasteApply(
         "1:00@8kmh + 1:00@24kmh + 1:00@8kmh".to_owned(),
     ));
@@ -116,7 +116,7 @@ fn with_a_limit_above_the_machine_the_step_is_held_at_the_machine_maximum() {
     // Limit 25.0 km/h on the 20.0 km/h machine.
     let mut rig = rig_with(Settings {
         cap_speed: 2500,
-        ..Settings::default()
+        ..super::rig_settings()
     });
     open(&mut rig, "1:00@8kmh + 1:00@24kmh + 1:00@8kmh");
     let sheet = rig.view().notices.start_confirm;
@@ -146,7 +146,7 @@ fn with_a_limit_above_the_machine_the_step_is_held_at_the_machine_maximum() {
 fn a_held_step_that_ends_by_distance_still_ends_later() {
     // 400 m at 24 km/h would take 1:00; at the limit of 12 km/h it takes 2:00 and more (the
     // belt first has to get there).
-    let mut rig = rig_with(Settings::default());
+    let mut rig = rig_with(super::rig_settings());
     open(&mut rig, "400m@24kmh + 1:00@8kmh");
     rig.ui(UiIntent::ConfirmStart);
     rig.advance(secs(90));
@@ -167,7 +167,7 @@ fn a_held_step_that_ends_by_distance_still_ends_later() {
 #[test]
 fn a_step_above_the_incline_limit_runs_held_at_it() {
     // Incline limit 10 % (the default) on a machine that goes to 15 %.
-    let mut rig = rig_with(Settings::default());
+    let mut rig = rig_with(super::rig_settings());
     open(&mut rig, "1:00@8kmh,12% + 1:00@8kmh,2%");
     let sheet = rig.view().notices.start_confirm;
     assert!(sheet.over_cap);
@@ -197,7 +197,7 @@ fn a_step_above_the_incline_limit_runs_held_at_it() {
 fn ramp_lead_goes_no_higher_than_the_limit_before_a_held_step() {
     let mut rig = rig_with(Settings {
         ramp_lead: true,
-        ..Settings::default()
+        ..super::rig_settings()
     });
     open(&mut rig, "2:00@8kmh + 1:00@24kmh + 1:00@13kmh + 1:00@8kmh");
     let before = rig.write_count();
@@ -234,7 +234,7 @@ fn ramp_lead_goes_no_higher_than_the_limit_before_a_held_step() {
 
 #[test]
 fn a_step_at_the_limit_is_not_held_and_one_increment_above_is() {
-    let mut rig = rig_with(Settings::default());
+    let mut rig = rig_with(super::rig_settings());
     open(&mut rig, "1:00@12kmh");
     let sheet = rig.view().notices.start_confirm;
     assert!(!sheet.over_cap);
@@ -284,7 +284,7 @@ fn the_hold_is_the_lower_of_limit_and_machine_and_names_the_one_that_holds() {
 
 #[test]
 fn nothing_is_written_before_the_confirmation_of_a_held_workout() {
-    let mut rig = rig_with(Settings::default());
+    let mut rig = rig_with(super::rig_settings());
     let before = rig.write_count();
     open(&mut rig, "1:00@24kmh");
     rig.advance(Duration::from_secs(10));

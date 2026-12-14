@@ -502,12 +502,16 @@ fn the_size_bound_mid_run_stops_the_log_not_the_run() {
 fn only_the_newest_logs_are_kept_and_never_less_than_the_current_one() {
     let dir = scratch("keep").join("logs");
     std::fs::create_dir_all(&dir).unwrap();
-    for day in 1..=12 {
-        std::fs::write(
-            dir.join(format!("fennecpace-log-200001{day:02}-000000.jsonl")),
-            "old\n",
-        )
-        .unwrap();
+    // Twelve logs of the last twelve hours: young enough to be judged by their number alone.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let old: Vec<String> = (1..=12_u64)
+        .map(|n| fennecpace_scan::runlog::file_name(now - (13 - n) * 3600))
+        .collect();
+    for name in &old {
+        std::fs::write(dir.join(name), "old\n").unwrap();
     }
     std::fs::write(dir.join("notes.txt"), "not a log").unwrap();
     let mut tap = Tap::in_dir(Some(dir.clone()));
@@ -523,13 +527,13 @@ fn only_the_newest_logs_are_kept_and_never_less_than_the_current_one() {
         "ten logs and the other file: {names:?}"
     );
     assert!(names.contains(&"notes.txt".to_owned()));
-    // Days 1 to 3 went: nine old ones stay next to the new one.
-    assert!(!names.iter().any(|n| n.contains("20000103")));
-    assert!(names.iter().any(|n| n.contains("20000104")));
+    // The three oldest went: nine old ones stay next to the new one.
+    assert!(!names.contains(&old[2]));
+    assert!(names.contains(&old[3]));
     assert!(
         names
             .iter()
-            .any(|n| !n.contains("-2000") && n.starts_with(FILE_PREFIX))
+            .any(|n| !old.contains(n) && n.starts_with(FILE_PREFIX))
     );
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
@@ -734,11 +738,50 @@ fn the_export_hands_the_zip_to_the_exporter_and_passes_a_failure_on() {
     {
         let files = kept.files.lock().unwrap();
         assert_eq!(files[0].2, "application/zip");
-        assert_eq!(unzip(&files[0].1).len(), 4);
+        // The app facts, the Bluetooth trace and the three logs.
+        assert_eq!(unzip(&files[0].1).len(), 5);
     }
     *kept.refuse.lock().unwrap() = Some("no room".to_owned());
     assert_eq!(bundle::export(job(None), &kept), Err("no room".to_owned()));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn further_texts_sit_between_the_report_and_the_logs() {
+    let dir = three_logs("texts");
+    let texts = [
+        ("bluetooth-trace.txt".to_owned(), "one\ntwo\n".to_owned()),
+        ("system-log.txt".to_owned(), String::new()),
+    ];
+    let bytes = bundle::build_with(Some(&dir), "{}", Some("{}"), 1 << 20, &texts).expect("built");
+    let entries = unzip(&bytes);
+    assert_eq!(
+        names(&entries)[..4],
+        [
+            INFO_NAME,
+            bundle::CHECK_NAME,
+            "bluetooth-trace.txt",
+            "system-log.txt"
+        ]
+    );
+    assert_eq!(entries[2].1, b"one\ntwo\n");
+    // An empty text is still an entry: its absence would read as "not gathered".
+    assert!(entries[3].1.is_empty());
+    assert!(names(&entries)[4].starts_with("logs/"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_texts_gathered_at_export_always_hold_the_bluetooth_trace() {
+    // Its lines are not looked at here: the trace is one for the whole process, and other
+    // tests of this program switch it with their session log.
+    let texts = bundle::texts();
+    let trace = texts
+        .iter()
+        .find(|(name, _)| name == bundle::TRACE_NAME)
+        .map(|(_, text)| text.as_str())
+        .expect("the trace is always there");
+    assert!(trace.starts_with("bluetooth trace;"));
 }
 
 #[test]
@@ -859,9 +902,10 @@ fn the_driver_records_a_session_and_exports_it_while_it_runs() {
     assert!(files[0].0.starts_with("fennecpace-debug-") && files[0].0.ends_with(".zip"));
     let entries = unzip(&files[0].1);
     assert_eq!(entries[0].0, INFO_NAME);
-    assert_eq!(entries.len(), 2, "{:?}", names(&entries));
-    assert!(entries[1].0.starts_with("logs/fennecpace-log-"));
-    let exported: Vec<Entry> = RunLogReader::new(Cursor::new(entries[1].1.clone()))
+    assert_eq!(entries[1].0, bundle::TRACE_NAME);
+    assert_eq!(entries.len(), 3, "{:?}", names(&entries));
+    assert!(entries[2].0.starts_with("logs/fennecpace-log-"));
+    let exported: Vec<Entry> = RunLogReader::new(Cursor::new(entries[2].1.clone()))
         .map(|e| e.expect("readable"))
         .collect();
     assert!(matches!(exported[0].record, Record::LogStart(_)));

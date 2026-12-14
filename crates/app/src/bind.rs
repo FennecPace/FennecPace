@@ -461,6 +461,7 @@ fn workouts(w: &ui::AppWindow, n: &view::WorkoutsView, p: Option<&view::Workouts
         cap_message => set_cap_message,
         can_start => set_can_start,
         zone_names => set_zone_names via |v: &Vec<String>| model(v, |t| s(t)),
+        zone_ranges => set_zone_ranges via |v: &Vec<String>| model(v, |t| s(t)),
         name_error => set_name_error,
         shorthand => set_shorthand,
         paste_error => set_paste_error,

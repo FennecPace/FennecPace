@@ -11,6 +11,7 @@ use btleplug::platform::{self, Peripheral};
 
 use crate::error::{BleError, mtu_refused};
 use crate::gatt::{GattCharacteristic, GattService, GattTable, Properties};
+use crate::trace;
 use crate::transport::BleTransport;
 
 /// How long [`Adapter::connect`] waits for the link.
@@ -282,26 +283,73 @@ impl Adapter {
         C: Future<Output = ()>,
     {
         let mut cancel = std::pin::pin!(cancel);
-        let peripheral = self
-            .listed(device)
-            .await?
-            .ok_or_else(|| BleError::DeviceNotFound(device.to_owned()))?;
+        let label = link_label();
+        let peripheral = match self.listed(device).await {
+            Ok(Some(peripheral)) => peripheral,
+            Ok(None) => {
+                trace::note(format!(
+                    "{label}: connect: the adapter does not list the device"
+                ));
+                return Err(BleError::DeviceNotFound(device.to_owned()));
+            }
+            Err(error) => {
+                trace::note(format!("{label}: connect: {error}"));
+                return Err(error);
+            }
+        };
+        let name = peripheral
+            .properties()
+            .await
+            .ok()
+            .flatten()
+            .and_then(|p| p.local_name.or(p.advertisement_name));
+        let was_connected = peripheral.is_connected().await;
+        trace::note(format!(
+            "{label}: connect to {:?}; platform says connected before: {}",
+            name.as_deref().unwrap_or("(no name)"),
+            answer(&was_connected)
+        ));
         // Subscribe to adapter events before connecting so no disconnect event is missed.
         let events = self
             .inner
             .events()
             .await
             .map_err(BleError::backend("adapter events"))?;
+        let started = std::time::Instant::now();
         let linked = tokio::select! {
             biased;
             () = &mut cancel => None,
             linked = connect_link(&peripheral) => Some(linked),
         };
         let Some(linked) = linked else {
+            trace::note(format!(
+                "{label}: connect cancelled after {} ms",
+                ms(started)
+            ));
             abandon(&peripheral).await;
             return Err(BleError::Cancelled);
         };
-        let mtu_refused = linked?;
+        let mtu_refused = match linked {
+            Ok(mtu_refused) => {
+                trace::note(format!(
+                    "{label}: connected after {} ms{}",
+                    ms(started),
+                    mtu_refused
+                        .as_deref()
+                        .map(|why| format!("; larger MTU refused: {why}"))
+                        .unwrap_or_default()
+                ));
+                mtu_refused
+            }
+            Err(error) => {
+                trace::note(format!(
+                    "{label}: connect failed after {} ms: {error}",
+                    ms(started)
+                ));
+                return Err(error);
+            }
+        };
+        let started = std::time::Instant::now();
         let discovered = tokio::select! {
             biased;
             () = &mut cancel => Err(BleError::Cancelled),
@@ -312,19 +360,57 @@ impl Adapter {
             ) => discovered,
         };
         if let Err(error) = discovered {
+            trace::note(format!(
+                "{label}: service discovery failed after {} ms: {error}; platform says connected: {}",
+                ms(started),
+                answer(&peripheral.is_connected().await)
+            ));
             // Best effort: do not leave a half-set-up link open.
             let _ignored = peripheral.disconnect().await;
             return Err(error);
         }
         let gatt = gatt_table(&peripheral);
         let mtu = peripheral.mtu();
-        let transport = BleTransport::new(peripheral, events).await?;
+        trace::note(format!(
+            "{label}: services discovered after {} ms: {} service(s), {} characteristic(s), MTU {mtu}; services: {}",
+            ms(started),
+            gatt.services.len(),
+            gatt.characteristics().count(),
+            gatt.services
+                .iter()
+                .map(|s| trace::short(s.uuid))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
+        let transport = BleTransport::new(peripheral, events, label).await?;
         Ok(Connection {
             transport,
             gatt,
             mtu,
             mtu_refused,
         })
+    }
+}
+
+/// A name for the next link in the trace: links are numbered for the life of the process.
+fn link_label() -> String {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    format!(
+        "link {}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
+fn ms(since: std::time::Instant) -> u128 {
+    since.elapsed().as_millis()
+}
+
+/// The platform's answer to "is it connected?" for a trace line.
+pub(crate) fn answer(connected: &Result<bool, btleplug::Error>) -> String {
+    match connected {
+        Ok(true) => "yes".to_owned(),
+        Ok(false) => "no".to_owned(),
+        Err(error) => format!("no answer ({error})"),
     }
 }
 

@@ -20,9 +20,10 @@ use super::zones::HrZones;
 /// Speed cap the app starts with, 0.01 km/h.
 ///
 /// A product choice for now, not a measured safe value: `UserCaps` has no default on purpose
-/// (see `fennecpace_core::safety::caps`), so the app picks one that is moderate for a first run
-/// and lets the user change it in Settings.
-pub const DEFAULT_CAP_SPEED: u16 = 1200;
+/// (see `fennecpace_core::safety::caps`), so the app picks one and lets the user change it in
+/// Settings. 16.0 km/h since 2026-12-14 (before: 12.0): at 12.0 an ordinary interval session
+/// was held back on the first run.
+pub const DEFAULT_CAP_SPEED: u16 = 1600;
 /// Incline cap the app starts with, 0.1 %. Same reasoning as [`DEFAULT_CAP_SPEED`].
 pub const DEFAULT_CAP_INCLINE: i16 = 100;
 
@@ -98,7 +99,8 @@ impl RampPreset {
 ///   (see [`Settings::migrate_feature_switches`]).
 /// - 2: the ramp lead is switched by the setting [`Settings::ramp_lead`], no longer by the
 ///   flag `ramp-lead` (see [`Settings::migrate_ramp_lead`]).
-pub const SETTINGS_VERSION: u32 = 2;
+/// - 3: the session log is on by default (see [`Settings::migrate_session_log_on`]).
+pub const SETTINGS_VERSION: u32 = 3;
 
 /// Custom auto lap range, metres.
 pub const CUSTOM_LAP_RANGE: (u32, u32) = (100, 100_000);
@@ -237,7 +239,7 @@ impl Default for Settings {
             heart_rate_zones: true,
             hr_zones: HrZones::default(),
             pace_zones: Box::default(),
-            record_logs: false,
+            record_logs: true,
             quick_speeds: DEFAULT_QUICK_SPEEDS.to_vec(),
             quick_inclines: DEFAULT_QUICK_INCLINES.to_vec(),
             workout_profile_collapsed: false,
@@ -260,6 +262,9 @@ impl Settings {
         }
         if self.version < 2 {
             self.migrate_ramp_lead();
+        }
+        if self.version < 3 {
+            self.migrate_session_log_on();
         }
         // A newer version's number is kept, so it is not migrated again by an older build.
         self.version = self.version.max(SETTINGS_VERSION);
@@ -334,6 +339,17 @@ impl Settings {
         if run_log {
             self.features.push(Feature::RunLog.key().to_owned());
         }
+    }
+
+    /// Version 2 to 3: the session log is on by default, and it is switched on once on every
+    /// device that had it off, which before was every device that never touched the switch.
+    /// A user who wants none switches it off again (Settings, About, Developer). The flag
+    /// `run-log` is on by default from here, so its key leaves both lists; other keys stay.
+    pub fn migrate_session_log_on(&mut self) {
+        let key = Feature::RunLog.key();
+        self.record_logs = true;
+        self.features.retain(|k| k != key);
+        self.features_off.retain(|k| k != key);
     }
 
     /// Version 1 to 2: the experimental flag `ramp-lead` becomes the setting

@@ -1,8 +1,10 @@
 //! Release tags against the running version.
 //!
 //! Tags are `vX.Y.Z` or `vX.Y.Z-SUFFIX` (`v0.2.0-rc.1`, see `packaging/version.sh`); they
-//! compare by semantic versioning, so a pre-release sorts before its release. A development
-//! build (label `dev-<sha8>`) counts as its workspace version.
+//! compare by semantic versioning, so a pre-release sorts before its release. A build between
+//! two releases is labelled as a pre-release of the next version (`0.2.1-pre.4.g8777c2e`): it
+//! is newer than the last release and older than the next. A build without a label counts as
+//! its workspace version.
 
 use semver::Version;
 
@@ -21,16 +23,18 @@ pub fn of_tag(tag: &str) -> Option<Version> {
 }
 
 /// The running version: the workspace version `workspace` (`CARGO_PKG_VERSION`), or the
-/// build's label if it names a version (`0.2.0-rc.1`). A development label (`dev-<sha8>`), a
-/// missing or unreadable one gives the workspace version.
+/// build's label if it names a version (`0.2.0-rc.1`, `0.2.1-pre.4.g8777c2e`). A missing or
+/// unreadable label gives the workspace version, and so does one of an older version than
+/// the workspace's: that label was left over from another build.
 #[must_use]
 pub fn running(workspace: &str, label: Option<&str>) -> Option<Version> {
     let base = Version::parse(workspace).ok()?;
     let labelled = label
         .filter(|l| !l.starts_with("dev-"))
         .and_then(of_tag)
-        // A label of another version than the workspace's is not this build's.
-        .filter(|v| (v.major, v.minor, v.patch) == (base.major, base.minor, base.patch));
+        // The workspace's own version, or a later one: a build between two releases is a
+        // pre-release of the next version, which the workspace need not name yet.
+        .filter(|v| (v.major, v.minor, v.patch) >= (base.major, base.minor, base.patch));
     Some(labelled.unwrap_or(base))
 }
 
@@ -116,8 +120,31 @@ mod tests {
     #[test]
     fn a_pre_release_label_is_kept() {
         assert_eq!(running("0.7.0", Some("0.7.0-rc.1")), Some(v("0.7.0-rc.1")));
-        // Not this build's version: the workspace's wins.
-        assert_eq!(running("0.7.0", Some("0.8.0-rc.1")), Some(v("0.7.0")));
+        // The release itself, labelled.
+        assert_eq!(running("0.7.0", Some("0.7.0")), Some(v("0.7.0")));
+    }
+
+    #[test]
+    fn a_build_between_releases_is_a_pre_release_of_the_next_version() {
+        let label = "0.7.1-pre.4.g8777c2e";
+        let build = running("0.7.0", Some(label)).expect("a version");
+        assert_eq!(shown(&build), label);
+        // Newer than the last release, older than the next: only the next is an update.
+        assert!(!is_newer(&v("v0.7.0"), &build));
+        assert!(is_newer(&v("v0.7.1"), &build));
+        // Among themselves by the number of commits, as a number: 10 is after 4.
+        let later = running("0.7.0", Some("0.7.1-pre.10.g0000000")).expect("a version");
+        assert!(is_newer(&later, &build));
+    }
+
+    #[test]
+    fn a_label_of_an_older_version_is_not_this_builds() {
+        assert_eq!(running("0.7.0", Some("0.6.9")), Some(v("0.7.0")));
+        assert_eq!(
+            running("0.7.0", Some("0.6.9-pre.3.gabcdef0")),
+            Some(v("0.7.0"))
+        );
+        assert_eq!(running("1.0.0", Some("0.99.99")), Some(v("1.0.0")));
     }
 
     #[test]

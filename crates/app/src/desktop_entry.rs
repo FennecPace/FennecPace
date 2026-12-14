@@ -13,6 +13,11 @@
 //! - Only an entry this module wrote (marked with [`MARK`]) is ever rewritten, and only when
 //!   the program has moved.
 //! - Every failure is silent: a missing icon is not worth a message.
+//!
+//! The entry says the program opens workout files (`MimeType`, `%f`); the file type itself
+//! comes from [`MIME`] (the same file the packages install), written by [`ensure_mime`] into
+//! the user's `mime/packages/` under the same rules, and the user's MIME database is brought
+//! up to date with `update-mime-database` where it is installed.
 
 use std::path::{Path, PathBuf};
 
@@ -23,6 +28,14 @@ const MARK: &str = "X-FennecPace-Written-By-App=true";
 /// The icon written beside the entry, under the name the entry asks for.
 const ICON: &[u8] = include_bytes!("../../../packaging/icons/hicolor/256x256/fennecpace.png");
 const ICON_PATH: &str = "icons/hicolor/256x256/apps/fennecpace.png";
+/// The workout file type (shared-mime-info), as every package installs it.
+pub const MIME: &str = include_str!("../../../packaging/linux/fennecpace.xml");
+/// Marks [`MIME`] (and an older version of it) as the file written here.
+const MIME_MARK: &str = "<!-- FennecPace workout files";
+/// Where [`MIME`] goes, below a data directory.
+const MIME_PATH: &str = "mime/packages/fennecpace.xml";
+/// The type the entry opens.
+pub const MIME_TYPE: &str = "application/x-fennecpace-workouts";
 
 /// Where the directories come from; the environment in the app, fixed values in tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,13 +106,14 @@ fn entry_text(program: &Path) -> Option<String> {
          Name=FennecPace\n\
          GenericName=Treadmill Control\n\
          Comment=Control an FTMS treadmill over Bluetooth\n\
-         Exec=\"{exec}\"\n\
+         Exec=\"{exec}\" %f\n\
          Icon=fennecpace\n\
          Terminal=false\n\
          Categories=Utility;\n\
          Keywords=treadmill;running;walking;fitness;workout;Bluetooth;FTMS;\n\
          StartupNotify=true\n\
          StartupWMClass=fennecpace\n\
+         MimeType={MIME_TYPE};\n\
          {MARK}\n"
     ))
 }
@@ -142,6 +156,53 @@ pub fn ensure(places: &Places) -> Outcome {
     Outcome::Written
 }
 
+/// Writes the workout file type into the user's data directory when no package brought it
+/// (the same rule as for the entry: a package's file wins, and one written here earlier is
+/// removed then), and calls `refresh` with the user's `mime` folder after any change.
+/// Returns whether the user's file is there afterwards.
+pub fn ensure_mime(places: &Places, refresh: &dyn Fn(&Path)) -> bool {
+    let file = places.user_data.join(MIME_PATH);
+    let mime_dir = places.user_data.join("mime");
+    let ours = |text: &str| text.contains(MIME_MARK);
+    if places
+        .system_data
+        .iter()
+        .any(|dir| dir.join(MIME_PATH).is_file())
+    {
+        if std::fs::read_to_string(&file).is_ok_and(|old| ours(&old))
+            && std::fs::remove_file(&file).is_ok()
+        {
+            refresh(&mime_dir);
+        }
+        return false;
+    }
+    // Up to date, or someone else's file under our name: theirs to keep. Ours from an older
+    // version is written again.
+    if let Ok(old) = std::fs::read_to_string(&file)
+        && (old == MIME || !ours(&old))
+    {
+        return true;
+    }
+    let written = file
+        .parent()
+        .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+        && std::fs::write(&file, MIME).is_ok();
+    if written {
+        refresh(&mime_dir);
+    }
+    written
+}
+
+/// Runs `update-mime-database` on `mime_dir`, if it is installed; any failure is ignored.
+pub fn refresh_mime(mime_dir: &Path) {
+    let _ = std::process::Command::new("update-mime-database")
+        .arg(mime_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
 #[cfg(test)]
 mod tests {
     #![expect(
@@ -174,7 +235,8 @@ mod tests {
         let places = places("once");
         assert_eq!(ensure(&places), Outcome::Written);
         let text = std::fs::read_to_string(entry(&places)).expect("entry");
-        assert!(text.contains(&format!("Exec=\"{}\"\n", places.program.display())));
+        assert!(text.contains(&format!("Exec=\"{}\" %f\n", places.program.display())));
+        assert!(text.contains("MimeType=application/x-fennecpace-workouts;\n"));
         assert!(text.contains("Icon=fennecpace\n"));
         assert!(text.contains("StartupWMClass=fennecpace\n"));
         assert_eq!(
@@ -243,7 +305,7 @@ mod tests {
         places.program = places.program.with_file_name("elsewhere");
         assert_eq!(ensure(&places), Outcome::Written);
         let text = std::fs::read_to_string(entry(&places)).expect("entry");
-        assert!(text.contains("elsewhere\"\n"));
+        assert!(text.contains("elsewhere\" %f\n"));
     }
 
     #[test]
@@ -259,7 +321,114 @@ mod tests {
     #[test]
     fn a_percent_sign_is_doubled_and_a_space_is_kept() {
         let text = entry_text(Path::new("/opt/my apps/50%/fennecpace")).expect("text");
-        assert!(text.contains("Exec=\"/opt/my apps/50%%/fennecpace\"\n"));
+        assert!(text.contains("Exec=\"/opt/my apps/50%%/fennecpace\" %f\n"));
+    }
+
+    #[test]
+    fn an_entry_written_before_files_opened_is_brought_up_to_date() {
+        let places = places("before-mime");
+        let path = entry(&places);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        let old = format!(
+            "[Desktop Entry]\nExec=\"{}\"\n{MARK}\n",
+            places.program.display()
+        );
+        std::fs::write(&path, old).expect("write");
+        assert_eq!(ensure(&places), Outcome::Written);
+        assert!(
+            std::fs::read_to_string(&path)
+                .expect("entry")
+                .contains("MimeType=")
+        );
+    }
+
+    /// Counts the calls of the refresh.
+    fn counter() -> (std::rc::Rc<std::cell::Cell<u32>>, impl Fn(&Path)) {
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = std::rc::Rc::clone(&calls);
+        (calls, move |_: &Path| seen.set(seen.get() + 1))
+    }
+
+    #[test]
+    fn the_file_type_is_written_once_and_refreshed_once() {
+        let places = places("mime-once");
+        let (calls, refresh) = counter();
+        assert!(ensure_mime(&places, &refresh));
+        assert_eq!(
+            std::fs::read_to_string(places.user_data.join(MIME_PATH)).expect("mime"),
+            MIME
+        );
+        assert_eq!(calls.get(), 1);
+        assert!(ensure_mime(&places, &refresh));
+        assert_eq!(calls.get(), 1, "nothing changed, nothing refreshed");
+    }
+
+    #[test]
+    fn the_file_type_names_the_glob_the_parent_and_the_type_of_the_entry() {
+        assert!(MIME.contains(&format!("<mime-type type=\"{MIME_TYPE}\">")));
+        assert!(MIME.contains("<glob pattern=\"*.fpworkouts\"/>"));
+        assert!(MIME.contains("<sub-class-of type=\"application/json\"/>"));
+        let packaged = include_str!("../../../packaging/linux/fennecpace.desktop");
+        assert!(packaged.contains(&format!("MimeType={MIME_TYPE};\n")));
+        assert!(packaged.contains("Exec=fennecpace %f\n"));
+    }
+
+    #[test]
+    fn a_packages_file_type_wins_and_ours_is_removed() {
+        let places = places("mime-package");
+        let (calls, refresh) = counter();
+        assert!(ensure_mime(&places, &refresh));
+        let system = places.system_data[0].join(MIME_PATH);
+        std::fs::create_dir_all(system.parent().expect("parent")).expect("dir");
+        std::fs::write(&system, MIME).expect("write");
+        assert!(!ensure_mime(&places, &refresh));
+        assert!(!places.user_data.join(MIME_PATH).exists());
+        assert_eq!(calls.get(), 2, "written, then removed");
+    }
+
+    #[test]
+    fn an_older_file_type_of_ours_is_written_again() {
+        let places = places("mime-older");
+        let path = places.user_data.join(MIME_PATH);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(&path, format!("{MIME_MARK} -->\n<mime-info/>")).expect("write");
+        let (calls, refresh) = counter();
+        assert!(ensure_mime(&places, &refresh));
+        assert_eq!(std::fs::read_to_string(&path).expect("mime"), MIME);
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn a_users_own_file_type_is_kept() {
+        let places = places("mime-own");
+        let path = places.user_data.join(MIME_PATH);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(&path, "<mime-info/>").expect("write");
+        let (calls, refresh) = counter();
+        assert!(ensure_mime(&places, &refresh));
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("kept"),
+            "<mime-info/>"
+        );
+        assert_eq!(calls.get(), 0);
+        // And a package's does not remove it either.
+        let system = places.system_data[0].join(MIME_PATH);
+        std::fs::create_dir_all(system.parent().expect("parent")).expect("dir");
+        std::fs::write(&system, MIME).expect("write");
+        assert!(!ensure_mime(&places, &refresh));
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("kept"),
+            "<mime-info/>"
+        );
+    }
+
+    #[test]
+    fn a_data_directory_that_cannot_be_made_writes_no_file_type() {
+        let mut places = places("mime-readonly");
+        places.user_data = PathBuf::from("/proc/fennecpace-none");
+        let (calls, refresh) = counter();
+        assert!(!ensure_mime(&places, &refresh));
+        assert_eq!(calls.get(), 0);
     }
 
     #[test]

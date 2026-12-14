@@ -109,6 +109,13 @@ fn a_fresh_install_shows_the_slow_default_zones_and_no_threshold() {
     assert!(view.hr_suggestion.is_empty());
     assert_eq!(view.hr_suggestion_note, "");
     assert_eq!(rig.view().workouts.zone_names.len(), 8);
+    // The editor shows each zone's pace range beside its name: the Pace tab's own words.
+    let workouts = rig.view().workouts;
+    assert_eq!(workouts.zone_ranges.len(), workouts.zone_names.len());
+    assert_eq!(workouts.zone_names[3], "Tempo");
+    assert_eq!(workouts.zone_ranges[3], "7:00–6:00 /km");
+    let rows: Vec<String> = view.pace_zones.iter().map(|z| z.range.clone()).collect();
+    assert_eq!(workouts.zone_ranges, rows);
 }
 
 #[test]
@@ -314,7 +321,7 @@ fn the_owners_threshold_puts_the_interval_templates_in_his_range() {
             pace_zones: Box::new(zones),
             // His belt goes faster than the default limit of 12.0 km/h.
             cap_speed: 2000,
-            ..Settings::default()
+            ..super::rig_settings()
         },
         None,
         SimConfig::full_control(),
@@ -355,7 +362,7 @@ fn every_template_starts_on_a_fresh_install_and_asks_nothing_above_the_default_l
         .count();
     assert_eq!(count, 0, "templates are hidden until asked for");
     for index in 0..22 {
-        let mut rig = rig_with(Settings::default());
+        let mut rig = rig_with(super::rig_settings());
         rig.ui(UiIntent::ShowTemplates(true));
         rig.ui(UiIntent::SelectWorkout(index));
         let view = rig.view().workouts;
@@ -392,7 +399,7 @@ fn every_template_starts_on_a_fresh_install_and_asks_nothing_above_the_default_l
 
 #[test]
 fn a_changed_zone_changes_the_next_run_and_never_the_one_under_way() {
-    let mut rig = rig_with(Settings::default());
+    let mut rig = rig_with(super::rig_settings());
     rig.ui(UiIntent::PasteApply(
         "1:00@easy + 3:00@tempo + 1:00@easy".to_owned(),
     ));
@@ -435,7 +442,7 @@ fn a_changed_zone_changes_the_next_run_and_never_the_one_under_way() {
 #[test]
 fn a_zone_above_the_limit_is_held_like_any_other_step() {
     // Tempo at 3:00–2:50 per km is about 20.6 km/h; the limit is 12.0.
-    let mut rig = rig_with(Settings::default());
+    let mut rig = rig_with(super::rig_settings());
     pace(&mut rig, PaceAction::FastTyped, TEMPO, 0, "2:50");
     pace(&mut rig, PaceAction::SlowTyped, TEMPO, 0, "3:00");
     rig.ui(UiIntent::PasteApply("1:00@easy + 1:00@tempo".to_owned()));
@@ -461,7 +468,7 @@ fn a_zone_above_the_limit_is_held_like_any_other_step() {
 
 #[test]
 fn a_step_takes_a_zone_in_the_editor_and_keeps_its_speed_when_the_zone_is_deleted() {
-    let mut rig = rig_with(Settings::default());
+    let mut rig = rig_with(super::rig_settings());
     pace(&mut rig, PaceAction::Add, 0, 0, "");
     pace(&mut rig, PaceAction::Rename, 8, 0, "Marathon");
     pace(&mut rig, PaceAction::FastTyped, 8, 0, "6:00");
@@ -527,7 +534,7 @@ fn a_step_takes_a_zone_in_the_editor_and_keeps_its_speed_when_the_zone_is_delete
     assert_eq!(rig.view().run.mode, RunMode::Workout);
     assert_eq!(rig.sim_target(), 1200);
     // Turned into a speed step it is an ordinary 12.0 km/h step.
-    let mut rig2 = rig_with(Settings::default());
+    let mut rig2 = rig_with(super::rig_settings());
     rig2.ui(UiIntent::PasteApply("5:00@tempo".to_owned()));
     rig2.ui(UiIntent::SetTargetMode {
         block: 0,
@@ -551,14 +558,14 @@ fn switched_off_the_tab_is_gone_and_everything_runs_at_the_default_table() {
         Settings {
             pace_zones: Box::new(zones),
             features_off: vec!["pace-zones".to_owned()],
-            ..Settings::default()
+            ..super::rig_settings()
         },
         None,
         SimConfig::full_control(),
     );
     rig.app = std::mem::replace(
         &mut rig.app,
-        crate::model::App::new(Settings::default(), None),
+        crate::model::App::new(super::rig_settings(), None),
     )
     .with_workouts(vec![Workout {
         id: fennecpace_core::workout::model::WorkoutId::from_u128(0x100),

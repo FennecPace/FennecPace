@@ -54,7 +54,17 @@ chrono.workspace = true
 dbus.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_Power"] }
+windows-sys = { workspace = true, features = [
+    "Win32_System_Power",
+    # A workout file opened while the app runs goes to it through a named pipe (`handoff`).
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
 # Voice cues through SAPI (`ISpVoice`) on a COM thread of their own.
 windows = { workspace = true, features = ["Win32_Media_Speech", "Win32_System_Com"] }
 # The system's "Open" and "Save as" dialogs (import and exports).

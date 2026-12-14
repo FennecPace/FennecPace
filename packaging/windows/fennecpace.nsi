@@ -8,7 +8,7 @@
 ; to <install dir>\voice, where the app looks for it.
 ;
 ; Installs the app and the two command line tools into one directory, adds a Start menu entry
-; for the app, registers an uninstaller and, if the user picks the component, adds the directory
+; for the app, opens workout files (*.fpworkouts) with the app, registers an uninstaller and, if the user picks the component, adds the directory
 ; to PATH. Always installs for the current user (%LOCALAPPDATA%\Programs\FennecPace): no
 ; administrator rights and no elevation prompt.
 ;
@@ -40,6 +40,12 @@ SetCompressor /SOLID lzma
 ; The entry of the setup program used up to 0.1.0, which this one replaces in place.
 !define OldUninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\{760C5019-2D49-4BC4-A0EF-340ADB9DF71A}_is1"
 !define SettingsKey "Software\FennecPace"
+; Workout files: the extension and its file type (ProgID), for the current user only.
+!define ClassesKey "Software\Classes"
+!define WorkoutExt ".fpworkouts"
+!define WorkoutProgId "FennecPace.WorkoutFile"
+; SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST): Explorer reads the file types again.
+!define AssocChanged 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 ; The app's updater recognises an installed copy by this file name: keep it.
 !define Uninstaller "unins000.exe"
 
@@ -47,6 +53,7 @@ SetCompressor /SOLID lzma
 !include "FileFunc.nsh"
 !include "Sections.nsh"
 !include "WinMessages.nsh"
+!include "LogicLib.nsh"
 
 Name "${Product}"
 OutFile "${OutFile}"
@@ -132,6 +139,15 @@ Section "${Product}" SectionApp
   WriteRegStr HKCU "${UninstallKey}" "QuietUninstallString" '"$INSTDIR\${Uninstaller}" /S'
   WriteRegDWORD HKCU "${UninstallKey}" "NoModify" 1
   WriteRegDWORD HKCU "${UninstallKey}" "NoRepair" 1
+  ; A double click on a workout file starts the app with the file (or hands it to the app that
+  ; runs), which offers the import.
+  WriteRegStr HKCU "${ClassesKey}\${WorkoutExt}" "" "${WorkoutProgId}"
+  WriteRegStr HKCU "${ClassesKey}\${WorkoutExt}\OpenWithProgids" "${WorkoutProgId}" ""
+  WriteRegStr HKCU "${ClassesKey}\${WorkoutProgId}" "" "${Product} workouts"
+  WriteRegStr HKCU "${ClassesKey}\${WorkoutProgId}\DefaultIcon" "" "$INSTDIR\fennecpace.ico"
+  WriteRegStr HKCU "${ClassesKey}\${WorkoutProgId}\shell\open\command" "" '"$INSTDIR\fennecpace.exe" "%1"'
+  System::Call '${AssocChanged}'
+
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "${UninstallKey}" "EstimatedSize" "$0"
@@ -172,4 +188,15 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UninstallKey}"
   DeleteRegKey HKCU "${SettingsKey}"
+  ; The file type goes; the extension only while it still names it (the user may have given
+  ; it to another program since).
+  DeleteRegKey HKCU "${ClassesKey}\${WorkoutProgId}"
+  DeleteRegValue HKCU "${ClassesKey}\${WorkoutExt}\OpenWithProgids" "${WorkoutProgId}"
+  DeleteRegKey /ifempty HKCU "${ClassesKey}\${WorkoutExt}\OpenWithProgids"
+  ReadRegStr $0 HKCU "${ClassesKey}\${WorkoutExt}" ""
+  ${If} $0 == "${WorkoutProgId}"
+    DeleteRegValue HKCU "${ClassesKey}\${WorkoutExt}" ""
+  ${EndIf}
+  DeleteRegKey /ifempty HKCU "${ClassesKey}\${WorkoutExt}"
+  System::Call '${AssocChanged}'
 SectionEnd

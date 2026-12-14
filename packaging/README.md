@@ -29,9 +29,28 @@ package and checks its contents, and installs none.
 
 Every package contains the three programs: `fennecpace` (desktop app), `fennecpace-scan` and
 `fennecpace-dev` (command line tools). The Linux packages add a desktop entry
-(`linux/fennecpace.desktop`), the icon in the hicolor theme (PNG 16 to 512 px) and the
-license; the installer adds a Start menu entry with the icon. It installs per user
-(`%LOCALAPPDATA%\Programs\FennecPace`) and never asks for administrator rights.
+(`linux/fennecpace.desktop`), the workout file type (`linux/fennecpace.xml`, see below), the
+icon in the hicolor theme (PNG 16 to 512 px) and the license; the installer adds a Start menu
+entry with the icon. It installs per user (`%LOCALAPPDATA%\Programs\FennecPace`) and never
+asks for administrator rights.
+
+### Workout files
+
+A double click on a `*.fpworkouts` file starts the app with the file (`fennecpace <path>`),
+or hands it to the app that is running, which offers the import.
+
+- **Linux**: `linux/fennecpace.xml` (shared-mime-info: type
+  `application/x-fennecpace-workouts`, glob `*.fpworkouts`, a sub-class of `application/json`)
+  goes to `/usr/share/mime/packages/` in the deb, RPM, Arch package and AppImage; the
+  distributions' shared-mime-info triggers and hooks update the MIME database. The desktop
+  entry says `Exec=fennecpace %f` and `MimeType=application/x-fennecpace-workouts;`. The
+  archive (`.tar.gz`) carries no file for it: the app writes its own desktop entry and the
+  same file type into `~/.local/share/` when it starts and runs `update-mime-database` there
+  if it is installed (`crates/app/src/desktop_entry.rs`), as for an AppImage.
+- **Windows**: the installer writes `HKCU\Software\Classes\.fpworkouts` (ProgID
+  `FennecPace.WorkoutFile`, its icon and `"<install dir>\fennecpace.exe" "%1"`) and tells
+  Explorer (`SHChangeNotify`); the uninstaller removes the ProgID, and the extension while it
+  still names it. The `.zip` registers nothing.
 
 ## Signature of a release
 

@@ -39,6 +39,8 @@ export component WorkoutsPage inherits Rectangle {
     in property <[EditorRow]> rows;
     // The pace zones a step can ask for, in the order of Settings, Pace.
     in property <[string]> zone-names;
+    // Each zone's pace range ("7:00–6:00 /km"), same order.
+    in property <[string]> zone-ranges;
     in property <int> selected-duration-s;
     in property <int> selected-distance-m;
     in property <int> selected-peak-speed;
@@ -763,6 +765,7 @@ export component WorkoutsPage inherits Rectangle {
                         StepRows {
                             rows: root.rows;
                             zone-names: root.zone-names;
+                            zone-ranges: root.zone-ranges;
                             mode: root.row-mode;
                             read-only: root.selected-builtin;
                             active-row: root.active-row;
@@ -1037,6 +1040,7 @@ export component WorkoutsPage inherits Rectangle {
                         compact: true;
                         rows: root.rows;
                         zone-names: root.zone-names;
+                        zone-ranges: root.zone-ranges;
                         mode: RowMode.stacked;
                         read-only: root.selected-builtin;
                         active-row: root.active-row;

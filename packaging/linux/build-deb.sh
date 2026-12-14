@@ -42,13 +42,15 @@ trap 'rm -rf "$work"' EXIT
 pkg="$work/pkg"
 
 install -d -m 0755 "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/applications" \
-  "$pkg/usr/share/doc/fennecpace"
+  "$pkg/usr/share/mime/packages" "$pkg/usr/share/doc/fennecpace"
 for bin in "${bins[@]}"; do
   install -m 0755 "$bindir/$bin" "$pkg/usr/bin/$bin"
   # The release profile keeps symbol names; Debian packages ship fully stripped binaries.
   strip --strip-unneeded --remove-section=.comment --remove-section=.note "$pkg/usr/bin/$bin"
 done
 install -m 0644 "$here/fennecpace.desktop" "$pkg/usr/share/applications/fennecpace.desktop"
+# The workout file type (*.fpworkouts); shared-mime-info's trigger updates the database.
+install -m 0644 "$here/fennecpace.xml" "$pkg/usr/share/mime/packages/fennecpace.xml"
 for dir in "$root"/packaging/icons/hicolor/*x*; do
   size="$(basename "$dir")"
   install -d -m 0755 "$pkg/usr/share/icons/hicolor/$size/apps"

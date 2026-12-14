@@ -496,6 +496,8 @@ export global Workouts {
     in property <bool> can-start: true;
     // The pace zones a step can ask for, in the order of the Pace tab.
     in property <[string]> zone-names: ["Recovery", "Easy", "Steady", "Tempo", "Threshold", "Interval", "Repetition", "Sprint"];
+    // Each zone's pace range, as on the Pace tab; same order.
+    in property <[string]> zone-ranges: ["10:00–9:00 /km", "9:00–8:00 /km", "8:00–7:00 /km", "7:00–6:00 /km", "6:00–5:45 /km", "5:45–5:30 /km", "5:30–5:15 /km", "5:15–5:00 /km"];
     // Problem with the name the user typed last ("" = fine).
     in property <string> name-error: "";
     // The selected workout in shorthand, for "Copy shorthand".

@@ -70,7 +70,7 @@ fn rig_with_two() -> Rig {
                 START - 2 * 86_400_000,
             ),
         ],
-        Settings::default(),
+        super::rig_settings(),
     )
 }
 
@@ -160,7 +160,7 @@ fn a_saved_device_the_scan_found_appears_once_with_live_data() {
 
 #[test]
 fn a_bluetooth_treadmill_is_saved_once_its_session_is_up() {
-    let mut rig = rig_with(Vec::new(), Settings::default());
+    let mut rig = rig_with(Vec::new(), super::rig_settings());
     rig.advance(secs(1));
     rig.input(Input::ScanResult(vec![found(
         "tm",
@@ -183,7 +183,7 @@ fn a_bluetooth_treadmill_is_saved_once_its_session_is_up() {
 
 #[test]
 fn the_simulator_and_the_simulated_sensor_are_never_saved() {
-    let mut rig = rig_with(Vec::new(), Settings::default());
+    let mut rig = rig_with(Vec::new(), super::rig_settings());
     rig.connect();
     rig.ui(UiIntent::Connect(SIM_SENSOR_KEY.to_owned()));
     rig.advance(secs(3));
@@ -201,7 +201,7 @@ fn the_simulator_and_the_simulated_sensor_are_never_saved() {
 
 #[test]
 fn a_failed_connect_is_not_saved() {
-    let mut rig = rig_with(Vec::new(), Settings::default());
+    let mut rig = rig_with(Vec::new(), super::rig_settings());
     rig.bluetooth = false;
     rig.input(Input::ScanResult(vec![
         found("tm", FoundKind::Treadmill, "T", -60),
@@ -218,7 +218,7 @@ fn a_failed_connect_is_not_saved() {
 
 #[test]
 fn the_same_device_connected_twice_is_one_entry_updated() {
-    let mut rig = rig_with(Vec::new(), Settings::default());
+    let mut rig = rig_with(Vec::new(), super::rig_settings());
     rig.input(Input::ScanResult(vec![found(
         "tm",
         FoundKind::Treadmill,
@@ -241,7 +241,7 @@ fn the_same_device_connected_twice_is_one_entry_updated() {
 fn a_renamed_device_updates_its_stored_name() {
     let mut rig = rig_with(
         vec![saved("tm", FoundKind::Treadmill, "Old name", START)],
-        Settings::default(),
+        super::rig_settings(),
     );
     rig.input(Input::ScanResult(vec![found(
         "tm",
@@ -257,7 +257,7 @@ fn a_renamed_device_updates_its_stored_name() {
 
 #[test]
 fn a_sensor_is_saved_when_it_comes_up_with_its_location() {
-    let mut rig = rig_with(Vec::new(), Settings::default());
+    let mut rig = rig_with(Vec::new(), super::rig_settings());
     // The driver's first tick comes at once; the clock is known before any tap.
     rig.advance(secs(1));
     rig.input(Input::ScanResult(vec![found(
@@ -274,7 +274,7 @@ fn a_sensor_is_saved_when_it_comes_up_with_its_location() {
     assert_eq!(list[0].name, "Strap");
     assert_eq!(list[0].learned.location, Some(1), "chest");
     // Next start, no scan: the card says what it is.
-    let mut next = rig_with(list.to_vec(), Settings::default());
+    let mut next = rig_with(list.to_vec(), super::rig_settings());
     next.advance(secs(1));
     assert_eq!(
         card(&next, "hr").detail,
@@ -290,7 +290,7 @@ fn bound_one_past_drops_the_device_used_longest_ago() {
             saved(&format!("d{n}"), FoundKind::Treadmill, "T", at)
         })
         .collect();
-    let mut rig = rig_with(list, Settings::default());
+    let mut rig = rig_with(list, super::rig_settings());
     rig.input(Input::ScanResult(vec![found(
         "new",
         FoundKind::Treadmill,
@@ -379,7 +379,7 @@ fn nothing_connects_by_itself() {
     // The sensor is also the one the settings would reconnect when a scan sees it.
     let settings = Settings {
         hr_sensor: Some("hr".to_owned()),
-        ..Settings::default()
+        ..super::rig_settings()
     };
     let mut rig = rig_with(
         vec![
@@ -406,7 +406,7 @@ fn nothing_connects_by_itself() {
 fn a_scan_with_the_stored_sensor_in_range_connects_nothing_until_a_tap() {
     let settings = Settings {
         hr_sensor: Some("hr".to_owned()),
-        ..Settings::default()
+        ..super::rig_settings()
     };
     let mut rig = rig_with(
         vec![saved("hr", FoundKind::HeartRateSensor, "Strap", START)],
@@ -498,7 +498,7 @@ fn a_lost_treadmill_link_leaves_the_sensor_connected_and_stored() {
 fn forgetting_removes_the_device_and_stores_the_list() {
     let settings = Settings {
         hr_sensor: Some("hr".to_owned()),
-        ..Settings::default()
+        ..super::rig_settings()
     };
     let mut rig = rig_with(
         vec![
@@ -565,7 +565,7 @@ fn the_machine_facts_are_stored_at_the_connection_and_shown_after_it() {
     assert_eq!(learned.control, Some(true));
     assert_eq!(rig.view().connection.last_machine, learned.machine);
     // Next start without a link: the facts are there, marked as the last connection's.
-    let mut next = rig_with(rig.app.saved_devices().to_vec(), Settings::default());
+    let mut next = rig_with(rig.app.saved_devices().to_vec(), super::rig_settings());
     next.advance(secs(1));
     let view = next.view().connection;
     assert!(!view.capabilities.known, "nothing live");
@@ -582,7 +582,7 @@ fn stale_stored_facts_are_replaced_by_fresh_ones() {
     let mut stale = saved("tm", FoundKind::Treadmill, "T", START);
     stale.learned.machine = machine(2500, 400);
     stale.learned.control = Some(false);
-    let mut rig = rig_with(vec![stale], Settings::default());
+    let mut rig = rig_with(vec![stale], super::rig_settings());
     rig.ui(UiIntent::Connect("tm".to_owned()));
     rig.advance(secs(1));
     let learned = &rig.app.saved_devices()[0].learned;
@@ -602,7 +602,7 @@ fn the_cap_can_be_set_to_any_allowed_value_before_connecting() {
     // so a user whose machine now does 24 km/h can set that before connecting.
     let mut stale = saved("tm", FoundKind::Treadmill, "T", START);
     stale.learned.machine = machine(2000, 150);
-    let mut rig = rig_with(vec![stale], Settings::default());
+    let mut rig = rig_with(vec![stale], super::rig_settings());
     for _ in 0..40 {
         rig.ui(UiIntent::ChangeCapSpeed(50));
     }
@@ -633,7 +633,7 @@ fn a_stored_maximum_below_the_live_one_does_not_lower_the_cap() {
     stale.learned.machine = machine(1200, 50);
     let settings = Settings {
         cap_speed: 1800,
-        ..Settings::default()
+        ..super::rig_settings()
     };
     let mut rig = rig_with(vec![stale], settings);
     rig.ui(UiIntent::Connect("tm".to_owned()));
@@ -656,7 +656,7 @@ fn tripwire_a_stale_stored_range_never_widens_what_is_sent() {
     let settings = Settings {
         cap_speed: 2500,
         cap_incline: 400,
-        ..Settings::default()
+        ..super::rig_settings()
     };
     let mut rig = rig_with(vec![stale], settings);
     rig.ui(UiIntent::Connect("tm".to_owned()));
@@ -849,7 +849,7 @@ fn bluetooth_ids(rig: &Rig) -> Vec<(String, bool)> {
 fn a_saved_device_with_a_new_id_is_recognised_by_kind_and_exact_name() {
     let mut rig = rig_with(
         vec![saved("old", FoundKind::Treadmill, "Treadmill 4", START)],
-        Settings::default(),
+        super::rig_settings(),
     );
     rig.input(Input::ScanResult(vec![found(
         "new",
@@ -873,7 +873,7 @@ fn the_id_wins_over_the_name() {
     // The scan finds the saved id under another name, and a stranger with the saved name.
     let mut rig = rig_with(
         vec![saved("tm", FoundKind::Treadmill, "Treadmill 4", START)],
-        Settings::default(),
+        super::rig_settings(),
     );
     rig.input(Input::ScanResult(vec![
         found("tm", FoundKind::Treadmill, "Renamed", -60),
@@ -889,7 +889,7 @@ fn the_id_wins_over_the_name() {
 fn a_name_match_needs_the_same_kind_and_the_exact_name() {
     let mut rig = rig_with(
         vec![saved("old", FoundKind::Treadmill, "Treadmill 4", START)],
-        Settings::default(),
+        super::rig_settings(),
     );
     rig.input(Input::ScanResult(vec![
         found("hr", FoundKind::HeartRateSensor, "Treadmill 4", -60),
@@ -907,7 +907,7 @@ fn a_name_match_needs_the_same_kind_and_the_exact_name() {
 fn two_scanned_devices_with_the_saved_name_match_none() {
     let mut rig = rig_with(
         vec![saved("old", FoundKind::Treadmill, "Treadmill 4", START)],
-        Settings::default(),
+        super::rig_settings(),
     );
     rig.input(Input::ScanResult(vec![
         found("a", FoundKind::Treadmill, "Treadmill 4", -60),
@@ -940,7 +940,7 @@ fn two_saved_devices_with_the_same_kind_and_name_are_not_guessed() {
             saved("one", FoundKind::Treadmill, "Treadmill 4", START),
             saved("two", FoundKind::Treadmill, "Treadmill 4", START - 1),
         ],
-        Settings::default(),
+        super::rig_settings(),
     );
     rig.input(Input::ScanResult(vec![found(
         "new",
@@ -985,7 +985,7 @@ fn two_saved_devices_with_the_same_kind_and_name_are_not_guessed() {
 fn a_device_without_a_name_is_matched_by_id_only() {
     let mut rig = rig_with(
         vec![saved("old", FoundKind::HeartRateSensor, "", START)],
-        Settings::default(),
+        super::rig_settings(),
     );
     rig.input(Input::ScanResult(vec![found_unnamed(
         "new",
@@ -1006,7 +1006,7 @@ fn a_device_without_a_name_is_matched_by_id_only() {
 
 #[test]
 fn an_empty_store_lists_no_saved_device() {
-    let mut rig = rig_with(Vec::new(), Settings::default());
+    let mut rig = rig_with(Vec::new(), super::rig_settings());
     rig.advance(secs(1));
     assert!(bluetooth_ids(&rig).is_empty());
     let view = rig.view().connection;
@@ -1018,7 +1018,7 @@ fn an_empty_store_lists_no_saved_device() {
 fn forgetting_a_recognised_device_forgets_its_saved_entry() {
     let mut rig = rig_with(
         vec![saved("old", FoundKind::Treadmill, "Treadmill 4", START)],
-        Settings::default(),
+        super::rig_settings(),
     );
     rig.input(Input::ScanResult(vec![found(
         "new",
@@ -1064,7 +1064,7 @@ fn tripwire_the_store_never_goes_into_the_report() {
 
 #[test]
 fn a_device_that_sends_no_name_is_saved_without_one() {
-    let mut rig = rig_with(Vec::new(), Settings::default());
+    let mut rig = rig_with(Vec::new(), super::rig_settings());
     rig.advance(secs(1));
     rig.input(Input::ScanResult(vec![found_unnamed(
         "hr",

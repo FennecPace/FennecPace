@@ -749,6 +749,9 @@ pub struct WorkoutsView {
     pub can_start: bool,
     /// The names of the pace zones a step can ask for, in list order.
     pub zone_names: Vec<String>,
+    /// The pace range of each zone in [`Self::zone_names`], in the user's units
+    /// ("7:00–6:00 /km"), as on the Pace tab.
+    pub zone_ranges: Vec<String>,
     pub name_error: String,
     pub shorthand: String,
     pub paste_error: String,

@@ -204,8 +204,12 @@ impl Feature {
     #[must_use]
     pub const fn stage(self) -> Stage {
         match self {
-            Self::SimulatedTreadmill | Self::RunLog | Self::PhoneTransfer => Stage::Experimental,
-            Self::MachineCheck | Self::WorkoutSharing | Self::PaceZones => Stage::Preview,
+            Self::SimulatedTreadmill | Self::PhoneTransfer => Stage::Experimental,
+            // The session log is on by default while the first machines are being tried: a
+            // tester's debug file then always holds what happened.
+            Self::RunLog | Self::MachineCheck | Self::WorkoutSharing | Self::PaceZones => {
+                Stage::Preview
+            }
             Self::RampLead
             | Self::HeartRateZones
             | Self::HeartRateSensor
@@ -450,86 +454,39 @@ mod tests {
         assert!("".parse::<Feature>().is_err());
     }
 
-    #[test]
-    fn ramp_lead_is_stable_and_always_on() {
-        // The app's "Ramp lead" setting (off by default) is the one switch now.
-        assert_stable_and_always_on(Feature::RampLead, "ramp-lead");
-    }
-
     /// A feature that works and is switched by an app setting: stable, always on as a flag,
     /// its key still known (a stored key or an env override naming it is not "unknown") and
     /// never written to the store again.
-    fn assert_stable_and_always_on(feature: Feature, key: &str) {
-        assert_eq!(feature.key(), key);
-        assert_eq!(key.parse::<Feature>(), Ok(feature));
-        assert_eq!(feature.stage(), Stage::Stable);
-        assert!(FeatureFlags::default().is_enabled(feature));
-        let (mut flags, skipped) = FeatureFlags::from_persisted([key]);
-        assert!(skipped.is_empty(), "{key}");
-        assert!(flags.apply_env_override(key).is_empty(), "{key}");
-        flags.set(feature, false);
-        assert!(flags.is_enabled(feature), "{key}");
-        assert_eq!(flags.persisted_keys().count(), 0, "{key}");
-        assert_eq!(flags.persisted_off_keys().count(), 0, "{key}");
-        assert_eq!(flags.apply_persisted_off([key]), [key]);
-    }
-
+    // Which feature is on by default is a decision that changes; it is not pinned per
+    // feature. Two things are: the stored keys, and that the simulator is never on by itself.
     #[test]
-    fn voice_cues_is_stable_and_always_on() {
-        assert_stable_and_always_on(Feature::VoiceCues, "voice-cues");
-    }
-
-    #[test]
-    fn foot_pod_is_stable_and_always_on() {
-        assert_stable_and_always_on(Feature::FootPod, "foot-pod");
-    }
-
-    #[test]
-    fn machine_check_is_preview_and_on_by_default() {
-        let feature = Feature::MachineCheck;
-        assert_eq!(feature.key(), "machine-check");
-        assert_eq!("machine-check".parse::<Feature>(), Ok(feature));
-        assert_eq!(feature.stage(), Stage::Preview);
-        assert!(FeatureFlags::default().is_enabled(feature));
-        let mut flags = FeatureFlags::default();
-        flags.set(feature, false);
-        assert!(!flags.is_enabled(feature));
+    fn the_stored_keys_never_change() {
+        // Settings files hold these words. A renamed key silently loses a user's choice.
+        let keys: Vec<_> = Feature::ALL.iter().map(|f| f.key()).collect();
         assert_eq!(
-            flags.persisted_off_keys().collect::<Vec<_>>(),
-            ["machine-check"]
+            keys,
+            [
+                "simulated-treadmill",
+                "ramp-lead",
+                "heart-rate-zones",
+                "heart-rate-sensor",
+                "machine-check",
+                "run-log",
+                "keep-screen-on",
+                "quick-button-editor",
+                "voice-cues",
+                "foot-pod",
+                "phone-transfer",
+                "workout-sharing",
+                "pace-zones",
+            ]
         );
     }
 
     #[test]
-    fn pace_zones_is_preview_and_on_by_default() {
-        let feature = Feature::PaceZones;
-        assert_eq!(feature.key(), "pace-zones");
-        assert_eq!("pace-zones".parse::<Feature>(), Ok(feature));
-        assert_eq!(feature.stage(), Stage::Preview);
-        assert!(FeatureFlags::default().is_enabled(feature));
-        let mut flags = FeatureFlags::default();
-        flags.set(feature, false);
-        assert!(!flags.is_enabled(feature));
-        assert_eq!(
-            flags.persisted_off_keys().collect::<Vec<_>>(),
-            ["pace-zones"]
-        );
-    }
-
-    #[test]
-    fn workout_sharing_is_preview_and_on_by_default() {
-        let feature = Feature::WorkoutSharing;
-        assert_eq!(feature.key(), "workout-sharing");
-        assert_eq!("workout-sharing".parse::<Feature>(), Ok(feature));
-        assert_eq!(feature.stage(), Stage::Preview);
-        assert!(FeatureFlags::default().is_enabled(feature));
-        let mut flags = FeatureFlags::default();
-        flags.set(feature, false);
-        assert!(!flags.is_enabled(feature));
-        assert_eq!(
-            flags.persisted_off_keys().collect::<Vec<_>>(),
-            ["workout-sharing"]
-        );
+    fn the_simulator_is_off_unless_switched_on() {
+        // On by default, the app would show a treadmill that is not there.
+        assert!(!FeatureFlags::default().is_enabled(Feature::SimulatedTreadmill));
     }
 
     #[test]
@@ -541,64 +498,6 @@ mod tests {
         // Saved again, it is no longer listed: on is the default now.
         assert_eq!(flags.persisted_keys().count(), 0);
         assert_eq!(flags.persisted_off_keys().count(), 0);
-    }
-
-    #[test]
-    fn run_log_is_experimental_and_off_by_default() {
-        let feature = Feature::RunLog;
-        assert_eq!(feature.key(), "run-log");
-        assert_eq!("run-log".parse::<Feature>(), Ok(feature));
-        assert_eq!(feature.name(), "Session log");
-        assert_eq!(feature.stage(), Stage::Experimental);
-        assert!(!FeatureFlags::default().is_enabled(feature));
-        let mut flags = FeatureFlags::default();
-        assert!(flags.apply_env_override("run-log").is_empty());
-        assert!(flags.is_enabled(feature));
-    }
-
-    #[test]
-    fn heart_rate_zones_is_stable_and_always_on() {
-        assert_stable_and_always_on(Feature::HeartRateZones, "heart-rate-zones");
-    }
-
-    #[test]
-    fn heart_rate_sensor_is_stable_and_always_on() {
-        assert_stable_and_always_on(Feature::HeartRateSensor, "heart-rate-sensor");
-    }
-
-    #[test]
-    fn keep_screen_on_is_stable_and_always_on() {
-        assert_stable_and_always_on(Feature::KeepScreenOn, "keep-screen-on");
-    }
-
-    #[test]
-    fn quick_button_editor_is_stable_and_always_on() {
-        assert_stable_and_always_on(Feature::QuickButtonEditor, "quick-button-editor");
-    }
-
-    #[test]
-    fn only_real_experiments_are_experimental() {
-        let experimental: Vec<_> = Feature::ALL
-            .iter()
-            .filter(|f| f.stage() == Stage::Experimental)
-            .map(|f| f.key())
-            .collect();
-        assert_eq!(
-            experimental,
-            ["simulated-treadmill", "run-log", "phone-transfer"]
-        );
-    }
-
-    #[test]
-    fn phone_transfer_is_experimental_and_off_by_default() {
-        let feature = Feature::PhoneTransfer;
-        assert_eq!(feature.key(), "phone-transfer");
-        assert_eq!("phone-transfer".parse::<Feature>(), Ok(feature));
-        assert_eq!(feature.stage(), Stage::Experimental);
-        let mut flags = FeatureFlags::default();
-        assert!(!flags.is_enabled(feature));
-        assert!(flags.apply_env_override("phone-transfer").is_empty());
-        assert!(flags.is_enabled(feature));
     }
 
     #[test]
@@ -645,9 +544,13 @@ mod tests {
         let mut loaded = FeatureFlags::default();
         // An experimental key cannot be switched off this way: it is off already. A stable
         // key cannot either: a stable feature is always on.
-        let skipped =
-            loaded.apply_persisted_off(["unknown", "machine-check", "run-log", "heart-rate-zones"]);
-        assert_eq!(skipped, ["unknown", "run-log", "heart-rate-zones"]);
+        let skipped = loaded.apply_persisted_off([
+            "unknown",
+            "machine-check",
+            "phone-transfer",
+            "heart-rate-zones",
+        ]);
+        assert_eq!(skipped, ["unknown", "phone-transfer", "heart-rate-zones"]);
         assert_eq!(loaded, flags);
         assert!(!loaded.is_enabled(Feature::MachineCheck));
         assert!(loaded.is_enabled(Feature::HeartRateZones));

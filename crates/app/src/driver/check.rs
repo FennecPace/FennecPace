@@ -41,7 +41,7 @@ pub fn new_report(profile: Option<Profile>) -> Report {
         RunInfo {
             tool: Tool {
                 name: "fennecpace",
-                version: env!("CARGO_PKG_VERSION"),
+                version: crate::update::build_version(),
             },
             simulator_profile: profile.map(|p| p.name().to_owned()),
             control: false,
@@ -132,6 +132,7 @@ pub(super) async fn run_bluetooth(
         // As above.
         let _ = events.send(Event::Check(generation, input));
     };
+    let mark = fennecpace_ble::trace::mark();
     let mut report = new_report(None);
     report.adapters.push(AdapterEntry {
         index: adapter.index(),
@@ -167,6 +168,7 @@ pub(super) async fn run_bluetooth(
         Ok(connection) => connection,
         Err(error) => return send(Input::CheckFailed(error.plain())),
     };
+    fennecpace_ble::trace::note("check: connected, inspection begins");
     record_device(&mut report, &device, Some(connection.mtu));
     if let Some(reason) = &connection.mtu_refused {
         // Not fatal: the check goes on with the default MTU, which the report shows.
@@ -181,7 +183,47 @@ pub(super) async fn run_bluetooth(
         &mut stage,
     )
     .await;
+    let mut done = done;
+    link_notes(&connection.transport, &mut done.report);
+    done.report.link_trace = trace_lines(mark);
     send(Input::CheckDone(Box::new(done)));
+}
+
+/// Most lines of the Bluetooth trace in one report: a check is a few dozen steps, so this only
+/// bounds the file when something loops.
+const TRACE_LINES: usize = 500;
+
+/// The Bluetooth trace since `mark` for the report: addresses removed, at most [`TRACE_LINES`]
+/// lines, the newest kept (the end of a link is what a report is read for).
+fn trace_lines(mark: u64) -> Vec<String> {
+    let lines = fennecpace_ble::trace::lines(&fennecpace_ble::trace::since(mark));
+    let skipped = lines.len().saturating_sub(TRACE_LINES);
+    let mut kept: Vec<String> = Vec::new();
+    if skipped > 0 {
+        kept.push(format!("({skipped} earlier line(s) left out)"));
+    }
+    kept.extend(
+        lines
+            .iter()
+            .skip(skipped)
+            .map(|line| fennecpace_scan::runlog::scrub(line)),
+    );
+    kept
+}
+
+/// Adds what the transport knows about the link's end to the report: without it a report says
+/// only that the link was gone.
+fn link_notes(transport: &fennecpace_ble::BleTransport, report: &mut Report) {
+    if let Some(why) = transport.link_end() {
+        report.errors.push(StepError::new("link ended", why));
+    }
+    let stale = transport.stale_disconnect_events();
+    if stale > 0 {
+        report.errors.push(StepError::new(
+            "link",
+            format!("ignored {stale} disconnect event(s) of an earlier link; the link was up"),
+        ));
+    }
 }
 
 #[cfg(test)]

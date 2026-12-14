@@ -399,8 +399,6 @@ mod tests {
         let (settings, loaded) = store.load();
         assert!(matches!(loaded, Loaded::Missing));
         assert_eq!(settings, Settings::default());
-        assert_eq!(settings.cap_speed, 1200);
-        assert_eq!(settings.cap_incline, 100);
     }
 
     #[test]
@@ -823,24 +821,58 @@ mod tests {
     }
 
     #[test]
-    fn migration_session_log_is_one_switch() {
-        for (flag, record, on) in [
-            (true, true, true),
-            (true, false, false),
-            (false, true, false),
-            (false, false, false),
-        ] {
+    fn migration_session_log_ends_on_whatever_an_old_file_stored() {
+        // Before version 3 the session log was off unless both its flag and its choice were
+        // on. The step to version 3 switches it on once, so every combination ends on.
+        for (flag, record) in [(true, true), (true, false), (false, true), (false, false)] {
             let features = if flag { r#"["run-log"]"# } else { "[]" };
             let s = migrated(&format!(
                 r#"{{"record-logs":{record},"features":{features}}}"#
             ));
-            assert_eq!(s.record_logs, on, "flag {flag}, record {record}");
-            assert_eq!(
+            assert!(s.record_logs, "flag {flag}, record {record}");
+            assert!(
                 s.flags()
-                    .is_enabled(fennecpace_core::features::Feature::RunLog),
-                on
+                    .is_enabled(fennecpace_core::features::Feature::RunLog)
             );
+            assert!(s.features.is_empty() && s.features_off.is_empty());
         }
+    }
+
+    #[test]
+    fn migration_session_log_switched_off_in_version_2_is_switched_on() {
+        let s = migrated(
+            r#"{"version":2,"record-logs":false,"features":["from-the-future"],
+                "features-off":["run-log","gone"]}"#,
+        );
+        assert_eq!(s.version, 3);
+        assert!(s.record_logs);
+        assert!(
+            s.flags()
+                .is_enabled(fennecpace_core::features::Feature::RunLog)
+        );
+        assert_eq!(s.features, ["from-the-future"], "unknown keys stay");
+        assert_eq!(s.features_off, ["gone"], "unknown keys stay");
+    }
+
+    #[test]
+    fn migration_session_log_switched_off_in_version_3_stays_off() {
+        let s = migrated(r#"{"version":3,"record-logs":false,"features-off":["run-log"]}"#);
+        assert!(!s.record_logs);
+        assert!(
+            !s.flags()
+                .is_enabled(fennecpace_core::features::Feature::RunLog)
+        );
+        assert_eq!(s.features_off, ["run-log"], "not touched");
+    }
+
+    #[test]
+    fn migration_session_log_of_a_newer_version_is_kept() {
+        let s =
+            settings_from_text(r#"{"version":9,"record-logs":false,"features-off":["run-log"]}"#)
+                .expect("readable");
+        assert_eq!(s.version, 9);
+        assert!(!s.record_logs);
+        assert_eq!(s.features_off, ["run-log"]);
     }
 
     #[test]
