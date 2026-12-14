@@ -1,0 +1,38 @@
+// The live picture of a camera (the computer's code scanner): a frame of fixed size that never
+// follows the picture, which is fitted into it whole. Not mirrored, also for a camera that
+// faces the user: a mirrored picture makes a code impossible to aim at sensibly (moving it to
+// the left would move it to the right on screen), and the decoder reads the real picture.
+//   picture  the newest picture
+//   live     false: no picture yet, or none any more; the frame keeps its size and the
+//            children say why (drawn over the frame)
+//
+//     CameraView { width: 480px; height: 360px; picture: CameraScan.picture; live: CameraScan.live; }
+
+import { Theme } from "../theme/tokens.slint";
+
+export component CameraView inherits Rectangle {
+    in property <image> picture;
+    in property <bool> live;
+    in property <string> label: "Camera picture";
+
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: Theme.radius-sm;
+    border-width: Theme.border-width;
+    border-color: Theme.border;
+    background: Theme.surface-sunken;
+    clip: true;
+    accessible-role: AccessibleRole.image;
+    accessible-label: root.label;
+
+    if root.live: Image {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        source: root.picture;
+        image-fit: contain;
+    }
+
+    @children
+}

@@ -376,7 +376,7 @@ fn a_stepper_value_is_typed_with_the_keyboard() {
             speaker: None,
             foot_pod: None,
             zone: None,
-            transfer_address: None,
+            scanner: None,
         },
     )
     .expect("controller");

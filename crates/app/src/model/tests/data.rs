@@ -32,6 +32,7 @@ fn preview() -> Preview {
         workouts: 1,
         devices: 2,
         runs: 3,
+        scope: crate::backup::Scope::Everything,
     }
 }
 
@@ -48,6 +49,7 @@ fn imported(settings: Settings) -> Imported {
         runs_in_file: 3,
         runs_added: 2,
         runs_failed: 0,
+        scope: crate::backup::Scope::Everything,
     }
 }
 

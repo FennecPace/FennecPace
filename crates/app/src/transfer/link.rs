@@ -1,64 +1,61 @@
-//! The link in the QR code: where the offering device listens, and the secret.
+//! The link in one QR code: one part of a set of codes.
 //!
 //! ```text
-//! fennecpace://receive?v=1&a=192.168.1.20:47231&k=<43 characters, base64url of 32 bytes>
+//! fennecpace://data?11A2B3C4D23<payload>
 //! ```
 //!
-//! A link is input from anywhere (a printed code, a web page, another app), so [`Link::parse`]
-//! accepts exactly this shape and nothing else: the three parameters once each in any order,
-//! no others, no escapes, no spaces, at most [`MAX_LINK_BYTES`]. The address must be written as
-//! a number (IPv4, or IPv6 in brackets) and pass [`allowed`]; a host name does not parse.
+//! After [`PREFIX`] (lower case: the phone's system matches the scheme case-sensitively)
+//! come, at fixed places:
+//!
+//! - 1 character, the version of the link: `1`;
+//! - 8 characters, the set: the CRC-32 of the whole set's bytes in upper-case hex (so it is
+//!   also the checksum the receiver checks once every part is there);
+//! - 1 digit `p` and 1 digit `n`: this is part `p` of `n`, 1 ≤ `p` ≤ `n` ≤ [`MAX_CODES`];
+//! - the payload: this part's bytes (1 to [`BYTES_PER_CODE`]) in [`ALPHABET`], 42 characters
+//!   of the QR code's alphanumeric set that stand in a URI as they are (digits, upper-case
+//!   letters and `$ * - . / :`; not the space, `%` or `+`, which some layers turn into
+//!   something else). Every 2 bytes, read as a number `x` high byte first, become 3
+//!   characters `x mod 42`, `x / 42 mod 42`, `x / 1764`; a last single byte becomes 2.
+//!
+//! Everything after the prefix is in the QR code's alphanumeric set, so the code holds it in
+//! an alphanumeric segment at 5.5 bits a character ([`super::qr`]): 8.25 bits a byte, where
+//! base64 in a byte segment would take 10.67.
+//!
+//! A link is input from anywhere (a printed code, a web page, another app), so [`Part::parse`]
+//! accepts exactly this shape and nothing else, at most [`MAX_LINK_BYTES`]. Letters are read
+//! in either case (a camera app may hand over the text in lower case); one byte string has
+//! one spelling otherwise. A link of FennecPace 0.2.0 (`fennecpace://receive?…`, the network
+//! transfer) is recognised and refused with its own reason ([`LinkError::Old`]); it connects
+//! nowhere.
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+use super::{BYTES_PER_CODE, MAX_CODES};
 
 /// What every link starts with.
-pub const PREFIX: &str = "fennecpace://receive?";
+pub const PREFIX: &str = "fennecpace://data?";
+
+/// What a link of FennecPace 0.2.0 started with: the network transfer, gone since.
+pub const OLD_PREFIX: &str = "fennecpace://receive";
 
 /// The scheme, as registered with the phone's system.
 pub const SCHEME: &str = "fennecpace";
 
-/// The only version of the link and of the protocol behind it.
-pub const VERSION: &str = "1";
+/// The only version of the link.
+pub const VERSION: char = '1';
 
-/// Longest link read. An IPv6 link is about 120 bytes.
-pub const MAX_LINK_BYTES: usize = 160;
+/// Characters between the prefix and the payload: version, set, part, count.
+const HEAD: usize = 11;
 
-/// Bytes of the secret.
-pub const SECRET_LEN: usize = 32;
+/// Longest text read as a link. A full part is the prefix, 11 characters and 2475 of payload:
+/// 2504 bytes.
+pub const MAX_LINK_BYTES: usize = 3072;
 
-/// Characters of the secret in the link: base64url without padding.
-const SECRET_CHARS: usize = 43;
+/// The payload's characters, in the order of their values 0 to 41.
+pub const ALPHABET: &[u8; 42] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ$*-./:";
 
-/// Lowest port a link may name: no well-known service of another device.
-pub const MIN_PORT: u16 = 1024;
-
-/// The secret of one offer. Prints without its bytes.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Secret([u8; SECRET_LEN]);
-
-impl Secret {
-    /// A secret of these bytes: random ones (see `send`).
-    #[must_use]
-    pub const fn from_bytes(bytes: [u8; SECRET_LEN]) -> Self {
-        Self(bytes)
-    }
-
-    /// The bytes, for the key derivation only.
-    #[must_use]
-    pub(super) const fn bytes(&self) -> &[u8; SECRET_LEN] {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Secret(..)")
-    }
-}
-
-/// A link as text, with the secret in it: what the QR code shows and what a scan hands over.
-/// Prints without its content, so it can sit in views, intents and logs of them.
+/// A link as text: what the QR code shows and what a scan hands over. It carries the user's
+/// data, so it prints as its length only and can sit in views, intents and logs of them.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct LinkText(String);
 
@@ -69,7 +66,7 @@ impl LinkText {
         Self(text.into())
     }
 
-    /// The text with the secret: for the QR code and the parser only.
+    /// The text: for the QR code and the parser only.
     #[must_use]
     pub fn expose(&self) -> &str {
         &self.0
@@ -80,6 +77,12 @@ impl LinkText {
     pub const fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// Bytes of the text.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
 }
 
 impl fmt::Debug for LinkText {
@@ -88,18 +91,29 @@ impl fmt::Debug for LinkText {
     }
 }
 
-/// A checked link. Prints its address, never its secret.
+/// One part of a set. Prints without its bytes.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Link {
-    addr: SocketAddr,
-    secret: Secret,
+pub struct Part {
+    /// The set: the CRC-32 of all its bytes.
+    pub set: u32,
+    /// Which part, from 1.
+    pub index: u8,
+    /// Parts in the set.
+    pub count: u8,
+    /// This part's bytes.
+    pub bytes: Vec<u8>,
 }
 
-impl fmt::Debug for Link {
+impl fmt::Debug for Part {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Link")
-            .field("addr", &self.addr)
-            .finish_non_exhaustive()
+        write!(
+            f,
+            "Part(set {:08x}, {} of {}, {} bytes)",
+            self.set,
+            self.index,
+            self.count,
+            self.bytes.len()
+        )
     }
 }
 
@@ -110,30 +124,31 @@ pub enum LinkError {
     Empty,
     /// More than [`MAX_LINK_BYTES`].
     TooLong,
-    /// Not a `fennecpace://receive?` link.
+    /// Not a `fennecpace://data?` link.
     NotALink,
-    /// A parameter is missing, doubled, unknown or misspelt.
+    /// A link of the network transfer of FennecPace 0.2.0.
+    Old,
+    /// Too short, a character outside the alphabet, a set, part or count out of shape, or a
+    /// payload that is no spelling of 1 to [`BYTES_PER_CODE`] bytes.
     Malformed,
     /// A version this app does not know.
     Version,
-    /// The address is not a number, or its port is below [`MIN_PORT`].
-    Address,
-    /// The address is not on a local network (see [`allowed`]).
-    NotLocal,
 }
 
 impl fmt::Display for LinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Empty => "There is no link.",
-            Self::TooLong | Self::NotALink | Self::Malformed | Self::Address => {
-                "This is not a FennecPace transfer link."
+            Self::TooLong | Self::NotALink | Self::Malformed => {
+                "This is not a code of FennecPace's Send to another device, or it was not read \
+                 whole. Scan it again."
+            }
+            Self::Old => {
+                "This code comes from an older FennecPace. Install the current version on both \
+                 devices, then make the codes again."
             }
             Self::Version => {
-                "This link comes from a newer FennecPace. Update the app on this device first."
-            }
-            Self::NotLocal => {
-                "This link does not point to a device on your local network. Nothing was fetched."
+                "These codes come from a newer FennecPace. Update the app on this device first."
             }
         })
     }
@@ -141,64 +156,23 @@ impl fmt::Display for LinkError {
 
 impl std::error::Error for LinkError {}
 
-/// Whether the receiving side may connect to `ip`: private (RFC 1918), link-local
-/// (169.254.0.0/16, fe80::/10), unique local (fc00::/7) and loopback addresses only. Every
-/// public address is refused, and so is an IPv4 address wrapped in IPv6.
-#[must_use]
-pub const fn allowed(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => allowed_v4(v4),
-        IpAddr::V6(v6) => allowed_v6(v6),
-    }
+/// Whether `text` starts with `prefix`, ASCII letters in either case.
+fn starts_with_any_case(text: &str, prefix: &str) -> bool {
+    text.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
 }
 
-const fn allowed_v4(ip: Ipv4Addr) -> bool {
-    ip.is_private() || ip.is_loopback() || ip.is_link_local()
-}
-
-const fn allowed_v6(ip: Ipv6Addr) -> bool {
-    let first = ip.segments()[0];
-    ip.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
-}
-
-impl Link {
-    /// A link to `addr` with `secret`; `None` if `addr` is not one a receiver would accept.
-    #[must_use]
-    pub fn new(addr: SocketAddr, secret: Secret) -> Option<Self> {
-        (allowed(addr.ip()) && addr.port() >= MIN_PORT).then_some(Self { addr, secret })
-    }
-
-    /// A link to any address, to show that the fetching side checks it again.
-    #[cfg(test)]
-    pub(super) const fn unchecked(addr: SocketAddr, secret: Secret) -> Self {
-        Self { addr, secret }
-    }
-
-    /// Where the offering device listens.
-    #[must_use]
-    pub const fn addr(&self) -> SocketAddr {
-        self.addr
-    }
-
-    /// The offering device's address without the port, as shown to the user.
-    #[must_use]
-    pub fn host(&self) -> String {
-        self.addr.ip().to_string()
-    }
-
-    /// The offer's secret.
-    #[must_use]
-    pub const fn secret(&self) -> &Secret {
-        &self.secret
-    }
-
+impl Part {
     /// The link as text, for the QR code.
     #[must_use]
     pub fn to_text(&self) -> LinkText {
         LinkText(format!(
-            "{PREFIX}v={VERSION}&a={}&k={}",
-            self.addr,
-            encode(&self.secret.0)
+            "{PREFIX}{VERSION}{:08X}{}{}{}",
+            self.set,
+            self.index,
+            self.count,
+            encode(&self.bytes)
         ))
     }
 
@@ -206,7 +180,7 @@ impl Link {
     ///
     /// # Errors
     ///
-    /// The text is not exactly a link of the shape above, or its address is not local.
+    /// The text is not exactly a link of the shape above.
     pub fn parse(text: &str) -> Result<Self, LinkError> {
         if text.is_empty() {
             return Err(LinkError::Empty);
@@ -214,336 +188,310 @@ impl Link {
         if text.len() > MAX_LINK_BYTES {
             return Err(LinkError::TooLong);
         }
-        let query = text.strip_prefix(PREFIX).ok_or(LinkError::NotALink)?;
-        // Printable ASCII only: no spaces, no control characters, nothing to normalise.
-        if !query.bytes().all(|b| b.is_ascii_graphic()) {
+        if starts_with_any_case(text, OLD_PREFIX) {
+            return Err(LinkError::Old);
+        }
+        if !starts_with_any_case(text, PREFIX) {
+            return Err(LinkError::NotALink);
+        }
+        // Upper case from here on; anything outside the alphabet is no link of ours.
+        let body: Vec<u8> = text.as_bytes()[PREFIX.len()..]
+            .iter()
+            .map(u8::to_ascii_uppercase)
+            .collect();
+        if !body.iter().all(|b| ALPHABET.contains(b)) {
             return Err(LinkError::Malformed);
         }
-        let (mut version, mut addr, mut key) = (None, None, None);
-        for pair in query.split('&') {
-            let (name, value) = pair.split_once('=').ok_or(LinkError::Malformed)?;
-            let slot = match name {
-                "v" => &mut version,
-                "a" => &mut addr,
-                "k" => &mut key,
-                _ => return Err(LinkError::Malformed),
-            };
-            if slot.replace(value).is_some() {
-                return Err(LinkError::Malformed);
-            }
-        }
-        let (Some(version), Some(addr), Some(key)) = (version, addr, key) else {
+        let (Some(&version), Some(set), Some(&[index, count]), Some(payload)) = (
+            body.first(),
+            body.get(1..9),
+            body.get(9..HEAD),
+            body.get(HEAD..),
+        ) else {
             return Err(LinkError::Malformed);
         };
-        if version != VERSION {
-            // A number is a version of ours, anything else is no link.
-            return Err(
-                if !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit()) {
-                    LinkError::Version
-                } else {
-                    LinkError::Malformed
-                },
-            );
+        if char::from(version) != VERSION {
+            return Err(LinkError::Version);
         }
-        let secret = decode(key).ok_or(LinkError::Malformed)?;
-        // Digits, dots, colons and brackets: the characters of a numeric address. A scope
-        // ("%eth0") or a name never reaches the parser.
-        if !addr
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() || matches!(b, b'.' | b':' | b'[' | b']'))
-        {
-            return Err(LinkError::Address);
+        if !set.iter().all(u8::is_ascii_hexdigit) {
+            return Err(LinkError::Malformed);
         }
-        let addr: SocketAddr = addr.parse().map_err(|_| LinkError::Address)?;
-        if addr.port() < MIN_PORT {
-            return Err(LinkError::Address);
+        let set = std::str::from_utf8(set)
+            .ok()
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .ok_or(LinkError::Malformed)?;
+        let digit = |b: u8| b.is_ascii_digit().then(|| b - b'0');
+        let (Some(index), Some(count)) = (digit(index), digit(count)) else {
+            return Err(LinkError::Malformed);
+        };
+        if index == 0 || index > count || usize::from(count) > MAX_CODES {
+            return Err(LinkError::Malformed);
         }
-        if !allowed(addr.ip()) {
-            return Err(LinkError::NotLocal);
+        // Checked before decoding: at least one byte, at most a part's worth of characters.
+        if payload.is_empty() || payload.len() > encoded_len(BYTES_PER_CODE) {
+            return Err(LinkError::Malformed);
         }
+        let bytes = decode(payload).ok_or(LinkError::Malformed)?;
         Ok(Self {
-            addr,
-            secret: Secret(secret),
+            set,
+            index,
+            count,
+            bytes,
         })
     }
 }
 
-const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+/// Characters of `bytes` bytes in [`ALPHABET`].
+#[must_use]
+pub const fn encoded_len(bytes: usize) -> usize {
+    bytes / 2 * 3 + bytes % 2 * 2
+}
 
-/// Base64url without padding (RFC 4648, section 5) of the secret.
-fn encode(bytes: &[u8; SECRET_LEN]) -> String {
-    let mut out = String::with_capacity(SECRET_CHARS);
-    for chunk in bytes.chunks(3) {
-        let mut group = [0_u8; 3];
-        group[..chunk.len()].copy_from_slice(chunk);
-        let n = u32::from(group[0]) << 16 | u32::from(group[1]) << 8 | u32::from(group[2]);
-        // One character more than bytes in the chunk.
-        for i in 0..=chunk.len() {
-            let six = (n >> (18 - 6 * i)) & 0x3f;
-            out.push(char::from(ALPHABET[six as usize]));
+/// The bytes in [`ALPHABET`]: 3 characters for every 2 bytes, 2 for a last single one.
+#[must_use]
+pub fn encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(encoded_len(bytes.len()));
+    let mut push = |value: usize| out.push(char::from(ALPHABET[value % 42]));
+    for pair in bytes.chunks(2) {
+        if let [high, low] = pair {
+            let x = usize::from(*high) << 8 | usize::from(*low);
+            push(x);
+            push(x / 42);
+            push(x / (42 * 42));
+        } else {
+            let x = usize::from(pair[0]);
+            push(x);
+            push(x / 42);
         }
     }
     out
 }
 
-/// The secret from its 43 characters; `None` for any other length, a character outside the
-/// alphabet, or a last character with bits that belong to no byte (one spelling per secret).
-fn decode(text: &str) -> Option<[u8; SECRET_LEN]> {
-    let text = text.as_bytes();
-    if text.len() != SECRET_CHARS {
+/// The bytes of upper-case text in [`ALPHABET`]; `None` for a character outside it, a length
+/// no bytes give, or a group whose value is no byte pair (or byte): one spelling per byte
+/// string.
+#[must_use]
+pub fn decode(text: &[u8]) -> Option<Vec<u8>> {
+    if text.len() % 3 == 1 {
         return None;
     }
-    let mut out = [0_u8; SECRET_LEN];
-    let mut at = 0;
-    for chunk in text.chunks(4) {
-        let mut n = 0_u32;
-        for (i, &c) in chunk.iter().enumerate() {
-            let six = ALPHABET.iter().position(|&a| a == c)?;
-            n |= u32::try_from(six).ok()? << (18 - 6 * i);
+    let value = |c: &u8| ALPHABET.iter().position(|a| a == c);
+    let mut out = Vec::with_capacity(text.len() / 3 * 2 + 1);
+    for group in text.chunks(3) {
+        let mut x = 0_usize;
+        for c in group.iter().rev() {
+            x = x * 42 + value(c)?;
         }
-        let bytes = n.to_be_bytes();
-        // Four characters give three bytes; the last three give two.
-        let count = chunk.len() - 1;
-        if count < 3 && bytes[1 + count..].iter().any(|&b| b != 0) {
-            return None;
+        if group.len() == 3 {
+            let pair = u16::try_from(x).ok()?;
+            out.extend_from_slice(&pair.to_be_bytes());
+        } else {
+            out.push(u8::try_from(x).ok()?);
         }
-        out.get_mut(at..at + count)?
-            .copy_from_slice(&bytes[1..=count]);
-        at += count;
     }
-    (at == SECRET_LEN).then_some(out)
+    Some(out)
 }
 
 #[cfg(test)]
 mod tests {
-    #![expect(
-        clippy::expect_used,
-        reason = "test code: a failed expectation is a failed test"
-    )]
-
     use super::*;
 
-    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
-
-    fn bytes() -> [u8; SECRET_LEN] {
-        std::array::from_fn(|i| u8::try_from(i).expect("below 32"))
-    }
-
-    fn link(addr: &str) -> String {
-        format!("fennecpace://receive?v=1&a={addr}&k={KEY}")
-    }
-
-    #[test]
-    fn a_link_round_trips_through_its_text() {
-        let made = Link::new(
-            "192.168.1.20:47231".parse().expect("address"),
-            Secret::from_bytes(bytes()),
-        )
-        .expect("a local address");
-        let text = made.to_text();
-        assert_eq!(text.expose(), link("192.168.1.20:47231"));
-        assert_eq!(Link::parse(text.expose()), Ok(made.clone()));
-        assert_eq!(made.host(), "192.168.1.20");
-        assert_eq!(made.secret().bytes(), &bytes());
-    }
-
-    #[test]
-    fn the_parameters_may_come_in_any_order() {
-        let text = format!("fennecpace://receive?k={KEY}&a=10.0.0.7:5000&v=1");
-        let parsed = Link::parse(&text).expect("a link");
-        assert_eq!(parsed.addr(), "10.0.0.7:5000".parse().expect("address"));
-    }
-
-    #[test]
-    fn every_secret_byte_value_survives_the_alphabet() {
-        for start in [0_u8, 64, 128, 192, 224] {
-            let secret: [u8; SECRET_LEN] =
-                std::array::from_fn(|i| start.wrapping_add(u8::try_from(i).expect("below 32")));
-            assert_eq!(decode(&encode(&secret)), Some(secret));
+    fn part(index: u8, count: u8, bytes: &[u8]) -> Part {
+        Part {
+            set: 0x1a2b_3c4d,
+            index,
+            count,
+            bytes: bytes.to_vec(),
         }
+    }
+
+    #[test]
+    fn a_part_round_trips_through_its_text() {
+        let made = part(2, 3, &[0x00, 0x01, 0xff, 0xff, 0x2a]);
+        let text = made.to_text();
+        // 0x0001 = 1: "100"; 0xffff = 65535 = 15 + 42 * 6 + 1764 * 37: "F6*"; 0x2a = 42: "01".
+        assert_eq!(text.expose(), "fennecpace://data?11A2B3C4D23100F6*01");
+        assert_eq!(Part::parse(text.expose()), Ok(made));
+    }
+
+    #[test]
+    fn the_whole_link_is_read_as_a_camera_hands_it_over_in_either_case() {
+        let made = part(1, 2, b"hello, codes");
+        let text = made.to_text().expose().to_owned();
+        assert_eq!(Part::parse(&text.to_lowercase()), Ok(made.clone()));
+        assert_eq!(Part::parse(&text.to_uppercase()), Ok(made.clone()));
+        let mixed: String = text
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if i % 2 == 0 {
+                    c.to_ascii_lowercase()
+                } else {
+                    c
+                }
+            })
+            .collect();
+        assert_eq!(Part::parse(&mixed), Ok(made));
+    }
+
+    #[test]
+    fn everything_after_the_prefix_is_in_the_qr_alphanumeric_set() {
+        const QR_ALPHANUMERIC: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
+        let all: Vec<u8> = (0..=255).collect();
+        let text = part(8, 8, &all).to_text();
+        let body = &text.expose()[PREFIX.len()..];
+        assert!(body.bytes().all(|b| QR_ALPHANUMERIC.contains(&b)), "{body}");
+        assert!(!body.contains([' ', '%', '+']));
+        assert!(ALPHABET.iter().all(|b| QR_ALPHANUMERIC.contains(b)));
+    }
+
+    #[test]
+    fn every_byte_value_and_length_survives_the_alphabet() {
+        let all: Vec<u8> = (0..=255).chain((0..=255).rev()).collect();
+        for len in 0..=all.len() {
+            let bytes = &all[..len];
+            let text = encode(bytes);
+            assert_eq!(text.len(), encoded_len(len));
+            assert_eq!(decode(text.as_bytes()).as_deref(), Some(bytes), "{len}");
+        }
+        for x in [0_u16, 1, 41, 42, 1763, 1764, 65534, 65535] {
+            let bytes = x.to_be_bytes();
+            assert_eq!(decode(encode(&bytes).as_bytes()), Some(bytes.to_vec()));
+        }
+    }
+
+    #[test]
+    fn a_group_of_no_byte_value_or_length_is_refused() {
+        // One character alone is no byte; ":::" is 74087 > 65535; "::" is 1763 > 255.
+        for text in [
+            "0", "0000", ":::", "::", "a0", " 0", "+0", "%0", "00=", "\u{e9}0",
+        ] {
+            assert_eq!(decode(text.as_bytes()), None, "{text}");
+        }
+        assert_eq!(decode(b"00"), Some(vec![0]));
+        assert_eq!(decode(b"000"), Some(vec![0, 0]));
+        assert_eq!(decode(b""), Some(vec![]));
+    }
+
+    #[test]
+    fn the_largest_part_fits_the_link_bound() {
+        let full = part(8, 8, &vec![0xff; BYTES_PER_CODE]);
+        let text = full.to_text();
+        assert!(text.len() <= MAX_LINK_BYTES, "{}", text.len());
+        assert_eq!(Part::parse(text.expose()), Ok(full));
+    }
+
+    #[test]
+    fn data_over_a_part_or_none_is_refused() {
+        let over = part(1, 1, &vec![0; BYTES_PER_CODE + 1]);
         assert_eq!(
-            decode(&encode(&[0xff; SECRET_LEN])),
-            Some([0xff; SECRET_LEN])
+            Part::parse(over.to_text().expose()),
+            Err(LinkError::Malformed)
+        );
+        assert_eq!(
+            Part::parse("fennecpace://data?11A2B3C4D11"),
+            Err(LinkError::Malformed)
         );
     }
 
     #[test]
     fn nothing_and_too_much_are_refused() {
-        assert_eq!(Link::parse(""), Err(LinkError::Empty));
-        let long = format!(
-            "{}{}",
-            link("192.168.1.20:47231"),
-            "&".repeat(MAX_LINK_BYTES)
-        );
-        assert_eq!(Link::parse(&long), Err(LinkError::TooLong));
-        // Exactly at the limit the length is not the reason.
-        let at_limit = format!("{PREFIX}{}", "x".repeat(MAX_LINK_BYTES - PREFIX.len()));
-        assert_eq!(at_limit.len(), MAX_LINK_BYTES);
-        assert_eq!(Link::parse(&at_limit), Err(LinkError::Malformed));
-        let one_more = format!("{at_limit}x");
-        assert_eq!(Link::parse(&one_more), Err(LinkError::TooLong));
+        assert_eq!(Part::parse(""), Err(LinkError::Empty));
+        let long = format!("{PREFIX}{}", "0".repeat(MAX_LINK_BYTES));
+        assert_eq!(Part::parse(&long), Err(LinkError::TooLong));
     }
 
     #[test]
-    fn another_scheme_host_or_case_is_no_link() {
+    fn a_link_of_the_old_network_transfer_says_so() {
+        let old = "fennecpace://receive?v=1&a=192.168.1.20:47231&k=\
+                   AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+        assert_eq!(Part::parse(old), Err(LinkError::Old));
+        assert_eq!(Part::parse("fennecpace://receive"), Err(LinkError::Old));
+        assert_eq!(Part::parse("FENNECPACE://RECEIVE?V=1"), Err(LinkError::Old));
+        assert!(LinkError::Old.to_string().contains("older FennecPace"));
+    }
+
+    #[test]
+    fn another_scheme_or_host_is_no_link() {
         for text in [
-            "http://192.168.1.20:47231/",
-            "https://receive?v=1",
-            "fennecpace://send?v=1&a=192.168.1.20:47231&k=x",
-            "fennecpace:receive?v=1",
-            "FENNECPACE://receive?v=1",
-            "fennecpace://receive",
-            " fennecpace://receive?v=1",
-            "intent://receive?v=1#Intent;scheme=fennecpace;end",
+            "http://example.com/",
+            "https://data?11A2B3C4D11AA",
+            "fennecpace://send?11A2B3C4D11AA",
+            "fennecpace:data?11A2B3C4D11AA",
+            "fennecpace://data",
+            " fennecpace://data?11A2B3C4D11AA",
+            "intent://data?1#Intent;scheme=fennecpace;end",
         ] {
-            assert_eq!(Link::parse(text), Err(LinkError::NotALink), "{text}");
+            assert_eq!(Part::parse(text), Err(LinkError::NotALink), "{text}");
         }
     }
 
     #[test]
-    fn missing_doubled_and_extra_parameters_are_refused() {
-        let good = link("192.168.1.20:47231");
-        for text in [
-            format!("fennecpace://receive?a=192.168.1.20:47231&k={KEY}"),
-            format!("fennecpace://receive?v=1&k={KEY}"),
-            "fennecpace://receive?v=1&a=192.168.1.20:47231".to_owned(),
-            "fennecpace://receive?".to_owned(),
-            format!("{good}&a=10.0.0.1:5000"),
-            format!("{good}&v=1"),
-            format!("{good}&x=1"),
-            format!("{good}&"),
-            format!("{good}#x"),
-            format!("{good} "),
-            format!("{good}\n"),
-            format!("{good}%20"),
-            "fennecpace://receive?v&a&k".to_owned(),
-            format!("fennecpace://receive?v=one&a=192.168.1.20:47231&k={KEY}"),
-            format!("fennecpace://receive?v=&a=192.168.1.20:47231&k={KEY}"),
+    fn a_truncated_link_is_refused_or_reads_as_fewer_bytes() {
+        let made = part(1, 2, &[7; 300]);
+        let text = made.to_text();
+        let text = text.expose();
+        for end in 0..text.len() {
+            let cut = &text[..end];
+            match Part::parse(cut) {
+                Err(_) => {}
+                // Cut inside the payload at a group boundary: fewer bytes, which the set's
+                // checksum then refuses (see the tests of `collect`).
+                Ok(read) => {
+                    assert!(end > PREFIX.len() + HEAD, "{cut}");
+                    assert!(read.bytes.len() < made.bytes.len(), "{cut}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_head_out_of_shape_is_refused() {
+        let with = |head: &str| format!("{PREFIX}{head}100");
+        for head in [
+            "11A2B3C4G12",
+            "11A2B3C4",
+            "11A2B3C4D02",
+            "11A2B3C4D32",
+            "11A2B3C4D19",
+            "11A2B3C4DA2",
+            "11A2B3C4D1.",
+            "1-1A2B3C4D1",
+            "11A2B3C4D12&",
+            "11A2B3C4D12 ",
         ] {
-            assert_eq!(Link::parse(&text), Err(LinkError::Malformed), "{text}");
+            let text = with(head);
+            assert_eq!(Part::parse(&text), Err(LinkError::Malformed), "{text}");
+        }
+        assert!(Part::parse(&with("10000000018")).is_ok());
+        assert!(Part::parse(&with("1FFFFFFFF11")).is_ok());
+        assert!(Part::parse(&with("1ffffffff11")).is_ok());
+        for text in [
+            format!("{PREFIX}11A2B3C4D12100\n"),
+            format!("{PREFIX}11A2B3C4D12100#x"),
+            format!("{PREFIX}11A2B3C4D12100%20"),
+            format!("{PREFIX}11A2B3C4D12100+"),
+        ] {
+            assert_eq!(Part::parse(&text), Err(LinkError::Malformed), "{text}");
         }
     }
 
     #[test]
     fn a_newer_version_says_so() {
-        let text = format!("fennecpace://receive?v=2&a=192.168.1.20:47231&k={KEY}");
-        assert_eq!(Link::parse(&text), Err(LinkError::Version));
-    }
-
-    #[test]
-    fn a_secret_of_another_length_or_alphabet_is_refused() {
-        let with = |key: &str| format!("fennecpace://receive?v=1&a=192.168.1.20:47231&k={key}");
-        for key in [
-            "",
-            &KEY[1..],
-            &format!("{KEY}A"),
-            &format!("{}=", &KEY[1..]),
-            &KEY.replace('A', "+"),
-            &KEY.replace('A', "/"),
-            // The last character carries two bits of no byte: one spelling only.
-            &format!("{}9", &KEY[..42]),
-        ] {
-            assert_eq!(Link::parse(&with(key)), Err(LinkError::Malformed), "{key}");
+        for v in ["2", "A", "Z"] {
+            let text = format!("{PREFIX}{v}1A2B3C4D11100");
+            assert_eq!(Part::parse(&text), Err(LinkError::Version), "{text}");
         }
     }
 
     #[test]
-    fn a_host_name_is_refused() {
-        for addr in [
-            "example.com:47231",
-            "localhost:47231",
-            "desktop.local:47231",
-            "192.168.1.20.example.com:47231",
-            "[fe80::1%eth0]:47231",
-        ] {
-            assert_eq!(Link::parse(&link(addr)), Err(LinkError::Address), "{addr}");
-        }
-    }
-
-    #[test]
-    fn an_address_that_is_no_plain_number_is_refused() {
-        for addr in [
-            "192.168.1.20",
-            "192.168.1.20:",
-            "192.168.1.20:0",
-            "192.168.1.20:80",
-            "192.168.1.20:1023",
-            "192.168.1.20:65536",
-            "192.168.1:47231",
-            "192.168.001.020:47231",
-            "0xC0A80114:47231",
-            "3232235796:47231",
-            "fe80::1:47231",
-            "[fe80::1]",
-            ":47231",
-        ] {
-            assert_eq!(Link::parse(&link(addr)), Err(LinkError::Address), "{addr}");
-        }
-        // The lowest port taken.
-        assert!(Link::parse(&link("192.168.1.20:1024")).is_ok());
-        assert!(Link::parse(&link("192.168.1.20:65535")).is_ok());
-    }
-
-    #[test]
-    fn a_public_address_is_refused() {
-        for addr in [
-            "8.8.8.8:47231",
-            "1.1.1.1:47231",
-            "172.15.255.255:47231",
-            "172.32.0.0:47231",
-            "192.169.0.1:47231",
-            "11.0.0.1:47231",
-            "100.64.0.1:47231",
-            "169.253.255.255:47231",
-            "0.0.0.0:47231",
-            "255.255.255.255:47231",
-            "224.0.0.1:47231",
-            "[2001:db8::1]:47231",
-            "[::]:47231",
-            "[fec0::1]:47231",
-            "[fe00::1]:47231",
-            // A private IPv4 address wrapped in IPv6 is not taken either.
-            "[::ffff:192.168.1.20]:47231",
-            "[::ffff:c0a8:114]:47231",
-        ] {
-            assert_eq!(Link::parse(&link(addr)), Err(LinkError::NotLocal), "{addr}");
-        }
-    }
-
-    #[test]
-    fn private_link_local_and_loopback_addresses_are_taken() {
-        for addr in [
-            "10.0.0.1:47231",
-            "10.255.255.255:47231",
-            "172.16.0.1:47231",
-            "172.31.255.255:47231",
-            "192.168.0.1:47231",
-            "192.168.255.255:47231",
-            "169.254.10.20:47231",
-            "127.0.0.1:47231",
-            "[::1]:47231",
-            "[fe80::1]:47231",
-            "[febf::1]:47231",
-            "[fc00::1]:47231",
-            "[fdff::1]:47231",
-        ] {
-            assert!(Link::parse(&link(addr)).is_ok(), "{addr}");
-        }
-    }
-
-    #[test]
-    fn a_link_to_a_public_address_cannot_be_made() {
-        let secret = Secret::from_bytes(bytes());
-        assert!(Link::new("8.8.8.8:47231".parse().expect("address"), secret.clone()).is_none());
-        assert!(Link::new("192.168.1.20:80".parse().expect("address"), secret).is_none());
-    }
-
-    #[test]
-    fn nothing_prints_the_secret() {
-        let made = Link::parse(&link("192.168.1.20:47231")).expect("a link");
-        let printed = format!("{made:?} {:?} {:?}", made.secret(), made.to_text());
-        assert!(!printed.contains(KEY), "{printed}");
-        assert!(!printed.contains("k="), "{printed}");
-        assert!(printed.contains("192.168.1.20:47231"), "{printed}");
+    fn nothing_prints_the_data() {
+        let made = part(1, 1, b"secret workout name");
+        let printed = format!("{made:?} {:?}", made.to_text());
+        assert!(
+            !printed.contains(&encode(b"secret workout name")),
+            "{printed}"
+        );
+        assert!(printed.contains("1 of 1"), "{printed}");
     }
 }

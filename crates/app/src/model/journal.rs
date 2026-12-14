@@ -520,6 +520,14 @@ impl Journal {
         }
     }
 
+    /// A step of the phone transfer (codes made, a link opened and what became of it, a set
+    /// complete or dropped, its import offered and answered). Never the data of a code.
+    pub fn transfer(&mut self, what: &str) {
+        if self.on {
+            self.note(&format!("phone transfer: {}", scrub(what)));
+        }
+    }
+
     /// The foot pod ("Send speed to a watch") changed: started, stopped, or what the platform
     /// reported. Never a device's name or address: the platform reports none.
     pub fn foot_pod(&mut self, what: &str) {

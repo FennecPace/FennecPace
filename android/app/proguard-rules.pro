@@ -18,3 +18,9 @@
 -keep class io.fennecpace.app.FootPodServer {
     native <methods>;
 }
+
+# The scanner bridge's native methods, the same way (Java_io_fennecpace_app_CodeScan_nativeScanned,
+# ..._nativeScannerEvent).
+-keep class io.fennecpace.app.CodeScan {
+    native <methods>;
+}

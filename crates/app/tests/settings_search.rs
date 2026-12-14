@@ -87,7 +87,7 @@ struct Case {
     shows: &'static [(&'static str, usize)],
 }
 
-const CASES: [Case; 30] = [
+const CASES: [Case; 35] = [
     // The Pace tab's rows, by title and by sub text.
     Case {
         query: "pace zones",
@@ -214,10 +214,30 @@ const CASES: [Case; 30] = [
         query: "anywhere",
         shows: &[("data-panel", 1), ("import-data", 1)],
     },
-    // Phone transfer (the test runs with the feature on): by what the rows say, and by the
-    // words people look for them by, which no row shows.
+    // Device transfer (always there, no switch): by what the rows say, by its old name
+    // ("phone"), and by the words people look for them by, which no row shows.
     Case {
         query: "qr code",
+        shows: &[("send-to-phone", 1), ("receive-data", 1)],
+    },
+    Case {
+        query: "QR",
+        shows: &[("send-to-phone", 1), ("receive-data", 1)],
+    },
+    Case {
+        query: "another device",
+        shows: &[("send-to-phone", 1), ("receive-data", 1)],
+    },
+    Case {
+        query: "device transfer",
+        shows: &[("send-to-phone", 1), ("receive-data", 1)],
+    },
+    Case {
+        query: "transfer",
+        shows: &[("send-to-phone", 1), ("receive-data", 1)],
+    },
+    Case {
+        query: "phone",
         shows: &[("send-to-phone", 1), ("receive-data", 1)],
     },
     Case {
@@ -314,15 +334,15 @@ fn settings_search_finds_exactly_the_matching_rows() {
         &window,
         Options {
             settings_path: Some(support::agreed(&dir.join("settings.json"))),
-            // Phone transfer on: its two rows are searched like every other row.
-            features: Some("phone-transfer".to_owned()),
+            // No feature named: the transfer's two rows are there without a switch.
+            features: None,
             exporter: None,
             import_from: None,
             screen: Some(Arc::new(NoScreen)),
             speaker: Some(Arc::new(Voices)),
             foot_pod: None,
             zone: None,
-            transfer_address: None,
+            scanner: None,
         },
     )
     .expect("controller");

@@ -379,7 +379,7 @@ fn devices_panels_stay_in_place_whatever_a_device_does() {
             speaker: None,
             foot_pod: None,
             zone: None,
-            transfer_address: None,
+            scanner: None,
         },
     )
     .expect("controller");

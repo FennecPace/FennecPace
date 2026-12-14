@@ -10,4 +10,6 @@
     <string name="share_data">Share your data</string>
     <string name="share_file">Share the file</string>
     <string name="share_licences">Open the licence texts with</string>
+    <string name="scan_hint">Point the camera at the codes, one after another.</string>
+    <string name="scan_cancel">Cancel</string>
 </resources>

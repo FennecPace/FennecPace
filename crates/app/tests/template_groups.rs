@@ -184,7 +184,7 @@ fn templates_are_listed_under_their_group_headings() {
             speaker: None,
             foot_pod: None,
             zone: None,
-            transfer_address: None,
+            scanner: None,
         },
     )
     .expect("controller");

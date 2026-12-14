@@ -73,7 +73,7 @@ export SOURCE_DATE_EPOCH="$epoch"
   echo "fennecpace ($DEB_VERSION) unstable; urgency=medium"
   echo
   echo "  * Package of FennecPace $LABEL, built from the upstream sources."
-  echo "    Release notes: https://github.com/Dardrai/FennecPace/releases"
+  echo "    Release notes: https://github.com/FennecPace/FennecPace/releases"
   echo
   echo " -- $maintainer  $(date -u -R -d "@$epoch")"
 } | gzip -9n > "$pkg/usr/share/doc/fennecpace/changelog.gz"
@@ -102,7 +102,7 @@ Suggests: speech-dispatcher | espeak-ng
 Recommends: bluez
 Section: utils
 Priority: optional
-Homepage: https://github.com/Dardrai/FennecPace
+Homepage: https://github.com/FennecPace/FennecPace
 Description: control FTMS treadmills over Bluetooth
  FennecPace controls treadmills that implement the Bluetooth Fitness Machine
  Service (FTMS). It is in early development.

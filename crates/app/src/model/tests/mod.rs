@@ -153,6 +153,8 @@ pub struct Rig {
     pub import_ready: Result<super::data::Preview, String>,
     /// What applying it gives back (as the driver's `backup::apply` would).
     pub import_applied: Option<crate::backup::Imported>,
+    /// The data set of the last `ReadCodes`, unpacked by the real code as the driver does.
+    pub codes_read: Option<crate::backup::DataFile>,
     /// The search is not answered at once, as with the system's picker on Android: the test
     /// sends the answer itself.
     pub import_later: bool,
@@ -261,6 +263,7 @@ impl Rig {
             open_result: Err("not read".to_owned()),
             import_ready: Err("No data file found.".to_owned()),
             import_applied: None,
+            codes_read: None,
             import_later: false,
             export_later: false,
             workout_files: Vec::new(),
@@ -431,11 +434,33 @@ impl Rig {
                     .ok_or_else(|| "nothing to apply".to_owned()),
             )],
             Command::ForgetImport => Vec::new(),
-            // The driver's answers are the tests' to send (`Input::Transfer*`).
-            Command::OfferTransfer { .. }
-            | Command::EndOffer
-            | Command::FetchTransfer(_)
-            | Command::CancelFetch => Vec::new(),
+            // As the driver: the real unpacking and check of the set.
+            Command::ReadCodes(packed) => {
+                use crate::transfer::payload::Unpacked;
+                let read = crate::transfer::payload::unpack(&packed.0);
+                let answer = read
+                    .as_ref()
+                    .map(|unpacked| match unpacked {
+                        Unpacked::Everything(data) => {
+                            super::transfer::Received::Everything(crate::model::data::Preview {
+                                file: "the codes you scanned".to_owned(),
+                                workouts: data.workouts.len(),
+                                devices: 0,
+                                runs: 0,
+                                scope: data.scope,
+                            })
+                        }
+                        Unpacked::Workouts(file) => {
+                            super::transfer::Received::Workouts(file.clone())
+                        }
+                    })
+                    .map_err(|why| format!("The data cannot be imported: {why}."));
+                self.codes_read = match read {
+                    Ok(Unpacked::Everything(data)) => Some(*data),
+                    _ => None,
+                };
+                vec![Input::CodesRead(answer)]
+            }
             Command::ExportWorkouts(list) => {
                 let refs: Vec<_> = list.iter().collect();
                 let result = crate::workout_file::export(&refs).map(|bytes| {
@@ -468,6 +493,9 @@ impl Rig {
                 .map(Input::WorkoutFile)
                 .into_iter()
                 .collect(),
+            // The scanner's reports and codes are the tests' to send (`UiIntent::Scanner`,
+            // `UiIntent::ScannedLink`); its answers are kept in `commands`.
+            Command::OpenScanner | Command::ScanAnswer(_) | Command::RecheckScanner => Vec::new(),
             // The platform's answers are the tests' to send (`Input::FootPod`).
             Command::FootPodStart | Command::FootPodStop | Command::FootPodSend(_) => Vec::new(),
             // The updater's answers are the tests' to send (`Input::Update`).

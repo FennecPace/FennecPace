@@ -48,6 +48,13 @@
 //! An import is refused while a run is open; it never starts a workout and never connects to
 //! anything.
 //!
+//! # Workouts from codes
+//!
+//! A set of codes of the device transfer that holds workouts alone ("Workouts only", see
+//! [`crate::transfer`]) opens this same sheet ([`WorkoutShare::offer_received`]): its
+//! workouts are checked as a file's and go through the same names, duplicates and pace zones
+//! as above. The sheet says that only workouts are added and nothing else changes.
+//!
 //! # A file from outside
 //!
 //! "Open with" or "Share" on a workout file in another app ([`crate::open_with`]) leads to
@@ -182,8 +189,13 @@ enum Stage {
     Finding,
     /// The desktop's chooser is open.
     Choose(FileChoices),
-    /// The import sheet.
-    Review { file: String, rows: Vec<Row> },
+    /// The import sheet; `codes`: the workouts came from a set of codes (device transfer)
+    /// rather than a file.
+    Review {
+        file: String,
+        rows: Vec<Row>,
+        codes: bool,
+    },
 }
 
 /// Shown when an import is asked for while a run is open.
@@ -211,6 +223,9 @@ pub const NAME_TWICE: &str = "Used twice in this list.";
 
 /// Shown under a row whose name was changed by the proposal.
 pub const NAME_WAS_TAKEN: &str = "Name was taken";
+
+/// Where workouts received in codes come from, as the import sheet names it.
+pub const FROM_CODES: &str = "the codes you scanned";
 
 /// Shown under a workout the user already has.
 pub const ALREADY: &str = "You already have this workout.";
@@ -523,6 +538,7 @@ impl WorkoutShare {
                         self.stage = Stage::Review {
                             file,
                             rows: rows(content, saved, zones),
+                            codes: false,
                         };
                         None
                     }
@@ -552,6 +568,25 @@ impl WorkoutShare {
                 None
             }
         }
+    }
+
+    /// Workouts received in a set of codes (device transfer): the import sheet opens with
+    /// them, as for a file, under the same rules. Only from idle: whether it opened.
+    pub fn offer_received(
+        &mut self,
+        file: WorkoutFile,
+        saved: &[Workout],
+        zones: &PaceZones,
+    ) -> bool {
+        if !self.idle() {
+            return false;
+        }
+        self.stage = Stage::Review {
+            file: FROM_CODES.to_owned(),
+            rows: rows(file, saved, zones),
+            codes: true,
+        };
+        true
     }
 
     /// The user chose the file at `index` of the chooser: where it is and its name as shown.
@@ -649,15 +684,32 @@ impl WorkoutShare {
                 };
             }
         }
-        if let Stage::Review { file, rows } = &self.stage {
+        if let Stage::Review { file, rows, codes } = &self.stage {
             view.review_open = true;
             view.review_file.clone_from(file);
+            let n = rows.iter().filter(|r| r.ticked && r.importable()).count();
+            view.review_text = if *codes {
+                let adds = match n {
+                    0 => "Adds no workout yet".to_owned(),
+                    1 => "Adds 1 workout".to_owned(),
+                    n => format!("Adds {n} workouts"),
+                };
+                format!(
+                    "From {file}. {adds} to your list; nothing else changes: your settings, \
+                     pace zones and workouts stay as they are. Tick the workouts you want and \
+                     check their names."
+                )
+            } else {
+                format!(
+                    "From {file}. Tick the workouts you want and check their names: an import \
+                     only adds workouts, it never changes yours."
+                )
+            };
             view.rows = rows
                 .iter()
                 .enumerate()
                 .map(|(i, row)| share_row(rows, i, row, ctx))
                 .collect();
-            let n = rows.iter().filter(|r| r.ticked && r.importable()).count();
             view.confirm_text = match n {
                 0 => "Import".to_owned(),
                 1 => "Import 1 workout".to_owned(),

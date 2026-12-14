@@ -627,21 +627,19 @@ export struct LicenceRow {
     detail: string,
 }
 
-// Phone transfer (see `PhoneTransfer`): where the "Send to phone" sheet stands.
+// Device transfer (see `PhoneTransfer`): where the "Send to another device" sheet stands.
 export enum TransferSend {
     closed,
-    preparing,  // the data is written, the listener opened
-    waiting,    // the code is shown; no device fetches yet
-    sending,    // a device is fetching
-    done,       // the other device confirmed the file
-    failed,     // nothing (confirmed) was sent
+    choose,     // what to send: everything, or workouts only (which of them)
+    codes,      // a code of the set is shown
+    too-much,   // more codes than the sheet shows: what to do instead
+    failed,     // no codes: why
 }
 
-// Phone transfer: where the "Receive from another device" sheet stands.
+// Device transfer: where the "Receive from another device" sheet stands.
 export enum TransferReceive {
     closed,
-    paste,     // the field for a pasted link
-    ask,       // the question: fetch from this address?
-    fetching,
+    open,      // the codes scanned so far, and the field for a pasted link
+    reading,   // the set is complete and being read
     failed,    // nothing was received
 }

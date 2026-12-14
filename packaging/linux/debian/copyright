@@ -1,7 +1,7 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: FennecPace
 Upstream-Contact: Dardrai <26252703+Dardrai@users.noreply.github.com>
-Source: https://github.com/Dardrai/FennecPace
+Source: https://github.com/FennecPace/FennecPace
 
 Files: *
 Copyright: 2026 FennecPace contributors

@@ -1,0 +1,30 @@
+// Preview only: the phone (360 px wide) as sender: everything fits one code; the switch stands there
+// disabled.
+// The code is a sample (`sample-qr.png`: a real full code at version 30-L), not a link that works.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, PhoneTransfer, Settings } from "../globals.slint";
+import { Page, TransferSend } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 780px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.settings;
+        Settings.page-tab = 4;
+        PhoneTransfer.send-offered = true;
+        PhoneTransfer.receive-offered = true;
+        PhoneTransfer.send = TransferSend.codes;
+        PhoneTransfer.code = @image-url("sample-qr.png");
+        PhoneTransfer.send-page = 1;
+        PhoneTransfer.send-pages = 1;
+        PhoneTransfer.send-contents = "Settings with pace and heart-rate zones, and 12 workouts. Runs and saved devices are not included.";
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

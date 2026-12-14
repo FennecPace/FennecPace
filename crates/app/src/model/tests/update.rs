@@ -17,9 +17,9 @@ use crate::update::Report;
 const TAG: &str = "v0.7.2";
 
 fn release() -> Release {
-    let base = format!("https://github.com/Dardrai/FennecPace/releases/download/{TAG}");
+    let base = format!("https://github.com/FennecPace/FennecPace/releases/download/{TAG}");
     let body = format!(
-        r#"{{"tag_name":"{TAG}","html_url":"https://github.com/Dardrai/FennecPace/releases/tag/{TAG}",
+        r#"{{"tag_name":"{TAG}","html_url":"https://github.com/FennecPace/FennecPace/releases/tag/{TAG}",
            "assets":[
            {{"name":"fennecpace-0.7.2-linux-x86_64.tar.gz","size":10,"browser_download_url":"{base}/fennecpace-0.7.2-linux-x86_64.tar.gz"}},
            {{"name":"SHA256SUMS","size":10,"browser_download_url":"{base}/SHA256SUMS"}},
@@ -205,6 +205,6 @@ fn the_release_page_opens_only_the_repository_page() {
     rig.ui(UiIntent::OpenReleasePage);
     assert!(rig.commands.iter().any(|c| matches!(
         c,
-        Command::OpenReleasePage(url) if url == "https://github.com/Dardrai/FennecPace/releases/tag/v0.7.2"
+        Command::OpenReleasePage(url) if url == "https://github.com/FennecPace/FennecPace/releases/tag/v0.7.2"
     )));
 }

@@ -127,7 +127,7 @@ fn a_file_picked_later_is_checked_and_confirmed_and_a_cancel_says_nothing() {
             speaker: None,
             foot_pod: None,
             zone: None,
-            transfer_address: None,
+            scanner: None,
         },
     )
     .expect("controller");

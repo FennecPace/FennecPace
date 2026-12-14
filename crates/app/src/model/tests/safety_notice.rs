@@ -269,6 +269,7 @@ fn imported_from_another_device() -> Imported {
         runs_in_file: 0,
         runs_added: 0,
         runs_failed: 0,
+        scope: crate::backup::Scope::Everything,
     }
 }
 
@@ -280,6 +281,7 @@ fn an_import_keeps_this_devices_agreement() {
         workouts: 0,
         devices: 0,
         runs: 0,
+        scope: crate::backup::Scope::Everything,
     });
     rig.import_applied = Some(imported_from_another_device());
     rig.ui(UiIntent::ImportData);
@@ -310,6 +312,7 @@ fn an_agreement_in_an_imported_file_does_not_count_on_a_new_device() {
         workouts: 0,
         devices: 0,
         runs: 0,
+        scope: crate::backup::Scope::Everything,
     })));
     app.handle(Input::Ui(UiIntent::ConfirmImport));
     app.handle(Input::Imported(Ok(Box::new(from_file))));

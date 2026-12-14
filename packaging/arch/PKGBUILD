@@ -10,7 +10,7 @@ pkgver=0.1.0 # set by build-package.sh from packaging/version.sh
 pkgrel=1
 pkgdesc='Controls FTMS treadmills over Bluetooth (early development, includes a simulator)'
 arch=('x86_64')
-url='https://github.com/Dardrai/FennecPace'
+url='https://github.com/FennecPace/FennecPace'
 license=('GPL-3.0-or-later')
 # Linked: glibc, gcc-libs (libgcc_s; libstdc++ for the voice's runtime library), dbus
 # (libdbus-1), fontconfig. Loaded at run time by the

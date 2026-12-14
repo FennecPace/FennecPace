@@ -1,5 +1,4 @@
-// Preview only: the phone (412 px wide) after its camera opened the link of a computer's
-// "Send to phone" code: the question before anything is fetched.
+// Preview only: the phone (412 px wide) with the most codes, five of eight scanned, after one was scanned again.
 
 import { Theme } from "../theme/tokens.slint";
 import { Nav, PhoneTransfer } from "../globals.slint";
@@ -14,8 +13,11 @@ export component Preview inherits Window {
         Theme.phone-layout = true;
         Nav.page = Page.history;
         PhoneTransfer.receive-offered = true;
-        PhoneTransfer.receive = TransferReceive.ask;
-        PhoneTransfer.receive-from = "192.168.1.20";
+        PhoneTransfer.receive = TransferReceive.open;
+        PhoneTransfer.receive-slots = [true, true, false, true, true, false, true, false];
+        PhoneTransfer.receive-have = 5;
+        PhoneTransfer.receive-count = 8;
+        PhoneTransfer.receive-message = "Code 4 was scanned already.";
     }
 
     AppRoot {

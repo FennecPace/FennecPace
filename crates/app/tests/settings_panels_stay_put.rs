@@ -32,8 +32,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fennecpace::ui::{
-    AppWindow, Nav, PaceAction, Page, PhoneTransfer, SettingOption, Settings, Troubleshooting,
-    Updates, YourData,
+    AppWindow, Nav, PaceAction, Page, SettingOption, Settings, Troubleshooting, Updates, YourData,
 };
 use fennecpace::{Options, attach};
 use i_slint_backend_testing::ElementHandle;
@@ -55,8 +54,8 @@ const PHONE_BELOW: f32 = 760.0;
 
 /// The rows of each tab, by id in `SettingsPage`, with how many of each the tab shows.
 /// "density" is on desktops only, "import-data" where the platform can import, "hr-max" while
-/// zones are in use (the test starts with them on), "send-to-phone" and "receive-data" while
-/// the feature `phone-transfer` is on (the test starts with it off: neither is there).
+/// zones are in use (the test starts with them on). "send-to-phone" and "receive-data" (the
+/// device transfer) are always there, with no switch.
 const TABS: [&[(&str, usize)]; 7] = [
     &[
         ("units", 1),
@@ -510,13 +509,6 @@ fn switches(tab: usize) -> Vec<Switch> {
                 fold: Fold::None,
             },
         ],
-        // Its two rows come and go under the tab's other rows, which stay.
-        4 => vec![Switch {
-            name: "Phone transfer",
-            get: |w| w.global::<PhoneTransfer>().get_receive_offered(),
-            set: |w, on| feature(w, "phone-transfer", on),
-            fold: Fold::Under("export-debug"),
-        }],
         5 => vec![
             Switch {
                 name: "Check for updates",
@@ -641,15 +633,12 @@ fn steps() -> Vec<Step> {
 /// The rows a tab must show at this width.
 fn expected(window: &AppWindow, tab: usize, width: f32) -> Vec<(&'static str, usize)> {
     let import = window.global::<YourData>().get_import_available();
-    let transfer = window.global::<PhoneTransfer>();
     TABS[tab]
         .iter()
         .copied()
         .filter(|(id, _)| match *id {
             "density" => width >= PHONE_BELOW,
             "import-data" => import,
-            "send-to-phone" => transfer.get_send_offered(),
-            "receive-data" => transfer.get_receive_offered(),
             _ => true,
         })
         .collect()
@@ -660,7 +649,6 @@ fn reset(window: &AppWindow) {
     option(window, SettingOption::HeartRateSensors, true);
     option(window, SettingOption::HeartRateZones, true);
     feature(window, "run-log", false);
-    feature(window, "phone-transfer", false);
     window.global::<Settings>().set_developer_open(false);
     offer_update(window, false);
     window.global::<Settings>().invoke_set_voice(0);
@@ -671,7 +659,6 @@ fn at_start(window: &AppWindow) -> bool {
     settings.get_heart_rate_sensors()
         && settings.get_hr_zones_enabled()
         && !developer_feature(window, "run-log")
-        && !window.global::<PhoneTransfer>().get_receive_offered()
         && !window.global::<Troubleshooting>().get_recording()
         && !settings.get_developer_open()
         && settings.get_voice_index() == 0
@@ -709,7 +696,7 @@ fn settings_rows_stay_in_place_whatever_is_switched() {
             speaker: Some(Arc::new(Voices)),
             foot_pod: None,
             zone: None,
-            transfer_address: None,
+            scanner: None,
         },
     )
     .expect("controller");

@@ -1,35 +1,202 @@
-// Phone transfer (feature `phone-transfer`, see `PhoneTransfer` and `model::transfer`): the two
-// sheets. The host places each over a `Scrim`.
+// Device transfer (feature `phone-transfer`, see `PhoneTransfer` and `model::transfer`): the
+// two sheets. The host places each over a `Scrim`.
 //
-// `SendToPhoneSheet` (a computer): the QR code of the offer, what to do with it, and where the
-// offer stands (preparing, waiting, sending, done, failed) in a slot of fixed height; the code
-// keeps its slot when it is gone, so nothing in the sheet moves between states.
+// `SendToPhoneSheet` (any device, "Send to another device"): the QR codes that hold the
+// settings and workouts, one at a time, "Code 1 of 3" between Back and Next; what is included
+// and how to scan. With more than one code the pages turn by themselves while "Turn pages by
+// itself" is on (the model turns them on its tick; the sheet holds no timer); Back or Next
+// switches it off. The code keeps its slot when there is none (too much for codes, or none
+// could be made), the switch its row (shown off and disabled where nothing can turn: one code,
+// or no code) and the pager row its place with one code or several, so nothing in the sheet
+// moves between pages or states.
 //
-// `ReceiveSheet` (every device): the field for a pasted link, the question before anything is
-// fetched, the fetch, or why nothing was received. What was fetched is confirmed in the
-// import's own sheet (Settings, "Import this data?").
+// `SendChoiceSheet` (first, before any code): what the codes carry. "Everything" (the settings
+// and all workouts, which replace the other device's) or "Workouts only" (the saved workouts in
+// a list with a tick each, "All" and "None"; the other device adds them). Under the choice one
+// box of fixed height: what everything carries, or the list, which scrolls in it; then the
+// line on what is chosen and the codes it makes, or why nothing can be sent, in a slot of
+// fixed height; then Close and "Show codes", always in view. Nothing moves between the two
+// choices or as ticks change.
+//
+// `ReceiveSheet` (the device that scans: a phone, or a computer with a camera): the codes of
+// the set scanned so far in fixed slots ("2 of 3 codes scanned"), the field for a pasted link,
+// or why nothing was received. Where the device has the app's own scanner (a camera), "Scan
+// codes" stands beside Cancel while codes are collected, so a set begun in the scanner can be
+// finished there after it was closed. A complete set is
+// confirmed in the import's own sheet (Settings, "Import this data?").
 
 import { Theme } from "../theme/tokens.slint";
 import { TransferReceive, TransferSend } from "../types.slint";
-import { Body, Button, ButtonKind, ButtonSize, QrCode, Sheet, Small, StatusLine, TextField, Tone } from "../components/kit.slint";
+import {
+    Body, Button, ButtonKind, ButtonSize, CheckBox, Chip, ListRow, ListView, QrCode, Segmented, Sheet, Small, Switch,
+    TextField, Tone,
+} from "../components/kit.slint";
+
+export component SendChoiceSheet {
+    in property <bool> workouts-only;
+    // What "Everything" carries and does on the other device.
+    in property <string> everything;
+    // The saved workouts, in the library's order, and whether each is ticked.
+    in property <[string]> names;
+    in property <[bool]> picked;
+    // What is chosen and the codes it makes, or why nothing can be sent (`summary-warning`).
+    in property <string> summary;
+    in property <bool> summary-warning;
+    in property <bool> can-make;
+    // The height of the box under the choice: the host gives what its window allows.
+    in property <length> box-height: 320px * Theme.zoom;
+    callback choose-what(/* workouts only */ bool);
+    callback pick(/* index */ int, bool);
+    callback pick-all(/* all */ bool);
+    callback make();
+    callback close();
+
+    Sheet {
+        title: "Send to another device";
+        text: "Choose what the codes carry.";
+
+        Segmented {
+            label: "What to send";
+            options: ["Everything", "Workouts only"];
+            selected: root.workouts-only ? 1 : 0;
+            activated(i) => {
+                root.choose-what(i == 1);
+            }
+        }
+
+        // What everything carries, or the list of workouts: one box, one height.
+        Rectangle {
+            height: root.box-height;
+            vertical-stretch: 0;
+
+            if !root.workouts-only: VerticalLayout {
+                alignment: start;
+
+                Body {
+                    text: root.everything;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.workouts-only: VerticalLayout {
+                spacing: Theme.gap;
+
+                HorizontalLayout {
+                    spacing: Theme.gap;
+
+                    Button {
+                        text: "All";
+                        size: ButtonSize.small;
+                        fill: true;
+                        enabled: root.names.length > 0;
+                        clicked => {
+                            root.pick-all(true);
+                        }
+                    }
+
+                    Button {
+                        text: "None";
+                        size: ButtonSize.small;
+                        fill: true;
+                        enabled: root.names.length > 0;
+                        clicked => {
+                            root.pick-all(false);
+                        }
+                    }
+                }
+
+                ListView {
+                    accessible-label: "Workouts to send";
+
+                    for name[i] in root.names: ListRow {
+                        title: name;
+                        clickable: true;
+                        divider: i < root.names.length - 1;
+                        clicked => {
+                            root.pick(i, !root.picked[i]);
+                        }
+
+                        CheckBox {
+                            label: "Send " + name;
+                            checked: root.picked[i];
+                            toggled(on) => {
+                                root.pick(i, on);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // What is chosen and the codes it makes, or why nothing can be sent: one slot.
+        Rectangle {
+            height: Theme.font-small * 6;
+            vertical-stretch: 0;
+
+            VerticalLayout {
+                alignment: start;
+
+                Small {
+                    text: root.summary;
+                    color: root.summary-warning ? Theme.warning-text : Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.gap;
+
+            Button {
+                text: "Close";
+                fill: true;
+                clicked => {
+                    root.close();
+                }
+            }
+
+            Button {
+                text: "Show codes";
+                kind: ButtonKind.primary;
+                fill: true;
+                enabled: root.can-make;
+                clicked => {
+                    root.make();
+                }
+            }
+        }
+    }
+}
 
 export component SendToPhoneSheet {
     in property <TransferSend> stage;
     in property <image> code;
-    // This computer's address on the local network.
-    in property <string> address;
-    // Why nothing was sent.
+    // Which code is shown, from 1, and how many there are.
+    in property <int> page;
+    in property <int> pages;
+    // What the codes hold and what they do not.
+    in property <string> contents;
+    // Too much for codes, or why there are none.
     in property <string> message;
+    in property <bool> can-leave-out;
+    // More than one code: the pages can turn by themselves; and whether they do now.
+    in property <bool> can-turn;
+    in property <bool> turning;
+    // The side of the code: the host gives what its window allows.
+    in property <length> code-size: 420px * Theme.zoom;
+    callback previous();
+    callback next();
+    callback turn(/* on */ bool);
+    callback leave-out();
     callback close();
 
-    property <bool> showing: root.stage == TransferSend.waiting || root.stage == TransferSend.sending;
-    property <bool> over: root.stage == TransferSend.done || root.stage == TransferSend.failed;
+    property <bool> showing: root.stage == TransferSend.codes;
     // Beside the text on a wide sheet, above it on a narrow one.
     property <bool> beside: !Theme.small;
-    property <length> code-size: 264px * Theme.zoom;
 
     Sheet {
-        title: "Send to phone";
+        title: "Send to another device";
 
         GridLayout {
             spacing: Theme.space-xl;
@@ -46,11 +213,11 @@ export component SendToPhoneSheet {
                         size: root.code-size;
                         code: root.code;
                         active: root.showing;
-                        label: "QR code with the link for the phone";
+                        label: "QR code " + root.page + " of " + root.pages + ". " + root.contents;
 
                         if !root.showing: Small {
                             width: parent.width - 2 * Theme.space-lg;
-                            text: root.stage == TransferSend.preparing ? "Preparing…" : "This code is no longer valid.";
+                            text: root.stage == TransferSend.too-much ? "Too much for codes" : "No code";
                             color: Theme.text-muted;
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -68,61 +235,104 @@ export component SendToPhoneSheet {
                 alignment: start;
 
                 Body {
-                    text: "Scan the code with the phone's camera and open the link in FennecPace. Both devices must be on the same Wi-Fi.";
+                    text: "On the other device open Settings, Data, Receive from another device, tap Scan codes and point its camera at the code. With several codes, scan each one; the order does not matter.";
                     wrap: word-wrap;
                 }
 
                 Small {
-                    text: "FennecPace must be installed on the phone, with Phone transfer switched on there (Settings, About, Experimental). Without the app the code does nothing.";
+                    text: "FennecPace must be installed on the other device. A phone's camera app can scan the codes too: open each code's link in FennecPace.";
                     color: Theme.text-secondary;
                     wrap: word-wrap;
                 }
 
-                // Where the offer stands: one slot, whatever it says.
+                // What is included, or why there are no codes: one slot, whatever it says.
                 Rectangle {
-                    height: Theme.font-small * 7.5;
+                    height: Theme.font-small * 9;
                     vertical-stretch: 0;
 
                     VerticalLayout {
                         alignment: start;
-                        spacing: Theme.space-xs;
-
-                        StatusLine {
-                            tone: root.stage == TransferSend.done ? Tone.ok
-                                : root.stage == TransferSend.failed ? Tone.danger
-                                : root.stage == TransferSend.sending ? Tone.info
-                                : Tone.neutral;
-                            text: root.stage == TransferSend.preparing ? "Preparing…"
-                                : root.stage == TransferSend.waiting ? "Waiting for the phone"
-                                : root.stage == TransferSend.sending ? "Sending…"
-                                : root.stage == TransferSend.done ? "Sent"
-                                : "Not sent";
-                        }
 
                         Small {
-                            text: root.stage == TransferSend.failed ? root.message
-                                : root.stage == TransferSend.done ? "The phone shows what it received and asks before it imports anything."
-                                : root.showing ? "This computer is " + root.address + ". The code is valid for five minutes and for one transfer."
-                                : "";
-                            color: root.stage == TransferSend.failed ? Theme.danger-text : Theme.text-secondary;
+                            text: root.showing ? root.contents : root.message;
+                            color: root.stage == TransferSend.failed ? Theme.danger-text
+                                : root.stage == TransferSend.too-much ? Theme.warning-text
+                                : Theme.text-secondary;
                             wrap: word-wrap;
                         }
                     }
                 }
 
-                Small {
-                    text: "If the phone cannot connect: allow FennecPace in this computer's firewall for private networks (Windows asks when this opens the first time), and use a Wi-Fi that lets devices reach each other, not a guest network.";
-                    color: Theme.text-muted;
-                    wrap: word-wrap;
-                }
-            }
-        }
+                // Whether the pages turn by themselves: one row in every state. Off and disabled
+                // where nothing can turn (one code, or none).
+                HorizontalLayout {
+                    spacing: Theme.gap;
 
-        Button {
-            text: root.over ? "Close" : "Cancel";
-            fill: true;
-            clicked => {
-                root.close();
+                    Body {
+                        horizontal-stretch: 1;
+                        text: "Turn pages by itself";
+                        color: root.can-turn ? Theme.text : Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    Switch {
+                        label: "Turn pages by itself";
+                        enabled: root.can-turn;
+                        checked: root.turning;
+                        toggled(on) => {
+                            root.turn(on);
+                        }
+                    }
+                }
+
+                // Back, "Code 1 of 3", Next in fixed slots; with one code both buttons are
+                // there and off. Too much for codes: the way to leave the workouts out.
+                HorizontalLayout {
+                    spacing: Theme.gap;
+
+                    if root.stage != TransferSend.too-much: Button {
+                        text: "Back";
+                        fill: true;
+                        enabled: root.showing && root.page > 1;
+                        clicked => {
+                            root.previous();
+                        }
+                    }
+
+                    if root.stage != TransferSend.too-much: Body {
+                        width: 120px * Theme.zoom;
+                        text: root.showing ? "Code " + root.page + " of " + root.pages : "";
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    if root.stage != TransferSend.too-much: Button {
+                        text: "Next";
+                        fill: true;
+                        enabled: root.showing && root.page < root.pages;
+                        clicked => {
+                            root.next();
+                        }
+                    }
+
+                    if root.stage == TransferSend.too-much: Button {
+                        text: "Send without workouts";
+                        kind: ButtonKind.primary;
+                        fill: true;
+                        enabled: root.can-leave-out;
+                        clicked => {
+                            root.leave-out();
+                        }
+                    }
+                }
+
+                Button {
+                    text: "Close";
+                    fill: true;
+                    clicked => {
+                        root.close();
+                    }
+                }
             }
         }
     }
@@ -130,54 +340,87 @@ export component SendToPhoneSheet {
 
 export component ReceiveSheet {
     in property <TransferReceive> stage;
-    // The address the link names.
-    in property <string> from;
-    // Why nothing was received.
+    // The codes of the set so far, in order: whether each is there.
+    in property <[bool]> slots;
+    in property <int> have;
+    in property <int> count;
+    // About the last link, or why nothing was received.
     in property <string> message;
+    // This device has a camera scanner of the app's own.
+    in property <bool> can-scan;
     callback open-link(/* link */ string);
-    callback accept();
+    callback scan();
     callback close();
 
-    // What is in the link field. Emptied whenever the field goes: a link holds a secret.
+    property <bool> scanning: root.can-scan && root.stage == TransferReceive.open;
+
+    // What is in the link field.
     property <string> typed;
     changed stage => {
-        if (root.stage != TransferReceive.paste) {
+        if (root.stage != TransferReceive.open) {
             root.typed = "";
         }
     }
 
     Sheet {
-        title: root.stage == TransferReceive.paste ? "Receive from another device"
-            : root.stage == TransferReceive.ask ? "Receive data from another device?"
-            : root.stage == TransferReceive.fetching ? "Receiving…"
-            : "Data not received";
-        text: root.stage == TransferReceive.paste ? "On the computer open Settings, Data, Send to phone and scan its code with this device's camera. Or paste the link of the code here."
-            : root.stage == TransferReceive.ask ? "The device at " + root.from + " on your network offers its FennecPace data: settings, workouts, saved devices and runs."
-            : root.stage == TransferReceive.fetching ? "Fetching the data from " + root.from + "."
-            : root.message;
+        title: root.stage == TransferReceive.failed ? "Data not received" : "Receive from another device";
+        text: root.stage == TransferReceive.failed ? root.message
+            : root.stage == TransferReceive.reading ? "All codes are scanned. Reading the data…"
+            : root.count == 0 ? "On the other device open Settings, Data, Send to another device. " + (root.scanning ? "Tap Scan codes and point the camera at the codes; with several, the pages there turn by themselves." : "This device has no camera to scan them with: paste the link of each code below, or receive them on a device with a camera.")
+            : root.have + " of " + root.count + " codes scanned. Scan the next code with the camera; the order does not matter.";
 
-        if root.stage == TransferReceive.paste: TextField {
-            label: "Link";
-            placeholder: "fennecpace://receive?…";
-            size: ButtonSize.regular;
-            edited(text) => {
-                root.typed = text;
-            }
-            committed(text) => {
-                root.typed = text;
+        // The codes of the set: one slot each, in order, ticked once scanned. The row keeps
+        // its height before the first code and after the last.
+        if root.stage != TransferReceive.failed: Rectangle {
+            height: Theme.font-caption * 2;
+            vertical-stretch: 0;
+
+            HorizontalLayout {
+                alignment: start;
+                spacing: Theme.space-xs;
+
+                for scanned[i] in root.slots: Chip {
+                    text: "\{i + 1}";
+                    tone: scanned ? Tone.ok : Tone.neutral;
+                    outlined: !scanned;
+                }
             }
         }
 
-        if root.stage == TransferReceive.ask || root.stage == TransferReceive.fetching: Small {
-            text: "Nothing changes yet. You see what the data holds and are asked again before anything is imported.";
-            color: Theme.text-secondary;
+        if root.stage == TransferReceive.open: Small {
+            text: root.message != "" ? root.message : "Nothing changes yet. Once all codes are there you see what they hold and are asked before anything is imported.";
+            color: root.message != "" ? Theme.warning-text : Theme.text-secondary;
             wrap: word-wrap;
         }
 
-        if root.stage == TransferReceive.ask: Small {
-            text: "Go on only if you just scanned the code on your own computer.";
-            color: Theme.warning-text;
-            wrap: word-wrap;
+        if root.stage == TransferReceive.open: HorizontalLayout {
+            spacing: Theme.gap;
+
+            TextField {
+                label: "Or paste the link of a code";
+                placeholder: "fennecpace://data?…";
+                size: ButtonSize.regular;
+                horizontal-stretch: 1;
+                edited(text) => {
+                    root.typed = text;
+                }
+                committed(text) => {
+                    root.typed = text;
+                }
+            }
+
+            VerticalLayout {
+                alignment: end;
+
+                Button {
+                    width: 96px * Theme.zoom;
+                    text: "Add";
+                    enabled: root.typed != "";
+                    clicked => {
+                        root.open-link(root.typed);
+                    }
+                }
+            }
         }
 
         HorizontalLayout {
@@ -191,22 +434,12 @@ export component ReceiveSheet {
                 }
             }
 
-            if root.stage == TransferReceive.paste: Button {
-                text: "Continue";
-                kind: ButtonKind.primary;
-                fill: true;
-                enabled: root.typed != "";
-                clicked => {
-                    root.open-link(root.typed);
-                }
-            }
-
-            if root.stage == TransferReceive.ask: Button {
-                text: "Receive";
+            if root.scanning: Button {
+                text: "Scan codes";
                 kind: ButtonKind.primary;
                 fill: true;
                 clicked => {
-                    root.accept();
+                    root.scan();
                 }
             }
         }

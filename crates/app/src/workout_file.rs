@@ -313,32 +313,21 @@ pub fn parse(text: &str) -> Result<WorkoutFile, String> {
 fn incoming(index: usize, text: &str, version: u64) -> Incoming {
     let fallback = || format!("Workout {}", index + 1);
     match serde_json::from_str::<WorkoutIn>(text) {
-        Ok(w) => {
-            let checked = check_name(&w.name).and_then(|()| {
-                let blocks = w
-                    .blocks
-                    .into_iter()
-                    .map(block)
-                    .collect::<Result<Vec<_>, _>>()?;
-                check_blocks(&blocks)?;
-                if version < FORMAT_VERSION && uses_zones(&blocks) {
-                    return Err(
-                        "a step asks for a pace zone, which a version 1 workout file cannot hold"
-                            .to_owned(),
-                    );
-                }
-                Ok(blocks)
-            });
-            let name = if checked.is_ok() {
-                w.name
-            } else {
-                shown_name(&w.name).unwrap_or_else(fallback)
-            };
-            Incoming {
-                name,
-                blocks: checked,
+        Ok(w) => checked(index, w.name, || {
+            let blocks = w
+                .blocks
+                .into_iter()
+                .map(block)
+                .collect::<Result<Vec<_>, _>>()?;
+            check_blocks(&blocks)?;
+            if version < FORMAT_VERSION && uses_zones(&blocks) {
+                return Err(
+                    "a step asks for a pace zone, which a version 1 workout file cannot hold"
+                        .to_owned(),
+                );
             }
-        }
+            Ok(blocks)
+        }),
         Err(e) => Incoming {
             name: serde_json::from_str::<NameOnly>(text)
                 .ok()
@@ -346,6 +335,45 @@ fn incoming(index: usize, text: &str, version: u64) -> Incoming {
                 .unwrap_or_else(fallback),
             blocks: Err(format!("it cannot be read ({e})")),
         },
+    }
+}
+
+/// One workout with its name checked, then its blocks (`blocks` reads and checks them); a
+/// name that fails is shown made safe, or as "Workout n".
+fn checked(
+    index: usize,
+    name: String,
+    blocks: impl FnOnce() -> Result<Vec<Block>, String>,
+) -> Incoming {
+    let checked = check_name(&name).and_then(|()| blocks());
+    let name = if checked.is_ok() {
+        name
+    } else {
+        shown_name(&name).unwrap_or_else(|| format!("Workout {}", index + 1))
+    };
+    Incoming {
+        name,
+        blocks: checked,
+    }
+}
+
+/// The workouts of a set of codes that holds workouts alone (device transfer), checked one
+/// by one as the workouts of a file are ([`check_blocks`], the name's bounds), so they go
+/// to the same import sheet under the same rules. A pace zone needs no file version here:
+/// the layout carries zones from its start.
+#[must_use]
+pub fn received(workouts: Vec<(String, Vec<Block>)>) -> WorkoutFile {
+    WorkoutFile {
+        workouts: workouts
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, blocks))| {
+                checked(i, name, || {
+                    check_blocks(&blocks)?;
+                    Ok(blocks)
+                })
+            })
+            .collect(),
     }
 }
 

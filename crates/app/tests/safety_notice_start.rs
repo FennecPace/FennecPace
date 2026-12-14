@@ -143,7 +143,7 @@ fn the_first_start_waits_for_the_agreement_and_writes_it() {
             speaker: None,
             foot_pod: None,
             zone: None,
-            transfer_address: None,
+            scanner: None,
         },
     )
     .expect("controller");

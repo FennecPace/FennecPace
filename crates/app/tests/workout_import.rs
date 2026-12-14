@@ -101,7 +101,7 @@ fn ticked_workouts_are_added_under_their_names() {
             speaker: None,
             foot_pod: None,
             zone: None,
-            transfer_address: None,
+            scanner: None,
         },
     )
     .expect("controller");

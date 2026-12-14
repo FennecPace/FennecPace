@@ -1,0 +1,30 @@
+// Preview only: the phone (360 px wide), "Send to another device" from the workout library:
+// "Workouts only", the list of the saved workouts (it scrolls), two of them ticked, and the
+// line on what is chosen and the codes it makes.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, PhoneTransfer } from "../globals.slint";
+import { Page, TransferSend } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 780px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.workouts;
+        PhoneTransfer.send-offered = true;
+        PhoneTransfer.receive-offered = true;
+        PhoneTransfer.send = TransferSend.choose;
+        PhoneTransfer.send-workouts-only = true;
+        PhoneTransfer.send-names = ["Intervals 1", "Hills 2", "Tempo 3", "Easy run 4", "Pyramid 5", "Long run 6", "Intervals 7", "Hills 8", "Tempo 9", "Easy run 10", "Pyramid 11", "Long run 12"];
+        PhoneTransfer.send-picked = [false, true, false, false, true, false, false, false, false, false, false, false];
+        PhoneTransfer.send-summary = "2 of 12 chosen: 1 code.";
+        PhoneTransfer.send-can-make = true;
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

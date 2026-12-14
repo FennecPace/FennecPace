@@ -35,6 +35,8 @@ androidx.lifecycle:lifecycle-runtime	2.6.2	A	Apache-2.0	bundled	https://develope
 androidx.tracing:tracing	1.2.0	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
 androidx.versionedparcelable:versionedparcelable	1.1.1	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
 com.google.guava:listenablefuture	1.0	A	Apache-2.0	bundled	https://github.com/google/guava	standard	gradle	-
+com.google.zxing:core	3.4.1	A	Apache-2.0	bundled	https://github.com/zxing/zxing	standard	android/app/build.gradle.kts|"com.google.zxing:core:3.4.1"	QR decoder of the scanner (Scan codes).
+com.journeyapps:zxing-android-embedded	4.3.0	A	Apache-2.0	bundled	https://github.com/journeyapps/zxing-android-embedded	standard	android/app/build.gradle.kts|"com.journeyapps:zxing-android-embedded:4.3.0"	Camera preview and continuous decoding of the scanner (Scan codes).
 org.jetbrains:annotations	23.0.0	A	Apache-2.0	bundled	https://github.com/JetBrains/java-annotations	standard	gradle	-
 org.jetbrains.kotlin:kotlin-stdlib	2.2.10	A	Apache-2.0	bundled	https://github.com/JetBrains/kotlin	standard	gradle	-
 org.jetbrains.kotlinx:kotlinx-coroutines-android	1.8.1	A	Apache-2.0	bundled	https://github.com/Kotlin/kotlinx.coroutines	standard	gradle	-

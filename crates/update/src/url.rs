@@ -260,8 +260,8 @@ mod tests {
     fn production_allows_the_release_hosts_over_https() {
         let p = Policy::default();
         for ok in [
-            "https://api.github.com/repos/Dardrai/FennecPace/releases/latest",
-            "https://github.com/Dardrai/FennecPace/releases/download/v1.0.0/x.zip",
+            "https://api.github.com/repos/FennecPace/FennecPace/releases/latest",
+            "https://github.com/FennecPace/FennecPace/releases/download/v1.0.0/x.zip",
             "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sig=x",
             "https://objects.githubusercontent.com/x",
         ] {
@@ -273,7 +273,7 @@ mod tests {
     fn plain_http_is_refused() {
         let p = Policy::default();
         assert_eq!(
-            p.check("http://github.com/Dardrai/FennecPace"),
+            p.check("http://github.com/FennecPace/FennecPace"),
             Err(Refused::NotHttps)
         );
         assert_eq!(p.check("http://127.0.0.1:8080/x"), Err(Refused::NotHttps));
@@ -297,7 +297,7 @@ mod tests {
         let p = Policy::from_env(Some("http://127.0.0.1:4567/"));
         assert_eq!(
             p.latest_url(),
-            "http://127.0.0.1:4567/repos/Dardrai/FennecPace/releases/latest"
+            "http://127.0.0.1:4567/repos/FennecPace/FennecPace/releases/latest"
         );
         assert_eq!(p.check("http://127.0.0.1:9999/x"), Ok(()));
         assert_eq!(p.check("http://localhost:9999/x"), Err(Refused::NotHttps));
@@ -323,15 +323,15 @@ mod tests {
     #[test]
     fn pages_must_be_inside_the_repository() {
         let p = Policy::default();
-        assert!(p.page_ok("https://github.com/Dardrai/FennecPace/releases/tag/v0.7.2"));
+        assert!(p.page_ok("https://github.com/FennecPace/FennecPace/releases/tag/v0.7.2"));
         assert!(!p.page_ok("https://github.com/someone/else/releases/tag/v0.7.2"));
-        assert!(!p.page_ok("https://example.com/Dardrai/FennecPace/"));
+        assert!(!p.page_ok("https://example.com/FennecPace/FennecPace/"));
     }
 
     #[test]
     fn asset_links_must_end_in_their_name() {
         let p = Policy::default();
-        let url = "https://github.com/Dardrai/FennecPace/releases/download/v1.0.0/a.zip";
+        let url = "https://github.com/FennecPace/FennecPace/releases/download/v1.0.0/a.zip";
         assert!(p.asset_ok(url, "a.zip"));
         assert!(!p.asset_ok(url, "b.zip"));
         assert!(!p.asset_ok("https://github.com/x/aa.zip", "a.zip"));

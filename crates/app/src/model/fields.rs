@@ -203,13 +203,16 @@ fn strip_suffix_ci<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
 
 /// Step time: "m:ss", "h:mm:ss" or whole minutes.
 ///
+/// A number pad has no colon, so a point or a comma separates as well ("6.30" is 6:30, not six
+/// and a half minutes).
+///
 /// # Errors
 ///
 /// A message for junk, zero, or more than [`MAX_STEP_TIME`].
 pub fn parse_time(text: &str) -> Result<Duration, String> {
-    const JUNK: &str = "End: type m:ss, h:mm:ss or minutes.";
+    const JUNK: &str = "End: type m:ss, h:mm:ss or minutes, for example 6:30 or 6.30.";
     let text = text.trim();
-    let parts: Vec<&str> = text.split(':').collect();
+    let parts: Vec<&str> = text.split([':', '.', ',']).collect();
     let secs = match parts.as_slice() {
         [minutes] => integer(minutes).and_then(|m| m.checked_mul(60)),
         [minutes, secs] => integer(minutes)
@@ -468,6 +471,13 @@ mod tests {
         assert_eq!(parse_time("5:00"), Ok(Duration::from_secs(300)));
         assert_eq!(parse_time(" 1:02:03 "), Ok(Duration::from_secs(3723)));
         assert_eq!(parse_time("7"), Ok(Duration::from_secs(420)));
+        // A number pad has no colon.
+        assert_eq!(parse_time("6.30"), Ok(Duration::from_secs(390)));
+        assert_eq!(parse_time("6,30"), Ok(Duration::from_secs(390)));
+        assert_eq!(parse_time("1.02.03"), Ok(Duration::from_secs(3723)));
+        assert!(parse_time("6.5").is_err());
+        assert!(parse_time("6.60").is_err());
+        assert!(parse_time("0.00").is_err());
     }
 
     #[test]

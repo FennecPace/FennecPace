@@ -427,19 +427,48 @@ pub enum UiIntent {
     ChooseImport(i32),
     /// Your data, the desktop's chooser: close it without choosing.
     CancelImportChoice,
-    /// Phone transfer: open "Send to phone" and offer the data on the local network.
+    /// Device transfer: open "Send to another device" with "Everything" chosen (the settings
+    /// and all workouts), every workout ticked for "Workouts only".
     SendToPhone,
-    /// Phone transfer: the send sheet was closed; the offer ends.
+    /// Device transfer: open "Send to another device" with "Workouts only" chosen, every
+    /// workout ticked (from the workout library).
+    SendWorkouts,
+    /// Device transfer, the choice: "Workouts only" (`true`) or "Everything".
+    SendWhat(bool),
+    /// Device transfer, the choice: tick or untick the saved workout at this index.
+    SendPick(i32, bool),
+    /// Device transfer, the choice: tick every workout (`true`) or none.
+    SendPickAll(bool),
+    /// Device transfer, the choice: "Show codes", make the codes of what is chosen; their
+    /// pages turn by themselves.
+    MakeCodes,
+    /// Device transfer: too much for codes; make them of the settings alone.
+    SendWithoutWorkouts,
+    /// Device transfer: show the next code of the set (stops at the last) and stop the pages
+    /// turning by themselves.
+    NextCode,
+    /// Device transfer: show the previous code of the set (stops at the first) and stop the
+    /// pages turning by themselves.
+    PreviousCode,
+    /// Device transfer: "Turn pages by itself" switched on or off on the send sheet.
+    TurnCodes(bool),
+    /// Device transfer: the send sheet was closed.
     CloseSend,
-    /// Phone transfer: open "Receive from another device" with its field for a link.
+    /// Device transfer: open "Receive from another device" with its field for a link.
     ReceiveData,
-    /// Phone transfer: a link arrived, scanned (opened in the app by the system) or pasted.
-    /// It is input from anywhere: it leads to a question at most.
+    /// Device transfer: a link arrived, scanned (opened in the app by the system) or pasted.
+    /// It is input from anywhere: it adds one part to the codes collected, at most.
     OpenLink(crate::transfer::link::LinkText),
-    /// Phone transfer: the user agreed to fetch from the device the link names.
-    AcceptTransfer,
-    /// Phone transfer: the receive sheet was closed or cancelled.
+    /// Device transfer: the receive sheet was closed or cancelled; the codes collected go.
     CloseReceive,
+    /// Device transfer: "Scan codes", open the app's own camera scanner (where the platform
+    /// has one).
+    ScanCodes,
+    /// Device transfer: the app's scanner decoded a code with the app's link scheme. Taken as
+    /// [`Self::OpenLink`] is, and answered to the scanner ([`Command::ScanAnswer`]).
+    ScannedLink(crate::transfer::link::LinkText),
+    /// Device transfer: what the platform reports about its scanner.
+    Scanner(crate::transfer::scan::ScanEvent),
     /// Workout library: export or import workout files (feature `workout-sharing`).
     WorkoutShare(super::workout_share::ShareIntent),
     /// A quick speed button was tapped, 0.01 km/h: requested like any speed, unless the
@@ -630,14 +659,10 @@ pub enum Input {
     WorkoutFile(super::workout_share::FileAnswer),
     /// The answer to [`Command::ApplyImport`]: the runs are stored; the rest is for the model.
     Imported(Result<Box<crate::backup::Imported>, String>),
-    /// The answer to [`Command::OfferTransfer`]: the link for the code, or why there is no
-    /// offer.
-    TransferOffered(Result<super::transfer::Offered, String>),
-    /// The offer's thread reports where it stands.
-    TransferProgress(crate::transfer::send::Progress),
-    /// The answer to [`Command::FetchTransfer`]: what the fetched and checked data file holds
-    /// (the driver keeps it, as after [`Command::FindImport`]), or why nothing was received.
-    TransferFetched(Result<super::data::Preview, String>),
+    /// The answer to [`Command::ReadCodes`]: what the unpacked and checked set holds (a data
+    /// set of everything the driver keeps, as after [`Command::FindImport`]; or workouts
+    /// alone, for the import sheet of workout files), or why it is no data set.
+    CodesRead(Result<super::transfer::Received, String>),
     /// The platform's foot pod reached this state (after [`Command::FootPodStart`]).
     FootPod(super::foot_pod::PodState),
     /// A diagnostics note of the platform's foot pod: for the session log only, rate-limited;
@@ -795,24 +820,17 @@ pub enum Command {
     ApplyImport,
     /// Let the kept file go.
     ForgetImport,
-    /// Phone transfer: write the data file as [`Command::ExportData`] would, offer it once on
-    /// the local network and report [`Input::TransferOffered`], then
-    /// [`Input::TransferProgress`] as it goes.
-    OfferTransfer {
-        /// The settings in force.
-        settings: Box<Settings>,
-        /// The saved workouts.
-        workouts: Vec<Workout>,
-        /// The saved devices.
-        devices: Vec<SavedDevice>,
-    },
-    /// Phone transfer: stop listening; the offer is over.
-    EndOffer,
-    /// Phone transfer: fetch the data file from the device this checked link names, check
-    /// all of it, keep it, and report [`Input::TransferFetched`]. Nothing is written.
-    FetchTransfer(crate::transfer::link::Link),
-    /// Phone transfer: let the fetch under way go; its answer is not wanted any more.
-    CancelFetch,
+    /// Device transfer: unpack and check the bytes of a complete set of codes (its checksum
+    /// held), keep the data set, and report [`Input::CodesRead`]. Nothing is written.
+    ReadCodes(crate::transfer::Packed),
+    /// Device transfer: open the platform's camera scanner (its permission question first).
+    /// What follows comes back as [`UiIntent::Scanner`] and [`UiIntent::ScannedLink`].
+    OpenScanner,
+    /// Device transfer: show this in the open scanner, closing it on `finish`.
+    ScanAnswer(crate::transfer::scan::ScanAnswer),
+    /// Device transfer: ask the platform's scanner again whether it has a camera (the receive
+    /// sheet opened); the answer comes back as [`crate::transfer::scan::ScanEvent::Available`].
+    RecheckScanner,
     /// Write these workouts into one workout file ([`crate::workout_file`]) where the user
     /// finds it and report [`Input::WorkoutFile`] with the result.
     ExportWorkouts(Vec<Workout>),

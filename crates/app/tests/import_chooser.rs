@@ -95,7 +95,7 @@ fn a_file_chosen_in_the_list_is_checked_and_a_cancelled_list_says_nothing() {
             speaker: None,
             foot_pod: None,
             zone: None,
-            transfer_address: None,
+            scanner: None,
         },
     )
     .expect("controller");

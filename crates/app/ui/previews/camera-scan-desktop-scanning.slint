@@ -1,0 +1,28 @@
+// Preview only: "Scan codes" on a computer (Linux, Windows), over the receive sheet: a camera's live picture (here the sample code), two codes of three scanned, two cameras: the chooser shows.
+
+import { CameraScan, Nav, PhoneTransfer, Settings } from "../globals.slint";
+import { Page, TransferReceive } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.settings;
+        Settings.page-tab = 4;
+        PhoneTransfer.send-offered = true;
+        PhoneTransfer.receive-offered = true;
+        PhoneTransfer.scan-offered = true;
+        PhoneTransfer.receive = TransferReceive.open;
+        CameraScan.open = true;
+        CameraScan.live = true;
+        CameraScan.picture = @image-url("sample-qr.png");
+        CameraScan.status = "2 of 3 scanned";
+        CameraScan.cameras = ["Integrated Camera", "USB Webcam"];
+        CameraScan.camera = 1;
+    }
+
+    AppRoot {
+    }
+}

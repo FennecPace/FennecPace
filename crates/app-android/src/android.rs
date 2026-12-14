@@ -157,7 +157,12 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
         foot_pod: Some(Arc::new(crate::foot_pod::ServerPod::new(app.clone()))),
         // The phone's time zone from Java (see `JavaZone`).
         zone: Some(Arc::new(JavaZone)),
-        transfer_address: None,
+        // "Scan codes": the app's own camera scanner, only where there is a camera (see
+        // `scan`).
+        scanner: crate::scan::available(&app).then(|| {
+            Arc::new(crate::scan::CameraScanner::new(app.clone()))
+                as Arc<dyn fennecpace::transfer::scan::CodeScanner>
+        }),
     };
     // Updates: the APK goes to the system installer (see `update`).
     let installer = crate::update::ApkInstaller::new(app.clone());
@@ -165,6 +170,8 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
         .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
     // Transfer links the system opens in the app (see `link`), one that started the app too.
     crate::link::attach(controller.link_opener());
+    // Codes the app's own scanner decodes, and what it reports (see `scan`).
+    crate::scan::attach(controller.scan_door());
     // Workout files handed to the app from outside (see `opened`), one that started it too.
     crate::opened::attach(controller.workout_file_opener());
     // About, "Licences": the notice the APK carries (the built-in text where it cannot be read).
@@ -182,6 +189,7 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
     let _run_watch = watch_run(&window, app);
     let result = window.run();
     crate::link::detach();
+    crate::scan::detach();
     crate::opened::detach();
     controller.shut_down();
     crate::voice::close();

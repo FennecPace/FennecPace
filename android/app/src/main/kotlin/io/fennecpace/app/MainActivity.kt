@@ -49,7 +49,10 @@ import kotlin.concurrent.thread
  * - turns Back into "move to the background", so Back never ends the app (and with it the link
  *   to the treadmill) during a run,
  * - hands a checked update (APK) to the system installer and opens a release page in the
- *   browser.
+ *   browser,
+ * - "Scan codes" (phone transfer): says whether there is a camera, asks for the camera
+ *   permission when the user taps the button and opens [ScannerActivity], and passes the
+ *   library's answers to it.
  */
 class MainActivity : NativeActivity() {
 
@@ -128,8 +131,10 @@ class MainActivity : NativeActivity() {
         }
 
     /**
-     * Phone transfer: hands the text of a `fennecpace://receive` link to the native side, which
-     * checks it and asks the user. Anything else is ignored. The link holds a secret: it is not
+     * Phone transfer: hands the text of a `fennecpace://data` link (one QR code of a computer's
+     * "Send to phone") to the native side, which checks it, collects the codes of one set and
+     * asks the user before it imports. An old `fennecpace://receive` link goes the same way and
+     * gets a sentence. Anything else is ignored. The link holds the user's data: it is not
      * logged, and it is dropped from the activity's intent.
      */
     private fun handleLink(intent: Intent) {
@@ -165,6 +170,9 @@ class MainActivity : NativeActivity() {
         }
         if (requestCode == REQUEST_FOOT_POD) {
             footPodAnswered()
+        }
+        if (requestCode == REQUEST_CAMERA) {
+            cameraAnswered()
         }
     }
 
@@ -635,6 +643,62 @@ class MainActivity : NativeActivity() {
         }
     }
 
+    // --- "Scan codes" (phone transfer) --------------------------------------------------------
+
+    /**
+     * Called by the native library once at start: whether the phone has a camera. Without
+     * one the app offers no scanner. The manifest does not require a camera.
+     */
+    @Suppress("unused")
+    fun hasCamera(): Boolean = packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+
+    /**
+     * Called by the native library (on its controller thread) when the user taps "Scan codes"
+     * and receiving is possible now: asks for the camera permission at this moment if it is
+     * not granted, then opens [ScannerActivity]. A refusal goes back as
+     * [CodeScan.EVENT_DENIED] or, when the system will not ask again,
+     * [CodeScan.EVENT_DENIED_FOR_GOOD].
+     */
+    @Suppress("unused")
+    fun openScanner() {
+        runOnUiThread {
+            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                startScanner()
+            } else {
+                requestPermissions(arrayOf(Manifest.permission.CAMERA), REQUEST_CAMERA)
+            }
+        }
+    }
+
+    /**
+     * Called by the native library (on its controller thread) with what the scanner shows for
+     * a code it decoded, and whether it closes. Dropped when no scanner is open.
+     */
+    @Suppress("unused")
+    fun scanAnswer(line: String, finish: Boolean) {
+        runOnUiThread { CodeScan.current?.get()?.show(line, finish) }
+    }
+
+    private fun startScanner() {
+        try {
+            startActivity(Intent(this, ScannerActivity::class.java))
+        } catch (e: ActivityNotFoundException) {
+            CodeScan.nativeScannerEvent(CodeScan.EVENT_CAMERA_FAILED)
+        }
+    }
+
+    private fun cameraAnswered() {
+        when {
+            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED ->
+                startScanner()
+            // Refused, and the system would ask again next time.
+            shouldShowRequestPermissionRationale(Manifest.permission.CAMERA) ->
+                CodeScan.nativeScannerEvent(CodeScan.EVENT_DENIED)
+            // "Don't ask again", or refused twice: only the system's settings can allow it.
+            else -> CodeScan.nativeScannerEvent(CodeScan.EVENT_DENIED_FOR_GOOD)
+        }
+    }
+
     private external fun nativeDataFilePicked(path: String, name: String)
 
     private external fun nativeDataFileFailed(name: String, reason: String)
@@ -656,8 +720,9 @@ class MainActivity : NativeActivity() {
         const val LIBRARY = "fennecpace_android"
         const val LINK_SCHEME = "fennecpace"
 
-        // More than any real link has (160 bytes); the native side refuses longer ones.
-        const val MAX_LINK_CHARS = 512
+        // More than any real link has (2,504 characters for a full code); the native side
+        // refuses longer ones.
+        const val MAX_LINK_CHARS = 4096
         const val REQUEST_PERMISSIONS = 1
 
         /** Suffix of the FileProvider authority in the manifest (after the application id). */
@@ -730,6 +795,8 @@ class MainActivity : NativeActivity() {
             }
 
         const val REQUEST_FOOT_POD = 3
+
+        const val REQUEST_CAMERA = 4
 
         /**
          * What the foot pod needs on this Android version and has to ask for: Android 12+

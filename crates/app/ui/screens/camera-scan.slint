@@ -1,0 +1,107 @@
+// The computer's code scanner (`CameraScan`, see `transfer::webcam`): "Scan codes" on Linux and
+// Windows with a camera of the computer. The camera's live picture in a frame of fixed size,
+// one status line in a slot of fixed height (the same words as a phone's scanner: "Point the
+// camera at the codes, one after another.", then "2 of 3 scanned"; or why the camera cannot be
+// used), the camera chooser in a slot of its own that stays empty with one camera, and Cancel
+// (Close once the camera cannot be used). Escape is Cancel. Nothing moves between the states.
+// The scanner closes the sheet by itself once the set is complete; the import's confirmation
+// follows.
+
+import { Theme } from "../theme/tokens.slint";
+import { Body, Button, ButtonMetrics, ButtonSize, CameraView, Choice, Sheet, Small } from "../components/kit.slint";
+
+export component CameraScanSheet {
+    in property <image> picture;
+    in property <bool> live;
+    in property <string> status;
+    in property <bool> trouble;
+    in property <[string]> cameras;
+    in property <int> camera;
+    // The width of the picture's frame (4:3): the host gives what its window allows.
+    in property <length> picture-width: 456px * Theme.zoom;
+    callback cancel();
+    callback escape();
+    callback choose-camera(/* index */ int);
+
+    init => {
+        keys.focus();
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.escape();
+                return accept;
+            }
+            return reject;
+        }
+
+        Sheet {
+            title: "Scan codes";
+
+            HorizontalLayout {
+                alignment: center;
+
+                CameraView {
+                    width: root.picture-width;
+                    height: root.picture-width * 3 / 4;
+                    picture: root.picture;
+                    live: root.live;
+                    label: "Camera picture";
+
+                    if !root.live: Small {
+                        width: parent.width - 2 * Theme.space-lg;
+                        text: root.trouble ? "No picture" : "Starting the camera…";
+                        color: Theme.text-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // The status line: what came of the last code, or why the camera cannot be used.
+            // One slot of fixed height, whatever it says.
+            Rectangle {
+                height: Theme.font-body * 7;
+                vertical-stretch: 0;
+
+                VerticalLayout {
+                    alignment: start;
+
+                    status-line := Body {
+                        text: root.status;
+                        color: root.trouble ? Theme.warning-text : Theme.text;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // The camera chooser, only with more than one camera; its slot stays either way.
+            Rectangle {
+                height: ButtonMetrics.height(ButtonSize.regular);
+                vertical-stretch: 0;
+
+                if root.cameras.length > 1: Choice {
+                    width: parent.width;
+                    height: parent.height;
+                    label: "Camera";
+                    options: root.cameras;
+                    selected: root.camera;
+                    size: ButtonSize.regular;
+                    activated(index) => {
+                        root.choose-camera(index);
+                    }
+                }
+            }
+
+            Button {
+                text: root.trouble ? "Close" : "Cancel";
+                fill: true;
+                clicked => {
+                    root.cancel();
+                }
+            }
+        }
+    }
+}

@@ -1,14 +1,15 @@
 //! Transfer links from outside the app (see `fennecpace::transfer`).
 //!
-//! The phone's camera reads the QR code "Send to phone" shows on a computer and the system
-//! opens its `fennecpace://receive?...` link in this app (the activity's intent filter).
+//! The phone's camera reads a QR code "Send to another device" shows on another device and the system
+//! opens its `fennecpace://data?...` link in this app (the activity's intent filter; an old
+//! `fennecpace://receive` link comes the same way and only gets a sentence).
 //! `MainActivity` hands the link's text here, on the UI thread of the activity: at a cold start
 //! that is before the controller exists, so the link waits here until [`attach`] gives it
 //! somewhere to go.
 //!
 //! The link is untrusted text from any app or web page. Nothing here reads it: the app model
-//! parses it, and what it does at most is ask the user. It holds the transfer's secret, so it
-//! is never logged.
+//! parses it, and what it does at most is ask the user. It holds the user's data, so it is
+//! never logged.
 
 use std::sync::{Mutex, PoisonError};
 

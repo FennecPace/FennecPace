@@ -1,0 +1,23 @@
+// Preview only: Settings on the desktop, "Send to another device": too much for eight codes.
+
+import { Nav, PhoneTransfer, Settings } from "../globals.slint";
+import { Page, TransferSend } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.settings;
+        Settings.page-tab = 4;
+        PhoneTransfer.send-offered = true;
+        PhoneTransfer.receive-offered = true;
+        PhoneTransfer.send = TransferSend.too-much;
+        PhoneTransfer.send-message = "Your settings and workouts need 11 codes; at most 8 are shown, because scanning more is more work than copying a file. Use Export my data (Settings, Data) and copy the file to the other device, or send the settings without the workouts.";
+        PhoneTransfer.send-can-leave-out = true;
+    }
+
+    AppRoot {
+    }
+}

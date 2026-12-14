@@ -49,7 +49,7 @@ Built with Rust and [Slint](https://slint.dev), Bluetooth through `btleplug`.
 
 ## Installing
 
-Packages are attached to each [release](https://github.com/Dardrai/FennecPace/releases):
+Packages are attached to each [release](https://github.com/FennecPace/FennecPace/releases):
 
 | System | File | Install |
 |---|---|---|

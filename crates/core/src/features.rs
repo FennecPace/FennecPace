@@ -90,11 +90,12 @@ pub enum Feature {
     /// watch" on the Devices page is the one switch. Data out only: nothing the watch writes
     /// reaches the belt, and it gates no control of the belt.
     FootPod,
-    /// Phone transfer: a computer offers the user's data once on the local network, started by
-    /// a QR code on its screen, and another device with the app fetches it and imports it after
-    /// the user's confirmation. Gates only the entry points (the two Settings rows and the
-    /// handling of an incoming link). The import it ends in is the ordinary one, refused while
-    /// a treadmill is connected or a run is open; it gates no control of the belt.
+    /// Device transfer (the key keeps its first name, phone transfer): a device shows the
+    /// user's settings and workouts as QR codes that hold the data itself, and another device
+    /// with the app reads them with its camera and imports them after the user's
+    /// confirmation; no network. Stable: always on, the two rows on the Data tab of Settings
+    /// are always there. The import it ends in is the ordinary one, refused while a treadmill
+    /// is connected or a run is open; it gates no control of the belt.
     PhoneTransfer,
     /// Workout files: export one or several workouts from the workout library and import the
     /// workouts of such a file, chosen and renamed by the user, as new workouts. Gates only the
@@ -174,7 +175,7 @@ impl Feature {
             Self::QuickButtonEditor => "Quick button editor",
             Self::VoiceCues => "Voice cues",
             Self::FootPod => "Watch as foot pod",
-            Self::PhoneTransfer => "Phone transfer",
+            Self::PhoneTransfer => "Device transfer",
             Self::WorkoutSharing => "Workout files",
             Self::PaceZones => "Pace zones",
         }
@@ -194,7 +195,7 @@ impl Feature {
             Self::QuickButtonEditor => "Change the quick speed and incline buttons.",
             Self::VoiceCues => "Says the next step, each step start and the end of a workout.",
             Self::FootPod => "Sends the treadmill's speed and distance to a watch.",
-            Self::PhoneTransfer => "Sends your data to a phone on the same network by QR code.",
+            Self::PhoneTransfer => "Settings and workouts as QR codes for another device to scan.",
             Self::WorkoutSharing => "Export and import workouts as files, to share them.",
             Self::PaceZones => "Your own pace zones in Settings; templates run at them.",
         }
@@ -204,7 +205,7 @@ impl Feature {
     #[must_use]
     pub const fn stage(self) -> Stage {
         match self {
-            Self::SimulatedTreadmill | Self::PhoneTransfer => Stage::Experimental,
+            Self::SimulatedTreadmill => Stage::Experimental,
             // The session log is on by default while the first machines are being tried: a
             // tester's debug file then always holds what happened.
             Self::RunLog | Self::MachineCheck | Self::WorkoutSharing | Self::PaceZones => {
@@ -216,7 +217,8 @@ impl Feature {
             | Self::KeepScreenOn
             | Self::QuickButtonEditor
             | Self::VoiceCues
-            | Self::FootPod => Stage::Stable,
+            | Self::FootPod
+            | Self::PhoneTransfer => Stage::Stable,
         }
     }
 
@@ -547,13 +549,26 @@ mod tests {
         let skipped = loaded.apply_persisted_off([
             "unknown",
             "machine-check",
-            "phone-transfer",
+            "simulated-treadmill",
             "heart-rate-zones",
         ]);
-        assert_eq!(skipped, ["unknown", "phone-transfer", "heart-rate-zones"]);
+        assert_eq!(
+            skipped,
+            ["unknown", "simulated-treadmill", "heart-rate-zones"]
+        );
         assert_eq!(loaded, flags);
         assert!(!loaded.is_enabled(Feature::MachineCheck));
         assert!(loaded.is_enabled(Feature::HeartRateZones));
+    }
+
+    #[test]
+    fn phone_transfer_switched_on_while_experimental_still_loads_and_is_not_stored_again() {
+        // A settings file of a version where the transfer was experimental lists its key.
+        let (flags, skipped) = FeatureFlags::from_persisted(["phone-transfer"]);
+        assert!(skipped.is_empty(), "the key is known, not reported");
+        assert_eq!(flags, FeatureFlags::default(), "it changes nothing");
+        assert!(flags.is_enabled(Feature::PhoneTransfer));
+        assert_eq!(flags.persisted_keys().count(), 0);
     }
 
     #[test]

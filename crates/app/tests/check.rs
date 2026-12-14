@@ -96,7 +96,7 @@ fn check_export_and_control_test_with_the_simulator_in_the_real_window() {
             speaker: None,
             foot_pod: None,
             zone: None,
-            transfer_address: None,
+            scanner: None,
         },
     )
     .expect("controller");

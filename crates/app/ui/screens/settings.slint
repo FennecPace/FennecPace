@@ -260,6 +260,8 @@ export component SettingsPage inherits Rectangle {
     in property <bool> data-confirm-open;
     in property <string> data-confirm-file;
     in property <string> data-confirm-counts;
+    // The confirmation is of the device transfer's codes (see `YourData.confirm-partial`).
+    in property <bool> data-confirm-partial;
     in-out property <bool> data-export-open;
     callback export-data();
     callback import-data();
@@ -271,11 +273,14 @@ export component SettingsPage inherits Rectangle {
     in property <string> data-choose-empty;
     callback choose-import(int);
     callback cancel-import-choice();
-    // Phone transfer (see `PhoneTransfer`): its two rows, where the feature is on.
+    // Device transfer (see `PhoneTransfer`): its two rows, where the feature is on.
     in property <bool> transfer-send;
     in property <bool> transfer-receive;
+    // This device has a camera scanner of the app's own: "Scan codes" under "Receive".
+    in property <bool> transfer-scan;
     callback send-to-phone();
     callback receive-data();
+    callback scan-codes();
     // About: the running version and the update checker (see `Updates`).
     in property <string> app-version;
     in property <bool> update-enabled: true;
@@ -323,6 +328,10 @@ export component SettingsPage inherits Rectangle {
     // Height of the search field and the tab bar's cells: a small button's on touch (44 px),
     // a regular one's when dense (small would be 28 px there).
     property <ButtonSize> control-size: Theme.dense ? ButtonSize.regular : ButtonSize.small;
+    // One width for every single button at the end of a row (Export, Import, Export debug
+    // info, Send, Receive, Check now, Show): they stand in one column, whatever their text.
+    // Narrower on a phone, where the wide one would leave the row's text three words a line.
+    property <length> action: (root.stack ? 120px : 160px) * Theme.zoom;
     // Width of a wide control: the slot, or the row when stacked.
     property <length> wide: root.stack ? root.col-w - 2 * Theme.inset : root.control-width;
     // Value slot of a small stepper so the stepper fills the control slot (or the row, stacked).
@@ -445,12 +454,12 @@ export component SettingsPage inherits Rectangle {
         { tab: 5, title: "Licences", sub: root.licences-sub + " License open source third party" },
         // The row shows `safety-sub`; the search also reads the words of the notice.
         { tab: 5, title: "Safety notice", sub: root.safety-sub + " Warranty risk safety key limits" },
-        // Phone transfer (feature `phone-transfer`): rows of the Data tab, shown under its
-        // other rows. They stand last in this table so that no other row's number moves.
-        // 32 Send to phone (a computer), 33 Receive from another device. The search also
-        // reads the words people look for them by.
-        { tab: 4, title: "Send to phone", sub: "Shows a QR code. The phone fetches your data over your Wi-Fi." + " sync transfer barcode" },
-        { tab: 4, title: "Receive from another device", sub: "Takes the data a computer offers with Send to phone." + " sync transfer QR code link" },
+        // Device transfer (feature `phone-transfer`, stable): rows of the Data tab, shown under
+        // its other rows. They stand last in this table so that no other row's number moves.
+        // 32 Send to another device, 33 Receive from another device. The search also reads the
+        // words people look for them by ("phone" from when it was the phone transfer).
+        { tab: 4, title: "Send to another device", sub: root.send-sub + " phone sync transfer barcode" },
+        { tab: 4, title: "Receive from another device", sub: root.receive-scan-sub + " phone sync transfer QR code link" },
         // Pace (feature `pace-zones`): 34 Pace zones (with the zone list), 35 Threshold pace,
         // 36 Threshold heart rate. Appended, so no other row's number moves.
         { tab: 6, title: "Pace zones", sub: "Workout templates and zone steps run at the middle of a zone. Zones may overlap or leave gaps." },
@@ -458,8 +467,9 @@ export component SettingsPage inherits Rectangle {
         { tab: 6, title: "Threshold heart rate", sub: "Optional. Typed by hand like the pace; the app does not measure it." },
     ];
     property <string> safety-sub: "What you agreed to before your first run.";
-    property <string> send-sub: "Shows a QR code. The phone fetches your data over your Wi-Fi.";
-    property <string> receive-sub: "Takes the data a computer offers with Send to phone.";
+    property <string> send-sub: "Shows your settings and workouts as QR codes for another device to scan.";
+    property <string> receive-sub: "Takes the settings and workouts from the QR codes another device shows.";
+    property <string> receive-scan-sub: root.receive-sub + " Scan codes reads them with this device's camera.";
     property <string> licences-sub: "Of the app and everything it is built with.";
     // The first row of each tab, and one past the last row.
     property <[int]> tab-start: [0, 8, 15, 19, 25, 28, 32];
@@ -1169,6 +1179,7 @@ export component SettingsPage inherits Rectangle {
 
                         suggest-zones := ThresholdActions {
                             stacked: root.stack;
+                            slot: root.control-width;
                             what: "threshold pace";
                             suggest-text: "Suggest zones";
                             available: root.threshold-pace != "";
@@ -1219,6 +1230,7 @@ export component SettingsPage inherits Rectangle {
 
                     if root.shown(36): suggest-hr-zones := ThresholdActions {
                         stacked: root.stack;
+                        slot: root.control-width;
                         what: "threshold heart rate";
                         suggest-text: "Suggest heart-rate zones";
                         available: root.threshold-hr > 0;
@@ -1400,6 +1412,7 @@ export component SettingsPage inherits Rectangle {
                         subtitle-lines: 0;
 
                         Button {
+                            width: root.action;
                             text: "Export";
                             size: ButtonSize.small;
                             enabled: !root.data-busy;
@@ -1415,6 +1428,7 @@ export component SettingsPage inherits Rectangle {
                         subtitle-lines: 0;
 
                         Button {
+                            width: root.action;
                             text: "Import";
                             size: ButtonSize.small;
                             enabled: !root.data-busy;
@@ -1429,12 +1443,12 @@ export component SettingsPage inherits Rectangle {
                         // One text whatever is switched.
                         subtitle: root.rows[27].sub;
                         subtitle-lines: 0;
-                        trailing-width: root.slot;
                         stacked: root.stack;
 
                         Button {
-                            // The same slot as the other controls, whichever text it shows.
-                            width: root.wide;
+                            // The other buttons' width, whichever text it shows; the row's
+                            // when it stands under its text.
+                            width: root.stack ? root.wide : root.action;
                             size: ButtonSize.small;
                             fill: true;
                             text: root.log-exporting ? "Exporting…" : "Export debug info";
@@ -1451,6 +1465,7 @@ export component SettingsPage inherits Rectangle {
                         subtitle-lines: 0;
 
                         Button {
+                            width: root.action;
                             text: "Send";
                             size: ButtonSize.small;
                             enabled: !root.data-busy;
@@ -1460,17 +1475,35 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
+                    // Where the device can scan, "Scan codes" stands under "Receive", in the
+                    // same column and width; elsewhere the row is as it always was.
                     if root.shown(33): receive-data := ListRow {
                         title: root.rows[33].title;
-                        subtitle: root.receive-sub;
+                        subtitle: root.transfer-scan ? root.receive-scan-sub : root.receive-sub;
                         subtitle-lines: 0;
 
-                        Button {
-                            text: "Receive";
-                            size: ButtonSize.small;
-                            enabled: !root.data-busy;
-                            clicked => {
-                                root.receive-data();
+                        VerticalLayout {
+                            spacing: Theme.space-xs;
+                            alignment: center;
+
+                            Button {
+                                width: root.action;
+                                text: "Receive";
+                                size: ButtonSize.small;
+                                enabled: !root.data-busy;
+                                clicked => {
+                                    root.receive-data();
+                                }
+                            }
+
+                            if root.transfer-scan: scan-codes := Button {
+                                width: root.action;
+                                text: "Scan codes";
+                                size: ButtonSize.small;
+                                enabled: !root.data-busy;
+                                clicked => {
+                                    root.scan-codes();
+                                }
                             }
                         }
                     }
@@ -1505,6 +1538,7 @@ export component SettingsPage inherits Rectangle {
                             subtitle-lines: 1;
 
                             Button {
+                                width: root.action;
                                 text: "Check now";
                                 size: ButtonSize.small;
                                 enabled: root.update-can-check;
@@ -1575,6 +1609,7 @@ export component SettingsPage inherits Rectangle {
                         subtitle-lines: 0;
 
                         Button {
+                            width: root.action;
                             text: "Show";
                             size: ButtonSize.small;
                             clicked => {
@@ -1589,6 +1624,7 @@ export component SettingsPage inherits Rectangle {
                         subtitle-lines: 0;
 
                         Button {
+                            width: root.action;
                             text: "Show";
                             size: ButtonSize.small;
                             label: "Show the safety notice";
@@ -1743,10 +1779,12 @@ export component SettingsPage inherits Rectangle {
 
         Sheet {
             title: "Import this data?";
-            text: root.data-confirm-counts + " in " + root.data-confirm-file + ".";
+            text: root.data-confirm-partial ? "Settings with pace and heart-rate zones, and " + root.data-confirm-counts + ", from " + root.data-confirm-file + "."
+                : root.data-confirm-counts + " in " + root.data-confirm-file + ".";
 
             Small {
-                text: "Your settings and workouts are replaced by the file's. Saved devices are merged; the file's entry wins. Runs are added; runs you have stay, nothing is doubled, and beyond 500 runs the oldest go. Your current settings file is kept as a backup.";
+                text: root.data-confirm-partial ? "Your settings (with the pace and heart-rate zones) and your workouts are replaced by these. Your runs and saved devices stay as they are. Your current settings file is kept as a backup."
+                    : "Your settings and workouts are replaced by the file's. Saved devices are merged; the file's entry wins. Runs are added; runs you have stay, nothing is doubled, and beyond 500 runs the oldest go. Your current settings file is kept as a backup.";
                 color: Theme.text-secondary;
                 wrap: word-wrap;
             }

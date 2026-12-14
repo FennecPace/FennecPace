@@ -38,6 +38,11 @@
 //! [`MAX_RUNS`](crate::model::history::MAX_RUNS) bound drops the oldest beyond it. The model
 //! refuses an import while a treadmill is connected or a run is open.
 //!
+//! The phone transfer's codes ([`crate::transfer`]) go through the same confirmation and
+//! [`apply`] with [`Scope::SettingsAndWorkouts`]: settings and workouts are replaced as above
+//! (and the settings file copied first), while runs and saved devices are not touched at all,
+//! and the device's own heart-rate sensor stays chosen.
+//!
 //! How the file is picked is the platform's ([`pick::ImportPicker`]): on the desktop the
 //! system's file dialog, anywhere on the computer ([`crate::file_dialog`]); where none can be opened the user
 //! chooses in the app from the `fennecpace-data-*.json` files in the folders exports go to
@@ -178,6 +183,18 @@ struct FileDto {
     runs: Vec<Box<RawValue>>,
 }
 
+/// What an import replaces and adds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Scope {
+    /// A data file: settings and workouts replaced, devices merged, runs added.
+    #[default]
+    Everything,
+    /// The codes of the phone transfer ([`crate::transfer`]): settings (with the zones) and
+    /// workouts replaced; this device's runs, saved devices and heart-rate sensor stay as
+    /// they are.
+    SettingsAndWorkouts,
+}
+
 /// A data file that passed every check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataFile {
@@ -189,6 +206,8 @@ pub struct DataFile {
     pub devices: SavedDevices,
     /// Runs with their series.
     pub runs: Vec<StoredRun>,
+    /// What an import of it replaces.
+    pub scope: Scope,
 }
 
 /// Why a part is not usable: a newer version of its own file, or its parser's error.
@@ -255,6 +274,7 @@ pub fn parse(text: &str) -> Result<DataFile, String> {
         workouts,
         devices,
         runs: list,
+        scope: Scope::Everything,
     })
 }
 
@@ -350,6 +370,8 @@ pub struct Imported {
     pub runs_added: usize,
     /// Runs that could not be stored.
     pub runs_failed: usize,
+    /// What the import replaces.
+    pub scope: Scope,
 }
 
 /// The copy an import keeps of the settings file at `path`.
@@ -373,10 +395,14 @@ pub fn apply(store: &mut Store, data: DataFile) -> Result<Imported, String> {
         fs::copy(path, before_import_path(path))
             .map_err(|e| format!("the current settings could not be backed up: {e}"))?;
     }
-    let runs_in_file = data.runs.len();
+    // Only a whole data file brings runs and devices; the phone transfer's codes never do,
+    // and whatever such a set might claim, nothing of it reaches the runs or the devices.
+    let everything = data.scope == Scope::Everything;
+    let runs: &[StoredRun] = if everything { &data.runs } else { &[] };
+    let runs_in_file = runs.len();
     let mut saved = Vec::new();
     let mut runs_failed = 0;
-    for run in &data.runs {
+    for run in runs {
         if store.runs().contains(run.info.id) {
             continue;
         }
@@ -393,10 +419,15 @@ pub fn apply(store: &mut Store, data: DataFile) -> Result<Imported, String> {
     Ok(Imported {
         settings: data.settings,
         workouts: data.workouts,
-        devices: data.devices.list().to_vec(),
+        devices: if everything {
+            data.devices.list().to_vec()
+        } else {
+            Vec::new()
+        },
         runs_in_file,
         runs_added,
         runs_failed,
+        scope: data.scope,
     })
 }
 

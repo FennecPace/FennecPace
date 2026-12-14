@@ -210,7 +210,7 @@ fn every_template_fits_the_phone_editor_and_the_list_after_it() {
             speaker: None,
             foot_pod: None,
             zone: None,
-            transfer_address: None,
+            scanner: None,
         },
     )
     .expect("controller");

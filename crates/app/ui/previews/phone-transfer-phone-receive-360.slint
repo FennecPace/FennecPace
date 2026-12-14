@@ -1,0 +1,29 @@
+// Preview only: the phone (360 px wide) after its camera opened the links of codes 1 and 3 of three: code 2 is missing.
+// The phone has a camera, so "Scan codes" stands beside Cancel (`phone-transfer-phone-receive-412`:
+// one without).
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, PhoneTransfer } from "../globals.slint";
+import { Page, TransferReceive } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 780px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.history;
+        PhoneTransfer.receive-offered = true;
+        PhoneTransfer.scan-offered = true;
+        PhoneTransfer.receive = TransferReceive.open;
+        PhoneTransfer.receive-slots = [true, false, true];
+        PhoneTransfer.receive-have = 2;
+        PhoneTransfer.receive-count = 3;
+        PhoneTransfer.receive-message = "";
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

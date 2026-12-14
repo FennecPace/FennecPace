@@ -931,6 +931,9 @@ export global YourData {
     in property <bool> confirm-open: false;
     in property <string> confirm-file: "";
     in property <string> confirm-counts: "";
+    // The confirmation is of the phone transfer's codes: settings and workouts are replaced,
+    // runs and saved devices stay.
+    in property <bool> confirm-partial: false;
     // The desktop's chooser: the data files found, or where the app looked (see
     // `ImportChooserSheet`).
     in property <bool> choose-open: false;
@@ -947,34 +950,96 @@ export global YourData {
     callback cancel-import-choice();
 }
 
-// Phone transfer (feature `phone-transfer`): a computer offers the user's data once on the local
-// network behind a QR code ("Send to phone"), another device with the app fetches it ("Receive
-// from another device", or the code's link opened by the phone's system). What is fetched goes
-// on as an import of `YourData`, with its confirmation; a link alone changes nothing.
+// Device transfer (feature `phone-transfer`, stable: always on): the QR codes hold the settings
+// and workouts themselves ("Send to another device", one code or a few, "Code 1 of 3", the
+// pages turning by themselves); the receiving device's scanner or a phone's camera app opens
+// each code's link in the app, which collects the codes of one set ("Receive from another
+// device", "2 of 3 codes scanned"). A complete set goes on as an import of `YourData`, with
+// its confirmation; a link alone changes nothing.
 export global PhoneTransfer {
-    // The Settings rows: the feature is on (and, to send, this is a computer).
+    // The Settings rows (always offered while the feature is stable).
     in property <bool> send-offered: false;
     in property <bool> receive-offered: false;
+    // The feature is on and this device has a camera scanner of the app's own (Android with
+    // a camera, a computer with a camera listed): "Scan codes" on the receive row and in the
+    // receive sheet.
+    in property <bool> scan-offered: false;
     in property <TransferSend> send: TransferSend.closed;
-    // The QR code of the offer's link, light border included; empty when none is offered.
+    // The choice: "Workouts only" (else "Everything"); what "Everything" carries; the saved
+    // workouts' names and whether each is ticked; the line on what is chosen and the codes it
+    // makes, or why nothing can be sent (a warning then); whether "Show codes" works.
+    in property <bool> send-workouts-only: false;
+    in property <string> send-everything: "";
+    in property <[string]> send-names: [];
+    in property <[bool]> send-picked: [];
+    in property <string> send-summary: "";
+    in property <bool> send-summary-warning: false;
+    in property <bool> send-can-make: false;
+    // The QR code shown, light border included; empty when none is.
     in property <image> code;
-    // This computer's address on the local network.
-    in property <string> send-address: "";
-    // Why nothing was sent.
+    // Which code is shown, from 1, and how many there are.
+    in property <int> send-page: 0;
+    in property <int> send-pages: 0;
+    // One line on what the codes hold and what they do not.
+    in property <string> send-contents: "";
+    // Too much for codes, or why there are none.
     in property <string> send-message: "";
+    // Too much for codes, and there are workouts to leave out.
+    in property <bool> send-can-leave-out: false;
+    // More than one code: "Turn pages by itself" can be switched.
+    in property <bool> send-can-turn: false;
+    // The pages turn by themselves now (the model turns them on its tick).
+    in property <bool> send-turning: false;
     in property <TransferReceive> receive: TransferReceive.closed;
-    // The address the link names.
-    in property <string> receive-from: "";
-    // Why nothing was received.
+    // The codes of the set being collected, in order: whether each is there.
+    in property <[bool]> receive-slots: [];
+    in property <int> receive-have: 0;
+    in property <int> receive-count: 0;
+    // About the last link, or why nothing was received.
     in property <string> receive-message: "";
 
     callback send-to-phone();
+    // From the workout library: the sheet opens with "Workouts only" chosen.
+    callback send-workouts();
+    // The choice: "Workouts only" or "Everything"; tick a workout; all or none; "Show codes".
+    callback send-what(/* workouts only */ bool);
+    callback send-pick(/* index */ int, bool);
+    callback send-pick-all(/* all */ bool);
+    callback make-codes();
+    callback send-without-workouts();
+    callback next-code();
+    callback previous-code();
+    // "Turn pages by itself" switched on or off.
+    callback turn-codes(/* on */ bool);
     callback close-send();
     callback receive-data();
+    // Opens the app's camera scanner (its refusals are checked first).
+    callback scan-codes();
     // A pasted link, as typed.
     callback open-link(/* link */ string);
-    callback accept();
     callback close-receive();
+}
+
+// The computer's code scanner ("Scan codes" on Linux and Windows, see `transfer::webcam`): a
+// sheet over everything with the camera's live picture, one status line ("2 of 3 scanned", or
+// why the camera cannot be used), a chooser where there is more than one camera, and Cancel.
+// Set by the scanner itself, not by the model's view; it closes by itself once the set is
+// complete, and the import's confirmation follows.
+export global CameraScan {
+    in property <bool> open: false;
+    // The newest picture; shown while `live`.
+    in property <image> picture;
+    in property <bool> live: false;
+    in property <string> status: "";
+    // The camera cannot be used: `status` says why and Cancel reads Close.
+    in property <bool> trouble: false;
+    // The cameras listed, by name, and the one in use.
+    in property <[string]> cameras: [];
+    in property <int> camera: 0;
+
+    callback cancel();
+    callback escape();
+    callback choose-camera(/* index */ int);
 }
 
 // Workout files in the workout library (feature `workout-sharing`, see
@@ -1017,6 +1082,8 @@ export global WorkoutShare {
     // The import sheet.
     in property <bool> review-open: false;
     in property <string> review-file: "";
+    // The sheet's text: where the workouts come from and what the import does.
+    in property <string> review-text: "";
     in property <[ShareRow]> rows: [];
     in property <string> confirm-text: "Import";
     in property <bool> can-confirm: false;

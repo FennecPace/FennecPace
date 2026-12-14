@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Bluetooth LE: optional, so that the app (and its simulated treadmill) also installs on
          devices without it. -->
@@ -12,6 +13,11 @@
         android:required="false" />
     <uses-feature
         android:name="android.hardware.location"
+        android:required="false" />
+    <!-- "Scan codes" (phone transfer): optional, so that the app also installs without a
+         camera; the button is not shown there. -->
+    <uses-feature
+        android:name="android.hardware.camera"
         android:required="false" />
 
     <!-- Android 11 and older: legacy Bluetooth permissions, and location for BLE scans. -->
@@ -42,12 +48,12 @@
 
     <!-- Updates (Settings, About): the app asks the project's release feed and downloads a
          newer APK; the system installer installs it after the user confirms. -->
-    <!-- Phone transfer (receiving from a computer on the same network) uses INTERNET too. It
-         is local network traffic: once the app targets SDK 37 it also needs
-         ACCESS_LOCAL_NETWORK, declared here and asked for at run time, or the connection
-         times out. At target SDK 36 the system grants local network access with INTERNET. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- "Scan codes" (phone transfer): asked for only when the user taps the button. Without
+         it the phone's camera app can scan the codes instead. -->
+    <uses-permission android:name="android.permission.CAMERA" />
 
     <!-- Voice cues: Android 11+ only lets the app see the text-to-speech engines it asks for. -->
     <queries>
@@ -80,14 +86,19 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Phone transfer: the camera app opens the link of the QR code a computer shows
-                 ("Send to phone"). BROWSABLE, or camera apps and browsers do not offer the
-                 app; so any page can send such a link, and the app treats it as untrusted: it
-                 asks before it connects, and only connects to a local address. -->
+            <!-- Phone transfer: the camera app opens the link of a QR code a computer shows
+                 ("Send to phone"); the link holds the data itself. BROWSABLE, or camera apps
+                 and browsers do not offer the app; so any page can send such a link, and the
+                 app treats it as untrusted: it checks every length and the checksum, and
+                 imports nothing before the user confirms. "receive" is the link of older
+                 versions, which only gets a sentence asking to update both devices. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="data"
+                    android:scheme="fennecpace" />
                 <data
                     android:host="receive"
                     android:scheme="fennecpace" />
@@ -159,6 +170,21 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/report_paths" />
         </provider>
+
+        <!-- "Scan codes": the app's own QR scanner for the codes of "Send to phone". Started by
+             MainActivity only, upright and full screen; it hands each decoded text to the
+             native library and holds none. -->
+        <activity
+            android:name=".ScannerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.FennecPace.Scanner" />
+        <!-- The scanner library's own ready-made activity: not used (the app has its own above),
+             so it is not in the app at all. -->
+        <activity
+            android:name="com.journeyapps.barcodescanner.CaptureActivity"
+            tools:node="remove" />
 
         <service
             android:name=".RunService"

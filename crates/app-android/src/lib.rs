@@ -22,9 +22,12 @@
 //! - "Open with" and "Share" on a workout file in another app (`opened`): the activity copies
 //!   the document as for the picker and hands the copy here; it goes the picker's way from
 //!   there (`fennecpace::open_with`), up to the same import sheet.
-//! - Phone transfer (feature `phone-transfer`): the system opens a `fennecpace://receive` link,
-//!   read by the camera from the QR code a computer shows, in the activity; it hands the text
-//!   here (`link`) and the app asks the user. The phone offers no "Send to phone".
+//! - Device transfer (feature `phone-transfer`): the system opens a `fennecpace://data` link,
+//!   read by the camera from a QR code another device shows, in the activity; it hands the text
+//!   here (`link`), the app collects the codes of one set and asks the user before it imports.
+//!   "Send to another device" shows the codes here as on a desktop. "Scan codes" opens the app's own
+//!   camera scanner (`scan`, `ScannerActivity.kt`) where the phone has a camera; its codes
+//!   take the same way to the same collection.
 //! - "Send speed to a watch" (feature `foot-pod`) runs the app's own GATT server and advertiser
 //!   (`foot_pod`, `FootPodServer.kt`): the phone acts as a foot pod. Desktops have none.
 //! - Updates (Settings, "About"): the APK of a newer release is downloaded into the app's own
@@ -46,6 +49,8 @@ mod link;
 mod opened;
 #[cfg(target_os = "android")]
 mod pick;
+#[cfg(target_os = "android")]
+mod scan;
 #[cfg(target_os = "android")]
 mod update;
 #[cfg(target_os = "android")]

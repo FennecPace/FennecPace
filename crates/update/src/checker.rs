@@ -536,14 +536,14 @@ mod tests {
     fn release(tag: &str) -> Release {
         let label = tag.trim_start_matches('v');
         let body = format!(
-            r#"{{"tag_name":"{tag}","html_url":"https://github.com/Dardrai/FennecPace/releases/tag/{tag}",
+            r#"{{"tag_name":"{tag}","html_url":"https://github.com/FennecPace/FennecPace/releases/tag/{tag}",
                "prerelease":{},"assets":[
                {{"name":"fennecpace-{label}-linux-x86_64.tar.gz","size":10,
-                 "browser_download_url":"https://github.com/Dardrai/FennecPace/releases/download/{tag}/fennecpace-{label}-linux-x86_64.tar.gz"}},
+                 "browser_download_url":"https://github.com/FennecPace/FennecPace/releases/download/{tag}/fennecpace-{label}-linux-x86_64.tar.gz"}},
                {{"name":"SHA256SUMS","size":100,
-                 "browser_download_url":"https://github.com/Dardrai/FennecPace/releases/download/{tag}/SHA256SUMS"}},
+                 "browser_download_url":"https://github.com/FennecPace/FennecPace/releases/download/{tag}/SHA256SUMS"}},
                {{"name":"SHA256SUMS.asc","size":228,
-                 "browser_download_url":"https://github.com/Dardrai/FennecPace/releases/download/{tag}/SHA256SUMS.asc"}}]}}"#,
+                 "browser_download_url":"https://github.com/FennecPace/FennecPace/releases/download/{tag}/SHA256SUMS.asc"}}]}}"#,
             tag.contains('-')
         );
         parse_one(body.as_bytes()).expect("release")
@@ -572,7 +572,8 @@ mod tests {
         assert_eq!(
             first,
             vec![Effect::Check {
-                url: "https://api.github.com/repos/Dardrai/FennecPace/releases/latest".to_owned(),
+                url: "https://api.github.com/repos/FennecPace/FennecPace/releases/latest"
+                    .to_owned(),
                 list: false
             }]
         );
@@ -678,7 +679,7 @@ mod tests {
         assert!(c.can_update(false));
         assert_eq!(
             c.page(),
-            Some("https://github.com/Dardrai/FennecPace/releases/tag/v0.7.2")
+            Some("https://github.com/FennecPace/FennecPace/releases/tag/v0.7.2")
         );
         assert_eq!(c.note(false), "");
     }
@@ -841,7 +842,7 @@ mod tests {
         c2.offer = c2.offer.take().map(|mut r| {
             r.assets[0].name = "fennecpace-0.7.2-windows-x86_64-setup.exe".to_owned();
             r.assets[0].url = format!(
-                "https://github.com/Dardrai/FennecPace/releases/download/v0.7.2/{}",
+                "https://github.com/FennecPace/FennecPace/releases/download/v0.7.2/{}",
                 r.assets[0].name
             );
             r

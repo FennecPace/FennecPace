@@ -130,9 +130,9 @@ Section "${Product}" SectionApp
   WriteRegStr HKCU "${UninstallKey}" "DisplayVersion" "${AppVersion}"
   WriteRegStr HKCU "${UninstallKey}" "DisplayIcon" "$INSTDIR\fennecpace.ico"
   WriteRegStr HKCU "${UninstallKey}" "Publisher" "${Product}"
-  WriteRegStr HKCU "${UninstallKey}" "URLInfoAbout" "https://github.com/Dardrai/FennecPace"
-  WriteRegStr HKCU "${UninstallKey}" "HelpLink" "https://github.com/Dardrai/FennecPace/issues"
-  WriteRegStr HKCU "${UninstallKey}" "URLUpdateInfo" "https://github.com/Dardrai/FennecPace/releases"
+  WriteRegStr HKCU "${UninstallKey}" "URLInfoAbout" "https://github.com/FennecPace/FennecPace"
+  WriteRegStr HKCU "${UninstallKey}" "HelpLink" "https://github.com/FennecPace/FennecPace/issues"
+  WriteRegStr HKCU "${UninstallKey}" "URLUpdateInfo" "https://github.com/FennecPace/FennecPace/releases"
   WriteRegStr HKCU "${UninstallKey}" "Comments" "Controls FTMS treadmills over Bluetooth. Early development; includes a simulator."
   WriteRegStr HKCU "${UninstallKey}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UninstallKey}" "UninstallString" '"$INSTDIR\${Uninstaller}"'

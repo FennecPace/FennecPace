@@ -115,8 +115,8 @@ bridge!(one view::ChartMarkerKind, ui::ChartMarkerKind { Lap, Step });
 bridge!(one view::CloseAsk, ui::CloseAsk { StopAndQuit, NothingSent, QuitAnyway });
 bridge!(one view::ToastTone, ui::ToastTone { Info, Warning });
 bridge!(both view::Page, ui::Page { Devices, Workouts, History, Settings });
-bridge!(one view::TransferSend, ui::TransferSend { Closed, Preparing, Waiting, Sending, Done, Failed });
-bridge!(one view::TransferReceive, ui::TransferReceive { Closed, Paste, Ask, Fetching, Failed });
+bridge!(one view::TransferSend, ui::TransferSend { Closed, Choose, Codes, TooMuch, Failed });
+bridge!(one view::TransferReceive, ui::TransferReceive { Closed, Open, Reading, Failed });
 bridge!(one view::LeavePrompt, ui::LeavePrompt { None, Leave, Start });
 bridge!(one view::EditorRowKind, ui::EditorRowKind { Step, Repeat });
 bridge!(both view::StepKind, ui::StepKind { Warmup, Work, Recover, Cooldown, Other });
@@ -767,6 +767,7 @@ fn data(w: &ui::AppWindow, n: &view::DataView, p: Option<&view::DataView>) {
         confirm_open => set_confirm_open,
         confirm_file => set_confirm_file,
         confirm_counts => set_confirm_counts,
+        confirm_partial => set_confirm_partial,
         choose_open => set_choose_open,
         choose_files => set_choose_files via |v: &Vec<view::ImportFileRow>| model(v, import_row),
         choose_empty => set_choose_empty,
@@ -799,12 +800,27 @@ fn transfer(w: &ui::AppWindow, n: &view::TransferView, p: Option<&view::Transfer
     sync!(p, n, g {
         send_offered => set_send_offered,
         receive_offered => set_receive_offered,
+        scan_offered => set_scan_offered,
         send => set_send,
+        send_workouts_only => set_send_workouts_only,
+        send_everything => set_send_everything,
+        send_names => set_send_names via |v: &Vec<String>| model(v, |n| s(n)),
+        send_picked => set_send_picked via |v: &Vec<bool>| model(v, |b| *b),
+        send_summary => set_send_summary,
+        send_summary_warning => set_send_summary_warning,
+        send_can_make => set_send_can_make,
         send_link => set_code via qr_image,
-        send_address => set_send_address,
+        send_page => set_send_page,
+        send_pages => set_send_pages,
+        send_contents => set_send_contents,
         send_message => set_send_message,
+        send_can_leave_out => set_send_can_leave_out,
+        send_can_turn => set_send_can_turn,
+        send_turning => set_send_turning,
         receive => set_receive,
-        receive_from => set_receive_from,
+        receive_slots => set_receive_slots via |v: &Vec<bool>| model(v, |b| *b),
+        receive_have => set_receive_have,
+        receive_count => set_receive_count,
         receive_message => set_receive_message,
     });
 }
@@ -841,6 +857,7 @@ fn share(w: &ui::AppWindow, n: &view::WorkoutShareView, p: Option<&view::Workout
         choose_empty => set_choose_empty,
         review_open => set_review_open,
         review_file => set_review_file,
+        review_text => set_review_text,
         rows => set_rows via |v: &Vec<view::ShareRow>| model(v, share_row),
         confirm_text => set_confirm_text,
         can_confirm => set_can_confirm,
@@ -1110,12 +1127,27 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     });
 
     on!(PhoneTransfer, on_send_to_phone, || UiIntent::SendToPhone);
+    on!(PhoneTransfer, on_send_workouts, || UiIntent::SendWorkouts);
+    on!(PhoneTransfer, on_send_what, |only| UiIntent::SendWhat(only));
+    on!(PhoneTransfer, on_send_pick, |i, on| UiIntent::SendPick(
+        i, on
+    ));
+    on!(PhoneTransfer, on_send_pick_all, |on| UiIntent::SendPickAll(
+        on
+    ));
+    on!(PhoneTransfer, on_make_codes, || UiIntent::MakeCodes);
+    on!(PhoneTransfer, on_send_without_workouts, || {
+        UiIntent::SendWithoutWorkouts
+    });
+    on!(PhoneTransfer, on_next_code, || UiIntent::NextCode);
+    on!(PhoneTransfer, on_previous_code, || UiIntent::PreviousCode);
+    on!(PhoneTransfer, on_turn_codes, |on| UiIntent::TurnCodes(on));
     on!(PhoneTransfer, on_close_send, || UiIntent::CloseSend);
     on!(PhoneTransfer, on_receive_data, || UiIntent::ReceiveData);
+    on!(PhoneTransfer, on_scan_codes, || UiIntent::ScanCodes);
     on!(PhoneTransfer, on_open_link, |link| UiIntent::OpenLink(
         crate::transfer::link::LinkText::new(link.as_str())
     ));
-    on!(PhoneTransfer, on_accept, || UiIntent::AcceptTransfer);
     on!(PhoneTransfer, on_close_receive, || UiIntent::CloseReceive);
     {
         use crate::model::workout_share::ShareIntent as S;

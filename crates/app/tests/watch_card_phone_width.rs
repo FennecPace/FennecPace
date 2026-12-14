@@ -167,7 +167,7 @@ fn the_watch_card_holds_its_subtitle_on_a_phone() {
             speaker: None,
             foot_pod: Some(Arc::new(IdlePod)),
             zone: None,
-            transfer_address: None,
+            scanner: None,
         },
     )
     .expect("controller");

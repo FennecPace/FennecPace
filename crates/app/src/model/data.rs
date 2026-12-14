@@ -57,6 +57,8 @@ pub struct Preview {
     pub devices: usize,
     /// Runs in the file.
     pub runs: usize,
+    /// What the import replaces: a data file, or the phone transfer's codes.
+    pub scope: crate::backup::Scope,
 }
 
 /// Where an export or import stands.
@@ -228,6 +230,12 @@ impl DataTransfer {
         }
     }
 
+    /// Whether a checked file waits for the user's answer.
+    #[must_use]
+    pub const fn confirming(&self) -> bool {
+        matches!(self.stage, Stage::Confirm(_))
+    }
+
     /// Whether a confirmed file is being applied.
     #[must_use]
     pub fn applying(&self) -> bool {
@@ -279,9 +287,9 @@ impl DataTransfer {
             message,
             confirm_open: confirm.is_some(),
             confirm_file: confirm.map(|p| p.file.clone()).unwrap_or_default(),
-            confirm_counts: confirm
-                .map(|p| crate::backup::counts(p.workouts, p.devices, p.runs))
-                .unwrap_or_default(),
+            confirm_counts: confirm.map(confirm_counts).unwrap_or_default(),
+            confirm_partial: confirm
+                .is_some_and(|p| p.scope == crate::backup::Scope::SettingsAndWorkouts),
             choose_open: choose.is_some(),
             choose_files: choose
                 .map(|c| c.files.iter().map(file_row).collect())
@@ -291,6 +299,19 @@ impl DataTransfer {
                 .map(|c| empty_text(&c.folders))
                 .unwrap_or_default(),
         }
+    }
+}
+
+/// What the confirmation counts: everything in a data file, the workouts of the codes.
+fn confirm_counts(preview: &Preview) -> String {
+    match preview.scope {
+        crate::backup::Scope::Everything => {
+            crate::backup::counts(preview.workouts, preview.devices, preview.runs)
+        }
+        crate::backup::Scope::SettingsAndWorkouts => match preview.workouts {
+            1 => "1 workout".to_owned(),
+            n => format!("{n} workouts"),
+        },
     }
 }
 

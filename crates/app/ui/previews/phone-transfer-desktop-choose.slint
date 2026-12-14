@@ -1,0 +1,28 @@
+// Preview only: Settings on the desktop, the Data tab, "Send to another device" on its choice:
+// "Everything", what it carries and does on the other device, and how many codes it makes.
+
+import { Nav, PhoneTransfer, Settings } from "../globals.slint";
+import { Page, TransferSend } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.settings;
+        Settings.page-tab = 4;
+        PhoneTransfer.send-offered = true;
+        PhoneTransfer.receive-offered = true;
+        PhoneTransfer.send = TransferSend.choose;
+        PhoneTransfer.send-workouts-only = false;
+        PhoneTransfer.send-everything = "Your settings with the pace and heart-rate zones, and your 12 workouts. On the other device they replace its settings and workouts; its runs and saved devices stay as they are.";
+        PhoneTransfer.send-names = ["Intervals 1", "Hills 2", "Tempo 3", "Easy run 4", "Pyramid 5", "Long run 6", "Intervals 7", "Hills 8", "Tempo 9", "Easy run 10", "Pyramid 11", "Long run 12"];
+        PhoneTransfer.send-picked = [true, true, true, true, true, true, true, true, true, true, true, true];
+        PhoneTransfer.send-summary = "Makes 1 code.";
+        PhoneTransfer.send-can-make = true;
+    }
+
+    AppRoot {
+    }
+}

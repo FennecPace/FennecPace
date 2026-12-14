@@ -38,9 +38,8 @@ ureq.workspace = true
 rustls.workspace = true
 flate2.workspace = true
 tar.workspace = true
-# Phone transfer (Settings, "Send to phone"): keys, proof and sealing of the transfer, and the
-# QR code of its link.
-ring.workspace = true
+# Phone transfer (Settings, "Send to phone"): the QR codes that hold the data (packed with
+# `flate2` above).
 qrcode.workspace = true
 
 # Desktop windows are drawn with Skia (Direct3D on Windows, OpenGL or Vulkan on Linux): smoother
@@ -49,9 +48,14 @@ qrcode.workspace = true
 slint = { workspace = true, features = ["renderer-skia"] }
 # The system's time zone for dates and file names (`local_time`); Android asks Java instead.
 chrono.workspace = true
+# "Scan codes" with a camera of the computer: reads the QR codes in its pictures.
+rxing.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus.workspace = true
+# The computer's scanner: Video4Linux2 calls, and Motion-JPEG pictures.
+libc.workspace = true
+zune-jpeg.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -65,8 +69,13 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Pipes",
     "Win32_System_Threading",
 ] }
-# Voice cues through SAPI (`ISpVoice`) on a COM thread of their own.
-windows = { workspace = true, features = ["Win32_Media_Speech", "Win32_System_Com"] }
+# Voice cues through SAPI (`ISpVoice`) on a COM thread of their own; the cameras of the
+# computer's scanner through Media Foundation.
+windows = { workspace = true, features = [
+    "Win32_Media_Speech",
+    "Win32_System_Com",
+    "Win32_Media_MediaFoundation",
+] }
 # The system's "Open" and "Save as" dialogs (import and exports).
 rfd.workspace = true
 

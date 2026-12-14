@@ -1,0 +1,22 @@
+// Preview only: Settings on the desktop, the Data tab with the device transfer's two rows
+// (always there). A desktop has no scanner of the app's own: "Receive" alone, no "Scan
+// codes".
+
+import { Nav, PhoneTransfer, Settings } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.settings;
+        Settings.page-tab = 4;
+        PhoneTransfer.send-offered = true;
+        PhoneTransfer.receive-offered = true;
+    }
+
+    AppRoot {
+    }
+}

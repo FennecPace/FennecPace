@@ -123,6 +123,12 @@ dependencies {
         exclude(group = "androidx.profileinstaller")
         exclude(group = "androidx.startup")
     }
+    // "Scan codes" (phone transfer): the camera preview and continuous QR decoding of ZXing
+    // Android Embedded and the ZXing decoder itself, both Apache-2.0, plain Java, no Google
+    // Play services. Exact versions; the decoder is the one the scanner names as its own
+    // dependency. Listed in packaging/licences/components.tsv.
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("com.google.zxing:core:3.4.1")
 }
 
 /**

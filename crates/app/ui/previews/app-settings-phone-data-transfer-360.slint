@@ -1,0 +1,24 @@
+// Preview only: Settings on a phone without a camera (360 px wide), the Data tab with the
+// device transfer's two rows: the receive row as on a desktop, "Receive" alone.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, PhoneTransfer, Settings } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 780px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.settings;
+        Settings.page-tab = 4;
+        PhoneTransfer.send-offered = true;
+        PhoneTransfer.receive-offered = true;
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

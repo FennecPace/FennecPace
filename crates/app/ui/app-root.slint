@@ -21,7 +21,9 @@ import { BottomBar } from "screens/phone/bottom-bar.slint";
 import { YourData } from "globals.slint";
 import { PhoneTransfer } from "globals.slint";
 import { TransferReceive, TransferSend } from "types.slint";
-import { ReceiveSheet, SendToPhoneSheet } from "screens/phone-transfer.slint";
+import { ReceiveSheet, SendChoiceSheet, SendToPhoneSheet } from "screens/phone-transfer.slint";
+import { CameraScan } from "globals.slint";
+import { CameraScanSheet } from "screens/camera-scan.slint";
 import { Scrim } from "components/kit.slint";
 import { Updates } from "globals.slint";
 import { SafetyNotice } from "globals.slint";
@@ -432,6 +434,10 @@ export component AppRoot inherits Rectangle {
                     import-workouts => {
                         WorkoutShare.import();
                     }
+                    transfer-offered: PhoneTransfer.send-offered;
+                    send-workouts => {
+                        PhoneTransfer.send-workouts();
+                    }
                     select(i) => {
                         Workouts.select(i);
                     }
@@ -660,6 +666,7 @@ export component AppRoot inherits Rectangle {
                     data-confirm-open: YourData.confirm-open;
                     data-confirm-file: YourData.confirm-file;
                     data-confirm-counts: YourData.confirm-counts;
+                    data-confirm-partial: YourData.confirm-partial;
                     data-export-open <=> YourData.export-open;
                     export-data => {
                         YourData.export-data();
@@ -684,11 +691,15 @@ export component AppRoot inherits Rectangle {
                     }
                     transfer-send: PhoneTransfer.send-offered;
                     transfer-receive: PhoneTransfer.receive-offered;
+                    transfer-scan: PhoneTransfer.scan-offered;
                     send-to-phone => {
                         PhoneTransfer.send-to-phone();
                     }
                     receive-data => {
                         PhoneTransfer.receive-data();
+                    }
+                    scan-codes => {
+                        PhoneTransfer.scan-codes();
                     }
                     set-units(u) => {
                         Settings.set-units(u);
@@ -797,7 +808,7 @@ export component AppRoot inherits Rectangle {
         }
     }
 
-    // ---------------------------------------------------------------- phone transfer
+    // ---------------------------------------------------------------- device transfer
 
     // Its two sheets, over whatever page is open (a scanned link arrives on any). Never over
     // a run, its summary or the check: the model opens none then, and this says so again.
@@ -812,8 +823,48 @@ export component AppRoot inherits Rectangle {
         height: root.height;
     }
 
-    if root.transfer-sending: VerticalLayout {
-        property <length> sheet-width: min(root.width - 2 * Theme.space-page, 720px * Theme.zoom);
+    // The choice of what to send: narrower, its list as high as the window allows.
+    if root.transfer-sending && PhoneTransfer.send == TransferSend.choose: VerticalLayout {
+        property <length> sheet-width: min(root.width - 2 * Theme.space-page, 560px * Theme.zoom);
+
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: center;
+        padding-left: (root.width - self.sheet-width) / 2;
+        padding-right: self.padding-left;
+
+        choice-sheet := SendChoiceSheet {
+            workouts-only: PhoneTransfer.send-workouts-only;
+            everything: PhoneTransfer.send-everything;
+            names: PhoneTransfer.send-names;
+            picked: PhoneTransfer.send-picked;
+            summary: PhoneTransfer.send-summary;
+            summary-warning: PhoneTransfer.send-summary-warning;
+            can-make: PhoneTransfer.send-can-make;
+            // The window less the title, the choice, the summary, the buttons and margins.
+            box-height: clamp(root.height - 400px * Theme.zoom, 120px * Theme.zoom, 360px * Theme.zoom);
+            choose-what(only) => {
+                PhoneTransfer.send-what(only);
+            }
+            pick(i, on) => {
+                PhoneTransfer.send-pick(i, on);
+            }
+            pick-all(all) => {
+                PhoneTransfer.send-pick-all(all);
+            }
+            make => {
+                PhoneTransfer.make-codes();
+            }
+            close => {
+                PhoneTransfer.close-send();
+            }
+        }
+    }
+
+    if root.transfer-sending && PhoneTransfer.send != TransferSend.choose: VerticalLayout {
+        property <length> sheet-width: min(root.width - 2 * Theme.space-page, 860px * Theme.zoom);
 
         x: 0;
         y: 0;
@@ -826,8 +877,28 @@ export component AppRoot inherits Rectangle {
         send-sheet := SendToPhoneSheet {
             stage: PhoneTransfer.send;
             code: PhoneTransfer.code;
-            address: PhoneTransfer.send-address;
+            page: PhoneTransfer.send-page;
+            pages: PhoneTransfer.send-pages;
+            contents: PhoneTransfer.send-contents;
             message: PhoneTransfer.send-message;
+            can-leave-out: PhoneTransfer.send-can-leave-out;
+            can-turn: PhoneTransfer.send-can-turn;
+            turning: PhoneTransfer.send-turning;
+            // As large as a camera likes it, as the window allows: beside the text it may
+            // take the height but title and margins; above the text it leaves the text room.
+            code-size: max(160px, min(420px * Theme.zoom, Theme.small ? root.width - 2 * Theme.space-page - 2 * Theme.space-lg : root.height - 200px * Theme.zoom));
+            previous => {
+                PhoneTransfer.previous-code();
+            }
+            next => {
+                PhoneTransfer.next-code();
+            }
+            turn(on) => {
+                PhoneTransfer.turn-codes(on);
+            }
+            leave-out => {
+                PhoneTransfer.send-without-workouts();
+            }
             close => {
                 PhoneTransfer.close-send();
             }
@@ -848,16 +919,61 @@ export component AppRoot inherits Rectangle {
 
         receive-sheet := ReceiveSheet {
             stage: PhoneTransfer.receive;
-            from: PhoneTransfer.receive-from;
+            slots: PhoneTransfer.receive-slots;
+            have: PhoneTransfer.receive-have;
+            count: PhoneTransfer.receive-count;
             message: PhoneTransfer.receive-message;
+            can-scan: PhoneTransfer.scan-offered;
             open-link(link) => {
                 PhoneTransfer.open-link(link);
             }
-            accept => {
-                PhoneTransfer.accept();
+            scan => {
+                PhoneTransfer.scan-codes();
             }
             close => {
                 PhoneTransfer.close-receive();
+            }
+        }
+    }
+
+    // The computer's code scanner, over everything the receive sheet is over (and over it):
+    // opened only by "Scan codes", which the model allows only outside a run and a check.
+    if CameraScan.open: Scrim {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if CameraScan.open: VerticalLayout {
+        property <length> sheet-width: min(root.width - 2 * Theme.space-page, 560px * Theme.zoom);
+
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: center;
+        padding-left: (root.width - self.sheet-width) / 2;
+        padding-right: self.padding-left;
+
+        camera-sheet := CameraScanSheet {
+            picture: CameraScan.picture;
+            live: CameraScan.live;
+            status: CameraScan.status;
+            trouble: CameraScan.trouble;
+            cameras: CameraScan.cameras;
+            camera: CameraScan.camera;
+            // As wide as the sheet allows, as high as the window leaves room beside the
+            // title, the status line, the chooser and Cancel.
+            picture-width: max(200px, min(parent.sheet-width - 2 * Theme.space-2xl, (root.height - 360px * Theme.zoom) * 4 / 3));
+            cancel => {
+                CameraScan.cancel();
+            }
+            escape => {
+                CameraScan.escape();
+            }
+            choose-camera(index) => {
+                CameraScan.choose-camera(index);
             }
         }
     }
@@ -889,6 +1005,7 @@ export component AppRoot inherits Rectangle {
         height: root.height;
         compact: root.phone;
         file: WorkoutShare.review-file;
+        text: WorkoutShare.review-text;
         rows: WorkoutShare.rows;
         confirm-text: WorkoutShare.confirm-text;
         can-confirm: WorkoutShare.can-confirm;

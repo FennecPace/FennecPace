@@ -210,6 +210,78 @@ impl From<Stored> for PaceZones {
     }
 }
 
+/// One zone as the phone transfer's codes carry it ([`crate::transfer::codec`]): a built-in
+/// zone by its key or an own zone by its id, its name (`None`: a built-in zone's own name) and
+/// its range in seconds per kilometre, slow end first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WireZone {
+    /// The built-in zone, or `None` for an own zone with `id`.
+    pub key: Option<ZoneKey>,
+    /// An own zone's id.
+    pub id: u128,
+    /// The name; `None` for a built-in zone that keeps its own.
+    pub name: Option<String>,
+    /// Slow end, seconds per kilometre.
+    pub slow: u16,
+    /// Fast end, seconds per kilometre.
+    pub fast: u16,
+}
+
+impl PaceZones {
+    /// The zones in list order as the codes carry them, the id the next own zone gets.
+    #[must_use]
+    pub fn to_wire(&self) -> (Vec<WireZone>, u128) {
+        let zones = self
+            .iter()
+            .map(|(zone_ref, zone)| {
+                let (key, id) = match zone_ref {
+                    ZoneRef::Builtin(key) => (Some(key), 0),
+                    ZoneRef::Custom(id) => (None, id.as_u128()),
+                };
+                WireZone {
+                    key,
+                    id,
+                    name: (key.map(ZoneKey::name) != Some(zone.name.as_str()))
+                        .then(|| zone.name.clone()),
+                    slow: zone.range.slow().secs_per_km(),
+                    fast: zone.range.fast().secs_per_km(),
+                }
+            })
+            .collect();
+        (zones, self.next_id)
+    }
+
+    /// Zones from what the codes carried, read by the same lenient rules as the settings file
+    /// (see `From<Stored>`): whatever does not pass them keeps its default or is dropped.
+    #[must_use]
+    pub fn from_wire(
+        zones: Vec<WireZone>,
+        next_id: u128,
+        threshold_pace: Option<u16>,
+        threshold_hr: Option<u16>,
+    ) -> Self {
+        Self::from(Stored {
+            zones: zones
+                .into_iter()
+                .map(|zone| StoredZone {
+                    key: zone.key.map(|key| key.key().to_owned()),
+                    id: zone.key.is_none().then(|| format!("{:032x}", zone.id)),
+                    name: match (zone.name, zone.key) {
+                        (Some(name), _) => name,
+                        (None, Some(key)) => key.name().to_owned(),
+                        (None, None) => String::new(),
+                    },
+                    slow: zone.slow,
+                    fast: zone.fast,
+                })
+                .collect(),
+            next_id: format!("{next_id:032x}"),
+            threshold_pace,
+            threshold_hr,
+        })
+    }
+}
+
 /// A name as it is kept: trimmed and cut to [`MAX_ZONE_NAME_CHARS`]; `None` when nothing is
 /// left.
 fn clean_name(name: &str) -> Option<String> {

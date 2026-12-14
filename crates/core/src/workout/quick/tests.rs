@@ -457,3 +457,61 @@ fn a_built_in_zone_is_written_and_read_by_its_key() {
         Some((5, ParseErrorKind::Expected(Expected::Target)))
     );
 }
+
+#[test]
+fn a_pace_typed_with_a_point_is_read_as_minutes_and_seconds() {
+    // A number pad has no colon. The pace prints back with one.
+    assert_eq!(canonical("0:40@3.30").as_deref(), Some("0:40@3:30"));
+    assert_eq!(
+        canonical("15:00@5.30 + 10x(0:40@3.30 + 3:00@6.30) + 10:00@5.30").as_deref(),
+        Some("15:00@5:30 + 10x(0:40@3:30 + 3:00@6:30) + 10:00@5:30")
+    );
+    assert_eq!(canonical("1km@4.05,1%").as_deref(), Some("1km@4:05,1%"));
+    assert_eq!(canonical("1:00@12.00").as_deref(), Some("1:00@12:00"));
+}
+
+#[test]
+fn a_number_with_a_point_and_a_speed_unit_stays_a_speed() {
+    assert_eq!(canonical("1:00@5.30kmh").as_deref(), Some("1:00@5.3kmh"));
+    assert_eq!(canonical("1:00@5.30 km/h").as_deref(), Some("1:00@5.3kmh"));
+    assert_eq!(canonical("1:00@5.30 KMH").as_deref(), Some("1:00@5.3kmh"));
+}
+
+#[test]
+fn a_pace_with_a_point_keeps_the_limits_of_one_with_a_colon() {
+    // Seconds of 60 and up, and 0.00, are refused as with a colon.
+    assert_eq!(err("1:00@3.60"), err("1:00@3:60"));
+    assert_eq!(err("1:00@3.75"), Some((7, ParseErrorKind::FieldOutOfRange)));
+    assert_eq!(err("1:00@0.00"), Some((5, ParseErrorKind::ZeroPace)));
+    // One digit or three after the point is no pace: a speed without its unit, as before.
+    assert_eq!(
+        err("1:00@3.5"),
+        Some((8, ParseErrorKind::Expected(Expected::Unit)))
+    );
+    assert_eq!(
+        err("1:00@3.305"),
+        Some((7, ParseErrorKind::TooManyDecimals))
+    );
+}
+
+#[test]
+fn a_time_typed_with_a_point_is_read_as_minutes_and_seconds() {
+    assert_eq!(canonical("6.30@5:00").as_deref(), Some("6:30@5:00"));
+    assert_eq!(canonical("0.40@3.30").as_deref(), Some("0:40@3:30"));
+    assert_eq!(canonical("1.02.03@keep").as_deref(), Some("1:02:03@keep"));
+    assert_eq!(canonical("1:02.03@keep").as_deref(), Some("1:02:03@keep"));
+    // With a unit the number stays a distance.
+    assert_eq!(canonical("1.25km@keep").as_deref(), Some("1250m@keep"));
+    assert_eq!(canonical("1.00 km@keep").as_deref(), Some("1km@keep"));
+}
+
+#[test]
+fn a_time_with_a_point_keeps_the_limits_of_one_with_a_colon() {
+    assert_eq!(err("6.60@keep"), err("6:60@keep"));
+    assert_eq!(err("0.00@keep"), err("0:00@keep"));
+    // One digit after the point is no time: a distance without its unit, as before.
+    assert_eq!(
+        err("6.5@keep"),
+        Some((3, ParseErrorKind::Expected(Expected::Unit)))
+    );
+}

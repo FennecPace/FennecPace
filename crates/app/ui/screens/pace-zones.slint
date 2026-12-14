@@ -305,10 +305,15 @@ export component HrSuggestSheet inherits Sheet {
 // The two actions under a threshold value: Suggest and Clear. Side by side at the end of the
 // row on a wide page, one under the other and as wide as the row on a narrow one, so neither
 // label is cut. Both are off while there is no value.
-//   stacked, what ("threshold pace", for Clear's accessible name), suggest-text, available
+// Side by side they take the width of the value's control above them (`slot`): Clear in a
+// fixed cell at its start, Suggest in the rest. So both threshold rows show the same two
+// columns whatever Suggest says.
+//   stacked, slot, what ("threshold pace", for Clear's accessible name), suggest-text,
+//   available
 //   clear(), suggest()
 export component ThresholdActions inherits Rectangle {
     in property <bool> stacked;
+    in property <length> slot;
     in property <string> what;
     in property <string> suggest-text;
     in property <bool> available;
@@ -317,25 +322,31 @@ export component ThresholdActions inherits Rectangle {
 
     if !root.stacked: HorizontalLayout {
         alignment: end;
-        spacing: Theme.gap;
 
-        Button {
-            text: "Clear";
-            label: "Clear " + root.what;
-            kind: ButtonKind.ghost;
-            size: ButtonSize.small;
-            enabled: root.available;
-            clicked => {
-                root.clear();
+        HorizontalLayout {
+            width: root.slot;
+            spacing: Theme.gap;
+
+            Button {
+                width: 72px * Theme.zoom;
+                text: "Clear";
+                label: "Clear " + root.what;
+                kind: ButtonKind.ghost;
+                size: ButtonSize.small;
+                enabled: root.available;
+                clicked => {
+                    root.clear();
+                }
             }
-        }
 
-        Button {
-            text: root.suggest-text;
-            size: ButtonSize.small;
-            enabled: root.available;
-            clicked => {
-                root.suggest();
+            Button {
+                text: root.suggest-text;
+                size: ButtonSize.small;
+                fill: true;
+                enabled: root.available;
+                clicked => {
+                    root.suggest();
+                }
             }
         }
     }

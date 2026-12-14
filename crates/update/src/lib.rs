@@ -35,7 +35,7 @@ pub use release::{Asset, Release};
 use std::time::Duration;
 
 /// The repository whose releases are the updates.
-pub const REPOSITORY: &str = "Dardrai/FennecPace";
+pub const REPOSITORY: &str = "FennecPace/FennecPace";
 
 /// Where the release feed is asked. One constant; [`ENV_URL`] replaces it for tests.
 pub const API_BASE: &str = "https://api.github.com";

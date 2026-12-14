@@ -14,7 +14,7 @@ Version:        %{pkg_version}
 Release:        1
 Summary:        Control FTMS treadmills over Bluetooth
 License:        GPL-3.0-or-later
-URL:            https://github.com/Dardrai/FennecPace
+URL:            https://github.com/FennecPace/FennecPace
 ExclusiveArch:  x86_64
 
 Source0:        fennecpace

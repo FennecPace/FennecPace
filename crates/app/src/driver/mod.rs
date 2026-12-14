@@ -100,11 +100,6 @@ enum Event {
     Update(crate::update::Report),
     /// A voice download or removal reported.
     Voice(crate::model::voices::VoiceReport),
-    /// The thread of the phone transfer's offer of this generation reports.
-    TransferProgress(u64, crate::transfer::send::Progress),
-    /// The phone transfer's fetch of this generation is done: the checked data file, or why
-    /// there is none.
-    TransferFetched(u64, Result<Box<crate::backup::DataFile>, String>),
 }
 
 struct LinkHandle {
@@ -143,17 +138,6 @@ struct Driver<P> {
     import: Option<std::sync::Arc<dyn ImportPicker>>,
     /// The checked data file waiting for the user's confirmation.
     pending_import: Option<Box<crate::backup::DataFile>>,
-    /// The phone transfer's offer ("Send to phone"); dropping it stops the listener.
-    offer: Option<crate::transfer::send::Offer>,
-    /// Counts the offers, so that a report of an ended one is dropped.
-    offer_generation: u64,
-    /// Raising it ends the phone transfer's fetch under way.
-    fetch_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    /// Counts the fetches, so that the answer of a cancelled one is dropped.
-    fetch_generation: u64,
-    /// The address "Send to phone" listens on; `None`: this computer's address on the local
-    /// network ([`crate::transfer::send::local_address`]).
-    transfer_address: Option<std::net::IpAddr>,
     scan: Option<JoinHandle<()>>,
     queue: VecDeque<Input>,
     /// Cue sounds; never blocks.
@@ -178,6 +162,8 @@ struct Driver<P> {
     utc_offset: Option<UtcOffset>,
     /// The wall-clock second the offset was last asked for; asked once a second at most.
     offset_checked_s: Option<u64>,
+    /// The platform's camera scanner ("Scan codes"), if it has one.
+    scanner: Option<std::sync::Arc<dyn crate::transfer::scan::CodeScanner>>,
 }
 
 /// Wall clock in ms since the Unix epoch; 0 if the clock is before it.
@@ -223,9 +209,8 @@ pub struct Folders {
     pub voices: Option<crate::voices::Voices>,
     /// Where the offset of local time comes from; `None`: nowhere (every offset unknown).
     pub zone: Option<std::sync::Arc<dyn Zone>>,
-    /// The address "Send to phone" listens on; `None`: this computer's address on the local
-    /// network.
-    pub transfer_address: Option<std::net::IpAddr>,
+    /// The platform's camera scanner; `None`: none (the model does not offer it either).
+    pub scanner: Option<std::sync::Arc<dyn crate::transfer::scan::CodeScanner>>,
 }
 
 /// What the driver plays, says and sends out: the outputs that nothing comes back from into
@@ -270,7 +255,7 @@ pub fn run<P: FnMut(View)>(
         updates,
         voices,
         zone,
-        transfer_address,
+        scanner,
     } = folders;
     if let Some(dir) = &logs {
         // Old session logs go at every start, whether this one records or not.
@@ -302,11 +287,6 @@ pub fn run<P: FnMut(View)>(
         exporter,
         import,
         pending_import: None,
-        offer: None,
-        offer_generation: 0,
-        fetch_stop: None,
-        fetch_generation: 0,
-        transfer_address,
         scan: None,
         queue: VecDeque::new(),
         player,
@@ -320,6 +300,7 @@ pub fn run<P: FnMut(View)>(
         zone: zone.unwrap_or_else(|| std::sync::Arc::new(crate::local_time::NoZone)),
         utc_offset: None,
         offset_checked_s: None,
+        scanner,
     };
     runtime.block_on(driver.main(messages, event_rx));
     Ok(())
@@ -593,25 +574,6 @@ impl<P: FnMut(View)> Driver<P> {
             Event::FootPodHint(hint) => self.queue.push_back(Input::FootPodHint(hint)),
             Event::Update(report) => self.queue.push_back(Input::Update(report)),
             Event::Voice(report) => self.queue.push_back(Input::Voice(report)),
-            Event::TransferProgress(generation, progress) => {
-                if generation == self.offer_generation {
-                    if !matches!(
-                        progress,
-                        crate::transfer::send::Progress::Waiting
-                            | crate::transfer::send::Progress::Sending
-                    ) {
-                        // Over: its thread has closed the listener.
-                        self.offer = None;
-                    }
-                    self.queue.push_back(Input::TransferProgress(progress));
-                }
-            }
-            Event::TransferFetched(generation, result) => {
-                if generation == self.fetch_generation {
-                    self.fetch_stop = None;
-                    self.transfer_fetched(result);
-                }
-            }
         }
     }
 
@@ -979,20 +941,28 @@ impl<P: FnMut(View)> Driver<P> {
                 }
             }
             Command::ForgetImport => self.pending_import = None,
-            Command::OfferTransfer {
-                settings,
-                workouts,
-                devices,
-            } => {
-                let result = self.offer_transfer(&settings, &workouts, &devices);
-                self.queue.push_back(Input::TransferOffered(result));
+            Command::ReadCodes(packed) => self.read_codes(&packed.0),
+            Command::OpenScanner => {
+                let opened = self.scanner.as_ref().map_or_else(
+                    || Err("this device has no scanner".to_owned()),
+                    |s| s.open(),
+                );
+                if let Err(why) = opened {
+                    self.queue.push_back(Input::Ui(UiIntent::Scanner(
+                        crate::transfer::scan::ScanEvent::Failed(why),
+                    )));
+                }
             }
-            Command::EndOffer => {
-                self.offer = None;
-                self.offer_generation += 1;
+            Command::ScanAnswer(answer) => {
+                if let Some(scanner) = &self.scanner {
+                    scanner.answer(&answer);
+                }
             }
-            Command::FetchTransfer(link) => self.fetch_transfer(link),
-            Command::CancelFetch => self.cancel_fetch(),
+            Command::RecheckScanner => {
+                if let Some(scanner) = &self.scanner {
+                    scanner.recheck();
+                }
+            }
             Command::ExportWorkouts(workouts) => {
                 match share::file(&workouts, self.zone.as_ref(), wall_clock()) {
                     Ok((file_name, bytes)) => self.save(
@@ -1092,6 +1062,7 @@ impl<P: FnMut(View)> Driver<P> {
                 workouts: data.workouts.len(),
                 devices: data.devices.list().len(),
                 runs: data.runs.len(),
+                scope: data.scope,
             };
             self.pending_import = Some(Box::new(data));
             preview
@@ -1099,100 +1070,31 @@ impl<P: FnMut(View)> Driver<P> {
         self.queue.push_back(Input::ImportReady(result));
     }
 
-    /// "Send to phone": writes the data file exactly as "Export my data" does and offers it
-    /// once on this computer's local address. Returns the link for the code.
-    fn offer_transfer(
-        &mut self,
-        settings: &crate::model::settings::Settings,
-        workouts: &[fennecpace_core::workout::model::Workout],
-        devices: &[crate::model::saved::SavedDevice],
-    ) -> Result<crate::model::transfer::Offered, String> {
-        use crate::transfer::{MAX_TRANSFER_BYTES, send};
-        self.offer = None;
-        self.offer_generation += 1;
-        let file =
-            crate::backup::export(settings, workouts, devices, self.store.runs(), wall_clock())?;
-        let size = u64::try_from(file.bytes.len()).unwrap_or(u64::MAX);
-        if size > MAX_TRANSFER_BYTES {
-            return Err(format!(
-                "Your data is too big to send this way ({}; at most {}). Use \"Export my \
-                 data\" and copy the file to the phone.",
-                crate::model::data::size_text(size),
-                crate::model::data::size_text(MAX_TRANSFER_BYTES)
-            ));
-        }
-        let address = self
-            .transfer_address
-            .or_else(|| send::local_address().map(std::net::IpAddr::V4))
-            .ok_or_else(|| {
-                "This computer has no address on a local network. Connect it to the same Wi-Fi \
-                 or network as the phone and try again."
-                    .to_owned()
-            })?;
-        let events = self.events.clone();
-        let generation = self.offer_generation;
-        let offer = send::Offer::start(address, file.bytes, send::Limits::APP, move |progress| {
-            // As elsewhere: only a driver that is shutting down stops listening.
-            let _ = events.send(Event::TransferProgress(generation, progress));
-        })
-        .map_err(|error| format!("The data cannot be offered on {address}: {error}."))?;
-        let offered = crate::model::transfer::Offered {
-            link: offer.link().to_text(),
-            address: address.to_string(),
-        };
-        self.offer = Some(offer);
-        Ok(offered)
-    }
-
-    /// Fetches the data file a checked link offers, on a thread of its own; the answer comes
-    /// back as an event.
-    fn fetch_transfer(&mut self, link: crate::transfer::link::Link) {
-        self.cancel_fetch();
+    /// The bytes of a complete set of codes (device transfer): unpacked and checked. A data
+    /// set of everything is kept for the confirmation like a picked file; workouts alone go
+    /// to the model for the import sheet of workout files. Small and bounded
+    /// ([`crate::transfer::payload::MAX_INFLATED`]), so read at once.
+    fn read_codes(&mut self, bytes: &[u8]) {
+        use crate::model::transfer::Received;
+        use crate::transfer::payload::Unpacked;
         self.pending_import = None;
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.fetch_stop = Some(std::sync::Arc::clone(&stop));
-        let generation = self.fetch_generation;
-        let events = self.events.clone();
-        let spawned = std::thread::Builder::new()
-            .name("fennecpace-receive".to_owned())
-            .spawn(move || {
-                let result = crate::transfer::receive_data_file(
-                    &link,
-                    &crate::transfer::receive::Limits::APP,
-                    &stop,
-                );
-                let _ = events.send(Event::TransferFetched(generation, result.map(Box::new)));
-            });
-        if let Err(error) = spawned {
-            self.fetch_stop = None;
-            self.queue.push_back(Input::TransferFetched(Err(format!(
-                "The data could not be fetched: {error}."
-            ))));
-        }
-    }
-
-    /// Lets the fetch under way go: it stops at its next frame and its answer is dropped.
-    fn cancel_fetch(&mut self) {
-        if let Some(stop) = self.fetch_stop.take() {
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        self.fetch_generation += 1;
-    }
-
-    /// The fetch is done: a checked file is kept for the confirmation, like a picked one.
-    fn transfer_fetched(&mut self, result: Result<Box<crate::backup::DataFile>, String>) {
-        self.pending_import = None;
-        let result = result.map(|data| {
-            let preview = crate::model::data::Preview {
-                file: "the data another device sent".to_owned(),
-                workouts: data.workouts.len(),
-                devices: data.devices.list().len(),
-                runs: data.runs.len(),
-            };
-            self.pending_import = Some(data);
-            preview
-        });
-        self.queue.push_back(Input::TransferFetched(result));
+        let result = crate::transfer::payload::unpack(bytes)
+            .map(|unpacked| match unpacked {
+                Unpacked::Everything(data) => {
+                    let preview = crate::model::data::Preview {
+                        file: "the codes you scanned".to_owned(),
+                        workouts: data.workouts.len(),
+                        devices: 0,
+                        runs: 0,
+                        scope: data.scope,
+                    };
+                    self.pending_import = Some(data);
+                    Received::Everything(preview)
+                }
+                Unpacked::Workouts(file) => Received::Workouts(file),
+            })
+            .map_err(|why| format!("The data cannot be imported: {why}."));
+        self.queue.push_back(Input::CodesRead(result));
     }
 
     /// Starts a sensor link next to the treadmill's. Never touches the treadmill link.

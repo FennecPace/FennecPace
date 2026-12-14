@@ -215,7 +215,7 @@ fn release_json(server: &Server) -> String {
     )
 }
 
-const LATEST: &str = "/repos/Dardrai/FennecPace/releases/latest";
+const LATEST: &str = "/repos/FennecPace/FennecPace/releases/latest";
 
 #[test]
 fn a_release_is_read_from_the_feed() {

@@ -1,7 +1,8 @@
 // Workout files in the workout library (feature `workout-sharing`): the sheet that lists the
 // workouts of a file before they are imported, and the desktop's chooser of the file.
 //
-// Import sheet: one card per workout of the file: a tick box and the name (editable; the
+// Import sheet (also for workouts received in codes of the device transfer): one card per
+// workout of the file: a tick box and the name (editable; the
 // proposal when the name was taken), the length, top speed and top incline in the user's units,
 // then two lines: a line under the name kept for its note ("Name was taken", or why the name
 // cannot be used), so typing never moves the cards; and the workout's own note (already there,
@@ -55,6 +56,9 @@ component SheetPlace {
 export component WorkoutImportSheet inherits Rectangle {
     in property <bool> compact;
     in property <string> file;
+    // The sheet's text from the host (workouts from codes say that nothing else changes);
+    // empty: the file's text.
+    in property <string> text;
     in property <[ShareRow]> rows;
     in property <string> confirm-text;
     in property <bool> can-confirm;
@@ -74,7 +78,7 @@ export component WorkoutImportSheet inherits Rectangle {
 
         Sheet {
             title: "Import workouts";
-            text: "From " + root.file + ". Tick the workouts you want and check their names: an import only adds workouts, it never changes yours.";
+            text: root.text != "" ? root.text : "From " + root.file + ". Tick the workouts you want and check their names: an import only adds workouts, it never changes yours.";
 
             ScrollColumn {
                 vertical-stretch: 1;

@@ -16,6 +16,13 @@ The Android app, for maintainers. The UI and the whole app logic are the Rust cr
 - The Java side of the Bluetooth library is compiled from the library's crate sources (found with
   `cargo metadata`), so it always matches the Rust version in `Cargo.lock`.
 - `app/proguard-rules.pro`: keeps the classes that Rust calls through JNI.
+- "Scan codes" (phone transfer): `ScannerActivity.kt`, a full-screen camera preview that decodes
+  QR codes one after another with ZXing Android Embedded 4.3.0 and ZXing core 3.4.1 (Maven
+  Central, Apache-2.0, no Google Play services; the library's own `CaptureActivity` is removed
+  from the manifest). `CodeScan.kt` hands each decoded text to Rust (`crates/app-android/src/
+  scan.rs`), which decides everything: only the app's links go on, the code in view once, and
+  the line the scanner shows. The camera permission is asked when the user taps the button; the
+  manifest does not require a camera, and without one the button is not shown.
 - Voice cues: the system's text to speech (`MainActivity.speak`), with the app's built-in voice
   in front once the user picked and downloaded one in Settings, "Voice" (`crates/app-android/src/
   voice.rs`). No voice model is in the APK; every voice of the table

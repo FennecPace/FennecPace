@@ -18,12 +18,13 @@
 //! repeat   = count "x" "(" step { "+" step } ")"        one nesting level only
 //! step     = end "@" target [ "," incline ]
 //! end      = time | distance | "open"
-//! time     = minutes ":" ss | hours ":" mm ":" ss       ss, mm two digits, 00-59
+//! time     = minutes ":" ss | hours ":" mm ":" ss       ss, mm two digits, 00-59; a "." may
+//!                                                       stand for each ":" ("6.30" is 6:30)
 //! distance = number "m" | decimal "km"                  km with up to 3 decimals
 //! target   = pace | speed | "keep" | zone | "#" hex      hex: named pace id, 1-32 digits
 //! zone     = "recovery" | "easy" | "steady" | "tempo"   a built-in pace zone, by its key
 //!          | "threshold" | "interval" | "repetition" | "sprint"
-//! pace     = minutes ":" ss                             per kilometre
+//! pace     = minutes ( ":" | "." ) ss                     per kilometre; "5.30" is 5:30
 //! speed    = decimal ( "kmh" | "km/h" )                 up to 2 decimals
 //! incline  = [ "-" ] decimal "%"                        up to 1 decimal
 //! count    = 1 to 65535
@@ -340,7 +341,7 @@ impl Parser<'_> {
         }
         // A time has a ':' right after its first number; a distance has a unit.
         let first = self.integer()?;
-        if self.peek() == Some(b':') {
+        if self.peek() == Some(b':') || self.clock_with_point_ahead(&[b"km", b"m"]) {
             let secs = self.clock(first, true)?;
             if secs == 0 {
                 return self.err_at(start, ParseErrorKind::ZeroLength);
@@ -374,7 +375,7 @@ impl Parser<'_> {
     fn clock(&mut self, first: u64, allow_hours: bool) -> Result<u64> {
         let second = self.two_digits()?;
         let mut total = first.checked_mul(60).and_then(|m| m.checked_add(second));
-        if allow_hours && self.peek() == Some(b':') {
+        if allow_hours && matches!(self.peek(), Some(b':' | b'.')) {
             let minutes = second;
             let secs = self.two_digits()?;
             total = first
@@ -387,9 +388,9 @@ impl Parser<'_> {
         }
     }
 
-    /// Reads `:` and exactly two digits below 60.
+    /// Reads the separator and exactly two digits below 60.
     fn two_digits(&mut self) -> Result<u64> {
-        self.pos += 1; // the ':' checked by the caller
+        self.pos += 1; // the separator checked by the caller
         let at = self.pos;
         let digit = |p: &Self, i: usize| {
             p.input
@@ -483,7 +484,7 @@ impl Parser<'_> {
             return self.err(ParseErrorKind::Expected(Expected::Target));
         }
         let first = self.integer()?;
-        if self.peek() == Some(b':') {
+        if self.peek() == Some(b':') || self.clock_with_point_ahead(&[b"km"]) {
             let secs = self.clock(first, false)?;
             return match u16::try_from(secs) {
                 Ok(0) => self.err_at(start, ParseErrorKind::ZeroPace),
@@ -501,6 +502,26 @@ impl Parser<'_> {
             Ok(centi) => Ok(Target::Speed(Speed::from_centi_kmh(centi))),
             Err(_) => self.err_at(start, ParseErrorKind::TooLarge),
         }
+    }
+
+    /// Whether minutes and seconds typed with a point are next ("5.30" for 5:30): a point,
+    /// exactly two digits, and none of `units` after them. With a unit the number is a decimal
+    /// ("5.30 kmh", "1.25 km").
+    fn clock_with_point_ahead(&self, units: &[&[u8]]) -> bool {
+        let digit = |i: usize| self.input.get(i).is_some_and(u8::is_ascii_digit);
+        let at = self.pos;
+        if self.peek() != Some(b'.') || !digit(at + 1) || !digit(at + 2) || digit(at + 3) {
+            return false;
+        }
+        let mut rest = at + 3;
+        while self.input.get(rest).is_some_and(u8::is_ascii_whitespace) {
+            rest += 1;
+        }
+        !units.iter().any(|unit| {
+            self.input
+                .get(rest..rest + unit.len())
+                .is_some_and(|found| found.eq_ignore_ascii_case(unit))
+        })
     }
 
     fn pace_id(&mut self) -> Result<PaceId> {

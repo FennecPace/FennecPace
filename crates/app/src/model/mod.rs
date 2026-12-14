@@ -894,9 +894,7 @@ impl App {
                 }
             },
             Input::ImportReady(preview) => self.import_ready(preview),
-            Input::TransferOffered(offered) => self.transfer_offered(offered),
-            Input::TransferProgress(progress) => self.transfer_progress(progress),
-            Input::TransferFetched(fetched) => self.transfer_fetched(fetched),
+            Input::CodesRead(read) => self.codes_read(read),
             Input::ImportCancelled => self.data.nothing_picked(),
             Input::ImportChoices(choices) => {
                 self.data.choices(choices);
@@ -1673,6 +1671,7 @@ impl App {
     fn tick(&mut self, elapsed: Duration, now: UnixMillis) {
         self.now = now;
         self.toasts.tick(elapsed);
+        self.transfer_tick(elapsed);
         self.feed(BeltInput::Session(Event::Elapsed(elapsed)));
         self.since_data = self.since_data.map(|age| age.saturating_add(elapsed));
         self.reconnect_due(elapsed);
@@ -3125,13 +3124,16 @@ impl App {
                         self.out.push(Command::ForgetImport);
                     }
                     self.data.refuse(data::REFUSED);
+                    self.transfer_import_answered(false);
                 } else if self.data.confirm() {
                     self.out.push(Command::ApplyImport);
+                    self.transfer_import_answered(true);
                 }
             }
             UiIntent::CancelImport => {
                 if self.data.cancel() {
                     self.out.push(Command::ForgetImport);
+                    self.transfer_import_answered(false);
                 }
             }
             UiIntent::ChooseImport(index) => {
@@ -3147,11 +3149,22 @@ impl App {
                 self.data.cancel_choice();
             }
             UiIntent::SendToPhone
+            | UiIntent::SendWorkouts
+            | UiIntent::SendWhat(_)
+            | UiIntent::SendPick(..)
+            | UiIntent::SendPickAll(_)
+            | UiIntent::MakeCodes
+            | UiIntent::SendWithoutWorkouts
+            | UiIntent::NextCode
+            | UiIntent::PreviousCode
+            | UiIntent::TurnCodes(_)
             | UiIntent::CloseSend
             | UiIntent::ReceiveData
             | UiIntent::OpenLink(_)
-            | UiIntent::AcceptTransfer
-            | UiIntent::CloseReceive => self.transfer_intent(intent),
+            | UiIntent::CloseReceive
+            | UiIntent::ScanCodes
+            | UiIntent::ScannedLink(_)
+            | UiIntent::Scanner(_) => self.transfer_intent(intent),
             UiIntent::WorkoutShare(intent) => self.share_intent(intent),
             UiIntent::ChangeRampRate(delta) => self.change_ramp_rate(delta),
             UiIntent::SwitchFootPod(on) => self.switch_foot_pod(on),
@@ -3292,14 +3305,32 @@ impl App {
         // belt controller is rebuilt from them, as after a settings change with no link.
         // The agreement to the safety notice belongs to this device: the file's is ignored.
         let agreed = self.settings.safety_notice;
+        let sensor = self.settings.hr_sensor.clone();
+        let partial = imported.scope == crate::backup::Scope::SettingsAndWorkouts;
         self.settings = imported.settings.sanitized();
         self.settings.safety_notice = agreed;
+        if partial {
+            // The phone transfer's codes: this device's heart-rate sensor stays chosen, and
+            // its saved devices and runs are not touched at all.
+            self.settings.hr_sensor = sensor;
+        }
         self.rebuild_belt_if_idle();
         self.update_ramp_lead();
         self.save();
         self.catalogue = Catalogue::new().with_saved(imported.workouts);
         self.sync_zones();
         self.save_workouts();
+        if partial {
+            self.data.imported(Ok(format!(
+                "Imported the settings and {}. Runs and saved devices were not changed. Your \
+                 previous settings were kept as a backup file.",
+                match self.catalogue.saved().len() {
+                    1 => "1 workout".to_owned(),
+                    n => format!("{n} workouts"),
+                }
+            )));
+            return;
+        }
         let merged = crate::backup::merge_devices(self.saved.list(), &imported.devices);
         self.saved = merged;
         self.save_devices();

@@ -126,7 +126,13 @@ impl App {
                     });
                 }
             }
-            ShareIntent::CancelSelecting | ShareIntent::CancelChoice | ShareIntent::Cancel => {
+            ShareIntent::CancelSelecting | ShareIntent::CancelChoice => {
+                self.share.cancel();
+            }
+            ShareIntent::Cancel => {
+                if self.share.reviewing() {
+                    self.transfer_import_answered(false);
+                }
                 self.share.cancel();
             }
             ShareIntent::Opened(picked) => self.share_opened(picked),
@@ -134,6 +140,7 @@ impl App {
             ShareIntent::Rename(index, name) => self.share.rename(index, name),
             ShareIntent::Confirm => {
                 if self.run.is_some() {
+                    self.transfer_import_answered(false);
                     self.share.cancel();
                     self.share_toast(Err((
                         "Workouts not imported".to_owned(),
@@ -151,6 +158,7 @@ impl App {
                 };
                 let added = self.catalogue.add_imported(list);
                 self.save_workouts();
+                self.transfer_import_answered(true);
                 let text = if added == 1 {
                     "1 workout added to your library.".to_owned()
                 } else {

@@ -58,6 +58,8 @@
 //! - [`export`]: where an exported file goes (on the desktop where the user says in the system's
 //!   "Save as" dialog; the Android crate brings its own).
 //! - `file_dialog`: the system's own "Open" and "Save as" dialogs on Linux and Windows.
+//! - `camera`: the computer's cameras on Linux (Video4Linux2) and Windows (Media Foundation),
+//!   for "Scan codes" there (`transfer::webcam`, its sheet `screens/camera-scan.slint`).
 //! - `handoff`: a workout file opened on the desktop (`fennecpace <path>`, a double click):
 //!   its path from the command line, and to the running instance instead of a second window.
 //! - [`runlog`]: the session log (feature `run-log`): the driver's tap, the writer thread and
@@ -98,6 +100,8 @@ pub mod ui {
 
 pub mod backup;
 mod bind;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod camera;
 #[cfg(target_os = "linux")]
 pub mod desktop_entry;
 mod driver;
@@ -140,6 +144,8 @@ use crate::persist::{Loaded, Store};
 pub struct Controller {
     messages: UnboundedSender<Message>,
     thread: Option<JoinHandle<()>>,
+    /// Closed (with its camera) before the driver stops.
+    scanner: Option<std::sync::Arc<dyn transfer::scan::CodeScanner>>,
 }
 
 impl Controller {
@@ -151,6 +157,10 @@ impl Controller {
     }
 
     fn stop(&mut self) {
+        // An open scanner closes its camera first, and its last note still reaches the log.
+        if let Some(scanner) = self.scanner.take() {
+            scanner.shutdown();
+        }
         let _ = self.messages.send(Message::Quit);
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
@@ -171,15 +181,79 @@ pub struct LinkOpener {
 impl LinkOpener {
     /// Hands `link` over. Text longer than a link can be is cut (and then refused as no link).
     pub fn open(&self, link: &str) {
-        let end = link
-            .char_indices()
-            .map(|(at, c)| at + c.len_utf8())
-            .take_while(|&end| end <= transfer::link::MAX_LINK_BYTES + 1)
-            .last()
-            .unwrap_or(0);
-        let text = transfer::link::LinkText::new(&link[..end]);
         // Fails only once the controller is gone; then there is nobody to ask.
-        let _ = self.messages.send(Message::Ui(UiIntent::OpenLink(text)));
+        let _ = self
+            .messages
+            .send(Message::Ui(UiIntent::OpenLink(cut_link(link))));
+    }
+}
+
+/// `link` cut to one byte more than a link can have, at a character boundary: what is longer
+/// is refused as no link all the same, and is never held in full.
+fn cut_link(link: &str) -> transfer::link::LinkText {
+    let end = link
+        .char_indices()
+        .map(|(at, c)| at + c.len_utf8())
+        .take_while(|&end| end <= transfer::link::MAX_LINK_BYTES + 1)
+        .last()
+        .unwrap_or(0);
+    transfer::link::LinkText::new(&link[..end])
+}
+
+/// Hands what the platform's camera scanner decodes and reports to the controller, from any
+/// thread (see [`transfer::scan`]). Only texts with the app's link scheme go on, and the code
+/// still in view is not handed on again ([`transfer::scan::Debounce`]); the rest is dropped
+/// without a word. Holds no link: the debounce keeps a checksum.
+#[derive(Debug, Clone)]
+pub struct ScanDoor {
+    messages: UnboundedSender<Message>,
+    debounce: std::sync::Arc<std::sync::Mutex<transfer::scan::Debounce>>,
+}
+
+impl ScanDoor {
+    /// A code the scanner decoded `now`; whether it went on to the collector. Its answer
+    /// comes back through [`transfer::scan::CodeScanner::answer`].
+    pub fn decoded(&self, text: &str, now: std::time::Instant) -> bool {
+        if !transfer::scan::is_link(text) {
+            return false;
+        }
+        let fresh = self
+            .debounce
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .admit(text, now);
+        fresh
+            && self
+                .messages
+                .send(Message::Ui(UiIntent::ScannedLink(cut_link(text))))
+                .is_ok()
+    }
+
+    /// What the platform reports about its scanner. A scanner that opens starts with an
+    /// empty debounce.
+    pub fn report(&self, event: transfer::scan::ScanEvent) {
+        if event == transfer::scan::ScanEvent::Opened {
+            self.debounce
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .reset();
+        }
+        let _ = self.messages.send(Message::Ui(UiIntent::Scanner(event)));
+    }
+}
+
+#[cfg(test)]
+impl ScanDoor {
+    /// A door and what goes through it, without a controller.
+    pub(crate) fn for_tests() -> (Self, tokio::sync::mpsc::UnboundedReceiver<Message>) {
+        let (messages, rx) = tokio::sync::mpsc::unbounded_channel();
+        (
+            Self {
+                messages,
+                debounce: std::sync::Arc::default(),
+            },
+            rx,
+        )
     }
 }
 
@@ -189,6 +263,15 @@ impl Controller {
     pub fn link_opener(&self) -> LinkOpener {
         LinkOpener {
             messages: self.messages.clone(),
+        }
+    }
+
+    /// The way in for the platform's camera scanner ([`Options::scanner`]).
+    #[must_use]
+    pub fn scan_door(&self) -> ScanDoor {
+        ScanDoor {
+            messages: self.messages.clone(),
+            debounce: std::sync::Arc::default(),
         }
     }
 }
@@ -209,11 +292,6 @@ impl Drop for Controller {
         self.stop();
     }
 }
-
-/// Name of the environment variable that says which of this computer's addresses "Send to
-/// phone" listens on, for a computer with several networks (or two instances on one machine:
-/// `127.0.0.1`). Only a private, link-local or loopback address is ever used.
-pub const TRANSFER_ADDRESS_VAR: &str = "FENNECPACE_TRANSFER_ADDRESS";
 
 /// Where the controller takes its settings and feature overrides from.
 #[derive(Debug, Clone, Default)]
@@ -243,9 +321,11 @@ pub struct Options {
     /// Where the offset of local time comes from, for dates and file names; `None`: this
     /// platform's ([`local_time::platform`]: the system's zone on the desktop).
     pub zone: Option<std::sync::Arc<dyn local_time::Zone>>,
-    /// The address "Send to phone" listens on (phone transfer); `None`: this computer's
-    /// address on the local network ([`transfer::send::local_address`]).
-    pub transfer_address: Option<std::net::IpAddr>,
+    /// The app's own camera scanner for the device transfer's codes ("Scan codes"); `None`:
+    /// none, and none is offered. Android: the phone's, with a camera. Linux and Windows: the
+    /// computer's ([`transfer::webcam`]), set by [`run_with_file`] and offered while a camera
+    /// is listed. Its codes come in through [`Controller::scan_door`].
+    pub scanner: Option<std::sync::Arc<dyn transfer::scan::CodeScanner>>,
 }
 
 impl Options {
@@ -266,9 +346,7 @@ impl Options {
             )),
             foot_pod: foot_pod::platform(),
             zone: None,
-            transfer_address: std::env::var(TRANSFER_ADDRESS_VAR)
-                .ok()
-                .and_then(|value| value.parse().ok()),
+            scanner: None,
         }
     }
 }
@@ -329,8 +407,6 @@ pub fn attach_with_updates(
         .as_deref()
         .and_then(std::path::Path::parent)
         .map(|dir| voices::Voices::new(dir.join(voices::DIR)));
-    // The desktop sends; every platform receives.
-    let phone_send = desktop.is_some();
     let exporter = match (options.exporter, desktop) {
         (Some(exporter), _) => exporter,
         // The system's "Save as" dialog asks where; without one the usual folders take it.
@@ -371,8 +447,9 @@ pub fn attach_with_updates(
         .foot_pod
         .unwrap_or_else(|| std::sync::Arc::new(foot_pod::NoFootPod));
     let zone = options.zone.unwrap_or_else(local_time::platform);
+    let scanner = options.scanner;
+    let kept_scanner = scanner.clone();
     let voice_cues = settings.voice_cues;
-    let transfer_address = options.transfer_address;
     // The voice choice is offered where the built-in voice speaks and voices can be kept.
     let downloads = downloads.filter(|_| speaker.voices());
     let downloaded = downloads
@@ -383,11 +460,11 @@ pub fn attach_with_updates(
         .with_workouts(saved)
         .with_saved_devices(devices)
         .with_data_import(import.as_ref().map(|p| p.hint()))
-        .with_phone_send(phone_send)
         .with_screen_keeper(keeper.is_some())
         .with_voice(speaker.available())
         .with_voice_hint(speaker.install_hint())
         .with_foot_pod(foot_pod.available())
+        .with_code_scanner(scanner.as_ref().is_some_and(|s| s.available()))
         .with_voices(
             downloads.is_some(),
             model::voices::VoiceChoice::BUNDLED,
@@ -438,7 +515,7 @@ pub fn attach_with_updates(
                 updates,
                 voices: downloads,
                 zone: Some(zone),
-                transfer_address,
+                scanner,
             };
             if let Err(error) = driver::run(app, store, rx, push, audio, exporter, folders) {
                 eprintln!("fennecpace: controller stopped: {error}");
@@ -471,6 +548,7 @@ pub fn attach_with_updates(
     Ok(Controller {
         messages,
         thread: Some(thread),
+        scanner: kept_scanner,
     })
 }
 
@@ -578,7 +656,18 @@ pub fn run_with_file(file: Option<std::path::PathBuf>) -> Result<(), slint::Plat
         let _ = desktop_entry::ensure(&places);
         let _ = desktop_entry::ensure_mime(&places, &desktop_entry::refresh_mime);
     }
-    let options = Options::from_env();
+    #[cfg_attr(
+        not(any(windows, target_os = "linux")),
+        allow(unused_mut, reason = "only the desktop adds its scanner")
+    )]
+    let mut options = Options::from_env();
+    // "Scan codes" with a camera of the computer: offered once a camera is listed.
+    #[cfg(any(windows, target_os = "linux"))]
+    let webcam = transfer::webcam::DesktopScanner::platform();
+    #[cfg(any(windows, target_os = "linux"))]
+    if let Some(webcam) = &webcam {
+        options.scanner = Some(std::sync::Arc::new(webcam.clone()));
+    }
     // Downloads go next to the settings file, in a folder of their own.
     let staging = options
         .settings_path
@@ -588,6 +677,10 @@ pub fn run_with_file(file: Option<std::path::PathBuf>) -> Result<(), slint::Plat
     let installer = update::desktop::platform(staging);
     let controller = attach_with_updates(&window, options, installer)
         .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
+    #[cfg(any(windows, target_os = "linux"))]
+    if let Some(webcam) = &webcam {
+        transfer::webcam::sheet::connect(&window, webcam, controller.scan_door());
+    }
     // Files opened while this window is up come here, if no other instance receives already.
     #[cfg(any(windows, target_os = "linux"))]
     let _listening = place.and_then(|place| {
@@ -621,4 +714,102 @@ pub fn run_with_file(file: Option<std::path::PathBuf>) -> Result<(), slint::Plat
     let result = window.run();
     controller.shut_down();
     result
+}
+
+#[cfg(test)]
+mod scan_door_tests {
+    use std::time::{Duration, Instant};
+
+    use super::{Message, ScanDoor, UiIntent};
+    use crate::transfer::scan::{Closed, REPEAT, ScanEvent};
+
+    fn door() -> (ScanDoor, tokio::sync::mpsc::UnboundedReceiver<Message>) {
+        let (messages, rx) = tokio::sync::mpsc::unbounded_channel();
+        let door = ScanDoor {
+            messages,
+            debounce: std::sync::Arc::default(),
+        };
+        (door, rx)
+    }
+
+    fn handed(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Message>) -> Vec<UiIntent> {
+        let mut out = Vec::new();
+        while let Ok(message) = rx.try_recv() {
+            if let Message::Ui(intent) = message {
+                out.push(intent);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn only_the_apps_links_go_on_and_the_rest_is_dropped_without_a_word() {
+        let (door, mut rx) = door();
+        let now = Instant::now();
+        assert!(!door.decoded("https://example.com/", now));
+        assert!(!door.decoded("WIFI:S:home;T:WPA;P:secret;;", now));
+        assert!(!door.decoded("", now));
+        assert!(handed(&mut rx).is_empty());
+
+        assert!(door.decoded("FENNECPACE://data?1ABC", now));
+        let intents = handed(&mut rx);
+        assert!(
+            matches!(
+                intents.as_slice(),
+                [UiIntent::ScannedLink(text)] if text.expose() == "FENNECPACE://data?1ABC"
+            ),
+            "{intents:?}"
+        );
+    }
+
+    #[test]
+    fn the_code_in_view_goes_on_once_until_the_scanner_opens_again() {
+        let (door, mut rx) = door();
+        let start = Instant::now();
+        assert!(door.decoded("fennecpace://data?1A", start));
+        assert!(!door.decoded("fennecpace://data?1A", start + Duration::from_millis(100)));
+        assert!(door.decoded("fennecpace://data?1B", start + Duration::from_millis(200)));
+        assert_eq!(handed(&mut rx).len(), 2);
+
+        door.report(ScanEvent::Opened);
+        assert!(door.decoded("fennecpace://data?1B", start + Duration::from_millis(300)));
+        assert!(!door.decoded("fennecpace://data?1B", start + REPEAT));
+        let intents = handed(&mut rx);
+        assert!(matches!(intents[0], UiIntent::Scanner(ScanEvent::Opened)));
+        assert_eq!(intents.len(), 2, "{intents:?}");
+    }
+
+    #[test]
+    fn a_text_longer_than_a_link_is_cut_before_it_goes_on() {
+        let (door, mut rx) = door();
+        let long = format!(
+            "fennecpace://data?1{}",
+            "A".repeat(crate::transfer::link::MAX_LINK_BYTES * 2)
+        );
+        assert!(door.decoded(&long, Instant::now()));
+        let intents = handed(&mut rx);
+        assert!(
+            matches!(
+                intents.as_slice(),
+                [UiIntent::ScannedLink(text)]
+                    if text.len() == crate::transfer::link::MAX_LINK_BYTES + 1
+            ),
+            "{intents:?}"
+        );
+    }
+
+    #[test]
+    fn the_platforms_reports_go_on_as_they_are() {
+        let (door, mut rx) = door();
+        door.report(ScanEvent::Closed(Closed::Back));
+        door.report(ScanEvent::Denied { for_good: true });
+        let intents = handed(&mut rx);
+        assert!(matches!(
+            intents.as_slice(),
+            [
+                UiIntent::Scanner(ScanEvent::Closed(Closed::Back)),
+                UiIntent::Scanner(ScanEvent::Denied { for_good: true })
+            ]
+        ));
+    }
 }

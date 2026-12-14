@@ -276,7 +276,7 @@ fn a_zone_is_edited_and_a_suggestion_is_taken_only_when_confirmed() {
             speaker: None,
             foot_pod: None,
             zone: None,
-            transfer_address: None,
+            scanner: None,
         },
     )
     .expect("controller");

@@ -845,43 +845,95 @@ fn the_safety_notice_agreement_stays_on_this_device() {
     assert_eq!(data.settings.safety_notice, 0, "not in the file");
 }
 
-/// Phone transfer carries exactly an export: what arrives is the same data file.
-mod sent_to_a_phone {
-    use std::net::{IpAddr, Ipv4Addr};
-    use std::sync::atomic::AtomicBool;
+/// Phone transfer: settings, zones and workouts go through the codes (pack, cut into codes,
+/// links, collected in any order, checked, unpacked) and the import that follows replaces them
+/// while the receiver's runs and saved devices stay exactly as they were.
+#[test]
+fn codes_carry_settings_zones_and_workouts_and_leave_runs_and_devices_alone() {
+    use crate::model::pace_zones::PaceZones;
+    use crate::transfer::collect::{Collector, Taken};
+    use crate::transfer::link::Part;
+    use fennecpace_core::units::Pace;
 
-    use super::*;
-    use crate::transfer::{receive, receive_data_file, send};
+    // The sender: its own settings with pace zones and heart-rate zones, and workouts.
+    let (mut settings, _, _, _, _) = full_export();
+    let mut zones = PaceZones::default();
+    zones.rename(3, "Comfortably hard");
+    zones.set_fast(3, 330);
+    zones
+        .set_threshold_pace(Some(Pace::from_secs_per_km(265)))
+        .expect("in range");
+    *settings.pace_zones = zones.clone();
+    settings.hr_zones.max = 187;
+    settings.cap_speed = 30_000; // Out of range: clamped on arrival.
+    let workouts = crate::transfer::tests::sample_workouts(80);
+    let set = crate::transfer::encode(&settings, &workouts).expect("fits in codes");
+    assert!(set.links.len() >= 2, "{} codes", set.links.len());
 
-    fn sent(bytes: Vec<u8>) -> Result<DataFile, String> {
-        let offer = send::Offer::start(
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            bytes,
-            send::Limits::APP,
-            |_| {},
-        )
-        .expect("an offer on loopback");
-        receive_data_file(offer.link(), &receive::Limits::APP, &AtomicBool::new(false))
+    // The receiver: runs and saved devices of its own.
+    let (dir, mut to) = store();
+    let own_runs = [run(7, 0, 60), run(8, 7200, 30)];
+    for r in &own_runs {
+        to.runs().save(r).expect("saved");
     }
+    let own_devices = vec![device("tm-9", "Mine", 5)];
+    to.save_devices(&own_devices).expect("saved");
+    let runs_dir = dir.join(crate::persist::runs::DIR_NAME);
+    let runs_before = snapshot(&runs_dir);
+    let devices_path = dir.join(crate::persist::devices::FILE_NAME);
+    let devices_before = fs::read(&devices_path).expect("devices file");
 
-    #[test]
-    fn a_full_export_arrives_as_the_same_data_file() {
-        let (_, _, _, _, text) = full_export();
-
-        let received = sent(text.clone().into_bytes()).expect("received");
-
-        assert_eq!(received, parse(&text).expect("valid"));
-        assert!(!received.runs.is_empty() && !received.workouts.is_empty());
+    // Scanned last code first.
+    let mut collector = Collector::default();
+    let mut complete = None;
+    for link in set.links.iter().rev() {
+        let part = Part::parse(link.expose()).expect("a link");
+        if let Taken::Complete(bytes) = collector.take(part) {
+            complete = Some(bytes);
+        }
     }
+    let data = crate::transfer::payload::unpack(&complete.expect("complete"))
+        .expect("readable")
+        .into_everything()
+        .expect("everything");
+    assert_eq!(data.scope, Scope::SettingsAndWorkouts);
+    assert_eq!(data.workouts, workouts);
+    assert_eq!(*data.settings.pace_zones, zones);
+    assert_eq!(data.settings.hr_zones.max, 187);
+    assert_eq!(
+        data.settings.cap_speed,
+        crate::model::settings::CAP_SPEED_RANGE.1
+    );
+    assert_eq!(data.settings.hr_sensor, None, "a device of the sender");
+    assert_eq!(data.settings.units, settings.units);
+    assert!(data.runs.is_empty() && data.devices.list().is_empty());
 
-    #[test]
-    fn what_is_no_data_file_is_refused_in_the_imports_words() {
-        let why = sent(b"{\"format\":\"something else\"}".to_vec()).expect_err("refused");
-        assert!(why.starts_with("The data cannot be imported: "), "{why}");
+    let imported = apply(&mut to, data).expect("applied");
+    assert_eq!(imported.scope, Scope::SettingsAndWorkouts);
+    assert_eq!((imported.runs_in_file, imported.runs_added), (0, 0));
+    assert!(imported.devices.is_empty());
+    assert_eq!(snapshot(&runs_dir), runs_before, "runs untouched");
+    assert_eq!(
+        fs::read(&devices_path).expect("devices file"),
+        devices_before
+    );
+}
 
-        let why = sent(vec![0xff, 0xfe, 0x00]).expect_err("refused");
-        assert_eq!(why, "The data cannot be imported: it is not text.");
-    }
+/// Whatever a set of codes claims, a partial import adds no run and no device.
+#[test]
+fn a_partial_import_ignores_runs_and_devices_it_might_carry() {
+    let (_, _, _, _, text) = full_export();
+    let mut data = parse(&text).expect("valid");
+    assert!(!data.runs.is_empty() && !data.devices.list().is_empty());
+    data.scope = Scope::SettingsAndWorkouts;
+    let (dir, mut to) = store();
+    to.runs().save(&run(9, 0, 30)).expect("saved");
+    let runs_dir = dir.join(crate::persist::runs::DIR_NAME);
+    let before = snapshot(&runs_dir);
+    let imported = apply(&mut to, data).expect("applied");
+    assert_eq!((imported.runs_in_file, imported.runs_added), (0, 0));
+    assert!(imported.devices.is_empty());
+    assert_eq!(snapshot(&runs_dir), before);
 }
 
 #[test]

@@ -374,7 +374,7 @@ def full_text(parts: list[Part], allowed: list[str], voice_notice: str) -> str:
         "",
         "FennecPace is free software under the GNU General Public License, version 3 or (at your",
         "option) any later version (the file LICENSE beside this one). Its source code is at",
-        "https://github.com/Dardrai/FennecPace.",
+        "https://github.com/FennecPace/FennecPace.",
         "",
         "The programs are built with the third-party software listed below, each under its own",
         "licence. Where a part offers a choice of licences, \"used\" names the one FennecPace takes.",

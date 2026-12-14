@@ -112,6 +112,10 @@ export component WorkoutsPage inherits Rectangle {
     callback export-selected();
     callback export-one(int);
     callback import-workouts();
+    // Device transfer (feature `phone-transfer`): "Send to another device" under the export,
+    // which opens the send sheet with "Workouts only" chosen.
+    in property <bool> transfer-offered;
+    callback send-workouts();
 
     property <bool> paste-open;
     property <bool> copied;
@@ -424,14 +428,14 @@ export component WorkoutsPage inherits Rectangle {
                     }
                 }
 
-                // Workout files: export a ticked set, import a file. Under the templates, so the
-                // list keeps its place when they open.
+                // Workout files: export a ticked set, import a file; and the device transfer of
+                // workouts. Under the templates, so the list keeps its place when they open.
                 // One per line: the list pane is too narrow for both names side by side.
-                if root.share-enabled && !root.selecting: VerticalLayout {
+                if (root.share-enabled || root.transfer-offered) && !root.selecting: VerticalLayout {
                     padding-bottom: Theme.space-section;
                     spacing: Theme.gap;
 
-                    Button {
+                    if root.share-enabled: Button {
                         text: "Export workouts";
                         kind: ButtonKind.secondary;
                         size: ButtonSize.small;
@@ -443,7 +447,7 @@ export component WorkoutsPage inherits Rectangle {
                         }
                     }
 
-                    Button {
+                    if root.share-enabled: Button {
                         text: "Import workouts";
                         kind: ButtonKind.secondary;
                         size: ButtonSize.small;
@@ -451,6 +455,18 @@ export component WorkoutsPage inherits Rectangle {
                         clicked => {
                             root.flush();
                             root.import-workouts();
+                        }
+                    }
+
+                    if root.transfer-offered: Button {
+                        text: "Send to another device";
+                        kind: ButtonKind.secondary;
+                        size: ButtonSize.small;
+                        fill: true;
+                        enabled: root.has-saved;
+                        clicked => {
+                            root.flush();
+                            root.send-workouts();
                         }
                     }
                 }

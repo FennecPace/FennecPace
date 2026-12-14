@@ -1299,6 +1299,8 @@ pub struct WorkoutShareView {
     pub review_open: bool,
     /// The file, as shown.
     pub review_file: String,
+    /// The sheet's text: where the workouts come from and what the import does.
+    pub review_text: String,
     pub rows: Vec<ShareRow>,
     /// "Import 2 workouts".
     pub confirm_text: String,
@@ -1373,6 +1375,9 @@ pub struct DataView {
     pub confirm_open: bool,
     pub confirm_file: String,
     pub confirm_counts: String,
+    /// The confirmation is of the phone transfer's codes: settings and workouts replaced,
+    /// runs and saved devices untouched.
+    pub confirm_partial: bool,
     /// The desktop's chooser is open: the data files found, newest first, or (none found)
     /// where the app looked.
     pub choose_open: bool,
@@ -1380,21 +1385,19 @@ pub struct DataView {
     pub choose_empty: String,
 }
 
-/// Where the "Send to phone" sheet stands.
+/// Where the "Send to another device" sheet stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TransferSend {
     /// Not open.
     #[default]
     Closed,
-    /// The data is written and the listener opened.
-    Preparing,
-    /// The code is shown; no device fetches yet.
-    Waiting,
-    /// A device is fetching.
-    Sending,
-    /// The other device confirmed the file.
-    Done,
-    /// Nothing (confirmed) was sent: `send_message` says why.
+    /// What to send is chosen: everything, or workouts only (which of them).
+    Choose,
+    /// A code of the set is shown: `send_page` of `send_pages`.
+    Codes,
+    /// Too much for codes: `send_message` says so and what to do instead.
+    TooMuch,
+    /// No codes: `send_message` says why.
     Failed,
 }
 
@@ -1404,35 +1407,63 @@ pub enum TransferReceive {
     /// Not open.
     #[default]
     Closed,
-    /// The field for a pasted link.
-    Paste,
-    /// The question: fetch from `receive_from`?
-    Ask,
-    /// Fetching from `receive_from`.
-    Fetching,
+    /// Open: the codes of the set so far, the field for a pasted link, and a line about the
+    /// last link (`receive_message`, often empty).
+    Open,
+    /// The set is complete and being read.
+    Reading,
     /// Nothing was received: `receive_message` says why.
     Failed,
 }
 
-/// `PhoneTransfer`: the two sheets of the phone transfer and its two Settings rows.
+/// `PhoneTransfer`: the two sheets of the device transfer and its two Settings rows.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[allow(missing_docs, reason = "fields mirror the `PhoneTransfer` global")]
 pub struct TransferView {
-    /// The feature is on and this platform sends: the "Send to phone" row is shown.
+    /// The feature is on: the "Send to another device" row is shown.
     pub send_offered: bool,
     /// The feature is on: the "Receive from another device" row is shown.
     pub receive_offered: bool,
+    /// The feature is on and the platform has a camera scanner of the app's own: "Scan
+    /// codes" is offered on the receive row and in the receive sheet.
+    pub scan_offered: bool,
     pub send: TransferSend,
-    /// The link of the code, with the offer's secret; prints without it.
+    /// The choice: "Workouts only" (else "Everything").
+    pub send_workouts_only: bool,
+    /// The choice: what "Everything" carries and does on the other device.
+    pub send_everything: String,
+    /// The choice: the names of the saved workouts, in the library's order, and whether each
+    /// is chosen.
+    pub send_names: Vec<String>,
+    pub send_picked: Vec<bool>,
+    /// The choice: how many are chosen and how many codes that makes, or why nothing can be
+    /// sent (`send_summary_warning`).
+    pub send_summary: String,
+    pub send_summary_warning: bool,
+    /// The choice: the codes can be made ("Show codes" enabled).
+    pub send_can_make: bool,
+    /// The link of the code shown; prints without its data.
     pub send_link: crate::transfer::link::LinkText,
-    /// This device's address on the local network.
-    pub send_address: String,
-    /// Why nothing was sent.
+    /// Which code is shown, from 1, and how many there are.
+    pub send_page: i32,
+    pub send_pages: i32,
+    /// One line on what the codes hold and what they do not.
+    pub send_contents: String,
+    /// Too much for codes, or why there are none.
     pub send_message: String,
+    /// Too much for codes, and there are workouts to leave out.
+    pub send_can_leave_out: bool,
+    /// More than one code: the pages can turn by themselves ("Turn pages by itself" can be
+    /// switched).
+    pub send_can_turn: bool,
+    /// The pages turn by themselves now.
+    pub send_turning: bool,
     pub receive: TransferReceive,
-    /// The address the link names.
-    pub receive_from: String,
-    /// Why nothing was received.
+    /// The codes of the set being collected, in order: whether each is there.
+    pub receive_slots: Vec<bool>,
+    pub receive_have: i32,
+    pub receive_count: i32,
+    /// About the last link, or why nothing was received.
     pub receive_message: String,
 }
 
