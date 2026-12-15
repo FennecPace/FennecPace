@@ -9,7 +9,9 @@ use fennecpace_sim::{BeltState, SimConfig};
 use super::{Rig, no_machine_stop, running_free, running_free_on, secs};
 use crate::model::settings::Settings;
 use crate::model::view::{CloseAsk, RunMode, View};
-use crate::model::{CLOSE_WAIT_MARGIN, CloseOutcome, Input, SimOp, UiIntent};
+use crate::model::{
+    CLOSE_WAIT_MARGIN, CloseOutcome, Input, LEAVE_HURRY, LEAVE_WAIT, SimOp, UiIntent,
+};
 
 const STOP: Request = Request::StopOrPause(StopKind::Stop);
 
@@ -595,4 +597,135 @@ fn run_ending_another_way_while_the_sheet_is_open_drops_the_sheet() {
     // With no run left, closing needs no question.
     rig.ui(UiIntent::CloseRequested);
     assert_eq!(rig.app.close_outcome(), Some(CloseOutcome::NoRun));
+}
+
+/// Leaves unattended and advances until the app may close; the time that took.
+fn leave(rig: &mut Rig) -> Duration {
+    rig.ui(UiIntent::LeaveUnattended);
+    let mut waited = Duration::ZERO;
+    while rig.app.close_outcome().is_none() {
+        assert!(waited <= LEAVE_WAIT, "longer than the bound");
+        assert!(!rig.view().notices.close.visible, "nobody is asked");
+        rig.advance(Duration::from_millis(100));
+        waited += Duration::from_millis(100);
+    }
+    waited
+}
+
+#[test]
+fn leaving_without_a_run_closes_at_once_and_sends_nothing() {
+    let mut rig = Rig::connected();
+    rig.start_belt();
+    let before = rig.write_count();
+    assert_eq!(leave(&mut rig), Duration::ZERO);
+    assert_eq!(rig.app.close_outcome(), Some(CloseOutcome::NoRun));
+    assert_eq!(rig.writes_since(before), &[]);
+}
+
+#[test]
+fn leaving_during_a_run_matches_the_stop_button_write_for_write() {
+    let mut by_button = running_free();
+    let from = by_button.write_count();
+    by_button.ui(UiIntent::Stop);
+    by_button.advance(secs(60));
+
+    let mut rig = running_free();
+    let before = rig.write_count();
+    assert!(leave(&mut rig) < LEAVE_HURRY);
+    assert_eq!(rig.writes_since(before), by_button.writes_since(from));
+    assert_eq!(rig.device.sim.state().belt, BeltState::Stopped);
+    assert_eq!(rig.app.close_outcome(), Some(CloseOutcome::BeltStopped));
+    assert_eq!(rig.view().history.runs.len(), 1, "the run is saved");
+}
+
+#[test]
+fn leaving_with_a_slow_ramp_skips_the_rest_of_it_in_time() {
+    let mut settings = super::rig_settings();
+    settings.ramp_rate = 20;
+    let mut rig = Rig::with(
+        settings,
+        Some("simulated-treadmill"),
+        SimConfig::full_control(),
+    );
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(1000));
+    rig.advance(secs(90));
+    assert_eq!(rig.sim_target(), 1000);
+    let before = rig.write_count();
+    let waited = leave(&mut rig);
+    assert!(waited >= LEAVE_HURRY && waited < LEAVE_WAIT, "{waited:?}");
+    let writes = rig.writes_since(before);
+    assert!(writes.contains(&STOP));
+    let speeds = speed_writes(writes);
+    assert!(
+        speeds.is_sorted_by(|a, b| a > b),
+        "only ever slower: {speeds:?}"
+    );
+    assert_eq!(rig.app.close_outcome(), Some(CloseOutcome::BeltStopped));
+}
+
+#[test]
+fn leaving_does_not_cut_short_a_stop_under_way() {
+    let mut rig = running_free();
+    let before = rig.write_count();
+    rig.ui(UiIntent::Stop);
+    rig.advance(secs(2));
+    assert!(!rig.writes_since(before).contains(&STOP));
+    rig.ui(UiIntent::LeaveUnattended);
+    assert!(
+        !rig.writes_since(before).contains(&STOP),
+        "the ramp goes on"
+    );
+    leave(&mut rig);
+    assert_eq!(rig.app.close_outcome(), Some(CloseOutcome::BeltStopped));
+}
+
+#[test]
+fn leaving_with_the_link_down_waits_its_time_then_closes_with_the_run_saved() {
+    let mut rig = running_free();
+    rig.ui(UiIntent::Sim(SimOp::DropLink));
+    rig.advance(secs(3));
+    let before = rig.write_count();
+    assert_eq!(leave(&mut rig), LEAVE_WAIT);
+    assert_eq!(rig.app.close_outcome(), Some(CloseOutcome::NothingSent));
+    assert_eq!(rig.writes_since(before), &[]);
+    assert_eq!(rig.view().history.runs.len(), 1);
+}
+
+#[test]
+fn leaving_stops_the_belt_when_the_link_returns_within_the_wait() {
+    let mut rig = running_free();
+    rig.ui(UiIntent::Sim(SimOp::DropLink));
+    rig.advance(secs(3));
+    let before = rig.write_count();
+    rig.ui(UiIntent::LeaveUnattended);
+    rig.ui(UiIntent::Sim(SimOp::RestoreLink));
+    leave(&mut rig);
+    assert_eq!(rig.app.close_outcome(), Some(CloseOutcome::BeltStopped));
+    assert!(rig.writes_since(before).contains(&STOP));
+    assert!(rig.moving_writes_since(before).is_empty());
+}
+
+#[test]
+fn leaving_with_the_close_sheet_open_does_not_wait_for_an_answer() {
+    let mut rig = running_free();
+    rig.ui(UiIntent::CloseRequested);
+    assert!(rig.view().notices.close.visible);
+    leave(&mut rig);
+    assert_eq!(rig.app.close_outcome(), Some(CloseOutcome::BeltStopped));
+}
+
+#[test]
+fn leaving_a_machine_that_takes_no_stop_slows_it_as_far_as_it_goes() {
+    let mut rig = running_free_on(no_machine_stop());
+    let before = rig.write_count();
+    leave(&mut rig);
+    assert!(matches!(
+        rig.app.close_outcome(),
+        Some(CloseOutcome::SlowedOnly | CloseOutcome::TimedOut)
+    ));
+    let speeds = speed_writes(rig.writes_since(before));
+    assert!(!speeds.is_empty() && speeds.is_sorted_by(|a, b| a > b));
 }

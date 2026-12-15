@@ -249,7 +249,12 @@ impl Transport for BleTransport {
         }
         .await;
         self.traced(&what, started, &result, |v| {
-            format!(", {} octet(s): {}", v.len(), trace::hex(v))
+            let value = if trace::names_one_device(characteristic) {
+                "value left out".to_owned()
+            } else {
+                trace::hex(v)
+            };
+            format!(", {} octet(s): {value}", v.len())
         });
         result
     }

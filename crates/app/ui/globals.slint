@@ -283,6 +283,13 @@ export global Run {
     callback set-today-offset(/* s/km */ int);
 }
 
+// The phone's small picture-in-picture window. `active` comes from the system's own report,
+// never from the window's size: a split screen is small too, takes touches and must keep the
+// Stop button. While active the app is not drawn (its state is kept) and `SmallRunView` is.
+export global SmallWindow {
+    in property <bool> active: false;
+}
+
 // Safety sheets and notices during a run. Several can be visible; the UI stacks them in a
 // fixed order and never lets them cover the Stop button.
 export global Notices {
@@ -739,6 +746,9 @@ export global Settings {
     in property <bool> keep-screen-on: true;
     // This platform can keep the screen on.
     in property <bool> keep-screen-on-supported: true;
+    in property <bool> pin-app: false;
+    // This platform can pin the app to the screen (Android); elsewhere there is no row.
+    in property <bool> pin-app-supported: false;
     // Quick button editor; the lists are `Run.quick-speeds` and `Run.quick-inclines`. Values
     // change by one step (0.1 km/h, 0.5 %); the host keeps each list sorted, without
     // duplicates, 3 to 8 long.

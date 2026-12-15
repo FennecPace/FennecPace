@@ -130,12 +130,12 @@ pub struct TreadmillData {
 }
 
 impl TreadmillData {
-    /// Decodes one notification, fields strictly in specification order.
+    /// Decodes one notification, fields strictly in specification order. Octets after the last
+    /// announced field are ignored.
     ///
     /// # Errors
     ///
     /// [`DecodeError::Truncated`] if a field the flags announce is missing or cut short,
-    /// [`DecodeError::TrailingBytes`] if octets follow the last announced field,
     /// [`DecodeError::ReservedFlags`] if bits 13 to 15 are set.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut r = Reader::new(bytes);
@@ -216,7 +216,6 @@ impl TreadmillData {
                 None
             },
         };
-        r.finish()?;
         Ok(data)
     }
 
@@ -457,12 +456,44 @@ mod tests {
     }
 
     #[test]
-    fn rejects_trailing_bytes() {
+    fn ignores_octets_after_the_last_announced_field() {
+        let ten_kmh = TreadmillData {
+            instantaneous_speed: Some(1000),
+            ..TreadmillData::default()
+        };
         assert_eq!(
             TreadmillData::decode(&[0x00, 0x00, 0xE8, 0x03, 0x00]),
-            Err(DecodeError::TrailingBytes {
-                expected: 4,
-                actual: 5
+            Ok(ten_kmh)
+        );
+        let mut long = vec![0x00, 0x00, 0xE8, 0x03];
+        long.resize(600, 0xFF);
+        assert_eq!(TreadmillData::decode(&long), Ok(ten_kmh));
+    }
+
+    /// As a console sent it while the belt ran at 1.0 mph: 20 octets, 19 announced.
+    #[test]
+    fn decodes_a_record_of_a_console_that_appends_an_octet() {
+        let record = [
+            0x8C, 0x05, 0xA1, 0x00, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x05, 0x00, 0x02, 0x00, 0x7E,
+            0x00, 0x44, 0x00, 0x3F, 0x00, 0x01,
+        ];
+        assert_eq!(
+            TreadmillData::decode(&record),
+            Ok(TreadmillData {
+                instantaneous_speed: Some(161),
+                total_distance: Uint24::try_from(29).ok(),
+                inclination: Some(Inclination {
+                    inclination: 0,
+                    ramp_angle: 5,
+                }),
+                energy: Some(Energy {
+                    total: 2,
+                    per_hour: 126,
+                    per_minute: 68,
+                }),
+                heart_rate: Some(0),
+                elapsed_time: Some(63),
+                ..TreadmillData::default()
             })
         );
     }

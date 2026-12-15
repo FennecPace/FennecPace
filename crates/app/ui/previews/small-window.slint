@@ -1,0 +1,46 @@
+// Preview only: the phone's small window in four states.
+
+import { Theme } from "../theme/tokens.slint";
+import { RunMode, RunPhase, StepEnd } from "../types.slint";
+import { SmallRunView } from "../screens/small-window.slint";
+
+export component Preview inherits Window {
+    width: 500px;
+    height: 380px;
+    background: white;
+    init => { Theme.phone-layout = true; }
+
+    SmallRunView {
+        x: 5px; y: 5px; width: 240px; height: 180px;
+        mode: RunMode.workout;
+        phase: RunPhase.running;
+        telemetry: { live: true, speed: 1250, elapsed-s: 619, distance-m: 1870 };
+        workout: { step-index: 2, step-count: 7, step-end: StepEnd.time, step-remaining-s: 161 };
+    }
+    SmallRunView {
+        x: 255px; y: 5px; width: 240px; height: 180px;
+        mode: RunMode.free;
+        phase: RunPhase.paused;
+        telemetry: { live: true, speed: 600, elapsed-s: 4619, distance-m: 11870 };
+    }
+    SmallRunView {
+        x: 5px; y: 195px; width: 240px; height: 180px;
+        mode: RunMode.free;
+        phase: RunPhase.running;
+        stopping: true;
+        stop-latched: true;
+        telemetry: { live: false, speed: 1000, elapsed-s: 619, distance-m: 1870 };
+    }
+    SmallRunView {
+        x: 255px; y: 195px; width: 140px; height: 105px;
+        mode: RunMode.free;
+        phase: RunPhase.running;
+        stopping: true;
+        telemetry: { live: true, speed: 520, elapsed-s: 619, distance-m: 1870 };
+    }
+    SmallRunView {
+        x: 400px; y: 195px; width: 95px; height: 71px;
+        mode: RunMode.none;
+        telemetry: { live: false };
+    }
+}

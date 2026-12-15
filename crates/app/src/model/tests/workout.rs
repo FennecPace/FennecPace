@@ -241,7 +241,7 @@ fn console_override_mid_step_is_followed_then_back_to_plan() {
     assert!(notice.in_workout);
     assert!(rig.view().run.workout.target_overridden);
     let before = rig.write_count();
-    rig.advance(secs(20));
+    rig.advance(secs(3));
     assert!(
         !rig.writes_since(before)
             .iter()
@@ -291,4 +291,58 @@ fn keep_console_value_holds_until_the_next_step() {
     rig.ui(UiIntent::SkipStep);
     rig.advance(secs(20));
     assert_eq!(rig.sim_target(), 1090, "the next step sends its own target");
+}
+
+#[test]
+fn the_console_message_goes_by_itself_after_five_seconds_and_keeps_the_console_value() {
+    let mut rig = Rig::connected();
+    open_reference(&mut rig);
+    rig.ui(UiIntent::ConfirmStart);
+    rig.advance(secs(30));
+    rig.ui(UiIntent::Sim(SimOp::ChangeSpeed(-190)));
+    rig.advance(secs(4));
+    assert!(rig.view().notices.console_override.visible);
+    // Another change is a new message with its own five seconds.
+    rig.ui(UiIntent::Sim(SimOp::ChangeSpeed(-100)));
+    rig.advance(secs(4));
+    assert!(rig.view().notices.console_override.visible);
+    let before = rig.write_count();
+    rig.advance(secs(2));
+    assert!(!rig.view().notices.console_override.visible);
+    assert!(rig.view().run.workout.target_overridden);
+    assert_eq!(rig.writes_since(before), &[], "going away sends nothing");
+    assert_eq!(rig.sim_target(), 510);
+    rig.ui(UiIntent::SkipStep);
+    rig.advance(secs(20));
+    assert_eq!(rig.sim_target(), 1090, "the next step takes over");
+}
+
+#[test]
+fn speed_and_incline_changed_on_the_console_are_one_message() {
+    let mut rig = Rig::connected();
+    open_reference(&mut rig);
+    rig.ui(UiIntent::ConfirmStart);
+    rig.advance(secs(30));
+    rig.ui(UiIntent::Sim(SimOp::ChangeSpeed(-190)));
+    rig.advance(secs(1));
+    assert!(!rig.view().notices.console_override.has_other);
+    rig.ui(UiIntent::Sim(SimOp::ChangeIncline(10)));
+    rig.advance(secs(1));
+    let notice = rig.view().notices.console_override;
+    assert!(notice.visible && notice.has_other);
+    assert_eq!(notice.target, TargetKind::Incline);
+    assert_eq!((notice.other_value, notice.other_plan), (610, 800));
+    // Speed again: still both, each with its newest value.
+    rig.ui(UiIntent::Sim(SimOp::ChangeSpeed(-100)));
+    rig.advance(secs(1));
+    let notice = rig.view().notices.console_override;
+    assert_eq!(notice.target, TargetKind::Speed);
+    assert_eq!(notice.console_value, 510);
+    assert!(notice.has_other);
+    // Back to plan is for both.
+    rig.ui(UiIntent::BackToPlan);
+    rig.advance(secs(10));
+    assert_eq!(rig.sim_target(), 800);
+    assert!(!rig.view().run.workout.target_overridden);
+    assert!(!rig.view().notices.console_override.visible);
 }

@@ -64,6 +64,8 @@ const TABS: [&[(&str, usize)]; 7] = [
         ("auto-lap", 1),
         ("auto-lap-in-workouts", 1),
         ("keep-screen-on", 1),
+        // Where the platform can pin the app (the test switches that on).
+        ("pin-app-row", 1),
         ("export-fit", 1),
         ("density", 1),
     ],
@@ -391,6 +393,12 @@ fn switches(tab: usize) -> Vec<Switch> {
                 fold: Fold::None,
             },
             Switch {
+                name: "Pin the app",
+                get: |w| w.global::<Settings>().get_pin_app(),
+                set: |w, on| option(w, SettingOption::PinApp, on),
+                fold: Fold::None,
+            },
+            Switch {
                 name: "Export FIT on Finish",
                 get: |w| w.global::<Settings>().get_export_fit_on_finish(),
                 set: |w, on| option(w, SettingOption::ExportFitOnFinish, on),
@@ -685,6 +693,7 @@ fn settings_rows_stay_in_place_whatever_is_switched() {
     let dir = temp_dir();
     i_slint_backend_testing::init_integration_test_with_system_time();
     let window = AppWindow::new().expect("window");
+    window.global::<Settings>().set_pin_app_supported(true);
     let controller = attach(
         &window,
         Options {

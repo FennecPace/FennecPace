@@ -76,6 +76,21 @@
 //!   closes with [`CloseOutcome::TimedOut`] recorded. The same happens when a Stop that could
 //!   write nothing expires during the wait.
 //!
+//! # Leaving without a question
+//!
+//! A phone ends the app without asking (the app swiped out of the list of recent apps).
+//! [`UiIntent::LeaveUnattended`] is the close for that: nobody can answer a sheet, so leaving
+//! counts as holding Stop.
+//!
+//! - With no run open it closes at once.
+//! - During a run it stops the belt as the Stop button does (gentle ramp, then the machine's
+//!   Stop), saves the run and closes.
+//! - The system grants little time, so the whole wait is at most [`LEAVE_WAIT`]. When
+//!   [`LEAVE_HURRY`] of it is over and the belt is still being slowed, the machine's Stop goes
+//!   out without the rest of the ramp.
+//! - With the link down the Stop is latched as ever and carried out if the link returns within
+//!   the wait. Otherwise the belt keeps its speed ([`CloseOutcome::NothingSent`]).
+//!
 //! # Check my treadmill
 //!
 //! The feature `machine-check` adds a read-only check of a device and, as a second step the
@@ -192,6 +207,15 @@ pub const MAX_TODAY_OFFSET: i16 = 300;
 /// cannot stay open for ever.
 pub const CLOSE_WAIT_MARGIN: Duration = Duration::from_secs(60);
 
+/// The longest wait for the stop sequence when the app is left without a question
+/// ([`UiIntent::LeaveUnattended`]). The phone's main thread waits meanwhile, and Android gives
+/// a service 20 s before it counts the app as hung and ends it: the stop has to be out, the
+/// run saved and the link closed before that.
+pub const LEAVE_WAIT: Duration = Duration::from_secs(15);
+
+/// When, within [`LEAVE_WAIT`], the rest of the gentle ramp is skipped.
+pub const LEAVE_HURRY: Duration = Duration::from_secs(11);
+
 /// How the window came to close. See [`App::close_outcome`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CloseOutcome {
@@ -205,7 +229,8 @@ pub enum CloseOutcome {
     SlowedOnly,
     /// The stop sequence did not finish within the wait. The belt may still be moving.
     TimedOut,
-    /// Nothing could be sent and the user confirmed twice. The belt keeps its speed.
+    /// Nothing could be sent, and the user confirmed twice or left without being asked. The
+    /// belt keeps its speed.
     NothingSent,
 }
 
@@ -225,6 +250,16 @@ enum Closing {
     Interrupted,
     /// The window may close.
     Done(CloseOutcome),
+}
+
+/// A close nobody can be asked about, under way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Leaving {
+    waited: Duration,
+    /// The rest of the ramp was skipped.
+    hurried: bool,
+    /// The belt could be reached at some moment of the wait.
+    reached: bool,
 }
 
 /// Where the treadmill link is.
@@ -269,14 +304,44 @@ impl WorkoutRun {
     }
 }
 
-/// The console changed a target during the run (safety rule: the machine wins, the app does not
-/// fight).
+/// The console changed targets during the run (safety rule: the machine wins, the app does not
+/// fight). One message for both axes: a change of the other axis while it is shown joins it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ConsoleNotice {
+    /// The axis changed last, and what is said of it.
     axis: Axis,
+    change: AxisChange,
+    /// The other axis, if it was changed while this message was shown.
+    other: Option<AxisChange>,
+    /// Shown for this long since the last change. It goes by itself after
+    /// [`toasts::BASE_LIFETIME`], which keeps the console's values, as "Keep" does.
+    age: Duration,
+}
+
+impl ConsoleNotice {
+    /// The message after a change of `axis`, joined with `shown`, the one on screen.
+    fn after(shown: Option<Self>, axis: Axis, change: AxisChange) -> Self {
+        Self {
+            axis,
+            change,
+            other: shown.and_then(|s| {
+                if s.axis == axis {
+                    s.other
+                } else {
+                    Some(s.change)
+                }
+            }),
+            age: Duration::ZERO,
+        }
+    }
+}
+
+/// What the console did to one axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AxisChange {
     console_value: i32,
     /// What the step plans for this axis; `None`: it plans nothing ("back to plan" is not
-    /// offered).
+    /// offered for it).
     plan_value: Option<i32>,
 }
 
@@ -293,6 +358,8 @@ struct RunState {
     stop_confirmed: bool,
     flash: LapFlash,
     console: Option<ConsoleNotice>,
+    /// Speed and incline as the toast about console changes in a free run names them.
+    console_labels: (Option<String>, Option<String>),
     /// Time without a usable link during the run.
     link_lost: Duration,
     /// Wall clock when the run was opened.
@@ -396,6 +463,8 @@ pub struct App {
     /// The FIT export asked for by finishing a run is under way: its result is a toast.
     finish_export: bool,
     closing: Closing,
+    /// The app is being left without a question ([`UiIntent::LeaveUnattended`]).
+    leaving: Option<Leaving>,
     /// "Check my treadmill": the read-only check and the script of its control test. It
     /// never holds the belt controller; see [`check`].
     check: Check,
@@ -492,6 +561,7 @@ impl App {
             finished: None,
             finish_export: false,
             closing: Closing::No,
+            leaving: None,
             check: Check::default(),
             data: data::DataTransfer::new(Some(crate::backup::pick::DIALOG_HINT.to_owned())),
             transfer: transfer::PhoneTransfer::default(),
@@ -1165,9 +1235,26 @@ impl App {
             return;
         }
         let Some(w) = run.workout.as_mut() else {
+            // One toast for both axes, as the message in a workout.
+            if !self.toasts.shows(ToastKey::ConsoleChange) {
+                run.console_labels = (None, None);
+            }
+            match axis {
+                Axis::Speed => run.console_labels.0 = Some(label),
+                Axis::Incline => run.console_labels.1 = Some(label),
+            }
+            let title = match &run.console_labels {
+                (Some(speed), Some(incline)) => {
+                    format!("Changed on the treadmill → {speed} · {incline}")
+                }
+                (Some(label), None) | (None, Some(label)) => {
+                    format!("{} changed on the treadmill → {label}", axis.label())
+                }
+                (None, None) => return,
+            };
             self.toasts.push(
-                ToastKey::ConsoleChange(axis),
-                &format!("{} changed on the treadmill → {label}", axis.label()),
+                ToastKey::ConsoleChange,
+                &title,
                 "FennecPace follows the machine.",
                 ToastTone::Warning,
             );
@@ -1189,12 +1276,15 @@ impl App {
             }
         };
         w.console_override(axis);
-        run.console = Some(ConsoleNotice {
+        run.console = Some(ConsoleNotice::after(
+            run.console,
             axis,
-            console_value,
-            plan_value: plan,
-        });
-        self.toasts.remove(ToastKey::ConsoleChange(axis));
+            AxisChange {
+                console_value,
+                plan_value: plan,
+            },
+        ));
+        self.toasts.remove(ToastKey::ConsoleChange);
     }
 
     /// Hands the stored caps to the belt controller and stores them. The caps are the user's
@@ -1683,6 +1773,17 @@ impl App {
                 waited: waited.saturating_add(elapsed),
                 limit,
             };
+        }
+        if let Some(run) = &mut self.run
+            && let Some(console) = &mut run.console
+        {
+            console.age = console.age.saturating_add(elapsed);
+            if console.age >= toasts::BASE_LIFETIME {
+                run.console = None;
+            }
+        }
+        if let Some(leaving) = &mut self.leaving {
+            leaving.waited = leaving.waited.saturating_add(elapsed);
         }
         self.sync_timers();
         let link_ok = self.link_ok();
@@ -2317,6 +2418,56 @@ impl App {
         }
     }
 
+    /// The app goes away and nobody can be asked: see "Leaving without a question" above.
+    fn leave_unattended(&mut self) {
+        if self.leaving.is_some() || matches!(self.closing, Closing::Done(_)) {
+            return;
+        }
+        if self.run.is_none() {
+            self.closing = Closing::Done(CloseOutcome::NoRun);
+            return;
+        }
+        // A stop already under way is left alone: a second Stop would cut its ramp short.
+        let under_way = self.run.as_ref().is_some_and(|run| run.stopping)
+            && self.belt.stop_state() != StopState::Idle;
+        if !under_way {
+            self.stop();
+        }
+        self.closing = Closing::Stopping {
+            waited: Duration::ZERO,
+            limit: LEAVE_WAIT,
+        };
+        self.leaving = Some(Leaving {
+            waited: Duration::ZERO,
+            hurried: false,
+            reached: false,
+        });
+    }
+
+    /// Moves an unattended close on after every input.
+    fn settle_leaving(&mut self, mut leaving: Leaving) {
+        let reachable = self.belt.can_stop_or_slow();
+        leaving.reached |= reachable;
+        if self.run.is_none() {
+            self.closing = Closing::Done(CloseOutcome::BeltStopped);
+        } else if leaving.waited >= LEAVE_WAIT {
+            self.finish_run(true);
+            self.closing = Closing::Done(if leaving.reached {
+                CloseOutcome::TimedOut
+            } else {
+                CloseOutcome::NothingSent
+            });
+        } else if reachable && self.belt.stop_state() == StopState::Idle {
+            // The app has done what it can and the belt still moves.
+            self.finish_run(true);
+            self.closing = Closing::Done(CloseOutcome::SlowedOnly);
+        } else if reachable && !leaving.hurried && leaving.waited >= LEAVE_HURRY {
+            leaving.hurried = true;
+            self.intent_to_belt(Intent::StopNow);
+        }
+        self.leaving = Some(leaving);
+    }
+
     /// The longest wait for the stop sequence of a close: [`CLOSE_WAIT_MARGIN`] plus the time
     /// the configured ramp needs from the belt speed now (the speed cap, if the machine has
     /// not reported one) down to zero.
@@ -2333,6 +2484,10 @@ impl App {
 
     /// Moves a close request on after every input.
     fn settle_close(&mut self) {
+        if let (Some(leaving), Closing::Stopping { .. }) = (self.leaving, self.closing) {
+            self.settle_leaving(leaving);
+            return;
+        }
         match self.closing {
             Closing::No | Closing::Done(_) => {}
             // The run ended another way while the sheet was open; the user may close again.
@@ -2431,6 +2586,7 @@ impl App {
             stop_confirmed: false,
             flash: LapFlash::default(),
             console: None,
+            console_labels: (None, None),
             link_lost: Duration::ZERO,
             started_at: self.now,
             utc_offset: self.utc_offset,
@@ -3073,6 +3229,7 @@ impl App {
             | UiIntent::SetCheckProfile(_) => self.check_intent(intent),
             UiIntent::CloseRequested => self.close_requested(),
             UiIntent::ConfirmClose => self.confirm_close(),
+            UiIntent::LeaveUnattended => self.leave_unattended(),
             UiIntent::CancelClose => self.cancel_close(),
             UiIntent::SetRecordLogs(on) => self.set_record_logs(on),
             UiIntent::ExportDebug => self.export_debug(),
@@ -3306,13 +3463,15 @@ impl App {
         // The agreement to the safety notice belongs to this device: the file's is ignored.
         let agreed = self.settings.safety_notice;
         let sensor = self.settings.hr_sensor.clone();
+        let pin_app = self.settings.pin_app;
         let partial = imported.scope == crate::backup::Scope::SettingsAndWorkouts;
         self.settings = imported.settings.sanitized();
         self.settings.safety_notice = agreed;
         if partial {
-            // The phone transfer's codes: this device's heart-rate sensor stays chosen, and
-            // its saved devices and runs are not touched at all.
+            // The phone transfer's codes: this device's heart-rate sensor and its choice to
+            // pin the app stay, and its saved devices and runs are not touched at all.
             self.settings.hr_sensor = sensor;
+            self.settings.pin_app = pin_app;
         }
         self.rebuild_belt_if_idle();
         self.update_ramp_lead();

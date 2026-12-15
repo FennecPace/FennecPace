@@ -1,8 +1,9 @@
 //! Informational toasts on fed time.
 //!
 //! Notices come in two classes. Blocking ones (a failed command: every write is acknowledged or
-//! surfaced; "stop on the console"; an unusable device; the console sheet in a workout) stay in the command banner or
-//! their sheet until the user acts. Informational ones (a target limited, an intent refused,
+//! surfaced; "stop on the console"; an unusable device) stay in the command banner or
+//! their sheet until the user acts; the console message of a workout, which has buttons, goes by
+//! itself after [`BASE_LIFETIME`] all the same. Informational ones (a target limited, an intent refused,
 //! pause holds the timer only, a console change in a free run, a pending ramp rate, a failed
 //! connect) become toasts here.
 //!
@@ -62,7 +63,7 @@ pub enum ToastKey {
     /// Pause holds the timer only; the belt keeps moving.
     PauseTimerOnly,
     /// The console changed a target during a free run; the app follows.
-    ConsoleChange(Axis),
+    ConsoleChange,
     /// The user's connect failed.
     ConnectFailed,
     /// The user's connect of a heart-rate sensor failed.
@@ -278,7 +279,7 @@ mod tests {
         let mut toasts = Toasts::default();
         short(&mut toasts, ToastKey::PauseTimerOnly, "1");
         short(&mut toasts, ToastKey::ConnectFailed, "2");
-        short(&mut toasts, ToastKey::ConsoleChange(Axis::Incline), "3");
+        short(&mut toasts, ToastKey::ConsoleChange, "3");
         short(&mut toasts, ToastKey::Refused(Axis::Speed), "4");
         let titles: Vec<String> = toasts.view().into_iter().map(|t| t.title).collect();
         assert_eq!(titles, ["2", "3", "4"]);

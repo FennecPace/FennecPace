@@ -5,6 +5,11 @@
 //! no clocks, no async. Decoders never panic: truncated, oversized or malformed input returns a
 //! [`DecodeError`].
 //!
+//! What a machine notifies or indicates (Treadmill Data, Fitness Machine Status, control point
+//! responses) may carry octets after the last field it announces: some consoles append one to
+//! every value. Those octets are ignored; the announced fields must be complete. Everything
+//! else, control point requests included, has to have its exact length.
+//!
 //! Sources, cited per item as "FTMS §x" and "GSS §x":
 //!
 //! - *Fitness Machine Service* specification v1.0 (2017-02-14), Bluetooth SIG.

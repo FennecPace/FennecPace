@@ -154,6 +154,8 @@ export component SettingsPage inherits Rectangle {
     in property <bool> keep-screen-on;
     // Whether this platform can keep the screen on.
     in property <bool> keep-screen-on-supported: true;
+    in property <bool> pin-app;
+    in property <bool> pin-app-supported;
     in property <bool> gentle-stop;
     in property <bool> ramp-lead;
     in property <bool> export-fit-on-finish;
@@ -465,7 +467,11 @@ export component SettingsPage inherits Rectangle {
         { tab: 6, title: "Pace zones", sub: "Workout templates and zone steps run at the middle of a zone. Zones may overlap or leave gaps." },
         { tab: 6, title: "Threshold pace", sub: "Optional. Type it from a test or a device that measures it; the app does not measure it." },
         { tab: 6, title: "Threshold heart rate", sub: "Optional. Typed by hand like the pace; the app does not measure it." },
+        // 37 Pin the app during a run (only where the platform can), shown under "Keep the
+        // screen on". The search also reads the words people look for it by.
+        { tab: 0, title: "Pin the app during a run", sub: root.pin-sub + " lock screen pinning home" },
     ];
+    property <string> pin-sub: "Blocks Home and the recent apps. Android asks each time, and may lock the screen after the run (its settings: App pinning).";
     property <string> safety-sub: "What you agreed to before your first run.";
     property <string> send-sub: "Shows your settings and workouts as QR codes for another device to scan.";
     property <string> receive-sub: "Takes the settings and workouts from the QR codes another device shows.";
@@ -484,7 +490,7 @@ export component SettingsPage inherits Rectangle {
     }
     // Whether row `i` exists on this platform and in this state.
     pure function present(i: int) -> bool {
-        i >= 34 ? root.pace-zones-on : i == 7 ? !root.compact : i == 13 ? root.voices-shown : i == 17 || i == 18 ? root.hr : i == 26 ? root.data-import-available : i == 32 ? root.transfer-send : i == 33 ? root.transfer-receive : true
+        i == 37 ? root.pin-app-supported : i >= 34 ? root.pace-zones-on : i == 7 ? !root.compact : i == 13 ? root.voices-shown : i == 17 || i == 18 ? root.hr : i == 26 ? root.data-import-available : i == 32 ? root.transfer-send : i == 33 ? root.transfer-receive : true
     }
     // Row `i` is on screen: in its open tab, or found by the search.
     pure function shown(i: int) -> bool {
@@ -527,7 +533,7 @@ export component SettingsPage inherits Rectangle {
     // A tab's panel: the open tab, or a group of results.
     pure function group(t: int) -> bool {
         t == 6 ? root.pace-zones-on && (root.searching ? root.found-between(34, 37) : root.tab == 6)
-            : root.searching ? root.found-in(t) || (t == 1 && root.voice-found) || (t == 4 && (root.shown(32) || root.shown(33))) : root.tab == t
+            : root.searching ? root.found-in(t) || (t == 0 && root.shown(37)) || (t == 1 && root.voice-found) || (t == 4 && (root.shown(32) || root.shown(33))) : root.tab == t
     }
     property <bool> experimental-group: root.has-experimental && (root.searching ? root.experimental-found : root.tab == 5);
     property <bool> developer-group: root.searching ? root.developer-found : root.tab == 5;
@@ -712,6 +718,20 @@ export component SettingsPage inherits Rectangle {
                             enabled: root.keep-screen-on-supported;
                             toggled(on) => {
                                 root.set-option(SettingOption.keep-screen-on, on);
+                            }
+                        }
+                    }
+
+                    if root.shown(37): pin-app-row := ListRow {
+                        title: root.rows[37].title;
+                        subtitle: root.pin-sub;
+                        subtitle-lines: 0;
+
+                        Switch {
+                            label: "Pin the app during a run";
+                            checked: root.pin-app;
+                            toggled(on) => {
+                                root.set-option(SettingOption.pin-app, on);
                             }
                         }
                     }

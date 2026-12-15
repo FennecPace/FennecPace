@@ -493,6 +493,7 @@ mod layout {
                 treadmill_changes: !defaults.voice_messages.treadmill_changes,
             },
             keep_screen_on: !defaults.keep_screen_on,
+            pin_app: false,
             gentle_stop: !defaults.gentle_stop,
             export_fit_on_finish: !defaults.export_fit_on_finish,
             density: Density::Compact,
@@ -650,11 +651,13 @@ mod layout {
         let settings = Settings {
             hr_sensor: Some("AA:BB:CC:DD:EE:FF".to_owned()),
             safety_notice: 7,
+            pin_app: true,
             ..Settings::default()
         };
         let bytes = codec::encode(&settings, &[]);
         assert!(!bytes.windows(5).any(|w| w == b"AA:BB"));
         let read = codec::decode_everything(&bytes).expect("readable").0;
+        assert!(!read.pin_app);
         assert_eq!((read.hr_sensor, read.safety_notice), (None, 0));
     }
 

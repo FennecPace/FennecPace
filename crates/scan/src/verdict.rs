@@ -83,8 +83,8 @@ pub struct Facts {
     pub packets: usize,
     /// Names of the Treadmill Data fields seen, in the order of first appearance.
     pub live_fields: Vec<String>,
-    /// Treadmill Data packets whose length does not match their flags.
-    pub length_mismatches: usize,
+    /// Treadmill Data packets that could not be decoded.
+    pub unreadable_data: usize,
     /// The link dropped before the inspection was over.
     pub link_lost: bool,
 }
@@ -156,7 +156,11 @@ impl Facts {
                 .values()
                 .fold(0, |sum, n| sum.saturating_add(*n)),
             live_fields,
-            length_mismatches: inspection.listen.treadmill_data_length_mismatches,
+            unreadable_data: inspection
+                .notifications
+                .iter()
+                .filter(|p| p.treadmill_data.is_some() && p.decode_error.is_some())
+                .count(),
             link_lost: inspection.link_lost,
         }
     }
@@ -191,11 +195,11 @@ pub fn assess(facts: &Facts) -> Assessment {
                 facts.listened_ms / 1000
             ));
         }
-        if facts.length_mismatches > 0 {
+        if facts.unreadable_data > 0 {
             notes.push(format!(
-                "{} data packets have a length that does not match their flags. Send us the \
-                 report so we can adapt to this machine.",
-                facts.length_mismatches
+                "{} data packets could not be read. Send us the report so we can adapt to this \
+                 machine.",
+                facts.unreadable_data
             ));
         }
         if facts.claims_speed && facts.speed_range.is_none() {

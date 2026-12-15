@@ -1,0 +1,28 @@
+// Preview only: speed and incline changed on the console in a workout, phone.
+
+import { Theme } from "../../theme/tokens.slint";
+import { Run, Notices } from "../../globals.slint";
+import { RunMode } from "../../types.slint";
+import { AppRoot } from "../../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Run.mode = RunMode.workout;
+        Run.telemetry.speed = 1250;
+        Run.telemetry.incline = 20;
+        Run.lap-flash.serial = 0;
+        Notices.console-override = {
+            visible: true, in-workout: true,
+            console-value: 1250, plan-value: 1100, has-plan: true,
+            has-other: true, other-value: 20, other-plan: 10, other-has-plan: true,
+        };
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

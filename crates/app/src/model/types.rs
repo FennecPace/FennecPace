@@ -109,6 +109,8 @@ pub enum SettingKey {
     VoiceCues,
     /// Keep the screen on while a run is open.
     KeepScreenOn,
+    /// Pin the app to the screen during a run.
+    PinApp,
     /// List heart-rate sensors on the Devices page and reconnect the stored one.
     HeartRateSensors,
     /// Heart-rate zones; in use only while heart-rate sensors are on.
@@ -374,6 +376,9 @@ pub enum UiIntent {
     CloseRequested,
     /// The safety notice: "I understand and agree" (see `safety_notice`).
     AgreeSafetyNotice,
+    /// The app is ended from outside with nobody to ask (a phone's list of recent apps): an
+    /// open run is stopped as by Stop, within a bounded time, then the app may close.
+    LeaveUnattended,
     /// Close sheet: end the run and quit (or, when nothing can be sent, quit all the same).
     ConfirmClose,
     /// Close sheet: back to the run.

@@ -17,6 +17,9 @@ import {
     Toast, ToastTone, SpeedNote, Volume, CheckStage, CheckVerdict, Fact, StepMark, TestRow, LogStatus,
 } from "types.slint";
 import { AppRoot } from "app-root.slint";
+import { SmallWindow } from "globals.slint";
+import { SmallRunView } from "screens/small-window.slint";
+export { SmallWindow }
 import { YourData } from "globals.slint";
 import { QuickAxis, QuickEdit, QuickState, SteppedValue } from "types.slint";
 
@@ -79,5 +82,17 @@ export component AppWindow inherits Window {
         width: max(0px, root.width - root.safe-area-insets.left - root.safe-area-insets.right);
         height: max(0px, root.height - root.safe-area-insets.top - root.safe-area-insets.bottom);
         phone: Theme.compact || Theme.phone-layout;
+        visible: !SmallWindow.active;
+    }
+
+    if SmallWindow.active: SmallRunView {
+        width: root.width;
+        height: root.height;
+        mode: Run.mode;
+        phase: Run.phase;
+        telemetry: Run.telemetry;
+        workout: Run.workout;
+        stopping: Run.stopping;
+        stop-latched: Run.stop-latched;
     }
 }

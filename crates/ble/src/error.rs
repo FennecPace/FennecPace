@@ -53,7 +53,8 @@ impl BleError {
     /// no plain reason is known, so a report from a phone still says what happened.
     #[must_use]
     pub fn plain(&self) -> String {
-        const NOT_FOUND: &str = "the device is no longer listed; scan again, then connect";
+        const NOT_FOUND: &str =
+            "the device was not found; make sure it is switched on and close by, then try again";
         const NO_ANSWER: &str =
             "the device did not answer; make sure it is switched on and close by, then try again";
         const NO_ADAPTER: &str = "Bluetooth is off or there is no Bluetooth adapter";

@@ -16,6 +16,9 @@
 //! - The activity (`MainActivity.kt`) asks for the Bluetooth permissions and reports the answer
 //!   here; while a run is open it is told so, and keeps a foreground service running so the
 //!   link survives a switched-off screen.
+//! - Android lets nobody keep the user in the app. During a run, leaving it opens a small
+//!   picture-in-picture window, and that window and the run notification have Pause and Stop
+//!   (`run_buttons`). Swiping the app away stops the belt as Stop does before the app ends.
 //! - "Import data" opens the system's document picker (`pick`): the activity copies the chosen
 //!   document into its cache and hands the copy back here; it is checked exactly as on the
 //!   desktop.
@@ -49,6 +52,8 @@ mod link;
 mod opened;
 #[cfg(target_os = "android")]
 mod pick;
+#[cfg(target_os = "android")]
+mod run_buttons;
 #[cfg(target_os = "android")]
 mod scan;
 #[cfg(target_os = "android")]

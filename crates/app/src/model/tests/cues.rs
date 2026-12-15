@@ -212,8 +212,9 @@ fn a_console_change_in_a_workout_warns_once() {
     rig.advance(secs(5));
     let from = rig.commands.len();
     rig.ui(UiIntent::Sim(SimOp::ChangeSpeed(-200)));
-    rig.advance(secs(5));
+    rig.advance(secs(2));
     assert!(rig.view().notices.console_override.visible);
+    rig.advance(secs(3));
     let cues = only_cues(&cues_since(&rig, from));
     assert_eq!(
         cues.iter().filter(|&&c| c == Cue::Warning).count(),

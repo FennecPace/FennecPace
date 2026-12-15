@@ -85,8 +85,9 @@
 //!
 //! Treadmill Data check: `expected_length` is what the flags announce under the current GATT
 //! Specification Supplement (pace fields `uint16`). `length_matches_flags: false` flags a
-//! packet the codec will misread; `expected_length_if_pace_uint8` shows whether a one-octet pace
-//! field would explain it.
+//! packet that is shorter (it has a `decode_error`) or longer (the codec ignores what follows the
+//! last announced field); `expected_length_if_pace_uint8` shows whether a one-octet pace field
+//! would explain it.
 //!
 //! Training Status (`0x2ad3`) and RSC Measurement (`0x2a53`) have no decoder in the codec yet:
 //! their packets carry `decoder: null` and hex only.

@@ -241,9 +241,27 @@ pub fn short(uuid: u128) -> String {
     }
 }
 
+/// Whether the characteristic's value identifies one particular device: System ID (commonly
+/// derived from the address) and Serial Number String. The trace leaves such values out, as the
+/// check report does.
+#[must_use]
+pub fn names_one_device(uuid: u128) -> bool {
+    matches!(short(uuid).as_str(), "0x2a23" | "0x2a25")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_system_id_and_the_serial_number_name_one_device() {
+        let sig = |short: u128| (short << 96) | 0x0000_0000_0000_1000_8000_0080_5f9b_34fb;
+        assert!(names_one_device(sig(0x2a23)));
+        assert!(names_one_device(sig(0x2a25)));
+        assert!(!names_one_device(sig(0x2a24)));
+        assert!(!names_one_device(sig(0x2a26)));
+        assert!(!names_one_device(sig(0x2acd)));
+    }
 
     #[test]
     fn a_full_ring_drops_the_oldest_and_counts_it() {

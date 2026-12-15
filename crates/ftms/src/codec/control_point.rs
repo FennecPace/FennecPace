@@ -287,11 +287,12 @@ impl Response {
     /// Size of the indication in octets.
     pub const LEN: usize = 3;
 
-    /// Decodes a response indication.
+    /// Decodes a response indication. Octets after the result code are ignored: a response
+    /// parameter, or what a console appends.
     ///
     /// # Errors
     ///
-    /// [`DecodeError::Truncated`] or [`DecodeError::TrailingBytes`] unless exactly 3 octets,
+    /// [`DecodeError::Truncated`] below 3 octets,
     /// [`DecodeError::UnsupportedOpCode`] if the first octet is not `0x80`,
     /// [`DecodeError::UnknownResultCode`] for a reserved result code.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
@@ -302,7 +303,6 @@ impl Response {
         }
         let request_op_code = r.u8()?;
         let code = r.u8()?;
-        r.finish()?;
         let result = ResultCode::try_from(code)
             .map_err(|UnknownResultCode(c)| DecodeError::UnknownResultCode(c))?;
         Ok(Self {
@@ -531,6 +531,30 @@ mod tests {
     }
 
     #[test]
+    fn response_ignores_octets_after_the_result_code() {
+        // Request Control granted, as a console answers it.
+        assert_eq!(
+            Response::decode(&[0x80, 0x00, 0x01, 0x02]),
+            Ok(Response {
+                request_op_code: 0x00,
+                result: ResultCode::Success
+            })
+        );
+        // The appended octet never turns a refusal into anything else.
+        assert_eq!(
+            Response::decode(&[0x80, 0x00, 0x05, 0x01]),
+            Ok(Response {
+                request_op_code: 0x00,
+                result: ResultCode::ControlNotPermitted
+            })
+        );
+        assert_eq!(
+            Response::decode(&[0x80, 0x00, 0x06, 0x01]),
+            Err(DecodeError::UnknownResultCode(0x06))
+        );
+    }
+
+    #[test]
     fn response_rejects_malformed_input() {
         assert!(matches!(
             Response::decode(&[]),
@@ -548,13 +572,6 @@ mod tests {
             Err(DecodeError::Truncated {
                 expected: 3,
                 actual: 2
-            })
-        );
-        assert_eq!(
-            Response::decode(&[0x80, 0x13, 0x01, 0x00]),
-            Err(DecodeError::TrailingBytes {
-                expected: 3,
-                actual: 4
             })
         );
         assert_eq!(

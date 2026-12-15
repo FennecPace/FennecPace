@@ -3,11 +3,12 @@
 //! This layer only translates between btleplug and the plain types of this crate. It cannot be
 //! tested without a Bluetooth adapter and a peripheral, so it holds no logic worth testing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use btleplug::api::{Central as _, Manager as _, Peripheral as _, ScanFilter};
-use btleplug::platform::{self, Peripheral};
+use btleplug::platform::{self, Peripheral, PeripheralId};
 
 use crate::error::{BleError, mtu_refused};
 use crate::gatt::{GattCharacteristic, GattService, GattTable, Properties};
@@ -17,8 +18,35 @@ use crate::transport::BleTransport;
 /// How long [`Adapter::connect`] waits for the link.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// How long [`Adapter::connect`] scans for a device the adapter does not list and cannot name
+/// from memory.
+pub const FIND_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How long [`Adapter::connect`] waits for service discovery.
 pub const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The platform ids of the devices seen since the program started, by [`Advertisement::id`].
+///
+/// btleplug drops a device from the adapter's list on every disconnect (Android, Windows), and
+/// the Linux service forgets an unpaired one a while after it. Without this memory a link that
+/// ended could not be made again before the next scan.
+static SEEN: Mutex<Option<HashMap<String, PeripheralId>>> = Mutex::new(None);
+
+fn remember(peripheral: &Peripheral) {
+    let id = peripheral.id();
+    SEEN.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_default()
+        .insert(id.to_string(), id);
+}
+
+fn remembered(device: &str) -> Option<PeripheralId> {
+    SEEN.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()?
+        .get(device)
+        .cloned()
+}
 
 /// A local Bluetooth adapter.
 #[derive(Debug, Clone)]
@@ -141,6 +169,7 @@ impl Adapter {
         stop.map_err(BleError::backend("stop scan"))?;
         let mut seen = Vec::with_capacity(peripherals.len());
         for peripheral in peripherals {
+            remember(&peripheral);
             seen.push(self.advertisement(&peripheral).await);
         }
         Ok(seen)
@@ -219,7 +248,38 @@ impl Adapter {
             .peripherals()
             .await
             .map_err(BleError::backend("list peripherals"))?;
-        Ok(peripherals.into_iter().find(|p| matches(p, device)))
+        let found = peripherals.into_iter().find(|p| matches(p, device));
+        if let Some(peripheral) = &found {
+            remember(peripheral);
+        }
+        Ok(found)
+    }
+
+    /// The peripheral to connect for `device`: the listed one, else one made from the id an
+    /// earlier scan of this process saw (not on Linux), else the one a scan finds within
+    /// [`FIND_TIMEOUT`].
+    async fn reach<C>(&self, device: &str, label: &str, cancel: C) -> Result<Peripheral, BleError>
+    where
+        C: Future<Output = ()>,
+    {
+        if let Some(peripheral) = self.listed(device).await? {
+            return Ok(peripheral);
+        }
+        if let Some(id) = remembered(device)
+            && let Ok(peripheral) = self.inner.add_peripheral(&id).await
+        {
+            trace::note(format!(
+                "{label}: the adapter no longer lists the device; taken from memory"
+            ));
+            return Ok(peripheral);
+        }
+        trace::note(format!(
+            "{label}: the adapter does not list the device; scanning for it"
+        ));
+        self.find_unless(device, FIND_TIMEOUT, cancel).await?;
+        self.listed(device)
+            .await?
+            .ok_or_else(|| BleError::DeviceNotFound(device.to_owned()))
     }
 
     async fn advertisement(&self, peripheral: &Peripheral) -> Advertisement {
@@ -254,13 +314,14 @@ impl Adapter {
         adv
     }
 
-    /// Connects to a device seen by this adapter, discovers its services and returns the link.
+    /// Connects to a device, discovers its services and returns the link. A device the adapter
+    /// does not list (any more) is looked for first, see [`FIND_TIMEOUT`].
     ///
     /// `device` is an [`Advertisement::id`] or an address; addresses compare case-insensitively.
     ///
     /// # Errors
     ///
-    /// [`BleError::DeviceNotFound`] if the adapter has not seen the device,
+    /// [`BleError::DeviceNotFound`] if the device is not listed and was not found,
     /// [`BleError::TimedOut`] if connecting or discovery takes longer than [`CONNECT_TIMEOUT`] or
     /// [`DISCOVERY_TIMEOUT`], [`BleError::Backend`] for other failures.
     pub async fn connect(&self, device: &str) -> Result<Connection, BleError> {
@@ -284,14 +345,8 @@ impl Adapter {
     {
         let mut cancel = std::pin::pin!(cancel);
         let label = link_label();
-        let peripheral = match self.listed(device).await {
-            Ok(Some(peripheral)) => peripheral,
-            Ok(None) => {
-                trace::note(format!(
-                    "{label}: connect: the adapter does not list the device"
-                ));
-                return Err(BleError::DeviceNotFound(device.to_owned()));
-            }
+        let peripheral = match self.reach(device, &label, cancel.as_mut()).await {
+            Ok(peripheral) => peripheral,
             Err(error) => {
                 trace::note(format!("{label}: connect: {error}"));
                 return Err(error);

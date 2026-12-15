@@ -42,11 +42,11 @@ pub enum Status {
 }
 
 impl Status {
-    /// Decodes a status notification.
+    /// Decodes a status notification. Octets after the parameter are ignored.
     ///
     /// # Errors
     ///
-    /// [`DecodeError::Truncated`] or [`DecodeError::TrailingBytes`] for a wrong length,
+    /// [`DecodeError::Truncated`] for a missing op code or parameter,
     /// [`DecodeError::UnsupportedOpCode`] for op codes not in [`Status`],
     /// [`DecodeError::InvalidParameter`] for a reserved Control Information value.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
@@ -64,7 +64,6 @@ impl Status {
             CONTROL_PERMISSION_LOST => Self::ControlPermissionLost,
             other => return Err(DecodeError::UnsupportedOpCode(other)),
         };
-        r.finish()?;
         Ok(status)
     }
 
@@ -129,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_wrong_lengths() {
+    fn rejects_truncated_values() {
         assert_eq!(
             Status::decode(&[]),
             Err(DecodeError::Truncated {
@@ -151,20 +150,31 @@ mod tests {
                 actual: 2
             })
         );
-        assert_eq!(
-            Status::decode(&[0x03, 0x00]),
-            Err(DecodeError::TrailingBytes {
-                expected: 1,
-                actual: 2
-            })
-        );
-        assert_eq!(
-            Status::decode(&[0x02, 0x01, 0x00]),
-            Err(DecodeError::TrailingBytes {
-                expected: 2,
-                actual: 3
-            })
-        );
+    }
+
+    #[test]
+    fn ignores_octets_after_the_parameter() {
+        // With one octet appended, as a console sends them.
+        let cases: [(&[u8], Status); 6] = [
+            (
+                &[0x02, 0x01, 0x01],
+                Status::StoppedOrPausedByUser(StopKind::Stop),
+            ),
+            (
+                &[0x02, 0x02, 0x01],
+                Status::StoppedOrPausedByUser(StopKind::Pause),
+            ),
+            (&[0x03, 0x00], Status::StoppedBySafetyKey),
+            (&[0x04, 0x01], Status::StartedOrResumedByUser),
+            (&[0x05, 0x42, 0x01, 0x01], Status::TargetSpeedChanged(322)),
+            (&[0xFF, 0x01], Status::ControlPermissionLost),
+        ];
+        for (bytes, status) in cases {
+            assert_eq!(Status::decode(bytes), Ok(status));
+        }
+        let mut long = vec![0x03];
+        long.resize(600, 0xFF);
+        assert_eq!(Status::decode(&long), Ok(Status::StoppedBySafetyKey));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! The Android entry point and the small links to the activity (`MainActivity.kt`): the
-//! Bluetooth permission answer (activity to Rust), whether a run is open (Rust to activity),
+//! Bluetooth permission answer (activity to Rust), the state of the run (Rust to activity),
 //! a file to share (Rust to activity), whether to keep the screen on (Rust to activity), and
 //! the voice cues to say (Rust to activity).
 //!
@@ -36,6 +36,7 @@ use std::time::Duration;
 
 use fennecpace::export::{FileKind, ReportExporter, write_new_bytes};
 use fennecpace::local_time::{UnixMillis, UtcOffset};
+use fennecpace::pin::{Pin, PinStep};
 use fennecpace::speech::Speaker;
 use fennecpace::stop_touch::{Phase, StopArea, StopTouchFilter, Touch};
 use fennecpace::{Options, persist, ui};
@@ -137,6 +138,7 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
     *shown.borrow_mut() = Some(window.as_weak());
     window.global::<ui::Theme>().set_compact(true);
     guard_stop(&window);
+    window.global::<ui::Settings>().set_pin_app_supported(true);
     let exporter = ShareExporter {
         app: app.clone(),
         folder: app.internal_data_path().map(|dir| dir.join(REPORTS)),
@@ -186,12 +188,17 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
         "Every licence text: THIRD-PARTY-LICENSES.txt. Share sends it to an app that shows text.",
         move || share_licences(&licences_app),
     );
+    // Pause and Stop in the run notification and the small window (see `run_buttons`).
+    crate::run_buttons::attach(controller.run_buttons(), window.as_weak());
     let _run_watch = watch_run(&window, app);
     let result = window.run();
     crate::link::detach();
     crate::scan::detach();
     crate::opened::detach();
-    controller.shut_down();
+    crate::run_buttons::detach();
+    // The activity is being destroyed, for example swiped out of the list of recent apps. Its
+    // `onDestroy` waits for this thread, so an open run is stopped first, as Stop would.
+    controller.stop_belt_and_shut_down();
     crate::voice::close();
     result
 }
@@ -292,24 +299,48 @@ fn flush_typing(shown: &RefCell<Option<slint::Weak<ui::AppWindow>>>) {
     }
 }
 
-/// Tells the activity whenever a run opens or closes. A run counts as open until its summary
+/// The state of the run, as `RunService.kt` knows it (`RunState`).
+fn run_state(run: &ui::Run<'_>) -> i32 {
+    if run.get_mode() == ui::RunMode::None {
+        // The summary still counts as an open run; there is no belt to stop.
+        i32::from(run.get_finished().visible)
+    } else if run.get_stopping() {
+        4
+    } else if run.get_phase() == ui::RunPhase::Paused {
+        3
+    } else if run.get_phase() == ui::RunPhase::WaitingForBelt {
+        5
+    } else {
+        2
+    }
+}
+
+/// Tells the activity whenever the state of the run changes. A run counts as open until its summary
 /// is left with Finish or Discard, so the foreground service covers the whole of it. The timer
 /// runs on the UI thread and only reads what the controller already shows.
 fn watch_run(window: &ui::AppWindow, app: AndroidApp) -> slint::Timer {
     let weak = window.as_weak();
     let reported = Cell::new(None);
+    let pin = RefCell::new(Pin::default());
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, RUN_POLL, move || {
         let Some(window) = weak.upgrade() else {
             return;
         };
         let run = window.global::<ui::Run>();
-        let active = run.get_mode() != ui::RunMode::None || run.get_finished().visible;
-        if reported.get() == Some(active) {
+        let state = run_state(&run);
+        let setting = window.global::<ui::Settings>().get_pin_app();
+        let step = pin.borrow_mut().step(setting, state >= 2, state == 5);
+        if let Some(step) = step
+            && let Err(error) = set_pinned(&app, step == PinStep::Ask)
+        {
+            eprintln!("fennecpace: could not pin or unpin the app: {error}");
+        }
+        if reported.get() == Some(state) {
             return;
         }
-        match set_run_active(&app, active) {
-            Ok(()) => reported.set(Some(active)),
+        match set_run_state(&app, state) {
+            Ok(()) => reported.set(Some(state)),
             Err(error) => {
                 eprintln!("fennecpace: could not tell the activity about the run: {error}")
             }
@@ -318,8 +349,8 @@ fn watch_run(window: &ui::AppWindow, app: AndroidApp) -> slint::Timer {
     timer
 }
 
-/// Calls `MainActivity.setRunActive(boolean)`.
-fn set_run_active(app: &AndroidApp, active: bool) -> jni::errors::Result<()> {
+/// Calls `MainActivity.setRunState(int)`.
+fn set_run_state(app: &AndroidApp, state: i32) -> jni::errors::Result<()> {
     let activity = app.activity_as_ptr().cast::<jni::sys::_jobject>();
     jni::JavaVM::singleton()?.attach_current_thread(|env| {
         // SAFETY: the glue keeps a global reference to the activity until `onDestroy` has been
@@ -331,9 +362,29 @@ fn set_run_active(app: &AndroidApp, active: bool) -> jni::errors::Result<()> {
         let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
         env.call_method(
             &*activity,
-            jni_str!("setRunActive"),
+            jni_str!("setRunState"),
+            jni_sig!("(I)V"),
+            &[JValue::Int(state)],
+        )?;
+        Ok(())
+    })
+}
+
+/// Calls `MainActivity.setPinned(boolean)`.
+fn set_pinned(app: &AndroidApp, on: bool) -> jni::errors::Result<()> {
+    let activity = app.activity_as_ptr().cast::<jni::sys::_jobject>();
+    jni::JavaVM::singleton()?.attach_current_thread(|env| {
+        // SAFETY: as in `set_run_state`, called from the same timer.
+        #[allow(
+            unsafe_code,
+            reason = "the activity is only available as a raw reference"
+        )]
+        let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
+        env.call_method(
+            &*activity,
+            jni_str!("setPinned"),
             jni_sig!("(Z)V"),
-            &[JValue::Bool(active)],
+            &[JValue::Bool(on)],
         )?;
         Ok(())
     })
@@ -421,7 +472,7 @@ fn share_file(app: &AndroidApp, path: &Path, mime: &str, kind: &str) -> jni::err
     let path = path.to_string_lossy().into_owned();
     let mime = mime.to_owned();
     jni::JavaVM::singleton()?.attach_current_thread(|env| {
-        // SAFETY: as in `set_run_active`: the glue keeps a global reference to the activity
+        // SAFETY: as in `set_run_state`: the glue keeps a global reference to the activity
         // until `onDestroy` has been handled, and the controller is shut down before the
         // event loop's thread returns.
         #[allow(
@@ -465,7 +516,7 @@ impl fennecpace::screen::ScreenKeeper for WindowKeeper {
         jni::JavaVM::singleton()
             .and_then(|vm| {
                 vm.attach_current_thread(|env| {
-                    // SAFETY: as in `set_run_active`: the glue keeps a global reference to the
+                    // SAFETY: as in `set_run_state`: the glue keeps a global reference to the
                     // activity until `onDestroy` has been handled, and the controller (whose
                     // views drive this keeper) is shut down before the event loop's thread
                     // returns.

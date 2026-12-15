@@ -3,7 +3,13 @@
     <string name="run_channel">Run in progress</string>
     <string name="run_channel_description">Shown while a run keeps the link to the treadmill open.</string>
     <string name="run_notification_title">Run in progress</string>
-    <string name="run_notification_text">FennecPace keeps the link to the treadmill open while the screen is off.</string>
+    <string name="run_notification_text">FennecPace keeps the link to the treadmill open.</string>
+    <string name="run_paused_title">Run paused</string>
+    <string name="run_paused_text">Open the app to go on.</string>
+    <string name="run_stopping_title">Stopping the belt</string>
+    <string name="run_stopping_text">Stay on the belt until it stands.</string>
+    <string name="run_pause">Pause</string>
+    <string name="run_stop">Stop</string>
     <string name="share_report">Share the treadmill report</string>
     <string name="share_debug">Share the debug info</string>
     <string name="share_run">Share the run</string>

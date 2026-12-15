@@ -555,6 +555,11 @@ pub struct ConsoleOverride {
     pub plan_value: i32,
     /// The step plans a value for this axis: "back to plan" can be offered.
     pub has_plan: bool,
+    /// The other axis was changed too: the same three values for it.
+    pub has_other: bool,
+    pub other_value: i32,
+    pub other_plan: i32,
+    pub other_has_plan: bool,
     pub in_workout: bool,
 }
 
@@ -934,6 +939,8 @@ pub struct SettingsView {
     pub volume: Volume,
     pub voice_cues: bool,
     pub keep_screen_on: bool,
+    /// "Pin the app during a run"; shown where the platform can.
+    pub pin_app: bool,
     pub gentle_stop: bool,
     /// "Ramp lead" on the Treadmill tab of Settings.
     pub ramp_lead: bool,

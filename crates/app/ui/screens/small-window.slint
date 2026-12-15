@@ -1,0 +1,116 @@
+// The phone's small picture-in-picture window during a run: what matters at a glance, nothing
+// to touch. The system takes every touch on that window itself and draws its own Pause and Stop
+// buttons over it (see `SmallWindow` in `globals.slint`).
+//
+// The size is the system's choice and the user can change it, so everything scales with the
+// window. Every line has a fixed slot: nothing moves when a value or the state changes.
+
+import { Theme } from "../theme/tokens.slint";
+import { Format } from "../format.slint";
+import { RunMode, RunPhase, StepEnd, Telemetry, WorkoutProgress } from "../types.slint";
+import { Numeral, Small } from "../components/kit.slint";
+
+export component SmallRunView inherits Rectangle {
+    in property <RunMode> mode;
+    in property <RunPhase> phase;
+    in property <Telemetry> telemetry;
+    in property <WorkoutProgress> workout;
+    in property <bool> stopping;
+    in property <bool> stop-latched;
+
+    // Drawn for 240 x 180.
+    property <float> k: 1;
+
+    // Set, not bound: the content scales with the window and must not feed back into its size.
+    function fit() {
+        root.k = min(root.width / 240px, root.height / 180px);
+    }
+    init => { root.fit(); }
+    changed width => { root.fit(); }
+    changed height => { root.fit(); }
+    property <bool> paused: root.phase == RunPhase.paused;
+    // The run is over: the belt stands and the summary waits in the app.
+    property <bool> over: root.mode == RunMode.none;
+    property <bool> live: root.over || root.telemetry.live;
+    property <bool> attention: !root.over && (!root.telemetry.live || root.stopping || root.paused);
+
+    // The state first, where there is one to tell; else the step of the workout. A paused run
+    // on a machine without a pause of its own leaves the belt moving, and the line says so.
+    out property <string> headline: root.over ? "Run finished"
+        : root.stop-latched && !root.telemetry.live ? "No link: stop on console"
+        : !root.telemetry.live ? "Link lost"
+        : root.stopping ? "Stopping the belt"
+        : root.paused ? (root.telemetry.speed > 0 ? "Paused, belt still moving" : "Paused")
+        : root.phase == RunPhase.waiting-for-belt ? "Waiting for the belt"
+        : root.mode == RunMode.workout ? "Step \{root.workout.step-index + 1} of \{root.workout.step-count}"
+        : "Free run";
+
+    out property <string> remaining: root.over ? ""
+        : root.mode != RunMode.workout ? Format.distance(root.telemetry.distance-m) + " " + Format.distance-unit()
+        : root.workout.step-end == StepEnd.time ? Format.duration(root.workout.step-remaining-s) + " left"
+        : root.workout.step-end == StepEnd.distance ? Format.length(root.workout.step-remaining-m) + " left"
+        : "";
+
+    background: Theme.background;
+    clip: true;
+
+    VerticalLayout {
+        padding: Theme.space-md * root.k;
+        alignment: space-between;
+
+        Small {
+            height: Theme.font-small * 2.6 * root.k;
+            text: root.headline;
+            strong: true;
+            font-size: Theme.font-small * 1.15 * root.k;
+            color: !root.live ? Theme.danger-text : root.attention ? Theme.warning-text : Theme.text-secondary;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+
+        Numeral {
+            height: Theme.font-hero * 0.8 * root.k;
+            text: Format.speed(root.over ? 0 : root.telemetry.speed);
+            font-size: Theme.font-hero * 0.8 * root.k;
+            color: root.over ? Theme.text : root.live ? Theme.speed : Theme.text-stale;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        Small {
+            height: Theme.font-small * 1.3 * root.k;
+            text: Format.speed-unit();
+            font-size: Theme.font-small * root.k;
+            horizontal-alignment: center;
+        }
+
+        HorizontalLayout {
+            height: Theme.font-small * 1.8 * root.k;
+
+            Small {
+                text: root.over ? "" : Format.duration(root.telemetry.elapsed-s);
+                strong: true;
+                font-size: Theme.font-small * 1.15 * root.k;
+                color: Theme.text;
+                min-width: 0;
+                preferred-width: 0;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+
+            Small {
+                text: root.remaining;
+                strong: true;
+                font-size: Theme.font-small * 1.15 * root.k;
+                color: Theme.text;
+                min-width: 0;
+                preferred-width: 0;
+                horizontal-stretch: 1;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

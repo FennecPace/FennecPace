@@ -32,13 +32,14 @@ const SIZES: [(f32, f32); 2] = [(360.0, 9000.0), (1536.0, 9000.0)];
 const TAB: i32 = 3;
 
 /// Every row id of the page (see `SettingsPage`), and the page's other parts the search swaps.
-const IDS: [&str; 46] = [
+const IDS: [&str; 47] = [
     "units",
     "quick-speeds",
     "quick-inclines",
     "auto-lap",
     "auto-lap-in-workouts",
     "keep-screen-on",
+    "pin-app-row",
     "export-fit",
     "density",
     "sounds",
@@ -87,7 +88,12 @@ struct Case {
     shows: &'static [(&'static str, usize)],
 }
 
-const CASES: [Case; 35] = [
+const CASES: [Case; 36] = [
+    // A row shown only where the platform can pin the app, as a group of its own.
+    Case {
+        query: "recent apps",
+        shows: &[("run-panel", 1), ("pin-app-row", 1)],
+    },
     // The Pace tab's rows, by title and by sub text.
     Case {
         query: "pace zones",
@@ -330,6 +336,7 @@ fn settings_search_finds_exactly_the_matching_rows() {
     let dir = temp_dir();
     i_slint_backend_testing::init_integration_test_with_system_time();
     let window = AppWindow::new().expect("window");
+    window.global::<Settings>().set_pin_app_supported(true);
     let controller = attach(
         &window,
         Options {

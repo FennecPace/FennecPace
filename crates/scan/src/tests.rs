@@ -496,7 +496,14 @@ async fn empty_and_oversized_values_are_kept_with_errors() {
     let incline = i.ftms.inclination_range.as_ref();
     assert!(incline.is_some_and(|f| f.decode_error.is_some()));
     assert_eq!(i.notifications.len(), 4);
-    assert!(i.notifications.iter().all(|p| p.decode_error.is_some()));
+    // The 600 octets hold the speed that flags 0x0000 announce; the rest of them is ignored.
+    assert!(
+        i.notifications[..3]
+            .iter()
+            .all(|p| p.decode_error.is_some())
+    );
+    assert!(i.notifications[3].decode_error.is_none());
+    assert_eq!(Facts::of(&i).unreadable_data, 3);
     // 3 and 600 octets with flags 0x0000 (expected 4) mismatch; 0 and 1 octet have no flags.
     assert_eq!(i.listen.treadmill_data_length_mismatches, 2);
     assert_eq!(i.notifications[3].raw_hex.len(), 1200);

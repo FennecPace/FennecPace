@@ -116,6 +116,7 @@ pub mod local_time;
 pub mod model;
 pub mod open_with;
 pub mod persist;
+pub mod pin;
 pub mod run_export;
 pub mod runlog;
 pub mod screen;
@@ -156,16 +157,60 @@ impl Controller {
         self.stop();
     }
 
+    /// For a platform that ends the app without asking (a phone): stops the belt first if a
+    /// run is open, as the Stop button does, saves the run, then shuts down. Blocks until that
+    /// is done, at most [`model::LEAVE_WAIT`] plus the normal shutdown. With no run open it is
+    /// [`shut_down`](Self::shut_down).
+    pub fn stop_belt_and_shut_down(mut self) {
+        let _ = self.messages.send(Message::Leave);
+        self.join();
+    }
+
     fn stop(&mut self) {
+        let _ = self.messages.send(Message::Quit);
+        self.join();
+    }
+
+    fn join(&mut self) {
         // An open scanner closes its camera first, and its last note still reaches the log.
         if let Some(scanner) = self.scanner.take() {
             scanner.shutdown();
         }
-        let _ = self.messages.send(Message::Quit);
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
         {
             eprintln!("fennecpace: the controller thread panicked");
+        }
+    }
+}
+
+/// The run buttons outside the app's own window (the phone's run notification and its small
+/// picture-in-picture window), from any thread. They are the Pause and Stop of the run screen
+/// and take the same way: the belt controller decides what is sent. There is no button that
+/// sets the belt moving.
+#[derive(Debug, Clone)]
+pub struct RunButtons {
+    messages: UnboundedSender<Message>,
+}
+
+impl RunButtons {
+    /// As Pause on the run screen.
+    pub fn pause(&self) {
+        let _ = self.messages.send(Message::Ui(UiIntent::Pause));
+    }
+
+    /// As a completed hold of Stop on the run screen.
+    pub fn stop(&self) {
+        let _ = self.messages.send(Message::Ui(UiIntent::Stop));
+    }
+}
+
+impl Controller {
+    /// The way in for the run buttons outside the window.
+    #[must_use]
+    pub fn run_buttons(&self) -> RunButtons {
+        RunButtons {
+            messages: self.messages.clone(),
         }
     }
 }

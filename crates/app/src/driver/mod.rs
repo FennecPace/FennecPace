@@ -64,6 +64,8 @@ pub const TICK: Duration = Duration::from_millis(100);
 pub enum Message {
     /// A user intent.
     Ui(UiIntent),
+    /// Stop the belt if a run is open ([`UiIntent::LeaveUnattended`]), then close down.
+    Leave,
     /// Close down.
     Quit,
 }
@@ -340,6 +342,7 @@ impl<P: FnMut(View)> Driver<P> {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last = Instant::now();
         let mut close_reported = false;
+        let mut leaving = false;
         let view = self.view();
         (self.push)(view);
         // The offset of local time first: the dates of the list below and of a new run use it.
@@ -352,6 +355,10 @@ impl<P: FnMut(View)> Driver<P> {
             tokio::select! {
                 message = messages.recv() => match message {
                     Some(Message::Ui(intent)) => self.queue.push_back(Input::Ui(intent)),
+                    Some(Message::Leave) => {
+                        leaving = true;
+                        self.queue.push_back(Input::Ui(UiIntent::LeaveUnattended));
+                    }
                     Some(Message::Quit) | None => break,
                 },
                 Some(event) = events.recv() => self.event(event),
@@ -387,6 +394,9 @@ impl<P: FnMut(View)> Driver<P> {
             if !close_reported && let Some(outcome) = self.app.close_outcome() {
                 close_reported = true;
                 report_close(outcome);
+            }
+            if leaving && close_reported {
+                break;
             }
             let view = self.view();
             (self.push)(view);

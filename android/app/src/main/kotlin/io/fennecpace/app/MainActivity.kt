@@ -1,12 +1,17 @@
 package io.fennecpace.app
 
 import android.Manifest
+import android.app.ActivityManager
 import android.app.NativeActivity
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ContentResolver
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -19,6 +24,8 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
+import android.util.Rational
 import android.view.WindowManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
@@ -37,8 +44,10 @@ import kotlin.concurrent.thread
  *
  * - asks for the Bluetooth permissions and reports the answer to the library,
  * - keeps [RunService] running while the library says a run is open,
+ * - shows the small picture-in-picture window when the user leaves the app during a run,
  * - opens the system share sheet for a report the library wrote into the app's storage,
  * - keeps the screen on while the library asks for it (a run is open),
+ * - pins the app to the screen during a run, if the user switched that on,
  * - says the library's voice cues with the system's text to speech,
  * - opens the system document picker for "Import data" and hands a copy of the chosen file to
  *   the library,
@@ -61,11 +70,12 @@ class MainActivity : NativeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // Binds the `external` function below to the library that NativeActivity loads anyway.
         System.loadLibrary(LIBRARY)
+        RunButtonReceiver.libraryLoaded = true
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= 33) {
             // Above the default priority: on Android 14+ the Slint backend registers its own
             // callback, which finishes the activity when the UI does not use the Back key.
-            val callback = OnBackInvokedCallback { moveTaskToBack(true) }
+            val callback = OnBackInvokedCallback { leaveForBackground() }
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_OVERLAY,
                 callback,
@@ -156,7 +166,7 @@ class MainActivity : NativeActivity() {
 
     @Deprecated("Android 12 and older only; newer versions use the OnBackInvokedCallback")
     override fun onBackPressed() {
-        moveTaskToBack(true)
+        leaveForBackground()
     }
 
     override fun onRequestPermissionsResult(
@@ -180,24 +190,101 @@ class MainActivity : NativeActivity() {
         if (Build.VERSION.SDK_INT >= 33) {
             backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
         }
-        RunService.stop(this)
         shutDownSpeech()
         FootPodServer.stop()
+        if (RunState.onBelt(runState)) {
+            RunService.show(this, RunState.STOPPING)
+        }
+        // Waits until the native library has ended. During a run that is after it has stopped
+        // the belt (the app was swiped away), so the service has to outlive this call: without
+        // it Android ends the process at once and the belt runs on.
         super.onDestroy()
+        RunService.stop(this)
     }
 
+    // --- leaving the app during a run ----------------------------------------------------------
+
+    /** A [RunState]. Main thread only. */
+    private var runState = RunState.NONE
+
+    /** Back. It never ends the app; during a run the small window stays. */
+    private fun leaveForBackground() {
+        if (!enterSmallWindow()) {
+            moveTaskToBack(true)
+        }
+    }
+
+    /** Home or another app. From Android 12 on the system opens the small window by itself. */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < 31) {
+            enterSmallWindow()
+        }
+    }
+
+    private fun hasSmallWindow(): Boolean =
+        packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    /** Whether the small window opened. The user can forbid it in the system settings. */
+    private fun enterSmallWindow(): Boolean {
+        if (!RunState.onBelt(runState) || !hasSmallWindow()) {
+            return false
+        }
+        return try {
+            enterPictureInPictureMode(smallWindowParams())
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "no small window", e)
+            false
+        }
+    }
+
+    private fun smallWindowParams(): PictureInPictureParams {
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(4, 3))
+            .setActions(
+                RunButtons.offered(runState).map { button ->
+                    val label = getString(button.label)
+                    RemoteAction(Icon.createWithResource(this, button.icon), label, label, button.intent(this))
+                },
+            )
+        if (Build.VERSION.SDK_INT >= 31) {
+            builder.setAutoEnterEnabled(RunState.onBelt(runState))
+            builder.setSeamlessResizeEnabled(false)
+        }
+        return builder.build()
+    }
+
+    override fun onPictureInPictureModeChanged(active: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(active, newConfig)
+        nativeSmallWindow(active)
+    }
+
+    private external fun nativeSmallWindow(active: Boolean)
+
     /**
-     * Called by the native library (on its own thread) when a run opens or closes. Without the
+     * Called by the native library (on its own thread) when the state of the run changes: a
+     * [RunState]. Without the
      * Bluetooth permission there is no treadmill link to keep, and Android 14+ refuses this
      * service type, so it is not started then.
      */
     @Suppress("unused")
-    fun setRunActive(active: Boolean) {
+    fun setRunState(state: Int) {
         runOnUiThread {
-            if (active && hasBluetoothPermission()) {
-                RunService.start(this)
-            } else if (!active) {
+            if (isDestroyed) {
+                return@runOnUiThread
+            }
+            runState = state
+            if (state == RunState.NONE) {
                 RunService.stop(this)
+            } else if (hasBluetoothPermission()) {
+                RunService.show(this, state)
+            }
+            if (hasSmallWindow()) {
+                try {
+                    setPictureInPictureParams(smallWindowParams())
+                } catch (e: IllegalStateException) {
+                    Log.w(TAG, "no small window", e)
+                }
             }
         }
     }
@@ -254,6 +341,41 @@ class MainActivity : NativeActivity() {
         }
     }
 
+    /** [setPinned] asked for the pin. Main thread only. */
+    private var pinAsked = false
+
+    /**
+     * Called by the native library (on its own thread) when the app should be pinned to the
+     * screen (a run opened, the belt stands still, the setting is on) or let go again. The
+     * system asks the user; a "no" leaves the run as it is. A pin the user made by hand is
+     * neither asked for again nor taken away.
+     */
+    @Suppress("unused")
+    fun setPinned(on: Boolean) {
+        runOnUiThread {
+            if (isDestroyed) {
+                return@runOnUiThread
+            }
+            val state = getSystemService(ActivityManager::class.java).lockTaskModeState
+            Log.i(TAG, "pin: wanted $on, state $state")
+            try {
+                if (on) {
+                    if (state == ActivityManager.LOCK_TASK_MODE_NONE) {
+                        startLockTask()
+                        pinAsked = true
+                    }
+                } else if (pinAsked) {
+                    pinAsked = false
+                    if (state != ActivityManager.LOCK_TASK_MODE_NONE) {
+                        stopLockTask()
+                    }
+                }
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "pin refused", e)
+            }
+        }
+    }
+
     // --- voice cues --------------------------------------------------------------------------
 
     /** The text-to-speech engine; started by the first sentence, so only with voice cues on. */
@@ -286,6 +408,9 @@ class MainActivity : NativeActivity() {
     @Suppress("unused")
     fun speak(text: String) {
         runOnUiThread {
+            if (isDestroyed) {
+                return@runOnUiThread
+            }
             val engine = tts
             when {
                 engine == null -> {
@@ -717,6 +842,7 @@ class MainActivity : NativeActivity() {
     private external fun nativeBluetoothPermission(granted: Boolean)
 
     private companion object {
+        const val TAG = "FennecPace"
         const val LIBRARY = "fennecpace_android"
         const val LINK_SCHEME = "fennecpace"
 

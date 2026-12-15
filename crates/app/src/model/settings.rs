@@ -142,6 +142,9 @@ pub struct Settings {
     pub voice_messages: VoiceMessages,
     /// Keep the screen on while a run is open. The one switch of that feature.
     pub keep_screen_on: bool,
+    /// Pin the app to the screen during a run (Android; see [`crate::pin`]). Belongs to this
+    /// device: the transfer codes do not carry it.
+    pub pin_app: bool,
     /// Gentle stop.
     pub gentle_stop: bool,
     /// Export a FIT file when a run is finished on its summary.
@@ -225,6 +228,7 @@ impl Default for Settings {
             voice: VoiceChoice::default(),
             voice_messages: VoiceMessages::default(),
             keep_screen_on: true,
+            pin_app: false,
             gentle_stop: true,
             export_fit_on_finish: false,
             density: Density::Auto,
@@ -428,6 +432,7 @@ impl Settings {
             SettingKey::Sounds => self.sounds = on,
             SettingKey::VoiceCues => self.voice_cues = on,
             SettingKey::KeepScreenOn => self.keep_screen_on = on,
+            SettingKey::PinApp => self.pin_app = on,
             SettingKey::HeartRateSensors => self.heart_rate_sensors = on,
             SettingKey::HeartRateZones => self.heart_rate_zones = on,
             SettingKey::GentleStop => self.gentle_stop = on,

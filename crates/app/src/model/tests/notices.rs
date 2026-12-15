@@ -127,3 +127,26 @@ fn a_failed_connect_is_a_toast_outside_a_run() {
     rig.ui(UiIntent::DismissToast(toast.id));
     assert!(rig.view().notices.toasts.is_empty());
 }
+
+#[test]
+fn speed_and_incline_changed_on_the_console_in_a_free_run_are_one_toast() {
+    let mut rig = Rig::connected();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(1000));
+    rig.advance(secs(30));
+    rig.ui(UiIntent::Sim(SimOp::ChangeSpeed(-100)));
+    rig.advance(secs(1));
+    rig.ui(UiIntent::Sim(SimOp::ChangeIncline(20)));
+    rig.advance(secs(1));
+    let toasts = rig.view().notices.toasts;
+    assert_eq!(toasts.len(), 1, "{toasts:?}");
+    assert_eq!(toasts[0].title, "Changed on the treadmill → 9.0 km/h · 2 %");
+    // Once it is gone, a new change speaks for itself only.
+    rig.advance(secs(10));
+    rig.ui(UiIntent::Sim(SimOp::ChangeSpeed(-100)));
+    rig.advance(secs(1));
+    let toasts = rig.view().notices.toasts;
+    assert_eq!(toasts.len(), 1);
+    assert_eq!(toasts[0].title, "Speed changed on the treadmill → 8.0 km/h");
+}

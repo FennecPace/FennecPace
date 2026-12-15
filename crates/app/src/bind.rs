@@ -154,7 +154,7 @@ const fn typed_target(kind: ui::SteppedValue, zone: i32) -> typed::Target {
     }
 }
 bridge!(one ui::SettingOption, SettingKey {
-    LapSound, AutoLapInWorkouts, CountdownBeeps, Sounds, VoiceCues, KeepScreenOn,
+    LapSound, AutoLapInWorkouts, CountdownBeeps, Sounds, VoiceCues, KeepScreenOn, PinApp,
     HeartRateSensors, HeartRateZones, GentleStop, RampLead, ExportFitOnFinish,
 });
 
@@ -376,6 +376,10 @@ fn notices(w: &ui::AppWindow, n: &view::NoticesView, p: Option<&view::NoticesVie
                 console_value: c.console_value,
                 plan_value: c.plan_value,
                 has_plan: c.has_plan,
+                has_other: c.has_other,
+                other_value: c.other_value,
+                other_plan: c.other_plan,
+                other_has_plan: c.other_has_plan,
                 in_workout: c.in_workout,
             }
         },
@@ -580,6 +584,7 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
         volume => set_volume,
         voice_cues => set_voice_cues,
         keep_screen_on => set_keep_screen_on,
+        pin_app => set_pin_app,
         gentle_stop => set_gentle_stop,
         ramp_lead => set_ramp_lead,
         export_fit_on_finish => set_export_fit_on_finish,

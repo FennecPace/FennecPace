@@ -78,7 +78,8 @@
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
             android:exported="true"
-            android:launchMode="singleTask">
+            android:launchMode="singleTask"
+            android:supportsPictureInPicture="true">
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="fennecpace_android" />
@@ -190,5 +191,11 @@
             android:name=".RunService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <!-- Pause and Stop of the run notification and of the small picture-in-picture window.
+             Not exported: no other app can press them. -->
+        <receiver
+            android:name=".RunButtonReceiver"
+            android:exported="false" />
     </application>
 </manifest>

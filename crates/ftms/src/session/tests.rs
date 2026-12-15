@@ -869,6 +869,39 @@ fn cancel_queued_removes_only_the_queued_command() {
 
 // --- received values and small types ------------------------------------------------------
 
+/// A console that appends one octet to everything it sends is controlled and followed like any
+/// other.
+#[test]
+fn values_with_an_appended_octet_grant_control_and_are_followed() {
+    let mut session = Session::new(SessionConfig::default());
+    run(&mut session, &Peripheral::FULL, Event::LinkUp);
+    feed(
+        &mut session,
+        Event::Notification {
+            characteristic: Characteristic::ControlPoint,
+            value: &[0x80, 0x00, 0x01, 0x02],
+        },
+    );
+    assert_eq!(session.control(), ControlState::Granted);
+    assert_eq!(
+        status(&mut session, &[0x02, 0x01, 0x01]),
+        vec![Output::Status(Status::StoppedOrPausedByUser(
+            StopKind::Stop
+        ))]
+    );
+    let data = feed(
+        &mut session,
+        Event::Notification {
+            characteristic: Characteristic::TreadmillData,
+            value: &[0x00, 0x00, 0xA1, 0x00, 0x01],
+        },
+    );
+    assert!(matches!(
+        data.as_slice(),
+        [Output::Data(data)] if data.instantaneous_speed == Some(161)
+    ));
+}
+
 #[test]
 fn undecodable_data_and_unknown_status_are_reported_and_ignored() {
     let mut session = granted();

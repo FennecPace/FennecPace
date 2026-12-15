@@ -295,6 +295,8 @@ fn write_settings(out: &mut Out, settings: &Settings) {
         voice,
         voice_messages,
         keep_screen_on,
+        // Belongs to the device, and an older app refuses a switch it does not know.
+        pin_app: _,
         gentle_stop,
         export_fit_on_finish,
         density,
@@ -799,6 +801,7 @@ fn read_settings(r: &mut In<'_>) -> Read<Settings> {
             treadmill_changes: on(9),
         },
         keep_screen_on: on(10),
+        pin_app: false,
         gentle_stop: on(11),
         export_fit_on_finish: on(12),
         density,

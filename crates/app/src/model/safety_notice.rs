@@ -92,6 +92,7 @@ pub const fn allowed(intent: &UiIntent) -> bool {
             | UiIntent::Stop
             | UiIntent::CloseRequested
             | UiIntent::ConfirmClose
+            | UiIntent::LeaveUnattended
             | UiIntent::CancelClose
             | UiIntent::DismissToast(_)
             | UiIntent::HoldToast(..)

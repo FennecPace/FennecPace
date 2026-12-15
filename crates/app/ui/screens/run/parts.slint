@@ -809,12 +809,21 @@ export component RunNotices {
     property <bool> show-failure: root.failure.visible && !root.closing && !root.link-lost.visible && !root.console-override.visible;
 
     property <bool> override-speed: root.console-override.target == TargetKind.speed;
-    property <string> override-value: root.override-speed
-        ? Format.speed(root.console-override.console-value) + " " + Format.speed-unit()
-        : Format.incline(root.console-override.console-value) + " %";
-    property <string> plan-value: root.override-speed
-        ? Format.speed(root.console-override.plan-value)
-        : Format.incline(root.console-override.plan-value) + " %";
+    // Both targets changed: one message, speed first.
+    property <bool> both: root.console-override.has-other;
+    property <int> o-speed: root.override-speed ? root.console-override.console-value : root.console-override.other-value;
+    property <int> o-incline: root.override-speed ? root.console-override.other-value : root.console-override.console-value;
+    property <int> p-speed: root.override-speed ? root.console-override.plan-value : root.console-override.other-plan;
+    property <int> p-incline: root.override-speed ? root.console-override.other-plan : root.console-override.plan-value;
+    property <bool> plans-speed: root.override-speed ? root.console-override.has-plan : root.both && root.console-override.other-has-plan;
+    property <bool> plans-incline: root.override-speed ? root.both && root.console-override.other-has-plan : root.console-override.has-plan;
+    property <string> speed-text: Format.speed(root.o-speed) + " " + Format.speed-unit();
+    property <string> incline-text: Format.incline(root.o-incline) + " %";
+    property <string> override-value: root.both ? root.speed-text + " · " + root.incline-text
+        : root.override-speed ? root.speed-text : root.incline-text;
+    property <string> plan-value: (root.plans-speed ? Format.speed(root.p-speed) : "")
+        + (root.plans-speed && root.plans-incline ? " · " : "")
+        + (root.plans-incline ? Format.incline(root.p-incline) + " %" : "");
 
     VerticalLayout {
         if root.closing: Banner {
@@ -836,16 +845,16 @@ export component RunNotices {
 
         if root.show-override: Banner {
             scale: root.scale;
-            title: (root.override-speed ? "Speed" : "Incline") + " changed on the treadmill → " + root.override-value + root.more;
+            title: (root.both ? "Changed" : root.override-speed ? "Speed changed" : "Incline changed") + " on the treadmill → " + root.override-value + root.more;
             text: "FennecPace follows the machine and does not push it back.";
 
             if root.console-override.in-workout: Button {
                 scale: root.scale;
-                text: "Keep " + root.override-value;
+                text: root.both ? "Keep both" : "Keep " + root.override-value;
                 clicked => { root.keep-console-value(); }
             }
 
-            if root.console-override.in-workout && root.console-override.has-plan: Button {
+            if root.console-override.in-workout && root.plan-value != "": Button {
                 scale: root.scale;
                 text: "Back to plan " + root.plan-value;
                 kind: ButtonKind.primary;

@@ -248,6 +248,10 @@ export struct ConsoleOverride {
     console-value: int,
     plan-value: int,          // what the step plans; only with `has-plan`
     has-plan: bool,           // false in a free run and where the step plans nothing for this value
+    has-other: bool,          // the other target was changed too; the same for it:
+    other-value: int,
+    other-plan: int,
+    other-has-plan: bool,
     in-workout: bool,
 }
 
@@ -493,6 +497,7 @@ export enum SettingOption {
     sounds,
     voice-cues,
     keep-screen-on,
+    pin-app,
     heart-rate-sensors,
     heart-rate-zones,
     gentle-stop,
