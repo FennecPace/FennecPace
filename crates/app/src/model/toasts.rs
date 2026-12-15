@@ -64,6 +64,8 @@ pub enum ToastKey {
     PauseTimerOnly,
     /// The console changed a target during a free run; the app follows.
     ConsoleChange,
+    /// The link came back and the run went on without a question.
+    CarriedOn,
     /// The user's connect failed.
     ConnectFailed,
     /// The user's connect of a heart-rate sensor failed.

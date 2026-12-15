@@ -422,6 +422,8 @@ fn no_button_is_marked_while_the_reconnect_gate_is_closed() {
     ramp_until_reached(&mut rig, 800, 400);
     rig.ui(UiIntent::Sim(SimOp::DropLink));
     rig.advance(secs(5));
+    // Somebody changes the speed meanwhile, so the run does not carry on by itself.
+    rig.ui(UiIntent::Sim(SimOp::ChangeSpeed(-100)));
     rig.ui(UiIntent::Sim(SimOp::RestoreLink));
     rig.advance(secs(1));
     assert!(rig.view().notices.reconnect.visible);

@@ -66,6 +66,7 @@ fn scenario(rig: &mut Rig) {
     rig.advance(secs(12));
     rig.ui(UiIntent::Sim(SimOp::DropLink));
     rig.advance(secs(5));
+    rig.ui(UiIntent::Sim(SimOp::ChangeSpeed(-300)));
     rig.ui(UiIntent::Sim(SimOp::RestoreLink));
     rig.advance(secs(2));
     assert!(rig.view().notices.reconnect.visible);
@@ -552,6 +553,8 @@ fn the_gate_answers_after_a_reconnect_are_noted() {
     rig.ui(UiIntent::Sim(SimOp::DropLink));
     rig.advance(secs(3));
     rig.ui(UiIntent::RequestSpeed(800));
+    // Somebody changes the speed meanwhile, so the run does not carry on by itself.
+    rig.ui(UiIntent::Sim(SimOp::ChangeSpeed(-100)));
     rig.ui(UiIntent::Sim(SimOp::RestoreLink));
     rig.advance(secs(2));
     assert!(rig.view().notices.reconnect.visible);

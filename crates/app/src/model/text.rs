@@ -1,6 +1,6 @@
 //! Wording of the notices about commands: refusals, clamps and failures.
 
-use fennecpace_core::control::belt::{BeltCommand, Refusal, Unavailable};
+use fennecpace_core::control::belt::{Adaptation, BeltCommand, Refusal, Unavailable};
 use fennecpace_core::safety::caps::Adjustment;
 use fennecpace_ftms::session::{CommandOutcome, NoControl};
 
@@ -42,15 +42,16 @@ fn outcome(outcome: CommandOutcome) -> String {
         CommandOutcome::LinkLost => "the connection dropped".to_owned(),
         CommandOutcome::AttError(code) => format!("the write was rejected (ATT 0x{code:02x})"),
         CommandOutcome::WriteFailed => "the write failed".to_owned(),
-        CommandOutcome::Superseded | CommandOutcome::Cancelled | CommandOutcome::ControlLost => {
-            "it was not sent".to_owned()
-        }
+        CommandOutcome::Superseded
+        | CommandOutcome::Cancelled
+        | CommandOutcome::ControlLost
+        | CommandOutcome::Overtaken => "it was not sent".to_owned(),
     }
 }
 
 /// The notice for a command the machine did not confirm, or `None` for outcomes that are not
-/// failures the user needs to see: replaced by a newer target, cancelled by a stop, or ended by
-/// a link loss (the link-lost banner says that). Speeds are given in `units`.
+/// failures the user needs to see: replaced by a newer target, cancelled or overtaken by a stop,
+/// or ended by a link loss (the link-lost banner says that). Speeds are given in `units`.
 #[must_use]
 pub fn command_failed(
     command: BeltCommand,
@@ -59,7 +60,10 @@ pub fn command_failed(
 ) -> Option<Notice> {
     if matches!(
         result,
-        CommandOutcome::Superseded | CommandOutcome::Cancelled | CommandOutcome::LinkLost
+        CommandOutcome::Superseded
+            | CommandOutcome::Cancelled
+            | CommandOutcome::Overtaken
+            | CommandOutcome::LinkLost
     ) {
         return None;
     }
@@ -158,12 +162,67 @@ pub fn stop_on_console() -> Notice {
     )
 }
 
+/// The link is back and the run went on by itself. `faster` is the speed the belt now goes up to,
+/// formatted in the display units ([`speed_label`]); `None` if it does not speed up.
+#[must_use]
+pub fn carried_on(faster: Option<&str>) -> Notice {
+    Notice::new(
+        "Treadmill connection is back",
+        faster.map_or_else(
+            || "The run goes on.".to_owned(),
+            |speed| format!("The run goes on. Speeding up to {speed}."),
+        ),
+    )
+}
+
+/// What the belt controller worked around, for the report of a control test.
+#[must_use]
+pub const fn adapted(adaptation: &Adaptation) -> &'static str {
+    match adaptation {
+        Adaptation::EchoIgnored(_) => {
+            "The treadmill announced the app's own target as a change; ignored."
+        }
+        Adaptation::Unanswered { .. } => {
+            "The treadmill did not answer a command; the app went by the belt it reports."
+        }
+        Adaptation::AskedForControl { .. } => {
+            "The treadmill refused a command; control was asked for again."
+        }
+        Adaptation::ControlForTarget => "Control was away and asked for again.",
+        Adaptation::SpeedOnIncrement(_) => {
+            "The treadmill refused an exact speed; it was rounded to the treadmill's step."
+        }
+        Adaptation::StartForTargets => {
+            "The treadmill kept refusing speeds; Start was sent to the running belt."
+        }
+        Adaptation::StartForTargetsEnded(outcome) => {
+            if outcome.is_success() {
+                "It accepted that Start."
+            } else {
+                "It did not accept that Start."
+            }
+        }
+        Adaptation::StartUnanswered => "The treadmill did not answer Start.",
+        Adaptation::LowestSpeedAfterStart(_) => {
+            "The belt stood after Start; the lowest speed was sent."
+        }
+        Adaptation::LowestSpeedEnded(outcome) => {
+            if outcome.is_success() {
+                "It accepted that speed."
+            } else {
+                "It did not accept that speed."
+            }
+        }
+    }
+}
+
 /// The app cannot start the belt.
 #[must_use]
 pub fn start_on_console() -> Notice {
     Notice::new(
         "Start on the console",
-        "FennecPace cannot start this treadmill. Press Start on the console.".to_owned(),
+        "The treadmill did not take Start from FennecPace. Press Start on the treadmill."
+            .to_owned(),
     )
 }
 

@@ -654,8 +654,8 @@ fn a_rejected_command_ends_the_test_with_a_stop() {
     let after = rig.writes_since(from).to_vec();
     assert_eq!(
         speed_writes(&after).len(),
-        1,
-        "one refused write, no retry: {after:?}"
+        3,
+        "again after asking for control, and once more after Start: {after:?}"
     );
     assert!(
         incline_writes(&after).is_empty(),
@@ -708,31 +708,16 @@ fn control_taken_away_ends_the_test() {
     // The console takes control: the machine would refuse whatever comes next.
     rig.device.sim.console_take_control();
     let from = rig.write_count();
-    rig.advance(secs(3));
-    let view = rig.view().check;
-    assert_eq!(
-        view.stage,
-        CheckStage::Testing,
-        "the belt still moves: Stop stays"
-    );
-    assert!(view.test_stopping);
-    // Without control the machine takes no Stop from the app either: the user is told.
-    assert!(
-        view.test_message.contains("Press Stop on the console"),
-        "{}",
-        view.test_message
-    );
-    rig.ui(UiIntent::Sim(SimOp::StopBelt));
     run_test(&mut rig, secs(60));
-    assert!(
-        rig.moving_writes_since(from).is_empty(),
-        "{:?}",
-        rig.writes_since(from)
+    // The test's Stop is refused once; control is asked for and it is sent again.
+    assert_eq!(
+        rig.writes_since(from),
+        [STOP, Request::RequestControl, STOP]
     );
     assert_eq!(rig.device.sim.state().belt, BeltState::Stopped);
     assert_eq!(
         summary(&rig),
-        summary_of("Did not work", "Not tested", "Not tested")
+        summary_of("Did not work", "Not tested", "Worked")
     );
     let json = report(&mut rig);
     let test = &json["app"]["control_test"];
@@ -740,12 +725,32 @@ fn control_taken_away_ends_the_test() {
     assert_eq!(test["steps"][1]["response"], "control_lost");
 }
 
+/// A machine that refuses control at first, echoes every target and adds an octet.
+#[test]
+fn a_stubborn_machine_is_tested_to_the_end() {
+    let mut rig = checked_on(SimConfig {
+        quirks: fennecpace_sim::Quirks {
+            refuse_control: 2,
+            echo_targets: true,
+            extra_octet: true,
+            ..fennecpace_sim::Quirks::NONE
+        },
+        ..SimConfig::full_control()
+    });
+    rig.ui(UiIntent::StartControlTest);
+    rig.advance(secs(5));
+    assert_eq!(rig.view().check.stage, CheckStage::TestConfirm);
+    rig.ui(UiIntent::ConfirmControlTest);
+    run_test(&mut rig, secs(120));
+    assert_eq!(summary(&rig), summary_of("Worked", "Worked", "Worked"));
+}
+
 #[test]
 fn a_device_that_does_not_connect_gets_no_test() {
     let mut rig = checked(Profile::FullControl);
     rig.device.link_blocked = true;
     rig.ui(UiIntent::StartControlTest);
-    rig.advance(secs(1));
+    rig.advance(secs(8));
     let view = rig.view().check;
     assert_eq!(view.stage, CheckStage::Result);
     assert!(view.test_done);
@@ -839,7 +844,7 @@ fn the_belt_not_starting_ends_the_test_after_the_start_budget() {
 }
 
 #[test]
-fn an_unanswered_command_ends_the_test_with_a_stop() {
+fn a_belt_that_obeys_without_answers_passes_and_the_report_says_so() {
     let mut rig = at_confirmation(checked(Profile::FullControl));
     rig.ui(UiIntent::ConfirmControlTest);
     // Wait for the belt, then lose every answer of the machine.
@@ -854,27 +859,19 @@ fn an_unanswered_command_ends_the_test_with_a_stop() {
         assert!(rig.now < secs(600));
     }
     rig.mute_indications = true;
-    let from = rig.write_count();
     run_test(&mut rig, ACCEPT_BUDGET + secs(120));
-    assert!(rig.stopped_by_app(from), "{:?}", rig.writes_since(from));
-    let after_stop = rig
-        .writes_since(from)
-        .iter()
-        .skip_while(|r| **r != STOP)
-        .filter(|r| matches!(r, Request::SetTargetSpeed(_) | Request::StartOrResume))
-        .count();
-    assert_eq!(after_stop, 0, "nothing speeds the belt up after the Stop");
+    assert_eq!(rig.device.sim.state().belt, BeltState::Stopped);
     let json = report(&mut rig);
     let test = &json["app"]["control_test"];
-    assert_eq!(test["ended_by"], "timeout");
-    assert_eq!(test["speed_control"], "failed");
-    assert_eq!(tested_verdict(&mut rig).0, CheckVerdict::ControlFailed);
-    let steps = test["steps"].as_array().unwrap();
+    assert_eq!(test["ended_by"], "completed");
+    assert_eq!(test["speed_control"], "worked");
+    let up = &test["steps"][2];
+    assert_eq!(up["action"], "speed_up");
     assert!(
-        steps
-            .iter()
-            .any(|s| s["action"] == "speed_up" && s["response"] == "timeout"),
-        "{steps:?}"
+        up["note"]
+            .as_str()
+            .is_some_and(|n| n.contains("did not answer")),
+        "{up:?}"
     );
 }
 

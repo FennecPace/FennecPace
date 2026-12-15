@@ -24,9 +24,7 @@ use fennecpace_ftms::codec::control_point::Request;
 use fennecpace_ftms::session::{Action, Characteristic, GattFailure};
 use fennecpace_ftms::transport::{Transport, TransportError};
 use fennecpace_replay::{Divergence, ReplayError, ReplayLink, ReplayTreadmill, TxOp};
-use fennecpace_scan::runlog::{
-    CommandFailed, Entry, LinkEvent, Record, RunLogReader, RunLogWriter,
-};
+use fennecpace_scan::runlog::{Entry, LinkEvent, Record, RunLogReader, RunLogWriter};
 use fennecpace_sim::SimConfig;
 
 use super::{Rig, secs};
@@ -474,7 +472,7 @@ fn a_different_target_is_exactly_the_expected_divergences() {
 }
 
 #[test]
-fn a_write_the_log_has_no_answer_for_times_out() {
+fn a_write_the_log_has_no_answer_for_is_sent_once_more() {
     let recording = record();
     // The log without the incline: its writes, their results and the machine's answers.
     let ids: Vec<u64> = recording
@@ -504,31 +502,23 @@ fn a_write_the_log_has_no_answer_for_times_out() {
     replay.ui(UiIntent::RequestIncline(20));
     replay.advance(secs(6));
     let asked = written_at(&recording.entries, "031400")[0];
+    // Not answered within a second, it is sent once more. Then the deck the log reports is at
+    // 2 %: the machine did it without an answer, which is no failure.
+    let divergence = |t_ms| Divergence {
+        t_ms,
+        op: TxOp::Write,
+        characteristic: Characteristic::ControlPoint.uuid(),
+        expected_hex: None,
+        got_hex: Some("031400".to_owned()),
+    };
     assert_eq!(
         replay.machine.divergences(),
-        [Divergence {
-            t_ms: asked,
-            op: TxOp::Write,
-            characteristic: Characteristic::ControlPoint.uuid(),
-            expected_hex: None,
-            got_hex: Some("031400".to_owned()),
-        }]
+        [divergence(asked), divergence(asked + 1000)]
     );
-    // The write itself went out; no answer came, and the command timed out after 5 s.
-    assert_eq!(replay.writes.last(), Some(&vec![0x03, 0x14, 0x00]));
-    let failed: Vec<(i64, CommandFailed)> = records(&incoming)
-        .into_iter()
-        .filter_map(|e| match e.record {
-            Record::CommandFailed(failed) => Some((e.t_ms, failed)),
-            _ => None,
-        })
-        .collect();
     assert!(
-        matches!(
-            failed.as_slice(),
-            [(t_ms, CommandFailed { failure, .. })] if failure == "Timeout" && *t_ms == asked + 5000
-        ),
-        "{failed:?}"
+        !records(&incoming)
+            .iter()
+            .any(|e| matches!(e.record, Record::CommandFailed(_)))
     );
 }
 

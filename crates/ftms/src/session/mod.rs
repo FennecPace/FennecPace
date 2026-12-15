@@ -18,9 +18,18 @@
 //!   acknowledged or surfaced": no command ends silently.
 //! - Coalescing: a queued command is replaced by a newer one with the same op code, so only the
 //!   latest target is ever sent.
-//! - Control permission: when the machine refuses control, has no control point, or takes the
-//!   permission away, the session is in a defined [`ControlState::Denied`] state and refuses
-//!   every command except a new Request Control.
+//! - Control permission. Request Control that gets no answer is not a refusal: after
+//!   [`SessionConfig::control_timeout`] the session carries on in [`ControlState::Assumed`] and
+//!   commands are sent. A refusal, of Request Control itself or of a command answered with
+//!   "Control Not Permitted", is asked again by the session, a limited number of times
+//!   ([`SessionConfig::control_retries`]). Until it is granted the session is in
+//!   [`ControlState::Denied`] and takes only Request Control and Stop. Control that the machine
+//!   took away (status "Control Permission Lost", a reset) is not asked back by the session:
+//!   someone is at the console.
+//! - Stop. It never waits for the answer to another command: it is written at once and the
+//!   command before it ends as [`CommandOutcome::Overtaken`]. It is also written without
+//!   control permission, as long as there is a control point: the machine may refuse it, which
+//!   costs nothing.
 //! - Decoding of Treadmill Data, status events and capabilities for the layer above.
 //!
 //! What it does not own: clamping, ramping, following the console and reconnect confirmation.
@@ -33,12 +42,12 @@
 use std::time::Duration;
 
 use crate::codec::DecodeError;
-use crate::codec::control_point::{OpCode, Request, Response, ResultCode};
+use crate::codec::control_point::{OpCode, Request, Response, ResultCode, StopKind};
 use crate::codec::feature::FitnessMachineFeature;
 use crate::codec::range::{InclinationRange, SpeedRange};
 use crate::codec::status::Status;
 use crate::codec::treadmill_data::TreadmillData;
-use crate::transport::TransportError;
+use crate::transport::{TransportError, error_code};
 use crate::uuid;
 
 #[cfg(test)]
@@ -139,9 +148,12 @@ pub enum CommandOutcome {
     ControlNotPermitted,
     /// The machine answered with a result code that FTMS reserves. Holds the code.
     UnknownResult(u8),
-    /// No response indication arrived within [`SessionConfig::command_timeout`]. Whether the
-    /// machine carried the command out is unknown.
+    /// No response indication arrived in time (see [`SessionConfig`]). Whether the machine
+    /// carried the command out is unknown.
     Timeout,
+    /// Written, but a Stop was written before the answer arrived. Whether the machine carried
+    /// the command out is unknown.
+    Overtaken,
     /// The link dropped before the command was answered, or before it was sent.
     LinkLost,
     /// The write itself was rejected with an ATT error, so no procedure started (FTMS §4.16.3).
@@ -242,9 +254,12 @@ pub enum NoControl {
     StatusUnavailable(GattFailure),
     /// Request Control did not succeed. Holds how it ended.
     Refused(CommandOutcome),
-    /// The machine took the permission away: status "Control Permission Lost", or a command
-    /// answered with "Control Not Permitted".
+    /// The machine took the permission away: status "Control Permission Lost". Not asked back
+    /// by the session.
     PermissionLost,
+    /// A command was answered with "Control Not Permitted" although control was held. The
+    /// session asks for it again.
+    NotPermitted,
     /// The machine reported a Reset in Fitness Machine Status.
     // Unverified against FTMS 1.0 spec: that a Reset by another party ends this client's
     // control permission. Treated as lost, which at worst costs one more Request Control.
@@ -253,13 +268,25 @@ pub enum NoControl {
     ClientReset,
 }
 
-/// Whether the client may send commands other than Request Control.
+/// Whether the client may send commands other than Request Control and Stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ControlState {
     /// Request Control succeeded and the permission has not ended since.
     Granted,
-    /// No permission. A defined, stable state: nothing is retried automatically.
+    /// Request Control was not answered. Commands are sent all the same: a machine that does
+    /// not answer may still obey, and one that does not says so to the first command.
+    Assumed,
+    /// No permission. Whether the session is asking for it again says
+    /// [`Session::regaining_control`].
     Denied(NoControl),
+}
+
+impl ControlState {
+    /// Whether commands may be sent: control was granted, or at least not refused.
+    #[must_use]
+    pub const fn is_usable(self) -> bool {
+        matches!(self, Self::Granted | Self::Assumed)
+    }
 }
 
 /// Why the connect sequence ended without a usable session.
@@ -282,24 +309,42 @@ pub enum SessionState {
     Failed(SetupFailure),
 }
 
-/// Timeouts of a [`Session`].
+/// Timeouts and retries of a [`Session`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SessionConfig {
-    /// Longest wait for a control point response, counted from the moment the write is handed
-    /// out. An elapsed timeout ends the command with [`CommandOutcome::Timeout`].
+    /// Longest wait for the response to Start, Stop, Pause and Reset, counted from the moment
+    /// the write is handed out. An elapsed timeout ends the command with
+    /// [`CommandOutcome::Timeout`].
     pub command_timeout: Duration,
+    /// As `command_timeout`, for a speed or incline target. Short: the belt speed the machine
+    /// reports says more than a missing answer.
+    pub target_timeout: Duration,
+    /// As `command_timeout`, for Request Control. After it the session carries on without the
+    /// answer ([`ControlState::Assumed`]).
+    pub control_timeout: Duration,
+    /// How often a refused Request Control, or a command refused for want of control, makes the
+    /// session ask again by itself. Counted afresh on every link, after every command the
+    /// machine carried out, and when the caller submits Request Control.
+    pub control_retries: u8,
+    /// The pause before asking again after Request Control itself was refused.
+    pub control_retry_interval: Duration,
     /// Longest wait for the result of one subscribe or read of the connect sequence. An elapsed
     /// timeout counts as a failure of that step.
     pub setup_timeout: Duration,
 }
 
 impl Default for SessionConfig {
-    /// 5 s per command and 10 s per connect step.
+    /// 5 s per command, 1 s per target, 500 ms for Request Control, 5 retries 1 s apart, and
+    /// 10 s per connect step.
     // Unverified against FTMS 1.0 spec: FTMS names no procedure timeout that was checked here;
-    // both values are a choice and need a test on real hardware.
+    // all values are a choice and need a test on real hardware.
     fn default() -> Self {
         Self {
             command_timeout: Duration::from_secs(5),
+            target_timeout: Duration::from_secs(1),
+            control_timeout: Duration::from_millis(500),
+            control_retries: 5,
+            control_retry_interval: Duration::from_secs(1),
             setup_timeout: Duration::from_secs(10),
         }
     }
@@ -414,8 +459,8 @@ pub enum Output {
 pub enum SubmitError {
     /// The session is not in [`SessionState::Ready`].
     NotReady,
-    /// The client holds no control permission. Only Request Control is accepted, and only when
-    /// the machine has a usable control point.
+    /// The client holds no control permission. Only Request Control and Stop are accepted, and
+    /// only when the machine has a usable control point.
     NoControl(NoControl),
 }
 
@@ -471,7 +516,24 @@ struct Command {
 struct InFlight {
     command: Command,
     remaining: Duration,
+    /// A Stop the machine was too busy to take: how long until it is written again.
+    resend_in: Option<Duration>,
+    /// A Stop that overtook a Pause, which has the same op code: the first answer may be the
+    /// one to the Pause.
+    after_pause: bool,
 }
+
+/// How long a Stop waits before it is written again when the machine answered the write with
+/// "Procedure Already in Progress". That can only happen to a Stop, because only a Stop is
+/// written before the command ahead of it was answered. Any answer brings it forward.
+const STOP_RESEND: Duration = Duration::from_millis(250);
+
+/// How long a Stop that overtook a Pause waits for its own answer after the first one, before it
+/// is written once more.
+const STOP_AGAIN: Duration = Duration::from_secs(1);
+
+const STOP: Request = Request::StopOrPause(StopKind::Stop);
+const PAUSE: Request = Request::StopOrPause(StopKind::Pause);
 
 /// The FTMS session state machine. See the [module documentation](self).
 #[derive(Debug)]
@@ -486,6 +548,12 @@ pub struct Session {
     /// Commands not yet written. At most one per op code.
     queue: Vec<Command>,
     next_id: u64,
+    /// How often the session may still ask for control by itself.
+    asks_left: u8,
+    /// Time until it does.
+    ask_in: Option<Duration>,
+    /// A Request Control was written and not answered: a late answer still counts.
+    control_unanswered: bool,
 }
 
 impl Session {
@@ -501,6 +569,9 @@ impl Session {
             in_flight: None,
             queue: Vec::new(),
             next_id: 0,
+            asks_left: config.control_retries,
+            ask_in: None,
+            control_unanswered: false,
         }
     }
 
@@ -515,10 +586,29 @@ impl Session {
         }
     }
 
-    /// Whether commands other than Request Control are accepted.
+    /// Whether commands other than Request Control and Stop are accepted.
     #[must_use]
     pub const fn control(&self) -> ControlState {
         self.control
+    }
+
+    /// Whether control is missing and being asked for right now: a Request Control is on its
+    /// way or due. `false` once the retries are used up.
+    #[must_use]
+    pub fn regaining_control(&self) -> bool {
+        let asking = |command: &Command| command.request == Request::RequestControl;
+        self.phase == Phase::Ready
+            && !self.control.is_usable()
+            && (self.ask_in.is_some()
+                || self.in_flight.is_some_and(|flight| asking(&flight.command))
+                || self.queue.iter().any(asking))
+    }
+
+    /// Whether a Stop can be written: the session is ready and the machine has a control
+    /// point. Control permission is not needed for it.
+    #[must_use]
+    pub fn can_write_stop(&self) -> bool {
+        self.phase == Phase::Ready && self.capabilities.control_point
     }
 
     /// What the machine offers. `None` until the session is [`SessionState::Ready`].
@@ -546,16 +636,18 @@ impl Session {
     /// Queues a command and, if nothing is in flight, hands out its write.
     ///
     /// A queued command with the same op code is replaced and ends as
-    /// [`CommandOutcome::Superseded`]; a command in flight is never replaced or overtaken.
-    /// Stop or Pause jumps the queue and cancels a queued Set Target Speed and Start or Resume,
-    /// so the belt is not sped up again right after a stop. A queued Stop is never replaced by
-    /// a Pause: the Pause ends as `Superseded` instead.
+    /// [`CommandOutcome::Superseded`]. Stop or Pause jumps the queue and cancels a queued Set
+    /// Target Speed and Start or Resume, so the belt is not sped up again right after a stop.
+    /// A queued Stop is never replaced by a Pause: the Pause ends as `Superseded` instead.
+    ///
+    /// Only Stop overtakes a command in flight: it is written at once and the other command
+    /// ends as [`CommandOutcome::Overtaken`].
     ///
     /// # Errors
     ///
     /// [`SubmitError::NotReady`] outside [`SessionState::Ready`];
     /// [`SubmitError::NoControl`] without control permission, except for Request Control on a
-    /// machine with a usable control point.
+    /// machine with a usable control point and for Stop on one with any control point.
     pub fn submit(
         &mut self,
         request: Request,
@@ -564,6 +656,7 @@ impl Session {
         if self.phase != Phase::Ready {
             return Err(SubmitError::NotReady);
         }
+        let mut after_pause = false;
         match (request, self.control) {
             (Request::RequestControl, _) => {
                 if !(self.capabilities.control_point && self.capabilities.status) {
@@ -571,12 +664,20 @@ impl Session {
                         self.setup_reason.unwrap_or(NoControl::ControlPointAbsent),
                     ));
                 }
+                self.asks_left = self.config.control_retries;
+                self.ask_in = None;
+            }
+            (STOP, _) if self.capabilities.control_point => {
+                after_pause = self.make_way_for_stop(out);
             }
             (_, ControlState::Denied(reason)) => return Err(SubmitError::NoControl(reason)),
-            (_, ControlState::Granted) => {}
+            (_, ControlState::Granted | ControlState::Assumed) => {}
         }
         let id = self.enqueue(request, out);
         self.send_next(out);
+        if after_pause && let Some(flight) = self.in_flight.as_mut() {
+            flight.after_pause = true;
+        }
         Ok(id)
     }
 
@@ -743,10 +844,73 @@ impl Session {
         self.control = ControlState::Denied(NoControl::NotConnected);
         self.capabilities = Capabilities::NONE;
         self.setup_reason = None;
+        self.asks_left = self.config.control_retries;
+        self.ask_in = None;
+        self.control_unanswered = false;
         out.push(Output::LinkDown);
     }
 
     // --- commands -------------------------------------------------------------------------
+
+    /// Ends the command in flight so that a Stop can be written now. A Stop already in flight
+    /// is left alone: another one changes nothing. Returns whether a Pause was ended.
+    fn make_way_for_stop(&mut self, out: &mut Vec<Output>) -> bool {
+        let Some(flight) = self
+            .in_flight
+            .take_if(|flight| flight.command.request != STOP)
+        else {
+            return false;
+        };
+        out.push(finished(flight.command, CommandOutcome::Overtaken));
+        if flight.command.request == Request::RequestControl {
+            self.control_unanswered = true;
+            if !self.control.is_usable() {
+                self.ask_in = Some(self.config.control_retry_interval);
+            }
+        }
+        flight.command.request == PAUSE
+    }
+
+    /// Plans to ask for control again after `wait`, if there are tries left.
+    fn ask_again(&mut self, wait: Duration) {
+        if self.asks_left > 0 {
+            self.asks_left -= 1;
+            self.ask_in = Some(wait);
+        } else {
+            self.ask_in = None;
+        }
+    }
+
+    /// Writes the planned Request Control once its wait is over.
+    fn ask_if_due(&mut self, out: &mut Vec<Output>) {
+        if self.phase == Phase::Ready
+            && !self.control.is_usable()
+            && self.ask_in.is_some_and(|wait| wait.is_zero())
+        {
+            self.ask_in = None;
+            self.enqueue(Request::RequestControl, out);
+        }
+    }
+
+    /// What the answer to a Request Control, or its absence, makes of the permission.
+    fn control_after(&mut self, outcome: CommandOutcome) -> ControlState {
+        match outcome {
+            CommandOutcome::Success => {
+                self.ask_in = None;
+                ControlState::Granted
+            }
+            // No answer is not a no.
+            CommandOutcome::Timeout if self.control == ControlState::Granted => self.control,
+            CommandOutcome::Timeout => {
+                self.ask_in = None;
+                ControlState::Assumed
+            }
+            _ => {
+                self.ask_again(self.config.control_retry_interval);
+                ControlState::Denied(NoControl::Refused(outcome))
+            }
+        }
+    }
 
     fn enqueue(&mut self, request: Request, out: &mut Vec<Output>) -> CommandId {
         let id = CommandId(self.next_id);
@@ -777,10 +941,7 @@ impl Session {
             Some(queued) => {
                 let keep_stop = matches!(
                     (queued.request, request),
-                    (
-                        Request::StopOrPause(crate::codec::control_point::StopKind::Stop),
-                        Request::StopOrPause(crate::codec::control_point::StopKind::Pause)
-                    )
+                    (STOP, Request::StopOrPause(StopKind::Pause))
                 );
                 if keep_stop {
                     out.push(finished(command, CommandOutcome::Superseded));
@@ -827,7 +988,13 @@ impl Session {
         let command = self.queue.remove(index);
         self.in_flight = Some(InFlight {
             command,
-            remaining: self.config.command_timeout,
+            remaining: match command.request.op_code() {
+                OpCode::RequestControl => self.config.control_timeout,
+                OpCode::SetTargetSpeed | OpCode::SetTargetInclination => self.config.target_timeout,
+                _ => self.config.command_timeout,
+            },
+            resend_in: None,
+            after_pause: false,
         });
         out.push(Output::Do(Action::Write {
             id: command.id,
@@ -848,6 +1015,13 @@ impl Session {
                 self.link_down(out);
                 return;
             }
+            Err(GattFailure::Att(error_code::PROCEDURE_ALREADY_IN_PROGRESS))
+                if let Some(flight) = self.in_flight.as_mut()
+                    && flight.command.request == STOP =>
+            {
+                flight.resend_in = Some(STOP_RESEND);
+                return;
+            }
             Err(GattFailure::Att(code)) => CommandOutcome::AttError(code),
             Err(GattFailure::Timeout) => CommandOutcome::Timeout,
             Err(GattFailure::NotFound | GattFailure::Other) => CommandOutcome::WriteFailed,
@@ -864,11 +1038,8 @@ impl Session {
 
         match (command.request, outcome) {
             (Request::RequestControl, _) => {
-                let control = if outcome.is_success() {
-                    ControlState::Granted
-                } else {
-                    ControlState::Denied(NoControl::Refused(outcome))
-                };
+                self.control_unanswered = outcome == CommandOutcome::Timeout;
+                let control = self.control_after(outcome);
                 if self.phase == Phase::AwaitingControl {
                     self.control = control;
                     self.finish_setup(out);
@@ -880,19 +1051,25 @@ impl Session {
                 self.set_control(ControlState::Denied(NoControl::ClientReset), out);
             }
             (_, CommandOutcome::ControlNotPermitted) => {
-                self.set_control(ControlState::Denied(NoControl::PermissionLost), out);
+                // A reason that is there already is the more useful one.
+                if self.control.is_usable() {
+                    self.ask_again(Duration::ZERO);
+                    self.set_control(ControlState::Denied(NoControl::NotPermitted), out);
+                }
             }
+            (_, CommandOutcome::Success) => self.asks_left = self.config.control_retries,
             _ => {}
         }
+        self.ask_if_due(out);
         self.send_next(out);
     }
 
     /// Changes control permission after setup. Losing it empties the queue: nothing queued
-    /// under the old permission may be written later.
+    /// under the old permission may be written later, except a Stop.
     fn set_control(&mut self, control: ControlState, out: &mut Vec<Output>) {
         if matches!(control, ControlState::Denied(_)) {
             self.drop_queued(
-                |command| command.request != Request::RequestControl,
+                |command| !matches!(command.request, Request::RequestControl | STOP),
                 CommandOutcome::ControlLost,
                 out,
             );
@@ -935,8 +1112,11 @@ impl Session {
                     // for having no control stays the more useful one.
                     if let Some(reason) = lost
                         && self.phase == Phase::Ready
-                        && self.control == ControlState::Granted
+                        && self.control.is_usable()
                     {
+                        // Taken away at the machine: not asked back by itself.
+                        self.ask_in = None;
+                        self.control_unanswered = false;
                         self.set_control(ControlState::Denied(reason), out);
                     }
                 }
@@ -976,13 +1156,55 @@ impl Session {
             .in_flight
             .map(|flight| u8::from(flight.command.request.op_code()));
         if expected == Some(request_op_code) {
+            if let Some(flight) = self.in_flight.as_mut()
+                && std::mem::take(&mut flight.after_pause)
+            {
+                // Most likely the answer to the Pause. If it was the one to the Stop, no other
+                // follows and the Stop is written once more, which changes nothing.
+                out.push(Output::UnexpectedResponse { request_op_code });
+                if flight.resend_in.is_some() {
+                    self.resend_stop(Duration::MAX, out);
+                } else {
+                    flight.resend_in = Some(STOP_AGAIN);
+                }
+                return;
+            }
             self.finish_in_flight(outcome, out);
-        } else {
-            out.push(Output::UnexpectedResponse { request_op_code });
+            return;
         }
+        out.push(Output::UnexpectedResponse { request_op_code });
+        if request_op_code == u8::from(OpCode::RequestControl) && self.control_unanswered {
+            // The late answer to a Request Control that was given up on.
+            self.control_unanswered = false;
+            if self.phase == Phase::Ready && self.control != ControlState::Granted {
+                let control = self.control_after(outcome);
+                self.set_control(control, out);
+            }
+        }
+        // The machine is done with the command the Stop overtook.
+        self.resend_stop(Duration::MAX, out);
     }
 
     // --- time -----------------------------------------------------------------------------
+
+    /// Writes a Stop again that the machine was too busy to take, once `span` has used up its
+    /// wait.
+    fn resend_stop(&mut self, span: Duration, out: &mut Vec<Output>) {
+        if let Some(flight) = self.in_flight.as_mut()
+            && let Some(wait) = flight.resend_in
+        {
+            let wait = wait.saturating_sub(span);
+            if wait.is_zero() {
+                flight.resend_in = None;
+                out.push(Output::Do(Action::Write {
+                    id: flight.command.id,
+                    value: flight.command.request.encode(),
+                }));
+            } else {
+                flight.resend_in = Some(wait);
+            }
+        }
+    }
 
     fn elapsed(&mut self, span: Duration, out: &mut Vec<Output>) {
         if let Phase::Setup { index, remaining } = self.phase {
@@ -1007,7 +1229,14 @@ impl Session {
         };
         if timed_out {
             self.finish_in_flight(CommandOutcome::Timeout, out);
+            return;
         }
+        self.resend_stop(span, out);
+        if let Some(wait) = self.ask_in.as_mut() {
+            *wait = wait.saturating_sub(span);
+        }
+        self.ask_if_due(out);
+        self.send_next(out);
     }
 }
 

@@ -11,8 +11,12 @@
 //! 3. [`SpeedBounds`] and [`InclineBounds`]: limits and caps combined. They are the only source
 //!    of [`BoundedSpeed`] and [`BoundedIncline`] values, and
 //!    [`LinkGate::authorize`](crate::safety::link::LinkGate::authorize) accepts nothing else.
-//!    A value of those types is therefore inside the machine range, at or below the user cap and
-//!    on the machine's increment grid, by construction.
+//!    A value of those types is therefore inside the machine range and at or below the user cap,
+//!    by construction, and an incline is also on the machine's increment grid.
+//!
+//! Speed is written exactly as asked ([`SpeedGrid::Exact`]): a machine whose belt moves in other
+//! steps than it reports rounds better by itself than the app can for it. Only a machine that
+//! refuses such a value gets its own increment grid ([`SpeedGrid::Increment`]).
 //!
 //! Snapping never rounds up: a request is moved down to the grid, so the belt is never set
 //! faster or steeper than asked, and never past a cap or the machine maximum. The one exception
@@ -360,8 +364,8 @@ impl Grid {
     }
 }
 
-/// A speed that may be written: inside the machine range, at or below the user cap, on the
-/// increment grid. Only [`SpeedBounds`] creates one.
+/// A speed that may be written: inside the machine range, at or below the user cap, and on the
+/// grid of the bounds. Only [`SpeedBounds`] creates one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BoundedSpeed(u16);
 
@@ -420,6 +424,16 @@ pub struct ResolvedIncline {
     pub adjustment: Option<Adjustment>,
 }
 
+/// Which speeds between the bounds may be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SpeedGrid {
+    /// Every 0.01 km/h, the resolution of FTMS.
+    #[default]
+    Exact,
+    /// Only the machine's minimum plus whole increments.
+    Increment,
+}
+
 /// The speeds that may be written to one machine under one set of caps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SpeedBounds {
@@ -428,18 +442,25 @@ pub struct SpeedBounds {
 }
 
 impl SpeedBounds {
-    /// Combines machine limits and the user's speed cap.
+    /// Combines machine limits and the user's speed cap, for speeds on `grid`.
     ///
     /// A cap above the machine maximum has no effect: the machine maximum bounds.
     ///
     /// # Errors
     ///
     /// [`CapBelowMachineMinimum`] if no speed satisfies both.
-    pub fn new(limits: SpeedLimits, caps: &UserCaps) -> Result<Self, CapBelowMachineMinimum> {
+    pub fn new(
+        limits: SpeedLimits,
+        caps: &UserCaps,
+        grid: SpeedGrid,
+    ) -> Result<Self, CapBelowMachineMinimum> {
         let grid = Grid::new(
             i32::from(limits.minimum),
             i32::from(limits.maximum),
-            limits.increment,
+            match grid {
+                SpeedGrid::Exact => NonZeroU16::MIN,
+                SpeedGrid::Increment => limits.increment,
+            },
             i32::from(caps.max_speed.centi_kmh()),
         )?;
         Ok(Self { grid, limits })
@@ -597,7 +618,7 @@ mod tests {
     fn speed_bounds(min: u16, max: u16, inc: u16, cap: u16) -> SpeedBounds {
         let bounds = SpeedLimits::new(min, max, inc)
             .ok()
-            .and_then(|limits| SpeedBounds::new(limits, &caps(cap, 0)).ok());
+            .and_then(|limits| SpeedBounds::new(limits, &caps(cap, 0), SpeedGrid::Increment).ok());
         let Some(bounds) = bounds else {
             unreachable!("test bounds are valid")
         };
@@ -618,6 +639,27 @@ mod tests {
         let resolved = bounds.resolve(Speed::from_centi_kmh(requested));
         assert_eq!(resolved.requested.centi_kmh(), requested);
         (resolved.target.centi_kmh(), resolved.adjustment)
+    }
+
+    /// A machine that counts in miles: 0.80 to 19.32 km/h in steps of 0.16, cap 16 km/h.
+    #[test]
+    fn exact_speeds_keep_their_value_and_still_end_at_the_limits() {
+        let bounds = |cap| {
+            SpeedLimits::new(80, 1932, 16)
+                .ok()
+                .and_then(|limits| SpeedBounds::new(limits, &caps(cap, 0), SpeedGrid::Exact).ok())
+                .unwrap_or_else(|| unreachable!("test bounds are valid"))
+        };
+        let capped = bounds(1600);
+        assert_eq!(resolve(&capped, 1201), (1201, None));
+        assert_eq!(resolve(&capped, 80), (80, None));
+        assert_eq!(resolve(&capped, 79), (80, Some(Adjustment::MachineMinimum)));
+        assert_eq!(resolve(&capped, 1600), (1600, None));
+        assert_eq!(resolve(&capped, 1601), (1600, Some(Adjustment::UserCap)));
+        assert_eq!(
+            resolve(&bounds(2000), 1933),
+            (1932, Some(Adjustment::MachineMaximum))
+        );
     }
 
     #[test]
@@ -666,7 +708,7 @@ mod tests {
 
         let limits = SpeedLimits::new(100, 2000, 10);
         assert_eq!(
-            limits.map(|limits| SpeedBounds::new(limits, &caps(99, 0))),
+            limits.map(|limits| SpeedBounds::new(limits, &caps(99, 0), SpeedGrid::Increment)),
             Ok(Err(CapBelowMachineMinimum))
         );
         let limits = InclineLimits::new(10, 150, 5);

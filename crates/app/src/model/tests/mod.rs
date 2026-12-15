@@ -18,6 +18,7 @@ mod close;
 mod cues;
 mod data;
 mod drafts;
+mod dropout;
 mod editor;
 mod foot_pod;
 mod free_run;
@@ -112,6 +113,8 @@ pub struct Rig {
     pub mute_indications: bool,
     /// The machine answers every Set Target Speed with "Operation Failed", whatever it did.
     pub fail_speed_answers: bool,
+    /// Every subscribe fails, as on a link that breaks while it is set up.
+    pub fail_subscribes: bool,
     /// Bluetooth connects reach the simulated treadmill and sensor, as a driver with an adapter
     /// would; ids in [`Rig::absent`] are not found. Off: every Bluetooth connect fails.
     pub bluetooth: bool,
@@ -244,6 +247,7 @@ impl Rig {
             export_error: None,
             mute_indications: false,
             fail_speed_answers: false,
+            fail_subscribes: false,
             bluetooth: false,
             absent: Vec::new(),
             stall_connects: false,
@@ -646,6 +650,12 @@ impl Rig {
         };
         let failure = |e: TransportError| GattFailure::from(&e);
         match action {
+            Action::Subscribe(characteristic) if self.fail_subscribes => {
+                Input::Gatt(GattResult::Subscribed {
+                    characteristic,
+                    result: Err(GattFailure::Other),
+                })
+            }
             Action::Subscribe(characteristic) => Input::Gatt(GattResult::Subscribed {
                 characteristic,
                 result: ready(poll_once(link.subscribe(characteristic.uuid()))).map_err(failure),

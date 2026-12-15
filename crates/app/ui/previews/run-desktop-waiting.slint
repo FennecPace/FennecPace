@@ -11,6 +11,7 @@ export component Preview inherits Window {
     init => {
         Run.mode = RunMode.free;
         Run.phase = RunPhase.waiting-for-belt;
+        Run.can-start = true;
         Run.telemetry.speed = 0;
         Run.telemetry.incline = 0;
         Run.telemetry.elapsed-s = 0;

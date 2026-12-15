@@ -294,6 +294,8 @@ fn run(w: &ui::AppWindow, n: &view::RunView, p: Option<&view::RunView>) {
         incline_writable => set_incline_writable,
         stop_latched => set_stop_latched,
         stopping => set_stopping,
+        can_start => set_can_start,
+        starting => set_starting,
         finished => set_finished via |f: &view::FinishedView| ui::RunFinished {
             visible: f.visible,
             workout: f.workout,
@@ -997,6 +999,7 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
         UiIntent::RequestInclineDelta(v)
     });
     on!(Run, on_lap, || UiIntent::Lap);
+    on!(Run, on_start_belt, || UiIntent::StartBelt);
     on!(Run, on_pause, || UiIntent::Pause);
     on!(Run, on_resume, || UiIntent::Resume);
     on!(Run, on_stop, || UiIntent::Stop);

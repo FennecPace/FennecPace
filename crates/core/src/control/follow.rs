@@ -7,8 +7,9 @@
 //!
 //! Two rules are decided here:
 //!
-//! - **Rule 4.** A change made on the console arrives as a status event (the machine does not
-//!   echo the app's own writes, FTMS §4.17.1) and replaces the known target.
+//! - **Rule 4.** A change made on the console arrives as a status event and replaces the known
+//!   target. FTMS §4.17.1 says the machine does not echo the app's own writes; for machines
+//!   that do, the controller recognises the echo and does not pass it on here.
 //!   [`Follower::status`] returns a [`MachineChange`] that tells the controller which of the
 //!   app's own plans to drop; it drops them and never re-sends an older target.
 //! - **Rule 7.** The target the UI shows is [`Follower::speed_target`] /
@@ -255,6 +256,14 @@ impl Follower {
         true
     }
 
+    /// The app's speed write was not answered: what target the machine holds is not known, so
+    /// the next step starts from the belt speed it reports.
+    pub const fn speed_unanswered(&mut self, ticket: WriteTicket) {
+        if ticket.epoch == self.speed_epoch {
+            self.speed_target = None;
+        }
+    }
+
     /// The machine confirmed the app's incline write. As [`Self::speed_accepted`].
     pub fn incline_accepted(&mut self, ticket: WriteTicket, incline: BoundedIncline) -> bool {
         if ticket.epoch != self.incline_epoch {
@@ -276,7 +285,8 @@ impl Follower {
         self.motion = Motion::Paused;
     }
 
-    /// The machine confirmed the app's Start or Resume command.
+    /// The machine confirmed the app's Start or Resume command, or did not answer it: from here
+    /// on the belt runs as soon as it reports a speed.
     pub const fn start_confirmed(&mut self) {
         self.motion = Motion::Running;
     }
@@ -303,13 +313,15 @@ mod tests {
     use fennecpace_ftms::codec::treadmill_data::Inclination;
 
     use super::*;
-    use crate::safety::caps::{InclineBounds, InclineLimits, SpeedBounds, SpeedLimits, UserCaps};
+    use crate::safety::caps::{
+        InclineBounds, InclineLimits, SpeedBounds, SpeedGrid, SpeedLimits, UserCaps,
+    };
 
     fn bounded(speed: u16) -> BoundedSpeed {
         let caps = UserCaps::new(Speed::from_centi_kmh(2000), Incline::ZERO);
         let bounds = SpeedLimits::new(100, 2000, 10)
             .ok()
-            .and_then(|limits| SpeedBounds::new(limits, &caps).ok());
+            .and_then(|limits| SpeedBounds::new(limits, &caps, SpeedGrid::Increment).ok());
         let Some(bounds) = bounds else {
             unreachable!("test bounds are valid")
         };

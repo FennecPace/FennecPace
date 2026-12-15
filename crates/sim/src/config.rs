@@ -4,6 +4,8 @@
 //! for what a probe can find, not for any product: **A** speed and incline targets accepted,
 //! **B** incline accepted and speed refused, **C** data only.
 
+use std::time::Duration;
+
 use fennecpace_ftms::codec::control_point::ResultCode;
 use fennecpace_ftms::codec::range::{InclinationRange, SpeedRange};
 
@@ -48,6 +50,66 @@ pub struct SimConfig {
     /// Whether the belt stops by itself when the link drops. What a real machine does is open;
     /// the profiles assume the worse case, that it keeps running.
     pub stop_on_link_loss: bool,
+    /// Where the machine departs from the specification.
+    pub quirks: Quirks,
+}
+
+/// Which control point procedures the machine carries out without ever answering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Silence {
+    /// Everything is answered.
+    #[default]
+    Never,
+    /// Request Control is not answered.
+    RequestControl,
+    /// Speed and incline targets are not answered.
+    Targets,
+    /// Nothing is answered.
+    Always,
+}
+
+/// Ways in which a machine departs from FTMS, or does what FTMS leaves open in an awkward way.
+/// All off by default. Each can be combined with every other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Quirks {
+    /// Procedures that are carried out and not answered.
+    pub silence: Silence,
+    /// How many Request Control procedures are refused with "Operation Failed", on each link,
+    /// before one is granted.
+    pub refuse_control: u8,
+    /// Speed targets are refused with "Control Not Permitted" until the client has sent Start
+    /// or Resume on this link, whoever started the belt.
+    pub speed_needs_start: bool,
+    /// Start or Resume is refused with "Operation Failed" while Stop and Pause work.
+    pub refuse_start: bool,
+    /// Start from the client is accepted, but the belt stands until a speed target arrives.
+    pub start_needs_speed: bool,
+    /// How long the belt stands after any start before it moves.
+    pub start_countdown: Duration,
+    /// A target written by the client comes back as a "changed" status event, twice.
+    pub echo_targets: bool,
+    /// Speed targets off the increment grid are refused with "Invalid Parameter".
+    pub reject_off_grid: bool,
+    /// The belt runs at whole tenths of a mile per hour: speed targets are rounded to them.
+    pub tenth_mph: bool,
+    /// Every notification and indication has one more octet than it should.
+    pub extra_octet: bool,
+}
+
+impl Quirks {
+    /// None: [`Default`] as a constant.
+    pub const NONE: Self = Self {
+        silence: Silence::Never,
+        refuse_control: 0,
+        speed_needs_start: false,
+        refuse_start: false,
+        start_needs_speed: false,
+        start_countdown: Duration::ZERO,
+        echo_targets: false,
+        reject_off_grid: false,
+        tenth_mph: false,
+        extra_octet: false,
+    };
 }
 
 /// Made up: 1.00 to 20.00 km/h in 0.10 km/h steps.
@@ -80,6 +142,7 @@ impl SimConfig {
             inclination_target: Support::Accepted,
             start_stop: Support::Accepted,
             stop_on_link_loss: false,
+            quirks: Quirks::NONE,
         }
     }
 

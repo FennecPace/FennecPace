@@ -17,7 +17,7 @@ use fennecpace_ftms::codec::treadmill_data::{Inclination, SINT16_NOT_AVAILABLE, 
 use fennecpace_ftms::transport::{Notification, Transport, TransportError, error_code};
 use fennecpace_ftms::uuid;
 
-use crate::config::{SimConfig, Support};
+use crate::config::{Silence, SimConfig, Support};
 use crate::heart_rate::{heart_rate_goal_milli, settle_milli};
 use crate::physics::{self, METRE_AREA2, SCALE};
 
@@ -84,6 +84,12 @@ struct Link {
     status_on: bool,
     control_point_on: bool,
     control: bool,
+    /// Request Control procedures still to be refused ([`Quirks::refuse_control`]).
+    ///
+    /// [`Quirks::refuse_control`]: crate::Quirks::refuse_control
+    refusals_left: u8,
+    /// The client has sent Start or Resume on this link.
+    start_sent: bool,
     response_pending: bool,
     queue: VecDeque<Notification>,
 }
@@ -105,6 +111,8 @@ struct Machine {
     /// Incline in fine units.
     incline: i128,
     target_incline: i16,
+    /// Until when the belt stands after a start.
+    countdown_until: Duration,
     /// Twice the integral of the belt speed, see [`METRE_AREA2`].
     distance_area2: i128,
     elapsed_nanos: i128,
@@ -148,6 +156,8 @@ struct Machine {
 /// - Pulling the safety key stops the belt at once and refuses Start and Set Target Speed with
 ///   "Operation Failed" until the key is back.
 /// - An empty control point write is rejected with ATT error "Write Request Rejected".
+///
+/// [`Quirks`](crate::Quirks) adds departures from the above, all off unless asked for.
 #[derive(Debug)]
 pub struct SimulatedTreadmill {
     machine: Arc<Mutex<Machine>>,
@@ -185,6 +195,7 @@ impl SimulatedTreadmill {
                 target_speed: 0,
                 incline: 0,
                 target_incline: 0,
+                countdown_until: Duration::ZERO,
                 distance_area2: 0,
                 elapsed_nanos: 0,
                 heart_rate_milli: None,
@@ -206,12 +217,15 @@ impl SimulatedTreadmill {
         let id = m.next_link_id;
         // Wrapping is harmless: an id is only compared with the one current link.
         m.next_link_id = id.wrapping_add(1);
+        let refusals_left = m.config.quirks.refuse_control;
         m.link = Some(Link {
             id,
             data_on: false,
             status_on: false,
             control_point_on: false,
             control: false,
+            refusals_left,
+            start_sent: false,
             response_pending: false,
             queue: VecDeque::new(),
         });
@@ -319,6 +333,14 @@ impl SimulatedTreadmill {
         }
     }
 
+    /// The machine forgets that the client holds control, without telling it: the next command
+    /// is answered with "Control Not Permitted".
+    pub fn forget_control(&self) {
+        if let Some(link) = lock(&self.machine).link.as_mut() {
+            link.control = false;
+        }
+    }
+
     /// Drops the link from the machine side, as when the phone walks out of range. The link's
     /// queued notifications are discarded (FTMS §4.18), control permission ends, and a client
     /// waiting in `next_notification` gets [`TransportError::Disconnected`].
@@ -355,6 +377,14 @@ impl Default for SimulatedTreadmill {
 fn snap(value: i32, minimum: i32, increment: i32) -> i32 {
     let steps = (value.saturating_sub(minimum)) / increment.max(1);
     minimum.saturating_add(steps.saturating_mul(increment))
+}
+
+/// `speed` (0.01 km/h) rounded to the nearest tenth of a mile per hour, which is 0.1609344 km/h.
+fn nearest_tenth_mph(speed: u16) -> u16 {
+    const TENTH: u64 = 1_609_344;
+    const CENTI_KMH: u64 = 100_000;
+    let tenths = (u64::from(speed) * CENTI_KMH + TENTH / 2) / TENTH;
+    u16::try_from((tenths * TENTH + CENTI_KMH / 2) / CENTI_KMH).unwrap_or(u16::MAX)
 }
 
 impl Machine {
@@ -449,6 +479,9 @@ impl Machine {
         if self.belt == BeltState::Stopped && self.target_speed == 0 {
             self.target_speed = self.config.speed_range.minimum();
         }
+        if self.belt != BeltState::Running {
+            self.countdown_until = self.now.saturating_add(self.config.quirks.start_countdown);
+        }
         self.belt = BeltState::Running;
     }
 
@@ -486,8 +519,11 @@ impl Machine {
     }
 
     fn step_to(&mut self, time: Duration) {
+        if self.countdown_until > self.now && self.countdown_until < time {
+            self.step_to(self.countdown_until);
+        }
         let dt = i128::try_from(time.saturating_sub(self.now).as_nanos()).unwrap_or(i128::MAX);
-        let goal = if self.belt == BeltState::Running {
+        let goal = if self.belt == BeltState::Running && self.now >= self.countdown_until {
             physics::fine(i128::from(self.target_speed))
         } else {
             0
@@ -528,7 +564,10 @@ impl Machine {
     }
 
     /// Queues a notification if the link has it switched on.
-    fn notify(&mut self, characteristic: u128, value: Vec<u8>) {
+    fn notify(&mut self, characteristic: u128, mut value: Vec<u8>) {
+        if self.config.quirks.extra_octet {
+            value.push(0);
+        }
         let Some(link) = self.link.as_mut() else {
             return;
         };
@@ -629,12 +668,47 @@ impl Machine {
         };
         link.response_pending = true;
         let result = self.execute(op, value);
+        if result == ResultCode::Success && self.config.quirks.echo_targets {
+            self.echo(value);
+        }
+        if self.is_silent(op) {
+            if let Some(link) = self.link.as_mut() {
+                link.response_pending = false;
+            }
+            return Ok(());
+        }
         let response = Response {
             request_op_code: op,
             result,
         };
         self.notify(CONTROL_POINT, response.encode().to_vec());
         Ok(())
+    }
+
+    /// Tells the client about its own target as if somebody had set it on the console.
+    fn echo(&mut self, value: &[u8]) {
+        let status = match Request::decode(value) {
+            Ok(Request::SetTargetSpeed(_)) => Status::TargetSpeedChanged(self.target_speed),
+            Ok(Request::SetTargetInclination(_)) => {
+                Status::TargetInclineChanged(self.target_incline)
+            }
+            _ => return,
+        };
+        self.notify_status(status);
+        self.notify_status(status);
+    }
+
+    fn is_silent(&self, op: u8) -> bool {
+        let op = OpCode::try_from(op);
+        match self.config.quirks.silence {
+            Silence::Never => false,
+            Silence::RequestControl => op == Ok(OpCode::RequestControl),
+            Silence::Targets => matches!(
+                op,
+                Ok(OpCode::SetTargetSpeed | OpCode::SetTargetInclination)
+            ),
+            Silence::Always => true,
+        }
     }
 
     /// Runs one control point procedure and returns its result code (FTMS §4.16.2).
@@ -664,9 +738,14 @@ impl Machine {
         };
         match request {
             Request::RequestControl => {
-                if let Some(link) = self.link.as_mut() {
-                    link.control = true;
+                let Some(link) = self.link.as_mut() else {
+                    return ResultCode::OperationFailed;
+                };
+                if link.refusals_left > 0 {
+                    link.refusals_left -= 1;
+                    return ResultCode::OperationFailed;
                 }
+                link.control = true;
                 ResultCode::Success
             }
             Request::Reset => {
@@ -681,17 +760,27 @@ impl Machine {
             }
             Request::SetTargetSpeed(speed) => {
                 let range = self.config.speed_range;
-                if !range.contains(speed) {
+                let quirks = self.config.quirks;
+                let start_sent = self.link.as_ref().is_some_and(|l| l.start_sent);
+                let on_grid = (speed.saturating_sub(range.minimum()))
+                    .is_multiple_of(range.increment().max(1));
+                if quirks.speed_needs_start && !start_sent {
+                    ResultCode::ControlNotPermitted
+                } else if !range.contains(speed) || (quirks.reject_off_grid && !on_grid) {
                     ResultCode::InvalidParameter
                 } else if !self.safety_key_in {
                     ResultCode::OperationFailed
                 } else {
-                    let snapped = snap(
-                        i32::from(speed),
-                        i32::from(range.minimum()),
-                        i32::from(range.increment()),
-                    );
-                    self.target_speed = u16::try_from(snapped).unwrap_or(range.minimum());
+                    self.target_speed = if quirks.tenth_mph {
+                        nearest_tenth_mph(speed).clamp(range.minimum(), range.maximum())
+                    } else {
+                        let snapped = snap(
+                            i32::from(speed),
+                            i32::from(range.minimum()),
+                            i32::from(range.increment()),
+                        );
+                        u16::try_from(snapped).unwrap_or(range.minimum())
+                    };
                     ResultCode::Success
                 }
             }
@@ -710,10 +799,20 @@ impl Machine {
                 }
             }
             Request::StartOrResume => {
-                if !self.safety_key_in || self.belt == BeltState::Running {
+                if let Some(link) = self.link.as_mut() {
+                    link.start_sent = true;
+                }
+                if !self.safety_key_in
+                    || self.belt == BeltState::Running
+                    || self.config.quirks.refuse_start
+                {
                     ResultCode::OperationFailed
                 } else {
+                    let standing = self.target_speed == 0;
                     self.start();
+                    if standing && self.config.quirks.start_needs_speed {
+                        self.target_speed = 0;
+                    }
                     ResultCode::Success
                 }
             }

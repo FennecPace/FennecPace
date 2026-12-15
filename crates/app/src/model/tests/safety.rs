@@ -13,9 +13,12 @@ use crate::model::settings::Settings;
 use crate::model::view::{PendingWrite, RunMode, TargetKind};
 use crate::model::{SimOp, UiIntent};
 
+/// The link drops and comes back, and somebody sets 9 km/h on the treadmill meanwhile: the run
+/// does not carry on by itself.
 fn drop_and_restore(rig: &mut Rig) {
     rig.ui(UiIntent::Sim(SimOp::DropLink));
     rig.advance(secs(5));
+    rig.ui(UiIntent::Sim(SimOp::ChangeSpeed(-100)));
     rig.ui(UiIntent::Sim(SimOp::RestoreLink));
     rig.advance(secs(1));
 }
@@ -108,12 +111,13 @@ fn ui_target_shows_accepted_only_after_the_machine_accepted() {
     }
     assert_ne!(rig.sim_target(), 1200, "the ramp stopped with the control");
     rig.ui(UiIntent::RequestSpeed(1100));
-    let toasts = rig.view().notices.toasts;
-    assert_eq!(
-        toasts.last().map(|t| t.title.as_str()),
-        Some("Not in control"),
-        "the refusal is surfaced"
+    rig.advance(secs(20));
+    let targets = rig.view().run.targets;
+    assert!(
+        targets.speed_accepted && targets.speed == 1100,
+        "a new request asks for control again"
     );
+    assert_eq!(rig.sim_target(), 1100);
 }
 
 #[test]
@@ -173,7 +177,7 @@ fn declining_the_reconnect_sheet_sends_nothing() {
     rig.advance(secs(20));
     assert!(!rig.view().notices.reconnect.visible);
     assert!(rig.moving_writes_since(before).is_empty());
-    assert_eq!(rig.sim_target(), 1000);
+    assert_eq!(rig.sim_target(), 900, "as set on the treadmill");
     // New requests are written again.
     rig.ui(UiIntent::RequestSpeed(1100));
     rig.advance(secs(10));

@@ -13,10 +13,12 @@ use fennecpace_ftms::codec::range::InclinationRange;
 use fennecpace_ftms::codec::status::Status;
 use fennecpace_ftms::session::{Characteristic, GattFailure};
 use fennecpace_ftms::transport::{Transport, TransportError};
-use fennecpace_sim::{BeltState, SimConfig, SimLink, SimulatedTreadmill, Support};
+use fennecpace_sim::{BeltState, Quirks, Silence, SimConfig, SimLink, SimulatedTreadmill, Support};
 
 use super::*;
 use crate::safety::caps::Adjustment;
+
+mod quirks;
 
 /// Runs a simulator future. They all complete on the first poll, except waiting for a
 /// notification when none is queued.
@@ -63,17 +65,25 @@ struct Rig {
     writes: Vec<Request>,
     /// Drop control point indications, as if the machine never answered.
     mute: bool,
+    /// The machine forgot the control permission without a word, so the app cannot know.
+    allow_without_control: bool,
     // Independent bookkeeping for the checks in `check_write`.
     caps: UserCaps,
     /// The largest change one speed write may make: the ramp step in force.
     step: u16,
     connected_before: bool,
     unconfirmed: bool,
+    /// The speeds the belt may have after a dropout nobody used to touch it, until the
+    /// reports on the new link are compared with them.
+    runs_on: Option<(u16, u16)>,
     known_target: Option<u16>,
     measured: Option<u16>,
     last_speed_write: Option<u16>,
     /// A Stop was asked for and no write has raised the speed or started the belt since.
     stop_asked: bool,
+    /// A Stop was asked for and the belt has neither stopped nor slowed down to the machine's
+    /// minimum since.
+    stop_open: bool,
     /// Speed writes seen between a reconnect and its confirmation (the exception to rule 3).
     unconfirmed_reductions: usize,
 }
@@ -93,14 +103,17 @@ impl Rig {
             effects: Vec::new(),
             writes: Vec::new(),
             mute: false,
+            allow_without_control: false,
             caps,
             step: control.targets.ramp.step.get(),
             connected_before: false,
             unconfirmed: false,
+            runs_on: None,
             known_target: None,
             measured: None,
             last_speed_write: None,
             stop_asked: false,
+            stop_open: false,
             unconfirmed_reductions: 0,
         }
     }
@@ -135,6 +148,23 @@ impl Rig {
         self.pump();
     }
 
+    /// The link is gone: what the belt may be doing until it is back.
+    fn note_dropout(&mut self) {
+        if self.unconfirmed {
+            // Still not decided: the same question stays open, or is already answered.
+            return;
+        }
+        self.runs_on = self.measured.filter(|_| !self.stop_open).map(|measured| {
+            let others = [self.known_target, self.last_speed_write];
+            others
+                .into_iter()
+                .flatten()
+                .fold((measured, measured), |(low, high), target| {
+                    (low.min(target), high.max(target))
+                })
+        });
+    }
+
     fn forget_machine(&mut self) {
         self.known_target = None;
         self.measured = None;
@@ -145,8 +175,14 @@ impl Rig {
         match intent {
             Intent::SetCaps(caps) => self.caps = caps,
             Intent::SetRampRate(rate) => self.step = rate.centi_kmh_per_s(),
+            Intent::SetSpeed(_) | Intent::Start if self.belt.stop_state() == StopState::Idle => {
+                self.stop_open = false;
+            }
             Intent::ConfirmReconnect { .. } if self.link.is_some() => self.unconfirmed = false,
-            Intent::Stop | Intent::StopNow => self.stop_asked = true,
+            Intent::Stop | Intent::StopNow => {
+                self.stop_asked = true;
+                self.stop_open = true;
+            }
             _ => {}
         }
         self.feed(Input::Intent(intent));
@@ -209,6 +245,7 @@ impl Rig {
                 None => return,
                 Some(Err(_)) => {
                     self.link = None;
+                    self.note_dropout();
                     self.forget_machine();
                     self.feed(Input::Session(Event::LinkDown));
                     return;
@@ -230,6 +267,15 @@ impl Rig {
                 }
             }
         }
+    }
+
+    /// The machine does not say what became of a speed target.
+    fn unanswering(&self) -> bool {
+        self.mute
+            || matches!(
+                self.config.quirks.silence,
+                Silence::Targets | Silence::Always
+            )
     }
 
     fn advance(&mut self, span: Duration) {
@@ -287,17 +333,49 @@ impl Rig {
     fn note(&mut self, characteristic: Characteristic, value: &[u8]) {
         match (characteristic, value) {
             (Characteristic::TreadmillData, [flags, _, low, high, ..]) if flags & 1 == 0 => {
-                self.measured = Some(u16::from_le_bytes([*low, *high]));
+                let measured = u16::from_le_bytes([*low, *high]);
+                let last = self.measured.replace(measured);
+                if measured <= self.config.speed_range.minimum() {
+                    self.stop_open = false;
+                }
+                if let Some((low, high)) = self.runs_on.filter(|_| self.unconfirmed) {
+                    let kept = measured > 0
+                        && (low.saturating_sub(30)..=high.saturating_add(30)).contains(&measured);
+                    if !kept {
+                        self.runs_on = None;
+                    } else if !self.stop_open && last.is_some_and(|last| measured + 5 >= last) {
+                        // The belt runs on as before: the run may carry on unasked (rule 3).
+                        self.runs_on = None;
+                        self.unconfirmed = false;
+                    }
+                }
             }
-            (Characteristic::Status, [0x05, low, high]) => {
-                self.known_target = Some(u16::from_le_bytes([*low, *high]));
+            (Characteristic::Status, [0x05, low, high, ..]) => {
+                let announced = u16::from_le_bytes([*low, *high]);
+                let echo = self
+                    .last_speed_write
+                    .is_some_and(|written| written.abs_diff(announced) <= 17);
+                if echo {
+                    self.known_target = self.last_speed_write;
+                } else {
+                    self.known_target = Some(announced);
+                    self.last_speed_write = None;
+                    self.runs_on = None;
+                }
             }
             // Reset, stopped or paused, stopped by safety key.
-            (Characteristic::Status, [0x01..=0x03, ..]) => self.known_target = None,
-            (Characteristic::ControlPoint, [0x80, 0x02, 0x01]) => {
+            (Characteristic::Status, [0x01..=0x03, ..]) => {
+                self.known_target = None;
+                self.runs_on = None;
+            }
+            (Characteristic::ControlPoint, [0x80, 0x02, 0x01, ..]) => {
                 self.known_target = self.last_speed_write;
             }
-            (Characteristic::ControlPoint, [0x80, 0x08, 0x01]) => self.known_target = None,
+            (Characteristic::ControlPoint, [0x80, 0x08, 0x01, ..]) => {
+                self.known_target = None;
+                self.stop_open = false;
+            }
+            (Characteristic::Status, [0x04, ..]) => self.stop_open = false,
             _ => {}
         }
     }
@@ -310,7 +388,14 @@ impl Rig {
         self.writes.push(request);
         let state = self.sim.state();
         assert!(
-            state.control_granted || request == Request::RequestControl,
+            state.control_granted
+                || self.allow_without_control
+                // A machine that does not answer Request Control does not say no either.
+                || self.belt.control() == ControlState::Assumed
+                || matches!(
+                    request,
+                    Request::RequestControl | Request::StopOrPause(StopKind::Stop)
+                ),
             "{request:?} written without control permission"
         );
         let gated = matches!(
@@ -351,6 +436,7 @@ impl Rig {
         if rises {
             // Someone pursues a higher speed again: the earlier Stop is over.
             self.stop_asked = false;
+            self.stop_open = false;
         }
         match request {
             Request::SetTargetSpeed(speed) => {
@@ -360,21 +446,30 @@ impl Rig {
                 // Rule 2.
                 assert!(range.contains(speed), "speed {speed} outside machine range");
                 assert!(speed <= cap, "speed {speed} above the user cap {cap}");
-                assert_eq!(
-                    (speed - range.minimum()) % increment,
-                    0,
-                    "speed {speed} off grid"
-                );
                 // Rule 6: one step from where the machine is, measured from the nearest
                 // writable value when the machine is outside what may be written.
                 let ceiling = range.maximum().min(cap);
-                let highest = range.minimum() + (ceiling - range.minimum()) / increment * increment;
-                let Some(from) = self.known_target.or(self.measured) else {
+                let highest = ceiling;
+                // Without an answer the machine's target is not known.
+                let known = self.known_target.filter(|_| {
+                    !self.unanswering()
+                        || self.config.quirks.echo_targets
+                        || self.last_speed_write.is_none()
+                });
+                let Some(from) = known.or(self.measured) else {
                     unreachable!("speed {speed} written before the machine reported any speed")
                 };
                 let from = from.clamp(range.minimum(), highest);
+                // The lowest speed may be written to a belt that stands after the app's Start.
+                let starts_belt = speed == range.minimum() && self.measured.unwrap_or(0) == 0;
+                // On a machine that does not answer, a step may also start from the belt speed.
+                let step = self.step.max(increment);
+                let from_measured = self.unanswering()
+                    && self.measured.is_some_and(|measured| {
+                        speed.abs_diff(measured.clamp(range.minimum(), highest)) <= step
+                    });
                 assert!(
-                    speed.abs_diff(from) <= self.step.max(increment),
+                    starts_belt || from_measured || speed.abs_diff(from) <= step,
                     "speed jumped from {from} to {speed}"
                 );
                 self.last_speed_write = Some(speed);
@@ -599,6 +694,10 @@ fn rule_3_no_target_write_after_a_reconnect_until_the_user_confirms() {
     rig.run(3000);
     assert_eq!(rig.writes, vec![]);
 
+    // Somebody sets another speed at the machine meanwhile, so the belt does not run on as
+    // before and the app must not go on by itself.
+    rig.sim.console_set_speed(600);
+    rig.sim.advance(Duration::from_secs(5));
     // Reconnected. Control is requested again, which is not a target write.
     rig.connect();
     assert_eq!(rig.belt.gate(), GateState::AwaitingConfirmation);
@@ -742,32 +841,54 @@ fn rule_6_speed_ramps_half_a_kmh_per_second_and_never_jumps() {
 }
 
 #[test]
-fn rule_7_timed_out_write_surfaces_and_the_shown_target_reverts() {
+fn rule_7_unanswered_targets_are_followed_by_what_the_belt_does() {
     let mut rig = Rig::running(SimConfig::full_control());
     rig.intent(Intent::SetSpeed(kmh(800)));
     rig.run(300);
     assert_eq!(rig.belt.view().speed, Some(kmh(150)));
 
-    // From now on the machine does not answer.
+    // From now on the machine does not answer, but it obeys.
     rig.mute = true;
     rig.run(1000);
     assert_eq!(rig.speed_writes(), vec![150, 200]);
     // While the write is unanswered the shown target stays at what was accepted.
     assert_eq!(rig.belt.view().speed, Some(kmh(150)));
     assert_eq!(rig.belt.view().speed_goal, Some(kmh(800)));
-    rig.run(4800);
-    assert!(!rig.saw_failure(BeltCommand::Speed(kmh(200)), CommandOutcome::Timeout));
-    rig.run(100);
-    assert!(rig.saw_failure(BeltCommand::Speed(kmh(200)), CommandOutcome::Timeout));
-    let reverted = TargetView {
-        speed: Some(kmh(150)),
-        ..TargetView::default()
-    };
-    assert_eq!(rig.belt.view(), reverted);
-    assert_eq!(rig.effects.last(), Some(&Effect::Target(reverted)));
-    // The goal is dropped, not retried.
+    rig.run(60_000);
+    // The ramp went on from the measured speed (`check_write` checks the steps) to the goal,
+    // which counts as reached once the belt is there.
+    assert_eq!(rig.sim.state().speed, 800);
+    assert_eq!(rig.belt.view().speed, Some(kmh(800)));
+    assert_eq!(rig.belt.view().speed_goal, None);
+    assert_eq!(command_failures(&rig.effects), 0);
+    let writes = rig.speed_writes().len();
     rig.run(20_000);
-    assert_eq!(rig.speed_writes(), vec![150, 200]);
+    assert_eq!(rig.speed_writes().len(), writes);
+}
+
+#[test]
+fn rule_7_targets_without_answer_or_effect_are_given_up_and_surfaced() {
+    let mut script = Script::running();
+    script.answer = Answer::Silence;
+    script.intent(Intent::SetSpeed(kmh(800)));
+    script.elapse(200);
+    // One write, its timeout and the ramp pause take two seconds.
+    for _ in 0..UNANSWERED_LIMIT {
+        assert_eq!(command_failures(&script.effects), 0);
+        script.elapse(1000);
+        script.elapse(1000);
+    }
+    script.elapse(1000);
+    let limit = usize::from(UNANSWERED_LIMIT) + 1;
+    // Never more than one step above the belt speed, however often it is written.
+    assert_eq!(script.speed_writes(), vec![550; limit]);
+    assert!(script.effects.contains(&Effect::CommandFailed {
+        command: BeltCommand::Speed(kmh(550)),
+        outcome: CommandOutcome::Timeout,
+    }));
+    assert_eq!(script.belt.view(), TargetView::default());
+    script.elapse(60_000);
+    assert_eq!(script.speed_writes().len(), limit);
 }
 
 #[test]
@@ -991,7 +1112,7 @@ fn link_drop_mid_command_surfaces_link_lost_and_drops_ramp_and_queue() {
 }
 
 #[test]
-fn control_permission_lost_stops_target_writes_until_control_is_requested_again() {
+fn control_taken_at_the_machine_is_asked_back_only_for_a_new_target() {
     let mut rig = Rig::running(SimConfig::full_control());
     rig.intent(Intent::SetSpeed(kmh(1600)));
     rig.run(5300);
@@ -1003,24 +1124,25 @@ fn control_permission_lost_stops_target_writes_until_control_is_requested_again(
     assert!(rig.saw(&Effect::ControlChanged(lost)));
     assert!(rig.saw(&Effect::Mode(ProductMode::Coach)));
     assert_eq!(rig.belt.view().speed_goal, None);
-    rig.intent(Intent::SetSpeed(kmh(900)));
-    assert!(rig.saw(&Effect::NotWritten {
-        intent: Intent::SetSpeed(kmh(900)),
-        reason: Refusal::Axis(Unavailable::NoControl(NoControl::PermissionLost)),
-    }));
+    // The old goal is over: nothing is written for it, not even Request Control.
     rig.run(20_000);
     assert_eq!(rig.writes, vec![]);
-
     rig.intent(Intent::RequestControl);
     assert_eq!(rig.writes, vec![Request::RequestControl]);
     assert!(rig.saw(&Effect::ControlChanged(ControlState::Granted)));
     assert!(rig.saw(&Effect::Mode(ProductMode::FullControl)));
-    // The old ramp is not taken up again by itself.
     rig.run(20_000);
     assert_eq!(rig.speed_writes(), Vec::<u16>::new());
+
+    // Lost again. The next interval asks for control and is ramped to.
+    rig.sim.console_take_control();
+    rig.pump();
+    rig.clear();
     rig.intent(Intent::SetSpeed(kmh(900)));
-    rig.run(1000);
-    assert_eq!(rig.speed_writes().len(), 1);
+    assert!(rig.saw(&Effect::Adapted(Adaptation::ControlForTarget)));
+    assert_eq!(rig.writes.first(), Some(&Request::RequestControl));
+    rig.run(40_000);
+    assert_eq!(rig.sim.state().target_speed, 900);
 }
 
 #[test]
@@ -1176,6 +1298,8 @@ fn ramp_rate_set_while_idle_or_without_a_link_applies_to_the_next_ramp_and_write
     assert_eq!(rig.speed_writes(), vec![200, 300, 400]);
     // It survives a reconnect, and the reconnect gate still holds (rule 3).
     rig.drop_link();
+    rig.sim.console_set_speed(800);
+    rig.sim.advance(Duration::from_secs(5));
     rig.connect();
     rig.clear();
     rig.intent(Intent::SetRampRate(RampRate::MAX));
@@ -1428,6 +1552,27 @@ fn rules_2_3_and_6_hold_for_every_write_under_random_use_of_every_simulator_prof
             inclination_range: decline,
             ..SimConfig::full_control()
         },
+        // Machines that do not keep to the specification, two bundles of quirks.
+        SimConfig {
+            quirks: Quirks {
+                echo_targets: true,
+                refuse_control: 2,
+                reject_off_grid: true,
+                start_needs_speed: true,
+                ..Quirks::NONE
+            },
+            ..SimConfig::full_control()
+        },
+        SimConfig {
+            quirks: Quirks {
+                silence: Silence::Always,
+                tenth_mph: true,
+                extra_octet: true,
+                start_countdown: Duration::from_millis(3400),
+                ..Quirks::NONE
+            },
+            ..SimConfig::full_control()
+        },
         // A machine that drops the belt when the link drops.
         SimConfig {
             stop_on_link_loss: true,
@@ -1612,7 +1757,7 @@ impl Script {
 }
 
 #[test]
-fn rule_7_refused_write_surfaces_and_the_shown_target_reverts() {
+fn rule_7_speed_refused_again_and_again_surfaces_and_the_shown_target_reverts() {
     let mut script = Script::running();
     script.intent(Intent::SetSpeed(kmh(800)));
     script.elapse(200);
@@ -1620,12 +1765,29 @@ fn rule_7_refused_write_surfaces_and_the_shown_target_reverts() {
     // The machine now answers "operation failed".
     script.answer = Answer::Result(0x04);
     script.effects.clear();
-    script.elapse(1000);
-    assert_eq!(script.speed_writes(), vec![550, 600]);
+    script.writes.clear();
+    for _ in 0..5 {
+        script.elapse(1000);
+    }
+    // Control is asked for, the target sent again; then Start as the last resort, whose
+    // refusal has no consequence of its own; then the target a last time.
+    let target = vec![0x02, 0x58, 0x02];
+    assert_eq!(
+        script.writes,
+        [
+            target.clone(),
+            vec![0x00],
+            target.clone(),
+            vec![0x07],
+            target
+        ]
+    );
     assert!(script.effects.contains(&Effect::CommandFailed {
         command: BeltCommand::Speed(kmh(600)),
         outcome: CommandOutcome::OperationFailed,
     }));
+    assert_eq!(command_failures(&script.effects), 1);
+    assert_eq!(script.stop_writes(), 0);
     // The goal is gone and the view is back at what the machine accepted.
     let reverted = TargetView {
         speed: Some(kmh(550)),
@@ -1633,9 +1795,15 @@ fn rule_7_refused_write_surfaces_and_the_shown_target_reverts() {
     };
     assert_eq!(script.belt.view(), reverted);
     assert!(script.effects.contains(&Effect::Target(reverted)));
-    // Not retried.
+    // Not retried for ever, and Start never again on this link.
+    script.writes.clear();
     script.elapse(10_000);
-    assert_eq!(script.speed_writes(), vec![550, 600]);
+    assert_eq!(script.writes, Vec::<Vec<u8>>::new());
+    script.intent(Intent::SetSpeed(kmh(700)));
+    for _ in 0..10 {
+        script.elapse(1000);
+    }
+    assert!(!script.writes.contains(&vec![0x07]));
 }
 
 #[test]
@@ -1682,16 +1850,20 @@ fn op_code_not_supported_at_run_time_turns_the_axis_into_a_prompt() {
 }
 
 #[test]
-fn control_not_permitted_answer_ends_control() {
+fn a_machine_that_never_permits_a_speed_is_given_up_after_a_few_tries() {
     let mut script = Script::running();
     script.answer = Answer::Result(0x05);
     script.intent(Intent::SetSpeed(kmh(800)));
-    script.elapse(200);
-    let lost = ControlState::Denied(NoControl::PermissionLost);
+    for _ in 0..30 {
+        script.elapse(1000);
+    }
+    let lost = ControlState::Denied(NoControl::NotPermitted);
     assert!(script.effects.contains(&Effect::ControlChanged(lost)));
-    assert!(script.effects.contains(&Effect::Mode(ProductMode::Coach)));
-    script.elapse(10_000);
-    assert_eq!(script.speed_writes(), vec![550]);
+    assert_eq!(script.speed_writes(), vec![550; 3]);
+    let starts = script.writes.iter().filter(|w| **w == [0x07]).count();
+    assert_eq!(starts, 1);
+    assert_eq!(command_failures(&script.effects), 1);
+    assert_eq!(script.stop_writes(), 0);
 }
 
 #[test]
@@ -1793,9 +1965,10 @@ fn stop_that_times_out_falls_back_to_the_ramp_and_the_console() {
         outcome: CommandOutcome::Timeout,
     }));
     assert!(script.effects.contains(&Effect::StopOnConsole));
-    // The fallback ramp heads for the machine minimum.
+    // The fallback ramp heads for the machine minimum, from the reported 5.00 km/h: what
+    // target the machine holds after the unanswered Stop is not known.
     assert_eq!(script.belt.view().speed_goal, Some(kmh(100)));
-    assert_eq!(script.speed_writes().last(), Some(&500));
+    assert_eq!(script.speed_writes().last(), Some(&450));
 }
 
 // --- a Stop is never lost: the exception to rule 3 -----------------------------------------
@@ -1933,8 +2106,13 @@ fn stop_during_the_pending_confirmation_without_machine_stop_ramps_down() {
     rig.intent(Intent::SetSpeed(kmh(500)));
     rig.run(20_000);
     rig.drop_link();
+    // Changed at the machine meanwhile, and back again after the app was told: it asks first.
+    rig.sim.console_set_speed(700);
+    rig.sim.advance(Duration::from_secs(5));
     rig.connect();
     rig.run(1500);
+    rig.sim.console_set_speed(500);
+    rig.run(5000);
     rig.clear();
     assert_eq!(rig.belt.gate(), GateState::AwaitingConfirmation);
     rig.intent(Intent::Stop);
@@ -2771,7 +2949,7 @@ fn incline_write_unanswered_after_the_stop_times_out_quietly() {
     script.incline_answer = Some(Answer::Silence);
     script.intent(Intent::StopNow);
     assert!(script.effects.contains(&Effect::Stopped));
-    script.elapse(4999);
+    script.elapse(999);
     assert_eq!(level_failures(&script.effects), vec![]);
     script.elapse(1);
     assert_eq!(
@@ -2793,12 +2971,7 @@ fn stop_asked_for_while_the_level_write_is_unanswered_is_the_next_write() {
     script.notify(Characteristic::Status, &[0x04]);
     script.data(500);
     script.intent(Intent::StopNow);
-    assert_eq!(script.belt.stop_state(), StopState::InProgress);
-    // One command is in flight at a time, so the Stop waits for the answer or the timeout,
-    // like behind any other target write. Then it is the very next write.
-    script.elapse(4999);
-    assert_eq!(script.stop_writes(), 1);
-    script.elapse(1);
+    // The Stop does not wait for the answer or the timeout: it is written at once.
     assert_eq!(script.writes[2], vec![0x08, 0x01]);
     assert_eq!(script.stop_writes(), 2);
 }

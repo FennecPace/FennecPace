@@ -118,6 +118,8 @@ export component RunScreen inherits Rectangle {
     in property <CommandFailure> command-failure;
     in property <CloseConfirm> close;
     in property <bool> stop-latched;
+    in property <bool> can-start;
+    in property <bool> starting;
     // A Stop is being carried out (see `Run.stopping`): Stop says so until the run ends.
     in property <bool> stopping;
     // False when the treadmill cannot take that target (no control point, or no support for it).
@@ -138,6 +140,7 @@ export component RunScreen inherits Rectangle {
     callback lap();
     callback pause();
     callback resume();
+    callback start-belt();
     callback stop();
     callback skip-step();
     callback extend-step(int);
@@ -440,8 +443,11 @@ export component RunScreen inherits Rectangle {
             if root.waiting: WaitingForBelt {
                 width: root.left-w;
                 telemetry: root.telemetry;
+                can-start: root.can-start;
+                starting: root.starting;
                 scale: root.kc;
                 inner-padding: Theme.space-page * root.k;
+                start => { root.start-belt(); }
             }
 
             if !root.waiting: VerticalLayout {
@@ -774,7 +780,13 @@ export component RunScreen inherits Rectangle {
                 }
             }
 
-            if root.waiting: WaitingForBelt { vertical-stretch: 1; telemetry: root.telemetry; }
+            if root.waiting: WaitingForBelt {
+                vertical-stretch: 1;
+                telemetry: root.telemetry;
+                can-start: root.can-start;
+                starting: root.starting;
+                start => { root.start-belt(); }
+            }
 
             // Takes the spare height in a free run (the workout pane takes it in a workout).
             if !root.waiting: HeroTile {

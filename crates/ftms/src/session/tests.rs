@@ -5,7 +5,10 @@ use super::*;
 use crate::codec::control_point::StopKind;
 use crate::transport::error_code;
 
-const TIMEOUT: Duration = Duration::from_secs(5);
+const TARGET_TIMEOUT: Duration = Duration::from_secs(1);
+const CONTROL_TIMEOUT: Duration = Duration::from_millis(500);
+const RETRY: Duration = Duration::from_secs(1);
+const RETRIES: usize = 5;
 const SPEED_RANGE: [u8; 6] = [100, 0, 0xD0, 0x07, 10, 0]; // 1.00 to 20.00 km/h, step 0.10
 const INCLINE_RANGE: [u8; 6] = [0, 0, 150, 0, 5, 0]; // 0.0 to 15.0 %, step 0.5
 const FEATURE: [u8; 8] = [0x0C, 0x10, 0, 0, 0x03, 0, 0, 0];
@@ -224,13 +227,23 @@ fn mode_c_control_point_absent_is_ready_without_control_and_without_writes() {
 }
 
 #[test]
-fn control_refused_is_a_stable_state_not_a_retry_loop() {
+fn refused_control_is_asked_for_again_a_limited_number_of_times() {
     let mut session = Session::new(SessionConfig::default());
     run(&mut session, &Peripheral::FULL, Event::LinkUp);
     let outputs = respond(&mut session, OpCode::RequestControl, 0x05);
     let denied = ControlState::Denied(NoControl::Refused(CommandOutcome::ControlNotPermitted));
     assert!(matches!(outputs.last(), Some(Output::Ready { control, .. }) if *control == denied));
-    // Time passing produces nothing: no automatic second request.
+    assert!(session.regaining_control());
+    for _ in 0..RETRIES {
+        let early = RETRY - Duration::from_nanos(1);
+        assert_eq!(feed(&mut session, Event::Elapsed(early)), vec![]);
+        let outputs = feed(&mut session, Event::Elapsed(Duration::from_nanos(1)));
+        assert_eq!(writes(&outputs), vec![vec![0x00]]);
+        respond(&mut session, OpCode::RequestControl, 0x05);
+        assert_eq!(session.control(), denied);
+    }
+    // The tries are used up: nothing more by itself, whatever time passes.
+    assert!(!session.regaining_control());
     assert_eq!(feed(&mut session, Event::Elapsed(Duration::MAX)), vec![]);
     assert_eq!(session.control(), denied);
     // Data still flows in this state.
@@ -247,12 +260,54 @@ fn control_refused_is_a_stable_state_not_a_retry_loop() {
 }
 
 #[test]
-fn request_control_timeout_ends_setup_without_control() {
+fn unanswered_request_control_ends_setup_and_commands_are_sent_anyway() {
     let mut session = Session::new(SessionConfig::default());
     run(&mut session, &Peripheral::FULL, Event::LinkUp);
-    let outputs = feed(&mut session, Event::Elapsed(TIMEOUT));
-    let denied = ControlState::Denied(NoControl::Refused(CommandOutcome::Timeout));
-    assert!(matches!(outputs.last(), Some(Output::Ready { control, .. }) if *control == denied));
+    let early = CONTROL_TIMEOUT - Duration::from_nanos(1);
+    assert_eq!(feed(&mut session, Event::Elapsed(early)), vec![]);
+    let outputs = feed(&mut session, Event::Elapsed(Duration::from_nanos(1)));
+    assert!(
+        matches!(outputs.last(), Some(Output::Ready { control, .. }) if *control == ControlState::Assumed)
+    );
+    assert!(session.control().is_usable());
+    let outputs = send(&mut session, Request::SetTargetSpeed(500));
+    assert_eq!(writes(&outputs), vec![vec![0x02, 0xF4, 0x01]]);
+}
+
+/// A session whose Request Control was never answered.
+fn assumed() -> Session {
+    let mut session = Session::new(SessionConfig::default());
+    run(&mut session, &Peripheral::FULL, Event::LinkUp);
+    feed(&mut session, Event::Elapsed(CONTROL_TIMEOUT));
+    assert_eq!(session.control(), ControlState::Assumed);
+    session
+}
+
+#[test]
+fn late_answer_to_request_control_still_counts() {
+    let mut session = assumed();
+    let outputs = respond(&mut session, OpCode::RequestControl, 0x01);
+    assert_eq!(
+        outputs.last(),
+        Some(&Output::ControlChanged(ControlState::Granted))
+    );
+
+    // Also while another command waits for its answer, which it does not end.
+    let mut session = assumed();
+    send(&mut session, Request::SetTargetSpeed(500));
+    let outputs = respond(&mut session, OpCode::RequestControl, 0x05);
+    let denied = ControlState::Denied(NoControl::Refused(CommandOutcome::ControlNotPermitted));
+    assert_eq!(outputs.last(), Some(&Output::ControlChanged(denied)));
+    assert!(session.in_flight().is_some());
+    assert!(session.regaining_control());
+}
+
+#[test]
+fn unanswered_second_request_keeps_the_control_that_was_granted() {
+    let mut session = granted();
+    send(&mut session, Request::RequestControl);
+    feed(&mut session, Event::Elapsed(CONTROL_TIMEOUT));
+    assert_eq!(session.control(), ControlState::Granted);
 }
 
 #[test]
@@ -508,9 +563,41 @@ fn control_not_permitted_result_ends_control_and_empties_the_queue() {
             ),
         ]
     );
-    assert!(writes(&outputs).is_empty());
-    let denied = ControlState::Denied(NoControl::PermissionLost);
-    assert_eq!(outputs.last(), Some(&Output::ControlChanged(denied)));
+    // Neither target is written again, but control is asked for at once.
+    assert_eq!(writes(&outputs), vec![vec![0x00]]);
+    let denied = ControlState::Denied(NoControl::NotPermitted);
+    assert!(outputs.contains(&Output::ControlChanged(denied)));
+    assert!(session.regaining_control());
+}
+
+#[test]
+fn a_machine_that_grants_control_and_refuses_every_command_is_not_asked_for_ever() {
+    let mut session = granted();
+    let mut asked = 0;
+    loop {
+        send(&mut session, Request::SetTargetSpeed(500));
+        let outputs = respond(&mut session, OpCode::SetTargetSpeed, 0x05);
+        if writes(&outputs).is_empty() {
+            break;
+        }
+        asked += 1;
+        assert!(asked <= RETRIES);
+        respond(&mut session, OpCode::RequestControl, 0x01);
+    }
+    assert_eq!(asked, RETRIES);
+    assert!(!session.regaining_control());
+    // The caller may always ask, and that brings the retries back.
+    send(&mut session, Request::RequestControl);
+    respond(&mut session, OpCode::RequestControl, 0x05);
+    assert!(session.regaining_control());
+}
+
+#[test]
+fn control_taken_at_the_machine_is_not_asked_back_by_itself() {
+    let mut session = granted();
+    status(&mut session, &[0xFF]);
+    assert!(!session.regaining_control());
+    assert_eq!(feed(&mut session, Event::Elapsed(Duration::MAX)), vec![]);
 }
 
 #[test]
@@ -518,7 +605,7 @@ fn command_times_out_exactly_at_the_timeout() {
     let mut session = granted();
     send(&mut session, Request::SetTargetSpeed(500));
     assert_eq!(feed(&mut session, Event::Elapsed(Duration::ZERO)), vec![]);
-    let short = TIMEOUT - Duration::from_nanos(1);
+    let short = TARGET_TIMEOUT - Duration::from_nanos(1);
     assert_eq!(feed(&mut session, Event::Elapsed(short)), vec![]);
     let outputs = feed(&mut session, Event::Elapsed(Duration::from_nanos(1)));
     assert_eq!(
@@ -809,22 +896,109 @@ fn stop_overtakes_the_queue_and_cancels_queued_speed_and_start() {
     assert_eq!(
         outcomes(&outputs),
         vec![
+            (Request::SetTargetInclination(10), CommandOutcome::Overtaken),
             (Request::SetTargetSpeed(900), CommandOutcome::Cancelled),
             (Request::StartOrResume, CommandOutcome::Cancelled),
         ]
     );
-    // The command in flight is finished first; then Stop goes before the queued incline.
-    let outputs = respond(&mut session, OpCode::SetTargetInclination, 0x01);
+    // The Stop goes out at once, before the queued incline and without the pending answer.
     assert_eq!(writes(&outputs), vec![vec![0x08, 0x01]]);
+    let outputs = respond(&mut session, OpCode::SetTargetInclination, 0x01);
+    assert_eq!(
+        outputs,
+        vec![Output::UnexpectedResponse {
+            request_op_code: 0x03
+        }]
+    );
     let outputs = respond(&mut session, OpCode::StopOrPause, 0x01);
     assert_eq!(writes(&outputs), vec![vec![0x03, 20, 0]]);
 }
 
 #[test]
-fn queued_stop_is_not_replaced_by_pause_but_pause_is_replaced_by_stop() {
+fn stop_is_written_without_control_permission_where_there_is_a_control_point() {
     let mut session = granted();
-    send(&mut session, Request::SetTargetInclination(10));
-    send(&mut session, Request::StopOrPause(StopKind::Stop));
+    status(&mut session, &[0xFF]);
+    assert!(session.can_write_stop());
+    let outputs = send(&mut session, STOP);
+    assert_eq!(writes(&outputs), vec![vec![0x08, 0x01]]);
+    // A refusal does not make the session take control back from the console.
+    let outputs = respond(&mut session, OpCode::StopOrPause, 0x05);
+    assert_eq!(
+        outcomes(&outputs),
+        vec![(STOP, CommandOutcome::ControlNotPermitted)]
+    );
+    assert!(writes(&outputs).is_empty());
+    assert_eq!(
+        session.control(),
+        ControlState::Denied(NoControl::PermissionLost)
+    );
+    // Pause is no Stop.
+    assert_eq!(
+        submit(&mut session, Request::StopOrPause(StopKind::Pause)).0,
+        Err(SubmitError::NoControl(NoControl::PermissionLost))
+    );
+
+    let peripheral = Peripheral {
+        control_point: Err(GattFailure::NotFound),
+        ..Peripheral::FULL
+    };
+    let mut session = Session::new(SessionConfig::default());
+    run(&mut session, &peripheral, Event::LinkUp);
+    assert!(!session.can_write_stop());
+    assert!(submit(&mut session, STOP).0.is_err());
+}
+
+#[test]
+fn stop_goes_ahead_of_a_request_control_that_is_then_asked_again() {
+    let mut session = granted();
+    send(&mut session, Request::SetTargetSpeed(500));
+    respond(&mut session, OpCode::SetTargetSpeed, 0x05);
+    let outputs = send(&mut session, STOP);
+    assert_eq!(writes(&outputs), vec![vec![0x08, 0x01]]);
+    assert!(session.regaining_control());
+    respond(&mut session, OpCode::StopOrPause, 0x01);
+    let outputs = feed(&mut session, Event::Elapsed(RETRY));
+    assert_eq!(writes(&outputs), vec![vec![0x00]]);
+}
+
+#[test]
+fn stop_the_machine_was_too_busy_for_is_written_again() {
+    let busy = Err(GattFailure::Att(error_code::PROCEDURE_ALREADY_IN_PROGRESS));
+    let mut session = granted();
+    send(&mut session, Request::SetTargetSpeed(500));
+    let (id, _) = submit(&mut session, STOP);
+    let Ok(id) = id else {
+        unreachable!("submit accepted")
+    };
+    assert_eq!(
+        feed(&mut session, Event::Written { id, result: busy }),
+        vec![]
+    );
+    let early = STOP_RESEND - Duration::from_nanos(1);
+    assert_eq!(feed(&mut session, Event::Elapsed(early)), vec![]);
+    let outputs = feed(&mut session, Event::Elapsed(Duration::from_nanos(1)));
+    assert_eq!(writes(&outputs), vec![vec![0x08, 0x01]]);
+    // Still busy: the late answer to the other command brings the next try forward.
+    feed(&mut session, Event::Written { id, result: busy });
+    let outputs = respond(&mut session, OpCode::SetTargetSpeed, 0x01);
+    assert_eq!(writes(&outputs), vec![vec![0x08, 0x01]]);
+    let outputs = respond(&mut session, OpCode::StopOrPause, 0x01);
+    assert_eq!(outcomes(&outputs), vec![(STOP, CommandOutcome::Success)]);
+}
+
+#[test]
+fn second_stop_does_not_overtake_the_first() {
+    let mut session = granted();
+    send(&mut session, STOP);
+    let outputs = send(&mut session, STOP);
+    assert_eq!(outputs, vec![]);
+}
+
+#[test]
+fn pause_behind_a_stop_is_dropped_and_a_stop_replaces_a_queued_pause() {
+    let mut session = granted();
+    send(&mut session, STOP);
+    send(&mut session, STOP);
     let (_, outputs) = submit(&mut session, Request::StopOrPause(StopKind::Pause));
     assert_eq!(
         outcomes(&outputs),
@@ -833,7 +1007,7 @@ fn queued_stop_is_not_replaced_by_pause_but_pause_is_replaced_by_stop() {
             CommandOutcome::Superseded
         )]
     );
-    let outputs = respond(&mut session, OpCode::SetTargetInclination, 0x01);
+    let outputs = respond(&mut session, OpCode::StopOrPause, 0x01);
     assert_eq!(writes(&outputs), vec![vec![0x08, 0x01]]);
 
     let mut session = granted();
@@ -842,11 +1016,83 @@ fn queued_stop_is_not_replaced_by_pause_but_pause_is_replaced_by_stop() {
     let (_, outputs) = submit(&mut session, Request::StopOrPause(StopKind::Stop));
     assert_eq!(
         outcomes(&outputs),
-        vec![(
-            Request::StopOrPause(StopKind::Pause),
-            CommandOutcome::Superseded
-        )]
+        vec![
+            (Request::SetTargetInclination(10), CommandOutcome::Overtaken),
+            (
+                Request::StopOrPause(StopKind::Pause),
+                CommandOutcome::Superseded
+            )
+        ]
     );
+    assert_eq!(writes(&outputs), vec![vec![0x08, 0x01]]);
+}
+
+/// Pause and Stop share an op code, so the answer does not say which of the two it is for.
+#[test]
+fn answer_to_an_overtaken_pause_is_not_taken_for_the_stop() {
+    let pause = Request::StopOrPause(StopKind::Pause);
+    let mut session = granted();
+    send(&mut session, pause);
+    let outputs = send(&mut session, STOP);
+    assert_eq!(outcomes(&outputs), vec![(pause, CommandOutcome::Overtaken)]);
+    assert_eq!(writes(&outputs), vec![vec![0x08, 0x01]]);
+    // The Pause is answered, then the Stop.
+    let outputs = respond(&mut session, OpCode::StopOrPause, 0x04);
+    assert!(outcomes(&outputs).is_empty());
+    let outputs = respond(&mut session, OpCode::StopOrPause, 0x01);
+    assert_eq!(outcomes(&outputs), vec![(STOP, CommandOutcome::Success)]);
+
+    // One answer only: the Stop is written once more after a second.
+    let mut session = granted();
+    send(&mut session, pause);
+    send(&mut session, STOP);
+    respond(&mut session, OpCode::StopOrPause, 0x01);
+    assert!(
+        writes(&feed(
+            &mut session,
+            Event::Elapsed(Duration::from_millis(999))
+        ))
+        .is_empty()
+    );
+    assert_eq!(
+        writes(&feed(
+            &mut session,
+            Event::Elapsed(Duration::from_millis(1))
+        )),
+        vec![vec![0x08, 0x01]]
+    );
+    assert!(
+        writes(&feed(
+            &mut session,
+            Event::Elapsed(Duration::from_millis(3000))
+        ))
+        .is_empty()
+    );
+    let outputs = respond(&mut session, OpCode::StopOrPause, 0x01);
+    assert_eq!(outcomes(&outputs), vec![(STOP, CommandOutcome::Success)]);
+}
+
+#[test]
+fn stop_the_machine_was_too_busy_to_take_is_written_again_after_the_pause_is_answered() {
+    let mut session = granted();
+    send(&mut session, Request::StopOrPause(StopKind::Pause));
+    let (Ok(id), _) = submit(&mut session, STOP) else {
+        unreachable!("Stop is accepted")
+    };
+    let mut out = Vec::new();
+    session.handle(
+        Event::Written {
+            id,
+            result: Err(GattFailure::Att(0xFE)),
+        },
+        &mut out,
+    );
+    assert!(outcomes(&out).is_empty());
+    let outputs = respond(&mut session, OpCode::StopOrPause, 0x01);
+    assert!(outcomes(&outputs).is_empty());
+    assert_eq!(writes(&outputs), vec![vec![0x08, 0x01]]);
+    let outputs = respond(&mut session, OpCode::StopOrPause, 0x01);
+    assert_eq!(outcomes(&outputs), vec![(STOP, CommandOutcome::Success)]);
 }
 
 #[test]

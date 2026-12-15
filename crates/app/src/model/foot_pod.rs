@@ -549,8 +549,10 @@ impl super::App {
     pub(super) fn foot_pod_facts(&self) -> Facts {
         let treadmill = self.device.is_some()
             && match self.link {
-                super::Link::Up | super::Link::Lost { .. } => true,
-                super::Link::Connecting { attempt } => attempt > 0,
+                super::Link::Up => true,
+                super::Link::Lost { attempt, .. } | super::Link::Connecting { attempt } => {
+                    attempt > 0
+                }
                 super::Link::Idle => false,
             };
         let live = self.link == super::Link::Up

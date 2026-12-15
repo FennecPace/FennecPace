@@ -178,6 +178,8 @@ pub enum UiIntent {
     RequestInclineDelta(i32),
     /// Manual lap.
     Lap,
+    /// Start the belt, from the screen that waits for it.
+    StartBelt,
     /// Pause.
     Pause,
     /// Resume.

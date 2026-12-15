@@ -166,6 +166,8 @@ export component AppRoot inherits Rectangle {
         close: Notices.close;
         stop-latched: Run.stop-latched;
         stopping: Run.stopping;
+        can-start: Run.can-start;
+        starting: Run.starting;
         speed-writable: Run.speed-writable;
         incline-writable: Run.incline-writable;
         full-screen <=> Nav.run-full-screen;
@@ -191,6 +193,9 @@ export component AppRoot inherits Rectangle {
         }
         lap => {
             Run.lap();
+        }
+        start-belt => {
+            Run.start-belt();
         }
         pause => {
             Run.pause();

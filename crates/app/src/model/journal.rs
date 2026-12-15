@@ -407,6 +407,14 @@ impl Journal {
                 }
             }
             Effect::CommandFailed { command, outcome } => self.command_failed(command, outcome),
+            Effect::CarriedOn { measured, request } => self.note(&format!(
+                "the run carries on after the reconnect: belt at {}, requested speed {:?}, \
+                 incline {:?}",
+                measured.centi_kmh(),
+                request.speed.map(Speed::centi_kmh),
+                request.incline.map(Incline::deci_percent),
+            )),
+            Effect::Adapted(adaptation) => self.note(&format!("adapted: {adaptation:?}")),
             Effect::WaitingForBelt => self.note("a speed goal waits: the belt is not running"),
             Effect::Stopped => self.push(Record::Stop(Stop {
                 cause: "machine".to_owned(),

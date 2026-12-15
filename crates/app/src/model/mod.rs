@@ -25,8 +25,9 @@
 //!
 //! Safety is the belt controller's job; this model adds the rules that need the run: a workout
 //! feeds targets only after the start confirmation (confirm before a plan first changes the
-//! belt); after a reconnect the reconnect sheet is shown during a run and only its answer opens
-//! the gate (no target writes after a reconnect until the user confirms); a console change is
+//! belt); after a dropout during a run the clock and the plan go on as the person does, and the
+//! run carries on by itself if the belt still runs as before. If it does not, the timers hold,
+//! the reconnect sheet is shown and only its answer opens the gate; a console change is
 //! shown and the workout stops pursuing that target for the step (the machine wins); Stop is
 //! passed on in every state (Stop is always available), and the run screen stays until the belt
 //! has stopped.
@@ -44,8 +45,7 @@
 //! is ended and saved before the sheet is shown, so the sheet holds back neither.
 //!
 //! A Stop held while the link is down is latched by the belt controller and carried out when
-//! the link is back, before the reconnect confirmation (the one exception to "no target writes after a
-//! reconnect until the user confirms", see
+//! the link is back, before the reconnect confirmation (the one exception to rule 3, see
 //! [`fennecpace_core::safety::link`]). The run then ends as after any stop, and the reconnect
 //! sheet is not shown while it is being stopped. The latch lasts one minute. If the belt could
 //! not be reached in that time the Stop is dropped and nothing is written for it; the run is
@@ -154,7 +154,7 @@ use fennecpace_core::control::targets::RampRate;
 use fennecpace_core::cues::{Cue, CueInput, CueTracker};
 use fennecpace_core::features::{Feature, FeatureFlags};
 use fennecpace_core::safety::caps::Adjustment;
-use fennecpace_core::safety::link::{GateState, ReconnectBackoff};
+use fennecpace_core::safety::link::{GateState, RUN_RECONNECT_DELAY, ReconnectBackoff};
 use fennecpace_core::session::{LapTrigger, Reading, Recorder, RunId, UnixMillis};
 use fennecpace_core::units::{Distance, Incline, Speed};
 use fennecpace_core::workout::engine::{
@@ -197,6 +197,18 @@ pub const DATA_STALE_AFTER: Duration = Duration::from_secs(5);
 
 /// Largest today offset accepted, s/km either way.
 pub const MAX_TODAY_OFFSET: i16 = 300;
+
+/// How often the connect the user asked for is tried before it counts as failed. Machines often
+/// miss the first attempt, for one while another device still holds them.
+pub const CONNECT_TRIES: u8 = 3;
+
+/// The pause between two of these tries.
+pub const CONNECT_RETRY_DELAY: Duration = Duration::from_secs(3);
+
+/// How long the Start button says that the belt is being started. Longer than the countdown
+/// before a belt moves and the controller's one nudge after it
+/// ([`fennecpace_core::control::belt::START_KICK_AFTER`]). Then Start can be pressed again.
+pub const START_WAIT: Duration = Duration::from_secs(15);
 
 /// The fixed part of the longest wait for the stop sequence of a confirmed close. The time the
 /// configured ramp needs from the belt speed at the confirmation down to zero is added to it.
@@ -267,11 +279,13 @@ struct Leaving {
 enum Link {
     /// No device wanted.
     Idle,
-    /// A connect is under way. `attempt` 0 is the user's connect, above 0 a reconnect.
+    /// A connect is under way. `attempt` 0 is the user's connect (also when it is tried again,
+    /// see [`CONNECT_TRIES`]), above 0 a reconnect.
     Connecting { attempt: u32 },
     /// Connected (the FTMS session may still be setting up).
     Up,
-    /// The link dropped; the next attempt is due in `retry_in`.
+    /// The link dropped, or with `attempt` 0 the user's connect failed; the next attempt is due
+    /// in `retry_in`.
     Lost { retry_in: Duration, attempt: u32 },
 }
 
@@ -362,6 +376,12 @@ struct RunState {
     console_labels: (Option<String>, Option<String>),
     /// Time without a usable link during the run.
     link_lost: Duration,
+    /// The link dropped while the belt ran under this run, and nothing says yet that the belt
+    /// does anything else: the person is taken to run on, so the timers do too. Ends when the
+    /// link is back and the run carries on, or the user has to be asked.
+    riding: bool,
+    /// Start was asked for on the screen that waits for the belt, this long ago.
+    start_asked: Option<Duration>,
     /// Wall clock when the run was opened.
     started_at: UnixMillis,
     /// Offset of local time from UTC when the run was opened.
@@ -415,6 +435,8 @@ pub struct App {
     /// The last connect of this device failed.
     failed: Option<DeviceId>,
     backoff: ReconnectBackoff,
+    /// How many times the connect the user asked for was tried.
+    connect_tries: u8,
     /// A safety cue the user switched off: the sheet asks before it goes off.
     mute_pending: Option<voice::SafetyMute>,
     scanning: bool,
@@ -530,6 +552,7 @@ impl App {
             link: Link::Idle,
             failed: None,
             backoff: ReconnectBackoff::default(),
+            connect_tries: 0,
             mute_pending: None,
             scanning: false,
             scan_message: String::new(),
@@ -1010,6 +1033,14 @@ impl App {
                 self.failed = None;
                 self.remember_treadmill();
             }
+            Effect::Unusable(_) if self.run.is_some() => {
+                // It was usable when the run began: a reconnect that went wrong half way.
+                self.out.push(Command::Disconnect);
+                self.link = Link::Lost {
+                    retry_in: self.retry_delay(),
+                    attempt: 1,
+                };
+            }
             Effect::Unusable(_) => {
                 self.failed = self.device.clone();
                 self.block(
@@ -1027,8 +1058,39 @@ impl App {
                 if let Some(w) = self.run.as_mut().and_then(|r| r.workout.as_mut()) {
                     w.engine.cancel_lead();
                 }
+                // Only a dropout hides the belt, it does not stop it.
+                if let Some(run) = &mut self.run {
+                    run.riding |= run.timers_running;
+                } else {
+                    // There is no run to carry on.
+                    self.belt.ask_before_resuming();
+                }
             }
             Effect::ConfirmReconnect(offer) => self.offer = Some(offer),
+            Effect::CarriedOn { measured, request } => {
+                self.offer = None;
+                let faster = request
+                    .speed
+                    .filter(|&speed| speed > measured)
+                    .map(|speed| {
+                        // As it will be sent: never above the caps or the machine's maximum.
+                        let sent = self
+                            .belt
+                            .speed_bounds()
+                            .map_or(speed, |bounds| bounds.resolve(speed).target.speed());
+                        fields::speed_label(sent, self.settings.units)
+                    });
+                self.toast(
+                    ToastKey::CarriedOn,
+                    &text::carried_on(faster.as_deref()),
+                    ToastTone::Warning,
+                );
+            }
+            // What the controller worked around is for the session log (above) and the report of
+            // a control test, not the screen.
+            Effect::Adapted(adaptation) => self
+                .check
+                .belt_event(&BeltEvent::Adapted(text::adapted(&adaptation))),
             Effect::Data(data) => {
                 self.last_data = Some(data);
                 self.since_data = Some(Duration::ZERO);
@@ -1103,6 +1165,7 @@ impl App {
             }
             Effect::StartOnConsole => {
                 self.check.belt_event(&BeltEvent::StartOnConsole);
+                self.start_over();
                 self.block(text::start_on_console(), &[]);
             }
             Effect::PauseHoldsTimerOnly => self.toast(
@@ -1151,13 +1214,16 @@ impl App {
         if let Some(kind) = kind
             && !matches!(
                 outcome,
-                CommandOutcome::Superseded | CommandOutcome::Cancelled
+                CommandOutcome::Superseded | CommandOutcome::Cancelled | CommandOutcome::Overtaken
             )
         {
             self.check.belt_event(&BeltEvent::Failed {
                 kind,
                 response: check::response_name(outcome),
             });
+        }
+        if command == BeltCommand::Start {
+            self.start_over();
         }
         if outcome == CommandOutcome::OpCodeNotSupported
             && matches!(
@@ -1459,7 +1525,7 @@ impl App {
             return;
         }
         let control = match self.belt.control() {
-            ControlState::Granted => Some(true),
+            ControlState::Granted | ControlState::Assumed => Some(true),
             ControlState::Denied(fennecpace_ftms::session::NoControl::NotConnected) => None,
             ControlState::Denied(_) => Some(false),
         };
@@ -1516,6 +1582,7 @@ impl App {
         }
         self.fresh_belt();
         self.backoff.reset();
+        self.connect_tries = 1;
         self.failed = None;
         self.treadmill_note = None;
         self.device = Some(device.clone());
@@ -1608,6 +1675,13 @@ impl App {
 
     fn connect_failed(&mut self, reason: &str) {
         match self.link {
+            Link::Connecting { attempt: 0 } if self.connect_tries < CONNECT_TRIES => {
+                self.connect_tries += 1;
+                self.link = Link::Lost {
+                    retry_in: CONNECT_RETRY_DELAY,
+                    attempt: 0,
+                };
+            }
             Link::Connecting { attempt: 0 } => {
                 self.link = Link::Idle;
                 self.failed = self.device.clone();
@@ -1624,11 +1698,22 @@ impl App {
             }
             Link::Connecting { attempt } => {
                 self.link = Link::Lost {
-                    retry_in: self.backoff.next_delay(),
+                    retry_in: self.retry_delay(),
                     attempt: attempt.saturating_add(1),
                 };
             }
             Link::Idle | Link::Up | Link::Lost { .. } => {}
+        }
+    }
+
+    /// The pause before the next attempt to get a lost treadmill back. During a run it never
+    /// grows beyond [`RUN_RECONNECT_DELAY`].
+    fn retry_delay(&mut self) -> Duration {
+        let delay = self.backoff.next_delay();
+        if self.run.is_some() {
+            delay.min(RUN_RECONNECT_DELAY)
+        } else {
+            delay
         }
     }
 
@@ -1637,13 +1722,13 @@ impl App {
         match self.link {
             Link::Up => {
                 self.link = Link::Lost {
-                    retry_in: self.backoff.next_delay(),
+                    retry_in: self.retry_delay(),
                     attempt: 1,
                 };
             }
             Link::Connecting { attempt } if attempt > 0 => {
                 self.link = Link::Lost {
-                    retry_in: self.backoff.next_delay(),
+                    retry_in: self.retry_delay(),
                     attempt: attempt.saturating_add(1),
                 };
             }
@@ -1782,6 +1867,13 @@ impl App {
                 run.console = None;
             }
         }
+        let running = self.belt.machine().belt_running();
+        if let Some(run) = &mut self.run {
+            run.start_asked = run
+                .start_asked
+                .map(|age| age.saturating_add(elapsed))
+                .filter(|&age| !running && age < START_WAIT);
+        }
         if let Some(leaving) = &mut self.leaving {
             leaving.waited = leaving.waited.saturating_add(elapsed);
         }
@@ -1892,15 +1984,35 @@ impl App {
         let Some(run) = &self.run else {
             return false;
         };
-        self.link_ok()
-            && self.belt.machine().belt_running()
+        (run.riding || (self.link_ok() && self.belt.machine().belt_running()))
             && !run.held_by_user
             && !run.stopping
             && run.workout.as_ref().is_none_or(|w| w.confirmed)
     }
 
+    /// Ends the time in which a dropout hides the belt: the run carries on, or the machine said
+    /// something else and the user is asked.
+    fn settle_dropout(&mut self) {
+        let known = self.link == Link::Up
+            && self.session_ready()
+            && (self.belt.gate() == GateState::Open || !self.belt.may_carry_on());
+        if let Some(run) = &mut self.run
+            && run.riding
+            && known
+        {
+            run.riding = false;
+            if self.belt.gate() != GateState::Open
+                && let Some(w) = &mut run.workout
+            {
+                // The question proposes the current step's speed, never a led one.
+                w.engine.cancel_lead();
+            }
+        }
+    }
+
     /// Starts, holds or releases the recorder and the engine to match [`Self::timers_should_run`].
     fn sync_timers(&mut self) {
+        self.settle_dropout();
         let running = self.timers_should_run();
         let Some(run) = &mut self.run else {
             return;
@@ -2113,7 +2225,8 @@ impl App {
         let machine = self.belt.machine();
         Belt {
             link_ok: self.link_ok(),
-            in_control: self.belt.control() == ControlState::Granted,
+            in_control: self.belt.control().is_usable(),
+            asking_control: self.belt.regaining_control(),
             link_idle: self.link == Link::Idle,
             running: machine.belt_running(),
             speed: machine.measured_speed().map(|s| i32::from(s.centi_kmh())),
@@ -2588,6 +2701,8 @@ impl App {
             console: None,
             console_labels: (None, None),
             link_lost: Duration::ZERO,
+            riding: false,
+            start_asked: None,
             started_at: self.now,
             utc_offset: self.utc_offset,
             simulated: self.device == Some(DeviceId::Simulator),
@@ -2731,6 +2846,8 @@ impl App {
         let Some(run) = self.run.take() else {
             return;
         };
+        // Without a run nothing carries on when the link comes back.
+        self.belt.ask_before_resuming();
         self.notice = None;
         let summary = run.recorder.summary();
         // The run of a control test is not a run of the user's: it is in the report instead.
@@ -2961,6 +3078,16 @@ impl App {
                     && let Some(lap) = run.recorder.lap(LapTrigger::Manual)
                 {
                     self.flash(lap);
+                }
+            }
+            UiIntent::StartBelt => {
+                if self.can_start_belt()
+                    && let Some(run) = &mut self.run
+                    && run.start_asked.is_none()
+                {
+                    run.start_asked = Some(Duration::ZERO);
+                    self.notice = None;
+                    self.intent_to_belt(Intent::Start);
                 }
             }
             UiIntent::Pause => {
@@ -3734,6 +3861,25 @@ impl App {
                 w.confirmed
                     && matches!(w.engine.phase(), EnginePhase::Running | EnginePhase::Paused)
             })
+    }
+
+    /// Whether the screen that waits for the belt can start it: the run waits for nothing else,
+    /// and the machine takes Start as far as known.
+    fn can_start_belt(&self) -> bool {
+        self.can_request()
+            && self
+                .run
+                .as_ref()
+                .is_some_and(|run| !run.stopping && !run.held_by_user)
+            && !self.belt.machine().belt_running()
+            && self.belt.can_start()
+    }
+
+    /// The Start asked for on the screen that waits for the belt is over, one way or the other.
+    fn start_over(&mut self) {
+        if let Some(run) = &mut self.run {
+            run.start_asked = None;
+        }
     }
 
     /// Target requests come from the run screen only, and not while its start sheet is open.

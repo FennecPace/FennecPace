@@ -387,6 +387,9 @@ fn link_loss_during_the_lead_ends_it_and_nothing_is_written_before_the_confirmat
     bench.sim.drop_link();
     bench.pump();
     assert_eq!(bench.engine.snapshot().lead_speed, None);
+    // Somebody sets another speed at the machine meanwhile, so the run does not simply carry on.
+    bench.sim.console_set_speed(300);
+    bench.sim.advance(Duration::from_secs(10));
     // Back on the link: no target is written until the user confirms, lead or no lead.
     bench.link = Some(bench.sim.connect());
     bench.feed(Input::Session(Event::LinkUp));

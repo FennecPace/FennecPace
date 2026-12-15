@@ -163,6 +163,10 @@ export global Run {
     // A Stop is being carried out: the belt slows down first, or the machine was told to stop
     // and has not confirmed yet. The run ends when the belt stands.
     in property <bool> stopping: false;
+    // While the run waits for the belt: the app can ask the treadmill to start it (`can-start`),
+    // and it was asked and the belt does not move yet (`starting`).
+    in property <bool> can-start: false;
+    in property <bool> starting: false;
     // The summary of the run that just ended. While it is `visible` no run is open (`mode` is
     // `none`) and nothing is sent to the belt; it stays until `finish-run` or `discard-run`.
     in property <RunFinished> finished;
@@ -268,6 +272,8 @@ export global Run {
     callback quick-speed(/* 0.01 km/h */ int);
     callback quick-incline(/* 0.1 % */ int);
     callback lap();
+    // Start the belt, from the screen that waits for it.
+    callback start-belt();
     callback pause();
     callback resume();
     // Emitted only after Stop was held for `Theme.hold-to-stop`.

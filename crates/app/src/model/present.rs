@@ -91,13 +91,15 @@ impl App {
     pub(super) fn link_state(&self) -> LinkState {
         match self.link {
             Link::Idle => LinkState::Disconnected,
-            Link::Connecting { attempt: 0 } => LinkState::Connecting,
+            Link::Connecting { attempt: 0 } | Link::Lost { attempt: 0, .. } => {
+                LinkState::Connecting
+            }
             Link::Connecting { .. } | Link::Lost { .. } => LinkState::Lost,
             Link::Up => match self.belt.session_state() {
                 SessionState::Idle | SessionState::Connecting => LinkState::Connecting,
                 SessionState::Failed(_) => LinkState::Disconnected,
                 SessionState::Ready => match self.belt.control() {
-                    ControlState::Granted => LinkState::InControl,
+                    ControlState::Granted | ControlState::Assumed => LinkState::InControl,
                     ControlState::Denied(_) => LinkState::Connected,
                 },
             },
@@ -376,12 +378,16 @@ impl App {
         }
         match self.belt.control() {
             ControlState::Granted => (ControlResult::Granted, "granted".to_owned()),
+            ControlState::Assumed => (
+                ControlResult::Granted,
+                "no answer to Request Control; commands are sent all the same".to_owned(),
+            ),
             ControlState::Denied(reason) => match reason {
                 NoControl::Refused(CommandOutcome::Timeout) => (
                     ControlResult::TimedOut,
                     "no answer to Request Control".to_owned(),
                 ),
-                NoControl::Refused(_) => (
+                NoControl::Refused(_) | NoControl::NotPermitted => (
                     ControlResult::Refused,
                     "the treadmill refused control".to_owned(),
                 ),
@@ -539,7 +545,7 @@ impl App {
         };
         view.phase = if run.held_by_user {
             RunPhase::Paused
-        } else if self.belt.machine().belt_running() || run.stopping {
+        } else if self.belt.machine().belt_running() || run.stopping || run.riding {
             RunPhase::Running
         } else {
             RunPhase::WaitingForBelt
@@ -548,6 +554,8 @@ impl App {
         self.mark_quick_targets(run, &mut view);
         view.stop_latched = self.belt.stop_state() == StopState::Latched;
         view.stopping = run.stopping;
+        view.can_start = self.can_start_belt();
+        view.starting = run.start_asked.is_some();
         let samples = run.recorder.samples();
         view.laps = run
             .recorder
@@ -762,8 +770,13 @@ impl App {
             data_age_s: self.since_data.map_or(0, secs),
         };
         // Not while the belt is being stopped: a Stop does not wait for the confirmation, and
-        // after it there is nothing to resume.
-        if ready && self.belt.gate() == GateState::AwaitingConfirmation && !run.stopping {
+        // after it there is nothing to resume. Not either while the machine has yet to say
+        // whether the belt runs on as before: then the run goes on without a question.
+        if ready
+            && self.belt.gate() == GateState::AwaitingConfirmation
+            && !self.belt.may_carry_on()
+            && !run.stopping
+        {
             notices.reconnect = self.reconnect_view(run, belt_speed, belt_incline);
         }
         notices.close = self.close_view(ready);

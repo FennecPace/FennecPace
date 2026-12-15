@@ -470,6 +470,10 @@ pub struct RunView {
     /// A Stop the user asked for is being carried out: the belt slows down first, or the
     /// machine was told to stop. The run ends when the belt stands.
     pub stopping: bool,
+    /// While the run waits for the belt: the app can ask the treadmill to start it.
+    pub can_start: bool,
+    /// Start was asked for and the belt does not move yet.
+    pub starting: bool,
     /// The summary of the run that just ended. While it is `visible` no run is open (`mode`
     /// is [`RunMode::None`]) and nothing is sent to the belt.
     pub finished: FinishedView,

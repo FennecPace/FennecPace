@@ -1,0 +1,666 @@
+//! Machines that do not keep to FTMS, one quirk per test, against the simulated treadmill. The
+//! rig's own checks (range, cap, ramp step, confirmation) run on every write here too.
+
+use super::*;
+
+/// A machine like the first real one seen: 0.80 to 19.32 km/h in steps of 0.16 that are really
+/// tenths of a mile per hour, an octet too many in every value, a countdown before the belt
+/// moves.
+fn real_machine(quirks: Quirks) -> SimConfig {
+    let Ok(speed_range) = fennecpace_ftms::codec::range::SpeedRange::new(80, 1932, 16) else {
+        unreachable!("valid range")
+    };
+    let Ok(inclination_range) = InclinationRange::new(0, 120, 1) else {
+        unreachable!("valid range")
+    };
+    SimConfig {
+        speed_range,
+        inclination_range,
+        quirks: Quirks {
+            extra_octet: true,
+            tenth_mph: true,
+            start_countdown: Duration::from_millis(3400),
+            ..quirks
+        },
+        ..SimConfig::full_control()
+    }
+}
+
+/// Connected, started on the console, past the countdown and at a steady speed.
+fn running(quirks: Quirks) -> Rig {
+    let mut rig = Rig::connected(real_machine(quirks));
+    rig.run(1000);
+    rig.sim.console_start();
+    rig.pump();
+    rig.run(6000);
+    assert!(rig.sim.state().speed > 0);
+    rig.clear();
+    rig
+}
+
+fn reaches(rig: &mut Rig, speed: u16) {
+    rig.intent(Intent::SetSpeed(kmh(speed)));
+    rig.run(60_000);
+    let target = rig.sim.state().target_speed;
+    assert!(
+        target.abs_diff(speed) <= 8,
+        "asked for {speed}, the belt goes to {target}"
+    );
+}
+
+fn adapted(rig: &Rig, wanted: impl Fn(&Adaptation) -> bool) -> usize {
+    rig.effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::Adapted(what) if wanted(what)))
+        .count()
+}
+
+fn starts(rig: &Rig) -> usize {
+    rig.wrote(Request::StartOrResume)
+}
+
+#[test]
+fn unanswered_request_control_does_not_keep_targets_back() {
+    let mut rig = running(Quirks {
+        silence: Silence::RequestControl,
+        ..Quirks::NONE
+    });
+    assert_eq!(rig.belt.control(), ControlState::Assumed);
+    assert_eq!(rig.belt.mode(), Some(ProductMode::FullControl));
+    reaches(&mut rig, 1000);
+    assert_eq!(command_failures(&rig.effects), 0);
+}
+
+#[test]
+fn machine_that_answers_nothing_at_all_is_driven_and_stopped() {
+    let mut rig = running(Quirks {
+        silence: Silence::Always,
+        ..Quirks::NONE
+    });
+    reaches(&mut rig, 1000);
+    rig.intent(Intent::SetIncline(percent(20)));
+    rig.run(10_000);
+    assert_eq!(rig.sim.state().target_incline, 20);
+    assert_eq!(command_failures(&rig.effects), 0);
+    rig.intent(Intent::StopNow);
+    assert_eq!(rig.sim.state().belt, BeltState::Stopped);
+    rig.run(20_000);
+    // The standing belt is the answer.
+    assert!(rig.saw(&Effect::Stopped));
+    assert!(!rig.saw(&Effect::StopOnConsole));
+    assert_eq!(command_failures(&rig.effects), 0);
+}
+
+#[test]
+fn control_refused_at_first_is_asked_for_until_it_is_granted() {
+    let mut rig = running(Quirks {
+        refuse_control: 3,
+        ..Quirks::NONE
+    });
+    assert_eq!(rig.belt.control(), ControlState::Granted);
+    assert_eq!(rig.belt.mode(), Some(ProductMode::FullControl));
+    reaches(&mut rig, 1000);
+}
+
+#[test]
+fn target_asked_for_while_control_is_still_refused_is_sent_when_it_comes() {
+    let mut rig = Rig::connected(real_machine(Quirks {
+        refuse_control: 5,
+        ..Quirks::NONE
+    }));
+    rig.sim.console_start();
+    rig.pump();
+    rig.intent(Intent::SetSpeed(kmh(900)));
+    assert!(rig.belt.regaining_control());
+    rig.run(60_000);
+    assert!(rig.sim.state().target_speed.abs_diff(900) <= 8);
+}
+
+#[test]
+fn control_that_never_comes_is_surfaced_and_the_target_becomes_a_prompt() {
+    let mut rig = Rig::connected(real_machine(Quirks {
+        refuse_control: u8::MAX,
+        ..Quirks::NONE
+    }));
+    rig.sim.console_start();
+    rig.pump();
+    rig.intent(Intent::SetSpeed(kmh(900)));
+    rig.run(60_000);
+    assert_eq!(rig.wrote(Request::RequestControl), 6);
+    assert_eq!(rig.speed_writes(), Vec::<u16>::new());
+    assert!(rig.saw(&Effect::NotWritten {
+        intent: Intent::SetSpeed(kmh(900)),
+        reason: Refusal::Axis(Unavailable::NoControl(NoControl::Refused(
+            CommandOutcome::OperationFailed
+        ))),
+    }));
+    // Asked by the user, the failure is told once, after the retries.
+    rig.clear();
+    rig.intent(Intent::RequestControl);
+    rig.run(60_000);
+    assert_eq!(command_failures(&rig.effects), 1);
+}
+
+#[test]
+fn control_lost_in_the_middle_of_a_ramp_comes_back_and_the_ramp_goes_on() {
+    let mut rig = running(Quirks::NONE);
+    rig.intent(Intent::SetSpeed(kmh(1000)));
+    rig.intent(Intent::SetIncline(percent(30)));
+    rig.run(3000);
+    rig.sim.forget_control();
+    // Only the first write after it is checked against the permission: that is the point.
+    rig.allow_without_control = true;
+    rig.run(60_000);
+    assert!(rig.sim.state().target_speed.abs_diff(1000) <= 8);
+    assert_eq!(rig.sim.state().target_incline, 30);
+    assert_eq!(command_failures(&rig.effects), 0);
+    assert_eq!(starts(&rig), 0);
+    // The mode the app shows does not flicker meanwhile.
+    assert!(!rig.effects.iter().any(|e| matches!(e, Effect::Mode(_))));
+}
+
+#[test]
+fn echo_of_the_apps_own_targets_ends_no_ramp() {
+    let mut rig = running(Quirks {
+        echo_targets: true,
+        ..Quirks::NONE
+    });
+    rig.intent(Intent::SetIncline(percent(40)));
+    reaches(&mut rig, 1200);
+    assert_eq!(rig.sim.state().target_incline, 40);
+    assert_eq!(rig.belt.view().speed, Some(kmh(1200)));
+    assert!(adapted(&rig, |a| matches!(a, Adaptation::EchoIgnored(_))) > 4);
+    assert!(
+        !rig.effects
+            .iter()
+            .any(|e| matches!(e, Effect::MachineChanged(_)))
+    );
+}
+
+#[test]
+fn echo_counts_as_the_answer_where_there_is_none() {
+    let mut rig = running(Quirks {
+        echo_targets: true,
+        silence: Silence::Targets,
+        ..Quirks::NONE
+    });
+    reaches(&mut rig, 1200);
+    assert_eq!(
+        adapted(&rig, |a| matches!(a, Adaptation::Unanswered { .. })),
+        0
+    );
+}
+
+#[test]
+fn console_change_wins_over_a_ramp_also_on_a_machine_that_echoes() {
+    let mut rig = running(Quirks {
+        echo_targets: true,
+        ..Quirks::NONE
+    });
+    rig.intent(Intent::SetSpeed(kmh(1500)));
+    rig.run(4000);
+    rig.clear();
+    rig.sim.console_set_speed(600);
+    rig.pump();
+    assert!(
+        rig.effects
+            .iter()
+            .any(|e| matches!(e, Effect::MachineChanged(MachineChange::Speed(_))))
+    );
+    rig.run(20_000);
+    assert_eq!(rig.speed_writes(), Vec::<u16>::new());
+    // The next interval is sent again.
+    reaches(&mut rig, 900);
+}
+
+#[test]
+fn console_going_back_to_the_apps_last_target_is_followed() {
+    let mut rig = running(Quirks::NONE);
+    reaches(&mut rig, 400);
+    rig.intent(Intent::SetSpeed(kmh(450)));
+    rig.run(300);
+    for speed in [1200, 448] {
+        rig.sim.console_set_speed(speed);
+        rig.pump();
+        assert_eq!(rig.belt.view().speed, Some(kmh(speed)));
+    }
+}
+
+#[test]
+fn speeds_are_written_as_asked() {
+    let mut rig = running(Quirks::NONE);
+    reaches(&mut rig, 1000);
+    // 10.00 km/h is not 0.80 plus a multiple of 0.16.
+    assert_eq!(rig.speed_writes().last(), Some(&1000));
+}
+
+#[test]
+fn speed_refused_as_invalid_is_rounded_to_the_increment_and_the_goal_is_kept() {
+    let mut rig = running(Quirks {
+        reject_off_grid: true,
+        ..Quirks::NONE
+    });
+    rig.intent(Intent::SetSpeed(kmh(1000)));
+    rig.run(60_000);
+    let writes = rig.speed_writes();
+    assert_eq!(writes.last(), Some(&992));
+    // One refusal teaches it; every later value lies on the grid.
+    assert!(writes.iter().skip(1).all(|speed| (speed - 80) % 16 == 0));
+    assert_eq!(
+        adapted(&rig, |a| matches!(a, Adaptation::SpeedOnIncrement(_))),
+        1
+    );
+    assert_eq!(command_failures(&rig.effects), 0);
+}
+
+#[test]
+fn start_as_the_last_resort_for_targets_is_sent_once_and_its_refusal_changes_nothing() {
+    let mut rig = running(Quirks {
+        speed_needs_start: true,
+        ..Quirks::NONE
+    });
+    // The simulator refuses this Start, because the belt runs already.
+    reaches(&mut rig, 1000);
+    assert_eq!(starts(&rig), 1);
+    assert_eq!(
+        adapted(&rig, |a| matches!(
+            a,
+            Adaptation::StartForTargetsEnded(CommandOutcome::OperationFailed)
+        )),
+        1
+    );
+    assert_eq!(rig.wrote(Request::StopOrPause(StopKind::Stop)), 0);
+    assert!(!rig.saw(&Effect::StartOnConsole));
+    assert_eq!(command_failures(&rig.effects), 0);
+    reaches(&mut rig, 1400);
+    assert_eq!(starts(&rig), 1);
+}
+
+#[test]
+fn healthy_machine_started_on_the_console_never_gets_a_start() {
+    let mut rig = running(Quirks::NONE);
+    reaches(&mut rig, 1000);
+    assert_eq!(starts(&rig), 0);
+}
+
+#[test]
+fn start_moves_the_belt_after_the_countdown_without_a_speed_target() {
+    let mut rig = Rig::connected(real_machine(Quirks::NONE));
+    rig.run(1000);
+    rig.intent(Intent::Start);
+    rig.run(20_000);
+    assert_eq!(rig.sim.state().belt, BeltState::Running);
+    assert!(rig.sim.state().speed > 0);
+    assert_eq!(rig.speed_writes(), Vec::<u16>::new());
+}
+
+#[test]
+fn lowest_speed_is_sent_once_if_the_belt_stands_six_seconds_after_start() {
+    let mut rig = Rig::connected(real_machine(Quirks {
+        start_needs_speed: true,
+        ..Quirks::NONE
+    }));
+    rig.run(1000);
+    rig.intent(Intent::Start);
+    rig.run(5900);
+    assert_eq!(rig.speed_writes(), Vec::<u16>::new());
+    rig.run(100);
+    assert_eq!(rig.speed_writes(), vec![80]);
+    rig.run(30_000);
+    assert_eq!(rig.speed_writes(), vec![80]);
+    assert!(rig.sim.state().speed > 0);
+}
+
+#[test]
+fn nothing_follows_a_start_that_was_stopped_at_the_app_or_at_the_machine() {
+    let config = real_machine(Quirks {
+        start_needs_speed: true,
+        ..Quirks::NONE
+    });
+    for at_the_machine in [false, true] {
+        let mut rig = Rig::connected(config);
+        rig.run(1000);
+        rig.intent(Intent::Start);
+        rig.run(2000);
+        if at_the_machine {
+            rig.sim.console_stop();
+            rig.pump();
+        } else {
+            rig.intent(Intent::Stop);
+        }
+        rig.run(30_000);
+        assert_eq!(rig.speed_writes(), Vec::<u16>::new());
+        assert_eq!(rig.sim.state().speed, 0);
+    }
+}
+
+#[test]
+fn refused_start_asks_for_the_console_and_sends_nothing_more() {
+    let mut rig = Rig::connected(real_machine(Quirks {
+        refuse_start: true,
+        ..Quirks::NONE
+    }));
+    rig.run(1000);
+    rig.clear();
+    rig.intent(Intent::Start);
+    assert!(rig.saw(&Effect::StartOnConsole));
+    rig.run(30_000);
+    assert_eq!(rig.writes, vec![Request::StartOrResume]);
+}
+
+#[test]
+fn start_refused_for_want_of_control_is_sent_again_once_control_is_back() {
+    let mut rig = Rig::connected(real_machine(Quirks::NONE));
+    rig.run(1000);
+    rig.sim.forget_control();
+    rig.allow_without_control = true;
+    rig.intent(Intent::Start);
+    rig.run(10_000);
+    assert_eq!(starts(&rig), 2);
+    assert!(rig.sim.state().speed > 0);
+    assert!(!rig.saw(&Effect::StartOnConsole));
+}
+
+#[test]
+fn stop_goes_out_at_once_while_a_target_is_unanswered() {
+    let mut rig = running(Quirks {
+        silence: Silence::Targets,
+        ..Quirks::NONE
+    });
+    rig.intent(Intent::SetSpeed(kmh(1000)));
+    rig.run(300);
+    rig.clear();
+    rig.intent(Intent::StopNow);
+    assert_eq!(rig.writes, vec![Request::StopOrPause(StopKind::Stop)]);
+    assert!(rig.saw(&Effect::Stopped));
+    rig.run(20_000);
+    assert_eq!(rig.speed_writes(), Vec::<u16>::new());
+    assert_eq!(command_failures(&rig.effects), 0);
+}
+
+#[test]
+fn stop_refused_for_want_of_control_gets_control_and_is_sent_again() {
+    // Forgotten without a word, and taken away at the machine.
+    for told in [false, true] {
+        let mut rig = running(Quirks::NONE);
+        if told {
+            rig.sim.console_take_control();
+            rig.pump();
+            assert!(rig.belt.can_stop_or_slow());
+        } else {
+            rig.sim.forget_control();
+        }
+        rig.clear();
+        rig.intent(Intent::StopNow);
+        rig.run(1000);
+        let stop = Request::StopOrPause(StopKind::Stop);
+        assert_eq!(rig.writes, vec![stop, Request::RequestControl, stop]);
+        assert!(rig.saw(&Effect::Stopped));
+        assert_eq!(rig.sim.state().belt, BeltState::Stopped);
+    }
+}
+
+#[test]
+fn stop_without_any_hope_of_control_asks_for_the_console_and_ends() {
+    let mut rig = Rig::connected(real_machine(Quirks {
+        refuse_control: u8::MAX,
+        ..Quirks::NONE
+    }));
+    rig.sim.console_start();
+    rig.pump();
+    rig.run(20_000);
+    rig.clear();
+    rig.intent(Intent::Stop);
+    assert_eq!(
+        rig.writes.first(),
+        Some(&Request::StopOrPause(StopKind::Stop))
+    );
+    assert!(rig.saw(&Effect::StopOnConsole));
+    rig.run(10_000);
+    assert_eq!(rig.belt.stop_state(), StopState::Idle);
+    assert_eq!(rig.wrote(Request::StopOrPause(StopKind::Stop)), 1);
+}
+
+// --- dropouts -----------------------------------------------------------------------------
+
+/// At `speed`, then without a link for ten seconds.
+fn dropped_at(speed: u16) -> Rig {
+    let mut rig = running(Quirks::NONE);
+    reaches(&mut rig, speed);
+    rig.drop_link();
+    rig.sim.advance(Duration::from_secs(10));
+    rig.clear();
+    rig
+}
+
+#[test]
+fn run_carries_on_by_itself_when_the_belt_runs_on_as_before() {
+    let mut rig = dropped_at(1200);
+    // A slower interval began meanwhile.
+    rig.intent(Intent::SetSpeed(kmh(900)));
+    rig.connect();
+    assert!(rig.belt.may_carry_on());
+    rig.run(60_000);
+    assert_eq!(rig.belt.gate(), GateState::Open);
+    assert!(rig.effects.iter().any(|effect| matches!(
+        effect,
+        Effect::CarriedOn { request, .. } if request.speed == Some(kmh(900))
+    )));
+    assert!(rig.sim.state().target_speed.abs_diff(900) <= 8);
+}
+
+#[test]
+fn faster_interval_after_a_dropout_is_ramped_to() {
+    let mut rig = dropped_at(800);
+    rig.intent(Intent::SetSpeed(kmh(1500)));
+    rig.connect();
+    // The steps are checked by the rig.
+    rig.run(60_000);
+    assert!(rig.sim.state().target_speed.abs_diff(1500) <= 8);
+    assert!(rig.speed_writes().len() > 10);
+}
+
+#[test]
+fn dropout_in_the_middle_of_a_ramp_carries_on() {
+    let mut rig = running(Quirks::NONE);
+    rig.intent(Intent::SetSpeed(kmh(1500)));
+    rig.run(7000);
+    rig.drop_link();
+    rig.sim.advance(Duration::from_secs(5));
+    rig.connect();
+    rig.run(60_000);
+    assert!(rig.sim.state().target_speed.abs_diff(1500) <= 8);
+}
+
+#[test]
+fn belt_that_stands_or_was_changed_during_the_dropout_waits_for_the_user() {
+    for change in [
+        SimulatedTreadmill::console_stop as fn(&SimulatedTreadmill),
+        |sim| sim.console_set_speed(800),
+        |sim| sim.console_set_speed(1400),
+        |sim| sim.console_set_incline(50),
+        SimulatedTreadmill::pull_safety_key,
+    ] {
+        let mut rig = dropped_at(1200);
+        change(&rig.sim);
+        rig.sim.advance(Duration::from_secs(20));
+        rig.connect();
+        rig.run(20_000);
+        assert_eq!(rig.belt.gate(), GateState::AwaitingConfirmation);
+        assert!(!rig.belt.may_carry_on());
+        assert_eq!(rig.writes, vec![Request::RequestControl]);
+        assert!(
+            !rig.effects
+                .iter()
+                .any(|e| matches!(e, Effect::CarriedOn { .. }))
+        );
+    }
+}
+
+#[test]
+fn paused_run_and_stopped_run_do_not_carry_on() {
+    for intent in [Intent::Pause, Intent::Stop] {
+        let mut rig = dropped_at(1200);
+        rig.intent(intent);
+        rig.connect();
+        assert!(!rig.belt.may_carry_on());
+        rig.run(20_000);
+        assert_eq!(rig.speed_writes(), Vec::<u16>::new());
+    }
+}
+
+#[test]
+fn without_a_belt_speed_for_five_seconds_the_user_is_asked() {
+    let mut script = Script::running();
+    script.link_down();
+    script.link_up();
+    script.elapse(4999);
+    assert!(script.belt.may_carry_on());
+    script.elapse(1);
+    assert!(!script.belt.may_carry_on());
+    script.data(500);
+    assert_eq!(script.belt.gate(), GateState::AwaitingConfirmation);
+}
+
+#[test]
+fn link_that_drops_again_before_the_first_report_still_carries_on() {
+    let mut script = Script::running();
+    script.link_down();
+    script.link_up();
+    script.link_down();
+    script.link_up();
+    script.data(500);
+    script.data(500);
+    assert_eq!(script.belt.gate(), GateState::Open);
+}
+
+#[test]
+fn belt_stopped_just_before_the_link_is_back_waits_for_the_user() {
+    let mut script = Script::running();
+    script.link_down();
+    script.link_up();
+    let before = script.writes.len();
+    for speed in [490, 440, 390, 300, 0] {
+        script.data(speed);
+        script.elapse(500);
+    }
+    assert_eq!(script.belt.gate(), GateState::AwaitingConfirmation);
+    assert!(!script.belt.may_carry_on());
+    assert_eq!(script.writes.len(), before);
+}
+
+// --- what must not happen while the machine keeps silent ----------------------------------
+
+const SET_SPEED: u8 = 0x02;
+const START: u8 = 0x07;
+
+fn wrote(script: &Script, from: usize, op: u8) -> usize {
+    script
+        .writes
+        .iter()
+        .skip(from)
+        .filter(|value| value.first() == Some(&op))
+        .count()
+}
+
+/// The machine stops, says nothing of it, and refuses what comes meanwhile.
+#[test]
+fn no_start_as_a_last_resort_to_a_belt_that_slows_down() {
+    let mut script = Script::running();
+    script.answer = Answer::Result(0x04);
+    script.intent(Intent::SetSpeed(kmh(1000)));
+    for speed in (100..=490).rev().step_by(15) {
+        script.data(speed);
+        script.elapse(100);
+    }
+    assert!(wrote(&script, 0, SET_SPEED) > 1, "it was tried again");
+    assert_eq!(wrote(&script, 0, START), 0);
+}
+
+#[test]
+fn unanswered_start_does_not_undo_a_pause() {
+    let mut script = Script::new(Some(SPEED_1_TO_20), Some(INCLINE_0_TO_15));
+    script.answer = Answer::Silence;
+    script.data(0);
+    script.intent(Intent::Start);
+    script.elapse(3000);
+    script.data(100);
+    script.intent(Intent::Pause);
+    let effects = script.effects.len();
+    for _ in 0..15 {
+        script.elapse(1000);
+        script.data(100);
+    }
+    assert!(
+        !script.effects[effects..].contains(&Effect::PlanTimer(PlanTimer::Run)),
+        "the user paused"
+    );
+    assert_eq!(wrote(&script, 0, SET_SPEED), 0);
+}
+
+#[test]
+fn unanswered_start_does_not_undo_a_stop_on_the_console() {
+    let mut script = Script::new(Some(SPEED_1_TO_20), Some(INCLINE_0_TO_15));
+    script.answer = Answer::Silence;
+    script.data(0);
+    script.intent(Intent::Start);
+    script.elapse(3000);
+    script.data(300);
+    script.notify(Characteristic::Status, &[0x02, 0x01]);
+    script.data(250);
+    script.elapse(2000);
+    assert!(!script.belt.machine().belt_running());
+    assert!(!script.effects.contains(&Effect::PlanTimer(PlanTimer::Run)));
+}
+
+#[test]
+fn stop_does_not_wait_behind_an_unanswered_pause_or_start() {
+    for blocker in [Intent::Pause, Intent::Start] {
+        let mut script = Script::running();
+        script.data(1200);
+        script.answer = Answer::Silence;
+        script.intent(blocker);
+        script.elapse(1000);
+        script.intent(Intent::Stop);
+        assert_eq!(script.stop_writes(), 1, "{blocker:?}");
+        assert_eq!(wrote(&script, 0, SET_SPEED), 0);
+    }
+}
+
+/// One press on the console is one increment, about as far as an echo may be rounded.
+#[test]
+fn one_press_on_the_console_ends_a_ramp_on_a_machine_that_does_not_echo() {
+    let mut script = Script::running();
+    script.intent(Intent::SetSpeed(kmh(1400)));
+    for _ in 0..3 {
+        script.elapse(1000);
+    }
+    let written = script
+        .writes
+        .iter()
+        .rev()
+        .find(|value| value.first() == Some(&SET_SPEED))
+        .map(|value| u16::from_le_bytes([value[1], value[2]]))
+        .unwrap_or_default();
+    let [low, high] = (written - 10).to_le_bytes();
+    script.notify(Characteristic::Status, &[0x05, low, high]);
+    let before = script.writes.len();
+    script.elapse(1000);
+    script.elapse(10_000);
+    assert_eq!(wrote(&script, before, SET_SPEED), 0);
+}
+
+#[test]
+fn unanswered_stop_says_nothing_about_a_belt_started_again_since() {
+    let mut script = Script::running();
+    script.answer = Answer::Silence;
+    script.intent(Intent::StopNow);
+    script.data(0);
+    script.notify(Characteristic::Status, &[0x02, 0x01]);
+    script.elapse(2000);
+    script.notify(Characteristic::Status, &[0x04]);
+    let effects = script.effects.len();
+    script.elapse(3000);
+    assert!(!script.effects[effects..].contains(&Effect::Stopped));
+    assert_ne!(script.belt.machine().motion(), Motion::Stopped);
+}

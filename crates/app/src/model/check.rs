@@ -59,7 +59,7 @@ pub const SPEED_SETTLE: Duration = Duration::from_secs(10);
 pub const INCLINE_SETTLE: Duration = Duration::from_secs(20);
 
 /// Longest wait for the device to connect and grant control before the test.
-pub const CONNECT_BUDGET: Duration = Duration::from_secs(30);
+pub const CONNECT_BUDGET: Duration = Duration::from_secs(60);
 
 /// A target is taken as accepted no earlier than this after it was asked for, so that the
 /// target shown from before the request is not mistaken for the answer.
@@ -145,6 +145,8 @@ pub enum BeltEvent {
     StopOnConsole,
     /// The machine confirmed the stop.
     Stopped,
+    /// The app worked around something the machine did; what, in plain words.
+    Adapted(&'static str),
 }
 
 /// The belt as the model sees it now. Speeds in 0.01 km/h, inclines in 0.1 %.
@@ -154,6 +156,8 @@ pub struct Belt {
     pub link_ok: bool,
     /// The app holds control.
     pub in_control: bool,
+    /// Control is missing and being asked for.
+    pub asking_control: bool,
     /// The connect of the device failed or was given up.
     pub link_idle: bool,
     /// The belt runs.
@@ -272,6 +276,8 @@ struct Current {
     response: Option<&'static str>,
     accepted_at: Option<Duration>,
     note: Option<String>,
+    /// What the app worked around during the step, each once.
+    adapted: Vec<&'static str>,
 }
 
 /// The running control test: what is due, what it waits for, what it recorded.
@@ -340,6 +346,11 @@ impl Script {
         let Some(current) = self.current.take() else {
             return;
         };
+        let notes: Vec<String> = note
+            .or(current.note)
+            .into_iter()
+            .chain(current.adapted.iter().map(|&text| text.to_owned()))
+            .collect();
         let began = u64::try_from(current.began.as_millis()).unwrap_or(u64::MAX);
         self.steps.push(TestStep {
             action: current.action.name(),
@@ -351,7 +362,7 @@ impl Script {
             response,
             measured_raw: self.measured(current.action.kind()),
             reached,
-            note: note.or(current.note),
+            note: (!notes.is_empty()).then(|| notes.join(" ")),
         });
     }
 
@@ -364,6 +375,7 @@ impl Script {
             response: None,
             accepted_at: None,
             note: None,
+            adapted: Vec::new(),
         });
     }
 
@@ -407,6 +419,13 @@ impl Script {
     fn event(&mut self, event: &BeltEvent) {
         match event {
             BeltEvent::Stopped => self.machine_stopped = true,
+            BeltEvent::Adapted(what) => {
+                if let Some(current) = &mut self.current
+                    && !current.adapted.contains(what)
+                {
+                    current.adapted.push(what);
+                }
+            }
             // The same is said while the link is down ("nothing can be sent now"); only with
             // the link up does it mean that the machine takes no Stop from the app.
             BeltEvent::StopOnConsole => self.stop_on_console |= self.belt.link_ok,
@@ -508,7 +527,7 @@ impl Script {
             // The run's own stop sequence decides when the belt stands; the script waits.
             return None;
         }
-        if !belt.in_control {
+        if !belt.in_control && !belt.asking_control {
             return self.fail(
                 "control_lost",
                 "control_lost",
@@ -779,7 +798,9 @@ pub const fn response_name(outcome: CommandOutcome) -> &'static str {
         CommandOutcome::Timeout => "timeout",
         CommandOutcome::LinkLost => "link_lost",
         CommandOutcome::AttError(_) | CommandOutcome::WriteFailed => "write_failed",
-        CommandOutcome::Superseded | CommandOutcome::Cancelled => "interrupted",
+        CommandOutcome::Superseded | CommandOutcome::Cancelled | CommandOutcome::Overtaken => {
+            "interrupted"
+        }
         CommandOutcome::ControlLost => "control_lost",
     }
 }
@@ -1119,7 +1140,7 @@ impl Check {
                     self.test = Test::Confirm(plan);
                 } else if belt.link_idle {
                     self.test = Test::Done(Box::new(unstarted("could_not_connect")));
-                } else if belt.link_ok {
+                } else if belt.link_ok && !belt.asking_control {
                     // Ready, but the machine did not grant control.
                     self.test = Test::Done(Box::new(unstarted("no_control")));
                     disconnect(&mut wishes);
@@ -1129,7 +1150,7 @@ impl Check {
                 }
             }
             Test::Confirm(shown) => {
-                if !belt.link_ok || !belt.in_control {
+                if !belt.link_ok || !(belt.in_control || belt.asking_control) {
                     // The link or the control went away while the question was open.
                     self.test = Test::Done(Box::new(unstarted("could_not_connect")));
                     disconnect(&mut wishes);

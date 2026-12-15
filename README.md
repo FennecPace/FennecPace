@@ -31,8 +31,9 @@ A treadmill is a moving machine, so these rules come first:
 - Stop is always on screen and needs a hold, so a stray touch can't stop the belt.
 - Speed and incline stay inside the machine's range and your own limits.
 - Speed changes ramp up and down, they never jump.
-- After a Bluetooth reconnect, nothing is sent to the belt until you confirm. One exception: a Stop
-  you held while the connection was down is carried out as soon as it is back.
+- After a lost connection during a run, the run goes on by itself only if the belt still runs as it
+  did. If it stopped or was changed on the treadmill, nothing is sent until you confirm. A Stop you
+  held while the connection was down is carried out as soon as it is back.
 - Closing the app during a run asks first, then stops the belt before it closes.
 - If you change the speed on the treadmill itself, the app follows.
 

@@ -654,9 +654,13 @@ export component RunLapFlash inherits LapFlashCard {
         + (root.lap.avg-hr > 0 ? " · avg \{root.lap.avg-hr} bpm" : "");
 }
 
-// "Start the belt on the console" (assumes the machine refuses Start from the app).
+// The run is open and the belt stands. With `can-start` a Start button asks the treadmill to
+// start it; the console's Start works either way.
 export component WaitingForBelt inherits Panel {
     in property <Telemetry> telemetry;
+    in property <bool> can-start;
+    in property <bool> starting;
+    callback start();
     in property <float> scale: 1;
 
     accessible-role: groupbox;
@@ -677,18 +681,36 @@ export component WaitingForBelt inherits Panel {
         }
 
         Heading {
-            text: "Start the belt on the console";
+            text: root.can-start ? "Start the belt" : "Start the belt on the treadmill";
             font-size: Theme.font-heading * root.scale;
             horizontal-alignment: center;
             wrap: word-wrap;
         }
 
         Body {
-            text: "Press START on the treadmill. FennecPace takes over speed and incline once the belt moves. Nothing is sent to the belt until you choose a speed.";
+            text: root.can-start
+                ? "Press Start here or on the treadmill. FennecPace takes over speed and incline once the belt moves."
+                : "Press Start on the treadmill. FennecPace takes over speed and incline once the belt moves.";
             font-size: Theme.font-body * root.scale;
             color: Theme.text-secondary;
             horizontal-alignment: center;
             wrap: word-wrap;
+        }
+
+        if root.can-start || root.starting: HorizontalLayout {
+            alignment: center;
+
+            Button {
+                // One width for both texts.
+                width: 200px * Theme.zoom * root.scale;
+                kind: ButtonKind.primary;
+                size: ButtonSize.large;
+                scale: root.scale;
+                text: root.starting ? "Starting" : "Start";
+                label: root.starting ? "Starting the belt" : "Start the belt";
+                enabled: !root.starting;
+                clicked => { root.start(); }
+            }
         }
     }
 }

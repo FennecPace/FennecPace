@@ -17,9 +17,12 @@
 //!
 //! - **Rule 2** (never above caps or outside the machine range): a target reaches the session
 //!   only as a [`BoundedSpeed`] / [`BoundedIncline`], made by the bounds in force at that moment.
-//! - **Rule 3** (no target writes after a reconnect until the user confirms): every belt-moving
-//!   command passes [`LinkGate::authorize`]. This module cannot build an FTMS request by itself:
-//!   it does not name the request type (checked by a test against this file's text).
+//! - **Rule 3** (no target writes after a reconnect unless the belt runs on as before, or the
+//!   user confirms): every belt-moving command passes [`LinkGate::authorize`]. This module
+//!   cannot build an FTMS request by itself: it does not name the request type (checked by a
+//!   test against this file's text). Whether the run carries on by itself is decided by
+//!   [`LinkGate::carry_on`] from the first belt speed reported on the new link; the app is told
+//!   with [`Effect::CarriedOn`].
 //!
 //!   The one exception is a latched Stop. A Stop asked for while the link is down or the
 //!   reconnect confirmation is pending, or one interrupted by a link loss, is latched in the
@@ -30,14 +33,39 @@
 //!   and any higher speed still wait for the confirmation. A latched Stop that still waits
 //!   after [`LATCHED_STOP_EXPIRY`] is dropped and nothing is written for it
 //!   ([`BeltController::stop_expired`]). See [`crate::safety::link`] and [`Intent::Stop`].
-//! - **Rule 4** (the machine wins): a [`MachineChange`] drops the app's plan for that value.
+//! - **Rule 4** (the machine wins): a [`MachineChange`] drops the app's plan for that value. The
+//!   machine's echo of the app's own target is no such change ([`Adaptation::EchoIgnored`]).
 //! - **Rule 6** (ramp, never jump): speed is written one [`ramp_step`] at a time. The rate can
 //!   be changed while the controller exists ([`Intent::SetRampRate`]), within the limits of
 //!   [`RampRate`].
-//! - **Rule 7** (every write acknowledged or surfaced): each command's failure becomes an
-//!   [`Effect::CommandFailed`], and [`TargetView`] shows only what the machine accepted.
+//! - **Rule 7** (every write acknowledged or surfaced): a command that failed for good becomes
+//!   an [`Effect::CommandFailed`], and [`TargetView`] shows only what the machine accepted or
+//!   what the belt was seen to do. What the controller tries before it gives up is listed
+//!   below, and every such step is reported as [`Effect::Adapted`].
 //! - **Rule 8** (Stop and Pause depend on the machine): see [`Intent::Stop`] and
 //!   [`Intent::Pause`].
+//!
+//! Machines do not all keep to FTMS. What the controller does about it, each of it bounded:
+//!
+//! - **A target is not answered.** The goal stays and the ramp carries on from the belt speed
+//!   the machine reports, so a step is never larger than the ramp allows, whatever became of
+//!   the write. After [`UNANSWERED_LIMIT`] writes without any effect on the belt the goal is
+//!   dropped and the failure surfaced.
+//! - **A target is refused for want of control, or fails.** Control is asked for again and the
+//!   goal is sent once more. If the belt runs and the machine refuses it still, Start or Resume
+//!   is sent, once per link and whatever the answer, and the goal is sent a last time. Some
+//!   machines take targets only from the client that "started" them. This command never goes to
+//!   a belt that is not running.
+//! - **Control was taken away at the machine.** It is not asked back for the old goal. It is
+//!   asked for when a new target is requested.
+//! - **An exact speed is refused as invalid.** From then on speeds are rounded to the machine's
+//!   increment ([`SpeedGrid`]).
+//! - **Start is accepted and the belt stands.** After [`START_KICK_AFTER`] the machine's lowest
+//!   speed is written, once. It is the one speed target written to a standing belt.
+//! - **Stop is not answered.** A belt that stands is answer enough. While it is slowing down,
+//!   Stop is sent again, and no speed target.
+//! - **Stop is refused for want of control.** Control is asked for and Stop is sent once more;
+//!   meanwhile the user is asked to stop on the console.
 //!
 //! One thing the controller does without being asked for it by an intent of its own: after a
 //! Stop it sets the deck level again, see [`ControlConfig::level_after_stop`]. After a latched
@@ -50,7 +78,8 @@
 //!   flight and nothing queued, so no target ever waits in a queue where it could go stale.
 //! - Speed targets are written only while the belt is running: the machine reports a speed
 //!   above zero and has not reported a stop or pause since. A target loaded into a standing
-//!   machine would take effect, unramped, the moment someone presses Start.
+//!   machine would take effect, unramped, the moment someone presses Start. The exception is
+//!   the lowest speed after the app's own Start, see above.
 //!
 //! [`ramp_step`]: crate::control::targets::ramp_step
 
@@ -58,24 +87,27 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use fennecpace_ftms::codec::feature::TargetSettingFeatures;
+use fennecpace_ftms::codec::status::Status;
 use fennecpace_ftms::codec::treadmill_data::TreadmillData;
 use fennecpace_ftms::session::{
     Action, Capabilities, CommandId, CommandOutcome, ControlState, Event, NoControl, Output,
     Session, SessionConfig, SessionState, SetupFailure, SubmitError,
 };
 
+use self::adapt::EchoWindow;
 use crate::control::follow::{Follower, MachineChange, Motion, WriteTicket};
 use crate::control::targets::{InclinePlan, Next, RampConfig, RampRate, SpeedPlan, TargetConfig};
 use crate::safety::caps::{
     BoundedIncline, BoundedSpeed, InclineBounds, InclineLimits, LimitsError, ResolvedIncline,
-    ResolvedSpeed, SpeedBounds, SpeedLimits, UserCaps,
+    ResolvedSpeed, SpeedBounds, SpeedGrid, SpeedLimits, UserCaps,
 };
 pub use crate::safety::link::LATCHED_STOP_EXPIRY;
 use crate::safety::link::{
-    AuthorizedWrite, BeltWrite, GateClosed, GateState, LinkGate, Proposal, SafeCommand,
+    AuthorizedWrite, BeltBefore, BeltWrite, GateClosed, GateState, LinkGate, Proposal, SafeCommand,
 };
 use crate::units::{Incline, Speed};
 
+mod adapt;
 #[cfg(test)]
 mod tests;
 
@@ -304,6 +336,36 @@ pub enum StopState {
 // machine has been timed for yet.
 pub const LATCHED_STOP_REPORT_WAIT: Duration = Duration::from_secs(2);
 
+/// How long the belt may stand after the app's Start before the machine's lowest speed is
+/// written, counted from the moment Start is handed over. Longer than a machine's countdown.
+// A choice. The one machine seen so far counts down for 3.4 s.
+pub const START_KICK_AFTER: Duration = Duration::from_secs(6);
+
+/// How many speed targets in a row may go unanswered, without the belt moving towards them,
+/// before the goal is dropped. One is written every two seconds or so.
+// A choice, not a measurement.
+pub const UNANSWERED_LIMIT: u8 = 10;
+
+/// As [`UNANSWERED_LIMIT`], for the incline. Fewer: every write holds the same value.
+const UNANSWERED_INCLINE_LIMIT: u8 = 3;
+
+/// How long a refused Stop waits for control before it is given up.
+const STOP_CONTROL_WAIT: Duration = Duration::from_secs(3);
+
+/// The widest [`speed_tolerance`]: a tenth of a mile per hour and the rounding of its reports, in
+/// 0.01 km/h.
+const WIDEST_TOLERANCE: i32 = 17;
+
+/// An incline is written as a value the machine has, so its echo differs by rounding at most.
+const INCLINE_TOLERANCE: i32 = 1;
+
+/// How often an unanswered Stop is sent again while the belt is slowing down.
+const STOP_REPEATS: u8 = 2;
+
+/// Longest wait, after a reconnect, for the belt speeds that decide whether the run goes on.
+/// Without them the user is asked. Machines report about once per second.
+const CARRY_ON_WAIT: Duration = Duration::from_secs(5);
+
 /// One input to [`BeltController::handle`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Input<'a> {
@@ -412,6 +474,45 @@ pub struct ReconnectOffer {
     pub level: Option<Incline>,
 }
 
+/// Something the controller did to get along with the machine. For the log: what went on
+/// between a request and its success or failure. See the [module documentation](self).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Adaptation {
+    /// The machine announced the app's own target as a change. Ignored.
+    EchoIgnored(MachineChange),
+    /// A target was not answered, or its write failed on the way. The goal stays.
+    Unanswered {
+        /// The target.
+        command: BeltCommand,
+        /// How the command ended.
+        outcome: CommandOutcome,
+        /// The belt speed the machine reported last.
+        measured: Option<Speed>,
+    },
+    /// A command was refused. Control is asked for again, then it is sent once more.
+    AskedForControl {
+        /// What was refused.
+        command: BeltCommand,
+        /// The answer.
+        outcome: CommandOutcome,
+    },
+    /// Control was away when a target was requested. It is asked for; the target waits.
+    ControlForTarget,
+    /// An exact speed was refused as invalid: from now on speeds are rounded to the machine's
+    /// increment.
+    SpeedOnIncrement(Speed),
+    /// The machine kept refusing the speed: Start or Resume was sent to the running belt.
+    StartForTargets,
+    /// How that ended. Has no consequence.
+    StartForTargetsEnded(CommandOutcome),
+    /// Start was not answered. Taken as accepted.
+    StartUnanswered,
+    /// The belt stood after Start: the machine's lowest speed was sent.
+    LowestSpeedAfterStart(Speed),
+    /// How that ended.
+    LowestSpeedEnded(CommandOutcome),
+}
+
 /// One consequence of an input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
@@ -438,6 +539,16 @@ pub enum Effect {
     /// a new request is made, and whenever the offer changes for another reason (the caps,
     /// what the machine takes, whether levelling the deck is still offered).
     ConfirmReconnect(ReconnectOffer),
+    /// Reconnected, and the belt runs on as before the dropout: the run goes on without a
+    /// question, and what was asked for meanwhile is sent.
+    CarriedOn {
+        /// The belt speed the machine reported.
+        measured: Speed,
+        /// What is requested now.
+        request: Proposal,
+    },
+    /// The controller worked around something the machine did. For the log.
+    Adapted(Adaptation),
     /// Treadmill Data arrived.
     Data(TreadmillData),
     /// The machine changed something by itself; the app's plan for it was dropped (rule 4).
@@ -529,6 +640,10 @@ enum StopPhase {
     },
     /// The machine's Stop is in flight.
     Commanded,
+    /// The machine refused its Stop for want of control, which is being asked for.
+    AwaitingControl {
+        remaining: Duration,
+    },
     /// The machine cannot stop; ramping down to its minimum.
     FallbackRamp,
     /// A latched Stop after a reconnect: waiting for the machine to report its belt speed.
@@ -550,8 +665,29 @@ enum PauseState {
     TimerOnly,
 }
 
+/// How far the controller has gone to get a refused speed accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusals {
+    None,
+    /// Refused once; control was asked for and the goal is sent again.
+    AskedForControl,
+    /// Refused again; Start or Resume was sent, or is due.
+    Started,
+}
+
+/// Whether a Start refused for want of control is sent again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartRetry {
+    /// Not refused yet.
+    Unused,
+    /// Waits for control.
+    Waiting,
+    /// Was sent again.
+    Used,
+}
+
 /// Most rounds of "process session outputs, then look for the next write" per input. Each
-/// round either hands one command to the session or ends the loop, and at most three kinds of
+/// round either hands one command to the session or ends the loop, and only a few kinds of
 /// command can become due at once; the bound only makes termination obvious.
 const MAX_ROUNDS: usize = 8;
 
@@ -589,12 +725,60 @@ pub struct BeltController {
     stop_command: Option<CommandId>,
     pause_command: Option<CommandId>,
     start_command: Option<CommandId>,
+    /// The machine reported a stop or a pause since that Start was asked for: no answer to it
+    /// then means that it did not start.
+    start_overruled: bool,
     control_command: Option<CommandId>,
     stop: StopPhase,
     /// The last Stop asked for expired while latched; nothing was written for it.
     stop_expired: bool,
     pause: PauseState,
     waiting_for_belt: bool,
+    speed_echo: EchoWindow,
+    incline_echo: EchoWindow,
+    /// The machine announced the target of the speed write in flight: it holds it, whether it
+    /// answers or not.
+    speed_echoed: bool,
+    incline_echoed: bool,
+    /// Which speeds are written. Back to exact on every new link.
+    speed_grid: SpeedGrid,
+    /// Goals that wait for control.
+    held: Proposal,
+    refusals: Refusals,
+    /// The belt speed when the first of them came.
+    refused_at: Option<Speed>,
+    incline_refused_once: bool,
+    /// Speed writes without an answer since the belt last moved towards one.
+    unanswered: u8,
+    /// The belt speed when the first of them was counted.
+    unanswered_from: Option<Speed>,
+    unanswered_incline: u8,
+    unanswered_incline_from: Option<Incline>,
+    /// Start or Resume is to be sent for the sake of the targets.
+    start_for_targets_due: bool,
+    /// It was sent on this link.
+    start_for_targets_used: bool,
+    start_for_targets: Option<CommandId>,
+    /// Time until the lowest speed is written if the belt still stands.
+    start_kick: Option<Duration>,
+    start_kick_write: Option<PendingWrite<BoundedSpeed>>,
+    start_retry: StartRetry,
+    /// The user asked for Stop, and since then neither for a speed or a start nor has anybody
+    /// started the belt. Such a run does not carry on by itself after a dropout, also if the
+    /// machine could not be stopped from here.
+    stop_wanted: bool,
+    /// The Stop in progress was already sent again after a refusal.
+    stop_retried: bool,
+    /// How often it was sent again for want of an answer.
+    stop_repeats: u8,
+    /// The belt speed when the machine's Stop was sent.
+    stop_from: Option<Speed>,
+    /// The user asked for control and has not been told the outcome.
+    control_asked: bool,
+    /// A target whose answer the link loss cut off.
+    lost_write: (Option<Speed>, Option<Incline>),
+    /// How long the first belt speed after a reconnect is still waited for.
+    carry_on_wait: Duration,
     /// Session outputs not yet processed.
     inbox: VecDeque<Output>,
     shown: TargetView,
@@ -634,11 +818,38 @@ impl BeltController {
             stop_command: None,
             pause_command: None,
             start_command: None,
+            start_overruled: false,
             control_command: None,
             stop: StopPhase::None,
             stop_expired: false,
             pause: PauseState::None,
             waiting_for_belt: false,
+            speed_echo: EchoWindow::default(),
+            incline_echo: EchoWindow::default(),
+            speed_echoed: false,
+            incline_echoed: false,
+            speed_grid: SpeedGrid::Exact,
+            held: Proposal::default(),
+            refusals: Refusals::None,
+            refused_at: None,
+            incline_refused_once: false,
+            unanswered: 0,
+            unanswered_from: None,
+            unanswered_incline: 0,
+            unanswered_incline_from: None,
+            start_for_targets_due: false,
+            start_for_targets_used: false,
+            start_for_targets: None,
+            start_kick: None,
+            start_kick_write: None,
+            start_retry: StartRetry::Unused,
+            stop_wanted: false,
+            stop_retried: false,
+            stop_repeats: 0,
+            stop_from: None,
+            control_asked: false,
+            lost_write: (None, None),
+            carry_on_wait: Duration::ZERO,
             inbox: VecDeque::new(),
             shown: TargetView::default(),
             mode: None,
@@ -723,14 +934,41 @@ impl BeltController {
         self.stop_expired
     }
 
-    /// Whether a Stop could do anything to the belt right now: the session is ready, the app
-    /// holds control, and the machine has its own Stop (as far as known) or takes speed
-    /// targets. `false` while the link is down and on a machine the app cannot control.
+    /// Whether the link is back and the machine has not said yet whether the belt runs on as
+    /// before. Until it has, the app does not ask the user to confirm the reconnect.
+    #[must_use]
+    pub const fn may_carry_on(&self) -> bool {
+        self.gate.may_carry_on()
+    }
+
+    /// The run is over or given up while the link was away: what was asked for in it is not sent
+    /// by itself when the link comes back, only if the user confirms it.
+    pub const fn ask_before_resuming(&mut self) {
+        self.gate.ask_first();
+    }
+
+    /// Whether control is missing and being asked for right now.
+    #[must_use]
+    pub fn regaining_control(&self) -> bool {
+        self.session.regaining_control()
+    }
+
+    /// Whether [`Intent::Start`] would send something to the machine now.
+    #[must_use]
+    pub fn can_start(&self) -> bool {
+        self.machine_start_usable
+            && self.session.state() == SessionState::Ready
+            && self.session.control().is_usable()
+            && self.gate.state() == GateState::Open
+    }
+
+    /// Whether a Stop could do anything to the belt right now: the session is ready, and the
+    /// machine has its own Stop (as far as known) or takes speed targets. `false` while the
+    /// link is down and on a machine the app cannot control.
     #[must_use]
     pub fn can_stop_or_slow(&self) -> bool {
-        self.session.state() == SessionState::Ready
-            && self.session.control() == ControlState::Granted
-            && (self.machine_stop_usable || matches!(self.speed_axis, Axis::Available(_)))
+        (self.machine_stop_usable && self.session.can_write_stop())
+            || matches!(self.speed_axis, Axis::Available(_))
     }
 
     /// Where the FTMS session is.
@@ -826,7 +1064,10 @@ impl BeltController {
                 }
             }
             Intent::RequestControl => match self.submit_safe(SafeCommand::RequestControl) {
-                Ok(id) => self.control_command = Some(id),
+                Ok(id) => {
+                    self.control_command = Some(id);
+                    self.control_asked = true;
+                }
                 Err(error) => fx.push(Effect::NotWritten {
                     intent,
                     reason: Refusal::Session(error),
@@ -861,9 +1102,21 @@ impl BeltController {
             }
             return;
         }
+        if matches!(
+            self.speed_axis,
+            Axis::Unavailable(Unavailable::NoControl(_))
+        ) && self.ask_for_control(fx)
+        {
+            self.held.speed = Some(speed);
+            return;
+        }
         match self.speed_axis {
             Axis::Available(bounds) => {
                 fx.push(Effect::SpeedResolved(bounds.resolve(speed)));
+                if self.speed_plan.goal().is_none() {
+                    self.forget_speed_trouble();
+                }
+                self.stop_wanted = false;
                 self.speed_plan.request(speed);
             }
             Axis::Unavailable(reason) => fx.push(Effect::NotWritten {
@@ -871,6 +1124,35 @@ impl BeltController {
                 reason: Refusal::Axis(reason),
             }),
         }
+    }
+
+    /// A target is wanted and control is away: asks for it, unless that is under way already.
+    /// Returns whether control may come.
+    fn ask_for_control(&mut self, fx: &mut Vec<Effect>) -> bool {
+        if self.session.regaining_control() {
+            return true;
+        }
+        let asked = self.submit_safe(SafeCommand::RequestControl).is_ok();
+        if asked {
+            fx.push(Effect::Adapted(Adaptation::ControlForTarget));
+        }
+        asked
+    }
+
+    /// A new speed goal starts with a clean sheet.
+    const fn forget_speed_trouble(&mut self) {
+        self.refusals = Refusals::None;
+        self.unanswered = 0;
+        self.unanswered_from = None;
+    }
+
+    /// Drops everything the controller would still do by itself to move or speed up the belt,
+    /// the plans aside: the user stops or pauses, or somebody is at the console.
+    const fn drop_speed_attempts(&mut self) {
+        self.held.speed = None;
+        self.start_for_targets_due = false;
+        self.start_kick = None;
+        self.start_retry = StartRetry::Used;
     }
 
     fn set_incline(&mut self, incline: Incline, fx: &mut Vec<Effect>) {
@@ -888,9 +1170,21 @@ impl BeltController {
         }
         // Asked for after the Stop: this incline, not a level deck.
         self.level_armed = false;
+        if matches!(
+            self.incline_axis,
+            Axis::Unavailable(Unavailable::NoControl(_))
+        ) && self.ask_for_control(fx)
+        {
+            self.held.incline = Some(incline);
+            return;
+        }
         match self.incline_axis {
             Axis::Available(bounds) => {
                 fx.push(Effect::InclineResolved(bounds.resolve(incline)));
+                if self.incline_plan.goal() != Some(incline) {
+                    self.unanswered_incline = 0;
+                    self.incline_refused_once = false;
+                }
                 self.incline_plan.request(incline);
             }
             Axis::Unavailable(reason) => fx.push(Effect::NotWritten {
@@ -943,6 +1237,7 @@ impl BeltController {
         // moving it is not offered any more either.
         self.level_armed = false;
         self.level_offer = false;
+        self.stop_wanted = false;
         if self.start_command.is_some() {
             return;
         }
@@ -953,7 +1248,12 @@ impl BeltController {
         // Starting moves the belt, so it passes the gate like a target (rule 3).
         match self.gate.authorize(BeltWrite::Start) {
             Ok(write) => match self.submit_write(write) {
-                Ok(id) => self.start_command = Some(id),
+                Ok(id) => {
+                    self.start_command = Some(id);
+                    self.start_overruled = false;
+                    self.start_kick = Some(START_KICK_AFTER);
+                    self.start_retry = StartRetry::Unused;
+                }
                 Err(_) => fx.push(Effect::StartOnConsole),
             },
             Err(closed) => fx.push(Effect::NotWritten {
@@ -970,6 +1270,11 @@ impl BeltController {
         }
         // Whatever happens next, the app stops speeding the belt up.
         self.speed_plan.cancel();
+        // Nor does a paused run carry on by itself when the link comes back.
+        self.gate.ask_first();
+        self.drop_speed_attempts();
+        // Nor does a Start still on its way release the timer again, however it ends.
+        self.start_command = None;
         if self.machine_stop_usable
             && let Ok(id) = self.submit_safe(SafeCommand::Pause)
         {
@@ -984,7 +1289,10 @@ impl BeltController {
     fn stop(&mut self, now: bool, fx: &mut Vec<Effect>) {
         // After a stop, confirming a reconnect must not speed the belt up again.
         self.gate.withdraw_speed();
+        self.stop_wanted = true;
         self.stop_expired = false;
+        self.drop_speed_attempts();
+        self.held.incline = None;
         // The exception to rule 3: a Stop asked for while the gate is closed is latched, so
         // it is carried out as soon as the link allows, without the confirmation.
         let latched = self.gate.state() != GateState::Open && self.gate.latch_stop();
@@ -1000,7 +1308,7 @@ impl BeltController {
         }
         match self.stop {
             StopPhase::Commanded => return,
-            StopPhase::FallbackRamp => {
+            StopPhase::FallbackRamp | StopPhase::AwaitingControl { .. } => {
                 fx.push(Effect::StopOnConsole);
                 return;
             }
@@ -1019,7 +1327,10 @@ impl BeltController {
                 }
                 return;
             }
-            StopPhase::None => {}
+            StopPhase::None => {
+                self.stop_retried = false;
+                self.stop_repeats = 0;
+            }
         }
         if self.gate.state() == GateState::Down {
             // Nothing can be sent. The Stop stays latched (after a first link); meanwhile only
@@ -1028,7 +1339,16 @@ impl BeltController {
             fx.push(Effect::StopOnConsole);
             return;
         }
-        let gentle = if now { None } else { self.gentle_goal() };
+        // The ramp would wait for the answer to a Pause or Start still on its way, for seconds
+        // on a machine that gives none. The machine's Stop does not wait.
+        let blocked = self.pause_command.is_some()
+            || self.start_command.is_some()
+            || self.start_for_targets.is_some();
+        let gentle = if now || blocked {
+            None
+        } else {
+            self.gentle_goal()
+        };
         match gentle {
             Some(goal) => {
                 self.stop = StopPhase::GentleRamp { goal };
@@ -1063,6 +1383,7 @@ impl BeltController {
         {
             self.stop_command = Some(id);
             self.stop = StopPhase::Commanded;
+            self.stop_from = self.follower.measured_speed();
             return;
         }
         self.fallback_stop(fx);
@@ -1134,6 +1455,17 @@ impl BeltController {
     fn elapsed(&mut self, span: Duration) {
         self.speed_plan.elapsed(span);
         self.incline_plan.elapsed(span);
+        self.speed_echo.elapsed(span);
+        self.incline_echo.elapsed(span);
+        if let Some(wait) = self.start_kick.as_mut() {
+            *wait = wait.saturating_sub(span);
+        }
+        if self.gate.may_carry_on() {
+            self.carry_on_wait = self.carry_on_wait.saturating_sub(span);
+            if self.carry_on_wait.is_zero() {
+                self.gate.ask_first();
+            }
+        }
         // The expiry clock of a latched Stop runs while the Stop waits: with the link down, and
         // with the link up before anything is written for it. It expires only where nothing
         // can be written: not during the short wait for the machine's first report, after
@@ -1173,6 +1505,11 @@ impl BeltController {
             } => {
                 self.stop = StopPhase::AwaitingReport {
                     blind_stop_in: Some(wait.saturating_sub(span)),
+                };
+            }
+            StopPhase::AwaitingControl { remaining } => {
+                self.stop = StopPhase::AwaitingControl {
+                    remaining: remaining.saturating_sub(span),
                 };
             }
             _ => {}
@@ -1217,7 +1554,19 @@ impl BeltController {
     /// Looks for the next thing to hand to the session. Returns whether anything changed, in
     /// which case the caller processes the session's outputs and asks again.
     fn advance(&mut self, fx: &mut Vec<Effect>) -> bool {
-        let mut changed = false;
+        let mut changed = self.give_up_on_control(fx);
+
+        if let StopPhase::AwaitingControl { remaining } = self.stop
+            && remaining.is_zero()
+        {
+            self.fallback_stop(fx);
+            changed = true;
+        }
+
+        if self.session_idle() && (self.start_for_targets(fx) || self.kick_after_start(fx)) {
+            changed = true;
+        }
+        self.settle_unanswered();
 
         if self.speed_plan.goal().is_none() {
             self.waiting_for_belt = false;
@@ -1253,6 +1602,7 @@ impl BeltController {
 
         if self.session_idle()
             && self.speed_write.is_none()
+            && !self.start_for_targets_due
             && let Axis::Available(bounds) = self.speed_axis
         {
             let next = self.speed_plan.next(
@@ -1285,7 +1635,11 @@ impl BeltController {
                     changed = true;
                     let ticket = self.follower.speed_ticket();
                     match self.authorized_speed(value) {
-                        Ok(id) => self.speed_write = Some(PendingWrite { id, value, ticket }),
+                        Ok(id) => {
+                            self.speed_write = Some(PendingWrite { id, value, ticket });
+                            self.speed_echo.wrote(i32::from(value.centi_kmh()));
+                            self.speed_echoed = false;
+                        }
                         Err(reason) => {
                             if let Some(goal) = self.speed_plan.goal() {
                                 fx.push(Effect::NotWritten {
@@ -1326,7 +1680,11 @@ impl BeltController {
                     changed = true;
                     let ticket = self.follower.incline_ticket();
                     match self.authorized(BeltWrite::Incline(value)) {
-                        Ok(id) => self.incline_write = Some(PendingWrite { id, value, ticket }),
+                        Ok(id) => {
+                            self.incline_write = Some(PendingWrite { id, value, ticket });
+                            self.incline_echo.wrote(i32::from(value.deci_percent()));
+                            self.incline_echoed = false;
+                        }
                         Err(reason) => {
                             if let Some(goal) = self.incline_plan.goal() {
                                 fx.push(Effect::NotWritten {
@@ -1341,6 +1699,129 @@ impl BeltController {
             }
         }
         changed
+    }
+
+    /// Control was asked for and will not come: what waited for it is dropped and surfaced.
+    fn give_up_on_control(&mut self, fx: &mut Vec<Effect>) -> bool {
+        let reason = match self.session.control() {
+            _ if self.session.regaining_control() => return false,
+            ControlState::Denied(reason) => reason,
+            ControlState::Granted | ControlState::Assumed => {
+                self.control_asked = false;
+                return false;
+            }
+        };
+        if std::mem::take(&mut self.control_asked) {
+            fx.push(Effect::CommandFailed {
+                command: BeltCommand::RequestControl,
+                outcome: match reason {
+                    NoControl::Refused(outcome) => outcome,
+                    _ => CommandOutcome::ControlNotPermitted,
+                },
+            });
+        }
+        let held = std::mem::take(&mut self.held);
+        let refused = Refusal::Axis(Unavailable::NoControl(reason));
+        let mut given_up = false;
+        for intent in [
+            held.speed.map(Intent::SetSpeed),
+            held.incline.map(Intent::SetIncline),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            fx.push(Effect::NotWritten {
+                intent,
+                reason: refused,
+            });
+            given_up = true;
+        }
+        self.start_for_targets_due = false;
+        if self.start_retry == StartRetry::Waiting {
+            self.start_retry = StartRetry::Used;
+            fx.push(Effect::StartOnConsole);
+            given_up = true;
+        }
+        given_up
+    }
+
+    /// The last resort for a machine that refuses speed targets while its belt runs: Start or
+    /// Resume, once per link. Never to a belt that is not known to run, and never during a
+    /// Stop. Returns whether it was sent.
+    fn start_for_targets(&mut self, fx: &mut Vec<Effect>) -> bool {
+        if !self.start_for_targets_due || !self.session.control().is_usable() {
+            return false;
+        }
+        self.start_for_targets_due = false;
+        // A belt that slows down while it refuses speeds is being stopped at the machine, whose
+        // report of it may be late or never come.
+        let slowing = closer(Speed::ZERO, self.refused_at, self.follower.measured_speed());
+        if self.stop != StopPhase::None || !self.follower.belt_running() || slowing {
+            return false;
+        }
+        let Ok(id) = self.authorized(BeltWrite::Start) else {
+            return false;
+        };
+        self.start_for_targets_used = true;
+        self.start_for_targets = Some(id);
+        fx.push(Effect::Adapted(Adaptation::StartForTargets));
+        true
+    }
+
+    /// The belt still stands a while after the app's Start: writes the machine's lowest speed,
+    /// once. Returns whether it was written.
+    fn kick_after_start(&mut self, fx: &mut Vec<Effect>) -> bool {
+        if self.follower.belt_moving() {
+            self.start_kick = None;
+        }
+        if self.start_kick != Some(Duration::ZERO) {
+            return false;
+        }
+        self.start_kick = None;
+        let Axis::Available(bounds) = self.speed_axis else {
+            return false;
+        };
+        if self.stop != StopPhase::None
+            || matches!(self.follower.motion(), Motion::Stopped | Motion::Paused)
+        {
+            return false;
+        }
+        let value = bounds.lowest();
+        let ticket = self.follower.speed_ticket();
+        let Ok(id) = self.authorized(BeltWrite::Speed(value)) else {
+            return false;
+        };
+        self.start_kick_write = Some(PendingWrite { id, value, ticket });
+        self.speed_echo.wrote(i32::from(value.centi_kmh()));
+        fx.push(Effect::Adapted(Adaptation::LowestSpeedAfterStart(
+            value.speed(),
+        )));
+        true
+    }
+
+    /// The machine does not answer speed targets, but the belt has reached the goal that was
+    /// written last: that is its target then, as good as accepted.
+    fn settle_unanswered(&mut self) {
+        let (Axis::Available(bounds), Some(goal), Some(measured)) = (
+            self.speed_axis,
+            self.speed_plan.goal(),
+            self.follower.measured_speed(),
+        ) else {
+            return;
+        };
+        let goal = bounds.resolve(goal).target;
+        if self.unanswered > 0
+            && self.speed_write.is_none()
+            && self.follower.speed_target().is_none()
+            && self.follower.belt_running()
+            && self.speed_echo.written() == Some(i32::from(goal.centi_kmh()))
+            && i32::from(measured.centi_kmh().abs_diff(goal.centi_kmh()))
+                <= speed_tolerance(&bounds)
+        {
+            let ticket = self.follower.speed_ticket();
+            self.follower.speed_accepted(ticket, goal);
+            self.unanswered = 0;
+        }
     }
 
     /// Whether the deck is to be set level now: a Stop was asked for with the gate open, or
@@ -1380,6 +1861,7 @@ impl BeltController {
             value: level,
             ticket,
         });
+        self.incline_echo.wrote(i32::from(level.deci_percent()));
         true
     }
 
@@ -1431,6 +1913,7 @@ impl BeltController {
             StopPhase::None
             | StopPhase::GentleSettle { .. }
             | StopPhase::Commanded
+            | StopPhase::AwaitingControl { .. }
             | StopPhase::AwaitingReport { .. } => {}
         }
     }
@@ -1441,7 +1924,10 @@ impl BeltController {
         match self.stop {
             StopPhase::GentleRamp { .. } | StopPhase::GentleSettle { .. } => self.command_stop(fx),
             StopPhase::FallbackRamp => self.end_stop(),
-            StopPhase::None | StopPhase::Commanded | StopPhase::AwaitingReport { .. } => {}
+            StopPhase::None
+            | StopPhase::Commanded
+            | StopPhase::AwaitingControl { .. }
+            | StopPhase::AwaitingReport { .. } => {}
         }
     }
 
@@ -1460,9 +1946,14 @@ impl BeltController {
                 Output::Data(data) => {
                     self.follower.data(&data);
                     fx.push(Effect::Data(data));
+                    if data.instantaneous_speed.is_some() {
+                        self.carry_on_if_unchanged(fx);
+                    }
                 }
                 Output::Status(status) => {
-                    if let Some(change) = self.follower.status(&status) {
+                    if let Some(echo) = self.echo_of(&status) {
+                        fx.push(Effect::Adapted(Adaptation::EchoIgnored(echo)));
+                    } else if let Some(change) = self.follower.status(&status) {
                         self.on_machine_change(change, fx);
                     }
                 }
@@ -1471,6 +1962,50 @@ impl BeltController {
                 // Diagnostics of the session; nothing to act on.
                 Output::Undecodable { .. } | Output::UnexpectedResponse { .. } => {}
             }
+        }
+    }
+
+    /// Whether a status event only repeats a target the app wrote, and which.
+    fn echo_of(&mut self, status: &Status) -> Option<MachineChange> {
+        match *status {
+            Status::TargetSpeedChanged(speed) => {
+                let value = i32::from(speed);
+                let tolerance = match &self.speed_axis {
+                    Axis::Available(bounds) => speed_tolerance(bounds),
+                    Axis::Unavailable(_) => 0,
+                };
+                let echo = self.speed_echo.take_echo(value, tolerance);
+                self.speed_echoed |= echo;
+                echo.then_some(MachineChange::Speed(Speed::from_centi_kmh(speed)))
+            }
+            Status::TargetInclineChanged(incline) => {
+                let value = i32::from(incline);
+                let echo = self.incline_echo.take_echo(value, INCLINE_TOLERANCE);
+                self.incline_echoed |= echo;
+                echo.then_some(MachineChange::Incline(Incline::from_deci_percent(incline)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The machine reported its belt speed. After a reconnect this decides whether the run
+    /// carries on without a question ([`LinkGate::carry_on`]).
+    fn carry_on_if_unchanged(&mut self, fx: &mut Vec<Effect>) {
+        let Some(measured) = self.follower.measured_speed() else {
+            return;
+        };
+        let incline = self.follower.measured_incline();
+        let Some(request) = self.gate.carry_on(measured, incline) else {
+            return;
+        };
+        self.offered = None;
+        self.level_offer = false;
+        fx.push(Effect::CarriedOn { measured, request });
+        if let Some(speed) = request.speed {
+            self.set_speed(speed, fx);
+        }
+        if let Some(incline) = request.incline {
+            self.set_incline(incline, fx);
         }
     }
 
@@ -1486,6 +2021,9 @@ impl BeltController {
         self.machine_start_usable = usable;
         self.speed_refused = false;
         self.incline_refused = false;
+        self.speed_grid = SpeedGrid::Exact;
+        self.start_for_targets_used = false;
+        self.carry_on_wait = CARRY_ON_WAIT;
         self.refresh_axes();
         let mode = self.current_mode();
         self.mode = Some(mode);
@@ -1530,11 +2068,38 @@ impl BeltController {
             speed: if stopping {
                 None
             } else {
-                self.speed_plan.goal().or(self.follower.speed_target())
+                self.speed_plan
+                    .goal()
+                    .or(self.held.speed)
+                    .or(self.follower.speed_target())
             },
-            incline: self.incline_plan.goal().or(self.follower.incline_target()),
+            incline: self
+                .incline_plan
+                .goal()
+                .or(self.held.incline)
+                .or(self.follower.incline_target()),
         };
-        self.gate.link_lost(pursued);
+        // What the belt can be doing if nobody touches it until the link is back. Only a run
+        // that was going on carries on: not one that was paused or is being stopped.
+        let lost_write = std::mem::take(&mut self.lost_write);
+        let belt = match self.follower.measured_speed() {
+            Some(measured)
+                if self.follower.belt_running()
+                    && !stopping
+                    && !self.stop_wanted
+                    && self.pause == PauseState::None =>
+            {
+                Some(BeltBefore::new(
+                    (measured, self.follower.measured_incline()),
+                    &[
+                        (self.follower.speed_target(), self.follower.incline_target()),
+                        lost_write,
+                    ],
+                ))
+            }
+            _ => None,
+        };
+        self.gate.link_lost(pursued, belt);
         if stopping {
             // The stop could not be completed from here. It is latched and carried out when
             // the link is back (the exception to rule 3). A Stop that was only waiting stays
@@ -1563,6 +2128,16 @@ impl BeltController {
         self.stop = StopPhase::None;
         self.pause = PauseState::None;
         self.waiting_for_belt = false;
+        self.drop_speed_attempts();
+        self.forget_speed_trouble();
+        self.held = Proposal::default();
+        self.speed_echo = EchoWindow::default();
+        self.incline_echo = EchoWindow::default();
+        self.unanswered_incline = 0;
+        self.incline_refused_once = false;
+        self.start_for_targets = None;
+        self.start_kick_write = None;
+        self.control_asked = false;
         self.follower.link_lost();
         self.refresh_axes();
         self.mode = None;
@@ -1574,9 +2149,14 @@ impl BeltController {
 
     /// Rule 4: the machine wins. The app drops its own plan and does not send it again.
     fn on_machine_change(&mut self, change: MachineChange, fx: &mut Vec<Effect>) {
+        // Somebody was at the machine since the link came back: the user is asked.
+        self.gate.ask_first();
         if change.overrides_speed() {
             self.speed_plan.cancel();
+            self.drop_speed_attempts();
             self.waiting_for_belt = false;
+            // What the machine announces from here on is not the echo of an earlier write.
+            self.speed_echo.close();
             match (self.stop, change) {
                 // The machine stopped: whatever the app was doing to stop is done. A Stop
                 // command still in flight is answered later and needs no fallback then.
@@ -1590,16 +2170,25 @@ impl BeltController {
                 // is already at.
                 (StopPhase::FallbackRamp, _) => self.end_stop(),
                 // A latched Stop that still waits for the belt speed keeps waiting.
-                (StopPhase::None | StopPhase::Commanded | StopPhase::AwaitingReport { .. }, _) => {}
+                (
+                    StopPhase::None
+                    | StopPhase::Commanded
+                    | StopPhase::AwaitingControl { .. }
+                    | StopPhase::AwaitingReport { .. },
+                    _,
+                ) => {}
             }
         }
         if change.overrides_incline() {
             self.incline_plan.cancel();
+            self.held.incline = None;
+            self.incline_echo.close();
             // The console set the incline, or the machine was reset: the deck is the machine's.
             self.level_armed = false;
             self.level_offer = false;
         }
         if change == MachineChange::Started {
+            self.stop_wanted = false;
             // The belt runs again: the stop the deck was to be levelled for is over.
             self.level_armed = false;
             self.level_offer = false;
@@ -1612,27 +2201,78 @@ impl BeltController {
             MachineChange::Stopped(_) => self.pause = PauseState::None,
             _ => {}
         }
+        if matches!(change, MachineChange::Stopped(_) | MachineChange::Paused) {
+            self.start_overruled = true;
+        }
         fx.push(Effect::MachineChanged(change));
     }
 
     fn on_control_changed(&mut self, control: ControlState, fx: &mut Vec<Effect>) {
+        match control {
+            // Being asked for again: what the app is after waits for it.
+            ControlState::Denied(NoControl::NotPermitted | NoControl::Refused(_)) => {
+                if self.stop == StopPhase::None {
+                    self.held.speed = self.speed_plan.goal().or(self.held.speed);
+                }
+                self.held.incline = self.incline_plan.goal().or(self.held.incline);
+            }
+            // Taken away at the machine: the old goals are over (rule 4).
+            ControlState::Denied(_) => {
+                self.drop_speed_attempts();
+                self.held = Proposal::default();
+            }
+            ControlState::Granted | ControlState::Assumed => {}
+        }
         self.refresh_axes();
         if matches!(control, ControlState::Denied(_)) {
             // Nothing can be written now, and the deck is not moved whenever control returns.
             self.level_armed = false;
             self.level_offer = false;
             match self.stop {
-                StopPhase::GentleRamp { .. }
-                | StopPhase::GentleSettle { .. }
-                | StopPhase::FallbackRamp => {
-                    // The ramp cannot continue without control.
+                // The ramp cannot continue without control. The machine's Stop needs none.
+                StopPhase::GentleRamp { .. } | StopPhase::GentleSettle { .. } => {
+                    self.command_stop(fx);
+                }
+                StopPhase::FallbackRamp => {
                     self.end_stop();
                     fx.push(Effect::StopOnConsole);
                 }
-                StopPhase::None | StopPhase::Commanded | StopPhase::AwaitingReport { .. } => {}
+                StopPhase::None
+                | StopPhase::Commanded
+                | StopPhase::AwaitingControl { .. }
+                | StopPhase::AwaitingReport { .. } => {}
             }
         }
         fx.push(Effect::ControlChanged(control));
+        if control.is_usable() {
+            self.take_up_held(fx);
+        }
+    }
+
+    /// Control is back: sends what waited for it, the Stop before everything else.
+    fn take_up_held(&mut self, fx: &mut Vec<Effect>) {
+        if matches!(self.stop, StopPhase::AwaitingControl { .. }) {
+            self.command_stop(fx);
+            return;
+        }
+        if self.stop_state() != StopState::Idle || self.gate.state() != GateState::Open {
+            self.held = Proposal::default();
+            return;
+        }
+        let held = std::mem::take(&mut self.held);
+        if let (Some(speed), Axis::Available(_)) = (held.speed, self.speed_axis) {
+            self.speed_plan.request_now(speed);
+        }
+        if let (Some(incline), Axis::Available(_)) = (held.incline, self.incline_axis) {
+            self.incline_plan.request(incline);
+        }
+        if self.start_retry == StartRetry::Waiting {
+            self.start_retry = StartRetry::Used;
+            if let Ok(id) = self.authorized(BeltWrite::Start) {
+                self.start_command = Some(id);
+                self.start_kick = Some(START_KICK_AFTER);
+            }
+        }
     }
 
     fn on_finished(&mut self, id: CommandId, outcome: CommandOutcome, fx: &mut Vec<Effect>) {
@@ -1661,17 +2301,25 @@ impl BeltController {
         {
             self.start_finished(outcome, fx);
         } else if self
-            .control_command
+            .start_for_targets
             .take_if(|command| *command == id)
             .is_some()
-            && !outcome.is_success()
         {
-            fx.push(Effect::CommandFailed {
-                command: BeltCommand::RequestControl,
+            // Only the speed target that follows tells whether it helped.
+            fx.push(Effect::Adapted(Adaptation::StartForTargetsEnded(outcome)));
+        } else if let Some(write) = self.start_kick_write.take_if(|write| write.id == id) {
+            fx.push(Effect::Adapted(Adaptation::LowestSpeedEnded(outcome)));
+            if outcome.is_success() {
+                self.follower.speed_accepted(write.ticket, write.value);
+            } else if !matches!(
                 outcome,
-            });
+                CommandOutcome::Timeout | CommandOutcome::Overtaken | CommandOutcome::LinkLost
+            ) {
+                fx.push(Effect::StartOnConsole);
+            }
         }
-        // Anything else is the Request Control of the connect sequence, reported by `Ready`.
+        // Anything else is a Request Control. What it led to is reported by `Ready`, by
+        // `ControlChanged`, and by `give_up_on_control` if the user asked for it in vain.
     }
 
     fn speed_finished(
@@ -1686,6 +2334,11 @@ impl BeltController {
             if self.follower.speed_accepted(write.ticket, write.value) {
                 self.speed_plan.accepted();
             }
+            self.forget_speed_trouble();
+            return;
+        }
+        if outcome == CommandOutcome::Overtaken || self.speed_goal_stays(write, outcome, fx) {
+            // A Stop went ahead and has dropped the goal already, or the goal is still pursued.
             return;
         }
         // Rule 7: surfaced, and the goal is dropped so the view falls back to what the machine
@@ -1696,6 +2349,7 @@ impl BeltController {
         });
         if outcome == CommandOutcome::LinkLost {
             // `on_link_down` follows and records the goal as the reconnect proposal.
+            self.lost_write.0 = Some(write.value.speed());
             return;
         }
         if outcome == CommandOutcome::OpCodeNotSupported {
@@ -1703,7 +2357,94 @@ impl BeltController {
             self.refresh_axes();
         }
         self.speed_plan.cancel();
+        self.drop_speed_attempts();
+        self.forget_speed_trouble();
         self.speed_plan_failed(fx);
+    }
+
+    /// A speed target was not confirmed. Returns whether its goal is pursued all the same, see
+    /// the [module documentation](self) for what is tried.
+    fn speed_goal_stays(
+        &mut self,
+        write: PendingWrite<BoundedSpeed>,
+        outcome: CommandOutcome,
+        fx: &mut Vec<Effect>,
+    ) -> bool {
+        let command = BeltCommand::Speed(write.value.speed());
+        match outcome {
+            CommandOutcome::Timeout | CommandOutcome::AttError(_) | CommandOutcome::WriteFailed => {
+                if self.speed_echoed && self.follower.speed_accepted(write.ticket, write.value) {
+                    // It announced the target instead of answering.
+                    self.speed_plan.accepted();
+                    self.forget_speed_trouble();
+                    return true;
+                }
+                // A gentle stop does not wait for a machine that does not answer.
+                if !matches!(self.stop, StopPhase::None | StopPhase::FallbackRamp) {
+                    return false;
+                }
+                let measured = self.follower.measured_speed();
+                if closer(write.value.speed(), self.unanswered_from, measured) {
+                    self.unanswered = 0;
+                }
+                if self.unanswered == 0 {
+                    self.unanswered_from = measured;
+                }
+                self.unanswered = self.unanswered.saturating_add(1);
+                if self.unanswered > UNANSWERED_LIMIT {
+                    return false;
+                }
+                fx.push(Effect::Adapted(Adaptation::Unanswered {
+                    command,
+                    outcome,
+                    measured,
+                }));
+                self.follower.speed_unanswered(write.ticket);
+                self.speed_plan.accepted();
+                true
+            }
+            CommandOutcome::InvalidParameter if self.speed_grid == SpeedGrid::Exact => {
+                self.speed_grid = SpeedGrid::Increment;
+                self.refresh_axes();
+                fx.push(Effect::Adapted(Adaptation::SpeedOnIncrement(
+                    write.value.speed(),
+                )));
+                true
+            }
+            CommandOutcome::ControlNotPermitted
+            | CommandOutcome::OperationFailed
+            | CommandOutcome::UnknownResult(_)
+                if self.stop == StopPhase::None && self.speed_plan.goal().is_some() =>
+            {
+                match self.refusals {
+                    Refusals::None => {
+                        self.refusals = Refusals::AskedForControl;
+                        self.refused_at = self.follower.measured_speed();
+                        if outcome != CommandOutcome::ControlNotPermitted {
+                            // For "not permitted" the session asks by itself.
+                            let _asked = self.submit_safe(SafeCommand::RequestControl);
+                        }
+                        fx.push(Effect::Adapted(Adaptation::AskedForControl {
+                            command,
+                            outcome,
+                        }));
+                    }
+                    Refusals::AskedForControl
+                        if self.machine_start_usable
+                            && !self.start_for_targets_used
+                            && self.follower.belt_running() =>
+                    {
+                        self.refusals = Refusals::Started;
+                        self.start_for_targets_due = true;
+                    }
+                    Refusals::AskedForControl | Refusals::Started => return false,
+                }
+                // The next try waits as long as a ramp step.
+                self.speed_plan.accepted();
+                true
+            }
+            _ => false,
+        }
     }
 
     fn incline_finished(
@@ -1714,6 +2455,11 @@ impl BeltController {
     ) {
         if outcome.is_success() {
             self.follower.incline_accepted(write.ticket, write.value);
+            self.unanswered_incline = 0;
+            self.incline_refused_once = false;
+            return;
+        }
+        if outcome == CommandOutcome::Overtaken || self.incline_goal_stays(write, outcome, fx) {
             return;
         }
         fx.push(Effect::CommandFailed {
@@ -1721,6 +2467,7 @@ impl BeltController {
             outcome,
         });
         if outcome == CommandOutcome::LinkLost {
+            self.lost_write.1 = Some(write.value.incline());
             return;
         }
         if outcome == CommandOutcome::OpCodeNotSupported {
@@ -1728,6 +2475,57 @@ impl BeltController {
             self.refresh_axes();
         }
         self.incline_plan.cancel();
+    }
+
+    /// An incline target was not confirmed. Returns whether that is no failure, or not yet one.
+    fn incline_goal_stays(
+        &mut self,
+        write: PendingWrite<BoundedIncline>,
+        outcome: CommandOutcome,
+        fx: &mut Vec<Effect>,
+    ) -> bool {
+        let command = BeltCommand::Incline(write.value.incline());
+        match outcome {
+            CommandOutcome::Timeout | CommandOutcome::AttError(_) | CommandOutcome::WriteFailed => {
+                let measured = self.follower.measured_incline();
+                if self.unanswered_incline == 0 {
+                    self.unanswered_incline_from = measured;
+                }
+                self.unanswered_incline = self.unanswered_incline.saturating_add(1);
+                let gap =
+                    |incline: Incline| incline.deci_percent().abs_diff(write.value.deci_percent());
+                let obeyed = self.incline_echoed
+                    || match (self.unanswered_incline_from, measured) {
+                        (_, Some(now)) if gap(now) == 0 => true,
+                        (Some(from), Some(now)) => gap(now) < gap(from),
+                        _ => false,
+                    };
+                if obeyed {
+                    // The deck is on its way, or the machine announced the target.
+                    self.follower.incline_accepted(write.ticket, write.value);
+                    self.unanswered_incline = 0;
+                } else if self.unanswered_incline >= UNANSWERED_INCLINE_LIMIT {
+                    return false;
+                }
+                fx.push(Effect::Adapted(Adaptation::Unanswered {
+                    command,
+                    outcome,
+                    measured: self.follower.measured_speed(),
+                }));
+                true
+            }
+            CommandOutcome::ControlNotPermitted
+                if !self.incline_refused_once && self.incline_plan.goal().is_some() =>
+            {
+                self.incline_refused_once = true;
+                fx.push(Effect::Adapted(Adaptation::AskedForControl {
+                    command,
+                    outcome,
+                }));
+                true
+            }
+            _ => false,
+        }
     }
 
     /// The answer to the incline write that sets the deck level after a Stop. A failure is
@@ -1752,13 +2550,66 @@ impl BeltController {
     }
 
     fn stop_finished(&mut self, outcome: CommandOutcome, fx: &mut Vec<Effect>) {
-        if outcome.is_success() {
+        if outcome == CommandOutcome::Timeout && self.stop == StopPhase::None {
+            // The machine reported the stop instead of answering, and whatever the belt did
+            // since then is not this Stop's.
+            return;
+        }
+        // Not answered, but the belt is slower than any target can make it: that is the answer.
+        // A Stop that was repeated may also be refused because the belt stands already.
+        let measured = self.follower.measured_speed();
+        let lowest = match self.speed_axis {
+            Axis::Available(bounds) => bounds.lowest().speed(),
+            Axis::Unavailable(_) => Speed::from_centi_kmh(1),
+        };
+        let stands = (outcome == CommandOutcome::Timeout || self.stop_repeats > 0)
+            && outcome != CommandOutcome::LinkLost
+            && measured.is_some_and(|speed| speed < lowest);
+        if outcome.is_success() || stands {
             self.follower.stop_confirmed();
             self.end_stop();
             self.pause = PauseState::None;
             self.speed_plan.cancel();
             fx.push(Effect::Stopped);
             return;
+        }
+        if outcome == CommandOutcome::ControlNotPermitted
+            && self.stop == StopPhase::Commanded
+            && !self.stop_retried
+        {
+            self.stop_retried = true;
+            // The session asks by itself if it held control until now. The user wants the belt
+            // stopped, so control is asked for also if it was taken away at the machine.
+            if self.session.regaining_control()
+                || self.submit_safe(SafeCommand::RequestControl).is_ok()
+            {
+                self.stop = StopPhase::AwaitingControl {
+                    remaining: STOP_CONTROL_WAIT,
+                };
+                fx.push(Effect::Adapted(Adaptation::AskedForControl {
+                    command: BeltCommand::Stop,
+                    outcome,
+                }));
+                fx.push(Effect::StopOnConsole);
+                return;
+            }
+        }
+        if outcome == CommandOutcome::Timeout && self.stop == StopPhase::Commanded {
+            // Whether the machine took it is not known, so neither is the target it holds.
+            let ticket = self.follower.speed_ticket();
+            self.follower.speed_unanswered(ticket);
+            if self.stop_repeats < STOP_REPEATS && closer(Speed::ZERO, self.stop_from, measured) {
+                // The belt is slowing down. No speed target may get in its way; another Stop
+                // can do no harm.
+                self.stop_repeats += 1;
+                fx.push(Effect::Adapted(Adaptation::Unanswered {
+                    command: BeltCommand::Stop,
+                    outcome,
+                    measured,
+                }));
+                self.command_stop(fx);
+                return;
+            }
         }
         fx.push(Effect::CommandFailed {
             command: BeltCommand::Stop,
@@ -1781,6 +2632,10 @@ impl BeltController {
             self.pause = PauseState::Machine;
             return;
         }
+        if outcome == CommandOutcome::Overtaken {
+            self.pause = PauseState::None;
+            return;
+        }
         fx.push(Effect::CommandFailed {
             command: BeltCommand::Pause,
             outcome,
@@ -1796,10 +2651,29 @@ impl BeltController {
     }
 
     fn start_finished(&mut self, outcome: CommandOutcome, fx: &mut Vec<Effect>) {
-        if outcome.is_success() {
+        if outcome == CommandOutcome::Overtaken {
+            return;
+        }
+        if outcome.is_success() || outcome == CommandOutcome::Timeout {
+            if !outcome.is_success() {
+                fx.push(Effect::Adapted(Adaptation::StartUnanswered));
+                if self.start_overruled {
+                    return;
+                }
+            }
             self.follower.start_confirmed();
             self.pause = PauseState::None;
             fx.push(Effect::PlanTimer(PlanTimer::Run));
+            return;
+        }
+        self.start_kick = None;
+        if outcome == CommandOutcome::ControlNotPermitted && self.start_retry == StartRetry::Unused
+        {
+            self.start_retry = StartRetry::Waiting;
+            fx.push(Effect::Adapted(Adaptation::AskedForControl {
+                command: BeltCommand::Start,
+                outcome,
+            }));
             return;
         }
         fx.push(Effect::CommandFailed {
@@ -1829,7 +2703,7 @@ impl BeltController {
                 Axis::Unavailable(Unavailable::NoControl(reason)),
                 Axis::Unavailable(Unavailable::NoControl(reason)),
             ),
-            (Some(capabilities), ControlState::Granted) => (
+            (Some(capabilities), ControlState::Granted | ControlState::Assumed) => (
                 self.speed_axis_of(capabilities),
                 self.incline_axis_of(capabilities),
             ),
@@ -1859,7 +2733,7 @@ impl BeltController {
         }
         match SpeedLimits::from_report(&capabilities.speed_range) {
             Err(error) => Axis::Unavailable(Unavailable::Range(error)),
-            Ok(limits) => match SpeedBounds::new(limits, &self.caps) {
+            Ok(limits) => match SpeedBounds::new(limits, &self.caps, self.speed_grid) {
                 Ok(bounds) => Axis::Available(bounds),
                 Err(_) => Axis::Unavailable(Unavailable::CapBelowMachineMinimum),
             },
@@ -1943,11 +2817,33 @@ impl BeltController {
             self.shown = view;
             fx.push(Effect::Target(view));
         }
+        // Control that is being asked for again is expected back in a moment: the app keeps the
+        // mode it shows until that is decided.
         if let Some(mode) = self.mode
+            && !self.session.regaining_control()
             && self.published_mode != Some(mode)
         {
             self.published_mode = Some(mode);
             fx.push(Effect::Mode(mode));
         }
     }
+}
+
+/// How far an announced or measured speed may lie from a written one and still be it: one
+/// increment of the machine, plus the rounding of its reports. Never more than
+/// [`WIDEST_TOLERANCE`]: on a machine with coarse increments the next one is a change that
+/// somebody made.
+fn speed_tolerance(bounds: &SpeedBounds) -> i32 {
+    i32::from(bounds.limits().increment().get())
+        .saturating_add(1)
+        .min(WIDEST_TOLERANCE)
+}
+
+/// Whether the belt went from `from` towards `target` by more than a flicker.
+fn closer(target: Speed, from: Option<Speed>, now: Option<Speed>) -> bool {
+    let (Some(from), Some(now)) = (from, now) else {
+        return false;
+    };
+    let gap = |speed: Speed| speed.centi_kmh().abs_diff(target.centi_kmh());
+    gap(now).saturating_add(5) <= gap(from)
 }

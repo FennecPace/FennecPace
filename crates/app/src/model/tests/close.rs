@@ -272,6 +272,8 @@ fn close_during_the_reconnect_sheet_stops_without_the_reconnect_confirmation() {
     let mut rig = running_free();
     rig.ui(UiIntent::Sim(SimOp::DropLink));
     rig.advance(secs(5));
+    // Somebody changes the speed meanwhile, so the run does not carry on by itself.
+    rig.ui(UiIntent::Sim(SimOp::ChangeSpeed(-100)));
     rig.ui(UiIntent::Sim(SimOp::RestoreLink));
     rig.advance(secs(2));
     assert!(rig.view().notices.reconnect.visible);
@@ -356,6 +358,8 @@ fn link_returning_while_the_close_sheet_is_open_makes_it_a_normal_close_again() 
     rig.ui(UiIntent::CloseRequested);
     rig.ui(UiIntent::ConfirmClose);
     assert_eq!(rig.view().notices.close.ask, CloseAsk::QuitAnyway);
+    // Somebody changes the speed meanwhile, so the run does not carry on by itself.
+    rig.ui(UiIntent::Sim(SimOp::ChangeSpeed(-100)));
     rig.ui(UiIntent::Sim(SimOp::RestoreLink));
     rig.advance(secs(2));
     // The belt can be reached: the next confirmation stops it instead of leaving it.

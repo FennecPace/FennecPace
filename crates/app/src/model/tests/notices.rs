@@ -117,6 +117,9 @@ fn a_failed_connect_is_a_toast_outside_a_run() {
     rig.ui(UiIntent::Sim(SimOp::DropLink));
     rig.ui(UiIntent::Disconnect("simulator".to_owned()));
     rig.ui(UiIntent::ConnectSimulator);
+    assert!(rig.view().notices.toasts.is_empty(), "tried again first");
+    rig.tick_model(secs(3));
+    rig.tick_model(secs(3));
     let notices = rig.view().notices;
     assert_eq!(rig.view().run.mode, RunMode::None);
     let toast = notices.toasts.last().cloned().unwrap();

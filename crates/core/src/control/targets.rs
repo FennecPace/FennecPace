@@ -279,7 +279,7 @@ impl SpeedPlan {
         self.pause = self.pause.saturating_sub(span);
     }
 
-    /// The machine accepted a speed write: start the ramp pause.
+    /// The machine accepted a speed write, or did not answer it: start the ramp pause.
     pub const fn accepted(&mut self) {
         self.pause = self.config.ramp.interval;
     }
@@ -387,7 +387,7 @@ impl InclinePlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::safety::caps::{InclineLimits, SpeedLimits, UserCaps};
+    use crate::safety::caps::{InclineLimits, SpeedGrid, SpeedLimits, UserCaps};
 
     const STEP: NonZeroU16 = DEFAULT_STEP;
 
@@ -395,7 +395,7 @@ mod tests {
         let caps = UserCaps::new(Speed::from_centi_kmh(cap), Incline::ZERO);
         let bounds = SpeedLimits::new(min, max, inc)
             .ok()
-            .and_then(|limits| SpeedBounds::new(limits, &caps).ok());
+            .and_then(|limits| SpeedBounds::new(limits, &caps, SpeedGrid::Increment).ok());
         let Some(bounds) = bounds else {
             unreachable!("test bounds are valid")
         };

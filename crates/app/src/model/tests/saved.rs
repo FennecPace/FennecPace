@@ -13,7 +13,7 @@ use crate::model::sensor::SIM_SENSOR_KEY;
 use crate::model::settings::Settings;
 use crate::model::types::{Command, DeviceId, UiIntent};
 use crate::model::view::{Capabilities, Device, DeviceKind, DeviceStatus, Support};
-use crate::model::{App, Found, FoundKind, Input};
+use crate::model::{App, CONNECT_RETRY_DELAY, CONNECT_TRIES, Found, FoundKind, Input};
 
 /// The rig's wall clock at its start: Wed 9 Dec 2026, 00:00 UTC.
 const START: u64 = 1_796_774_400_000;
@@ -209,7 +209,7 @@ fn a_failed_connect_is_not_saved() {
     ]));
     rig.ui(UiIntent::Connect("tm".to_owned()));
     rig.ui(UiIntent::Connect("hr".to_owned()));
-    rig.advance(secs(2));
+    rig.advance(secs(8));
     assert_eq!(card(&rig, "tm").status, DeviceStatus::Failed);
     assert_eq!(card(&rig, "hr").status, DeviceStatus::Failed);
     assert!(rig.app.saved_devices().is_empty());
@@ -340,6 +340,7 @@ fn a_saved_device_that_is_not_found_gives_the_plain_message() {
     let before = rig.app.saved_devices().to_vec();
     rig.ui(UiIntent::Connect("tm".to_owned()));
     rig.ui(UiIntent::Connect("hr".to_owned()));
+    rig.advance(CONNECT_RETRY_DELAY * u32::from(CONNECT_TRIES));
     for id in ["tm", "hr"] {
         let c = card(&rig, id);
         assert_eq!(c.status, DeviceStatus::Failed, "{id}");

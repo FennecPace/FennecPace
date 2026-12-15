@@ -101,9 +101,11 @@ fn link_loss_during_a_lead_proposes_the_step_speed_after_reconnect() {
         rig.advance(Duration::from_millis(100));
     }
     rig.ui(UiIntent::Sim(SimOp::DropLink));
-    rig.advance(secs(3));
+    // Somebody changes the speed meanwhile, so the run does not carry on by itself.
+    rig.ui(UiIntent::Sim(SimOp::ChangeSpeed(-200)));
+    rig.advance(Duration::from_millis(900));
     rig.ui(UiIntent::Sim(SimOp::RestoreLink));
-    rig.advance(secs(2));
+    rig.advance(secs(1));
     let sheet = rig.view().notices.reconnect;
     assert!(sheet.visible);
     assert_eq!(sheet.step_speed, 800);

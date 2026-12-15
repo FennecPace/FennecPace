@@ -330,6 +330,8 @@ fn a_cancel_of_the_treadmill_during_a_run_changes_nothing() {
     assert!(rig.writes_since(writes).is_empty(), "nothing is written");
     no_toasts(&rig);
     // The machine comes back: the reconnect gate is as strict as ever.
+    // Somebody changes the speed meanwhile, so the run does not carry on by itself.
+    rig.device.apply(SimOp::ChangeSpeed(-100));
     rig.device.apply(SimOp::RestoreLink);
     rig.advance(secs(10));
     assert!(connects_since(&rig, from) >= 1, "the reconnect went on");
