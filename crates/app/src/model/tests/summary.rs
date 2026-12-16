@@ -298,7 +298,7 @@ fn a_workout_summary_shows_the_plan_and_how_much_of_it_was_done() {
     assert!(finished.visible);
     assert!(finished.workout);
     assert!(!finished.plan.is_empty());
-    assert_eq!(finished.plan_peak, 1090, "the plan's fastest step");
+    assert_eq!(finished.plan_peak, 1091, "the plan's fastest step");
     // One step skipped, stopped in the second.
     assert_eq!(finished.plan_note, "stopped in step 2 of 21");
     assert!(finished.detail.title.ends_with("Anaerobic intervals"));

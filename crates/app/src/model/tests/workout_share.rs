@@ -269,7 +269,7 @@ fn an_imported_step_above_the_machine_runs_at_its_maximum_and_the_workout_carrie
     assert_eq!(rig.view().run.workout.step_index, 1);
     rig.advance(secs(15));
     assert_eq!(rig.sim_target(), 800, "ramped down to the next step");
-    rig.advance(secs(40));
+    rig.advance(secs(45));
     assert_eq!(rig.view().run.mode, RunMode::None, "finished");
 }
 

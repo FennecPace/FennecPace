@@ -32,7 +32,7 @@ const SIZES: [(f32, f32); 2] = [(360.0, 9000.0), (1536.0, 9000.0)];
 const TAB: i32 = 3;
 
 /// Every row id of the page (see `SettingsPage`), and the page's other parts the search swaps.
-const IDS: [&str; 47] = [
+const IDS: [&str; 48] = [
     "units",
     "quick-speeds",
     "quick-inclines",
@@ -58,6 +58,7 @@ const IDS: [&str; 47] = [
     "ramp-rate",
     "ramp-lead",
     "gentle-stop",
+    "gentle-stop-speed-row",
     "machine-check",
     "export-data",
     "import-data",
@@ -88,7 +89,12 @@ struct Case {
     shows: &'static [(&'static str, usize)],
 }
 
-const CASES: [Case; 36] = [
+const CASES: [Case; 37] = [
+    // A row that stands outside its tab's block of the table.
+    Case {
+        query: "easy walk",
+        shows: &[("treadmill-panel", 1), ("gentle-stop-speed-row", 1)],
+    },
     // A row shown only where the platform can pin the app, as a group of its own.
     Case {
         query: "recent apps",
@@ -453,6 +459,7 @@ fn settings_search_finds_exactly_the_matching_rows() {
                     | "ramp-rate"
                     | "ramp-lead"
                     | "gentle-stop"
+                    | "gentle-stop-speed-row"
                     | "machine-check"
             ));
             if cleared[id] != want {

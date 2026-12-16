@@ -490,6 +490,8 @@ pub enum UiIntent {
     /// Custom ramp rate: change it by this many 0.01 km/h per second (the stepper sends
     /// one step, 0.1 km/h per second, either way).
     ChangeRampRate(i32),
+    /// Change the speed the gentle stop slows to by this many 0.01 km/h.
+    ChangeGentleStopSpeed(i32),
     /// Devices, Watch: switch "Send speed to a watch" (feature `foot-pod`).
     SwitchFootPod(bool),
     /// Devices, Watch: ask the platform's foot pod again after a refused permission or a

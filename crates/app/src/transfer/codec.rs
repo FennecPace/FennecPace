@@ -65,8 +65,9 @@
 //!   zig   incline, 0.1 % (if bit 5)          str   note (if bit 6)
 //! ```
 //!
-//! Nothing may follow. Two settings belong to the device and are not carried: the agreement to
-//! the safety notice and the heart-rate sensor last connected.
+//! Nothing may follow. Settings that belong to the device are not carried: the agreement to the
+//! safety notice, the heart-rate sensor last connected and the pinning of the app. Nor is the
+//! gentle stop speed, which is newer than this layout. The receiver keeps its own.
 //!
 //! Values that equal a default are not left out (but for the names of the built-in pace
 //! zones): a default changes between versions (the speed cap did), and a receiver would then
@@ -105,7 +106,7 @@ use fennecpace_core::workout::model::{
 use fennecpace_core::workout::zones::{ZoneId, ZoneKey, ZoneRef};
 
 use crate::model::pace_zones::{PaceZones, WireZone};
-use crate::model::settings::Settings;
+use crate::model::settings::{DEFAULT_GENTLE_STOP_SPEED, Settings};
 use crate::model::types::{AutoLapChoice, Density, Units, Volume};
 use crate::model::voice::VoiceMessages;
 use crate::model::voices::VoiceChoice;
@@ -298,6 +299,8 @@ fn write_settings(out: &mut Out, settings: &Settings) {
         // Belongs to the device, and an older app refuses a switch it does not know.
         pin_app: _,
         gentle_stop,
+        // Not in the layout, which an older app reads to its last byte.
+        gentle_stop_speed: _,
         export_fit_on_finish,
         density,
         cap_speed,
@@ -803,6 +806,7 @@ fn read_settings(r: &mut In<'_>) -> Read<Settings> {
         keep_screen_on: on(10),
         pin_app: false,
         gentle_stop: on(11),
+        gentle_stop_speed: DEFAULT_GENTLE_STOP_SPEED,
         export_fit_on_finish: on(12),
         density,
         cap_speed,

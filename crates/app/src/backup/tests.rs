@@ -824,7 +824,7 @@ fn an_older_data_file_is_migrated_on_import() {
     let file = parse(&value.to_string()).expect("parsed");
     let settings = file.settings;
     assert_eq!(settings.version, 3);
-    assert!(settings.record_logs, "the session log is switched on");
+    assert!(!settings.record_logs, "its flag was off");
     assert!(settings.voice_cues);
     assert!(!settings.keep_screen_on);
     assert!(settings.heart_rate_sensors);

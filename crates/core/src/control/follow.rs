@@ -197,7 +197,7 @@ impl Follower {
                 Some(MachineChange::Paused)
             }
             Status::StartedOrResumedByUser => {
-                self.motion = Motion::Running;
+                self.started();
                 Some(MachineChange::Started)
             }
             // Handled by the session; the picture of the belt does not change.
@@ -209,6 +209,18 @@ impl Follower {
         self.forget_speed_target();
         self.motion = Motion::Stopped;
         MachineChange::Stopped(cause)
+    }
+
+    /// A machine may send no data while its belt stands. After a stop or pause the last speed it
+    /// reported then says nothing about the belt that starts now: it is forgotten until the
+    /// machine reports again. A belt that runs already keeps it, so it does not matter which
+    /// comes first, the event or the answer to the command. A target announced since the halt
+    /// stays: it was set on the console, and the belt goes there.
+    const fn started(&mut self) {
+        if matches!(self.motion, Motion::Stopped | Motion::Paused) {
+            self.measured_speed = None;
+        }
+        self.motion = Motion::Running;
     }
 
     /// After a stop or pause the speed the machine will run at next is its own business; the
@@ -288,7 +300,7 @@ impl Follower {
     /// The machine confirmed the app's Start or Resume command, or did not answer it: from here
     /// on the belt runs as soon as it reports a speed.
     pub const fn start_confirmed(&mut self) {
-        self.motion = Motion::Running;
+        self.started();
     }
 
     /// The link dropped: nothing about the machine is known any more, and every ticket taken
@@ -466,7 +478,13 @@ mod tests {
         // A belt that was stopped but still slows down moves without running.
         follower.status(&Status::StoppedOrPausedByUser(StopKind::Stop));
         assert!(follower.belt_moving() && !follower.belt_running());
+        // Started again, it runs once the machine reports a speed, not before.
         follower.status(&Status::StartedOrResumedByUser);
+        assert!(!follower.belt_moving() && !follower.belt_running());
+        follower.data(&TreadmillData {
+            instantaneous_speed: Some(100),
+            ..TreadmillData::default()
+        });
         assert!(follower.belt_running());
         follower.data(&TreadmillData {
             instantaneous_speed: Some(0),
@@ -490,6 +508,61 @@ mod tests {
         assert_eq!(follower.speed_target(), None);
         follower.stop_confirmed();
         assert_eq!(follower.motion(), Motion::Stopped);
+    }
+
+    #[test]
+    fn start_after_a_halt_forgets_the_old_speed_once() {
+        let moving = |speed| TreadmillData {
+            instantaneous_speed: Some(speed),
+            ..TreadmillData::default()
+        };
+        for paused in [false, true] {
+            for command_first in [false, true] {
+                let mut follower = Follower::new();
+                follower.start_confirmed();
+                follower.data(&moving(794));
+                if paused {
+                    follower.pause_confirmed();
+                } else {
+                    follower.stop_confirmed();
+                }
+                // Announced by the halted machine: stays.
+                follower.status(&Status::TargetSpeedChanged(10));
+                if command_first {
+                    follower.start_confirmed();
+                } else {
+                    follower.status(&Status::StartedOrResumedByUser);
+                }
+                assert_eq!(follower.measured_speed(), None);
+                assert_eq!(follower.speed_target(), Some(Speed::from_centi_kmh(10)));
+                assert_eq!(follower.motion(), Motion::Running);
+                // The other message about the same start does not take the new speed away.
+                follower.data(&moving(81));
+                if command_first {
+                    follower.status(&Status::StartedOrResumedByUser);
+                } else {
+                    follower.start_confirmed();
+                }
+                assert_eq!(follower.measured_speed(), Some(Speed::from_centi_kmh(81)));
+                assert!(follower.belt_running());
+            }
+        }
+    }
+
+    #[test]
+    fn start_on_a_running_belt_keeps_its_speed_and_target() {
+        let mut follower = Follower::new();
+        follower.start_confirmed();
+        follower.data(&TreadmillData {
+            instantaneous_speed: Some(803),
+            ..TreadmillData::default()
+        });
+        let ticket = follower.speed_ticket();
+        follower.speed_accepted(ticket, bounded(800));
+        follower.start_confirmed();
+        follower.status(&Status::StartedOrResumedByUser);
+        assert_eq!(follower.measured_speed(), Some(Speed::from_centi_kmh(803)));
+        assert_eq!(follower.speed_target(), Some(Speed::from_centi_kmh(800)));
     }
 
     #[test]

@@ -444,7 +444,7 @@ fn edits_through_intents_reach_the_rows_in_display_units() {
     rig.ui(field(0, -1, EditorField::Target, "6"));
     let row = &rig.view().workouts.editor_rows[0];
     assert_eq!(row.target_text, "6");
-    assert_eq!(row.belt_speed, 970, "6 mph = 9.66 km/h, on the 0.1 grid");
+    assert_eq!(row.belt_speed, 966, "6 mph = 9.66 km/h");
     rig.ui(UiIntent::SetStepEnd {
         block: 0,
         step: -1,

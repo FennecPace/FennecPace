@@ -112,7 +112,7 @@ fn close_confirmed_in_a_free_run_ramps_down_stops_saves_and_only_then_closes() {
 
     // Exactly what the Stop button does: gentle ramp to walking pace, then the machine's Stop,
     // and after it the deck is set level (the run was at 2 %).
-    let mut expected: Vec<Request> = (400..=900)
+    let mut expected: Vec<Request> = (300..=900)
         .rev()
         .step_by(100)
         .map(Request::SetTargetSpeed)
@@ -394,7 +394,7 @@ fn second_close_request_during_the_stop_sequence_does_not_skip_it() {
     assert!(!rig.stopped_by_app(before), "the ramp was not cut short");
     advance_until_quit(&mut rig, secs(60));
     // The whole gentle ramp ran, step by step, before the Stop; the deck is set level after it.
-    let mut expected: Vec<Request> = (400..=900)
+    let mut expected: Vec<Request> = (300..=900)
         .rev()
         .step_by(100)
         .map(Request::SetTargetSpeed)
@@ -416,7 +416,7 @@ fn close_after_stop_was_already_held_does_not_cut_the_ramp_short() {
     rig.ui(UiIntent::ConfirmClose);
     assert!(!rig.stopped_by_app(before));
     advance_until_quit(&mut rig, secs(60));
-    assert_eq!(speed_writes(rig.writes_since(before)).last(), Some(&400));
+    assert_eq!(speed_writes(rig.writes_since(before)).last(), Some(&300));
     assert_eq!(rig.app.close_outcome(), Some(CloseOutcome::BeltStopped));
 }
 

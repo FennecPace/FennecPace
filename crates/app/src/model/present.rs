@@ -23,7 +23,7 @@ use super::editor::{self, RowContext};
 use super::quick::{self, QuickAxis};
 use super::saved::{self, LOOKING};
 use super::sensor::{SIM_SENSOR_KEY, SensorId, location_word};
-use super::settings::{RAMP_RATE_RANGE, RampPreset};
+use super::settings::{GENTLE_STOP_SPEED_RANGE, RAMP_RATE_RANGE, RampPreset};
 use super::toasts::Axis;
 use super::types::FoundKind;
 use super::view::{
@@ -35,7 +35,7 @@ use super::view::{
 };
 use super::voice::VoiceCategory;
 use super::workouts::{self, MAX_STEPS, figures, target_speed};
-use super::{App, Closing, DATA_STALE_AFTER, DeviceId, Link, RunState, WorkoutRun};
+use super::{App, Closing, DATA_STALE_AFTER, DeviceId, EXACT_SPEED, Link, RunState, WorkoutRun};
 
 impl App {
     /// The view-state for the Slint globals.
@@ -620,7 +620,7 @@ impl App {
 
     fn progress(&self, w: &WorkoutRun) -> WorkoutProgress {
         let snapshot = w.engine.snapshot();
-        let increment = self.speed_increment();
+        let increment = EXACT_SPEED;
         let timed_plan = figures(w.engine.plan(), snapshot.today_offset, increment)
             .duration
             .is_some();
@@ -673,7 +673,7 @@ impl App {
     fn steps(&self, w: &WorkoutRun) -> Vec<RunStep> {
         let snapshot = w.engine.snapshot();
         let current = snapshot.current.map(|info| info.index);
-        let increment = self.speed_increment();
+        let increment = EXACT_SPEED;
         let hold = self.hold();
         w.engine
             .plan()
@@ -820,7 +820,7 @@ impl App {
 
     fn start_confirm(&self, w: &WorkoutRun, belt_speed: i32, belt_incline: i32) -> StartConfirm {
         let snapshot = w.engine.snapshot();
-        let increment = self.speed_increment();
+        let increment = EXACT_SPEED;
         let figures = figures(w.engine.plan(), snapshot.today_offset, increment);
         let caps = self.settings.caps();
         let first = snapshot.current;
@@ -939,7 +939,7 @@ impl App {
     fn workouts_view(&self) -> WorkoutsView {
         let zones = self.zone_table();
         let caps = self.settings.caps();
-        let increment = self.speed_increment();
+        let increment = EXACT_SPEED;
         let catalogue = &self.catalogue;
         let mut view = WorkoutsView {
             workouts: catalogue
@@ -1021,6 +1021,9 @@ impl App {
             keep_screen_on: s.keep_screen_on,
             pin_app: s.pin_app,
             gentle_stop: s.gentle_stop,
+            gentle_stop_speed: int(s.gentle_stop_speed),
+            gentle_stop_can_lower: s.gentle_stop_speed > GENTLE_STOP_SPEED_RANGE.0,
+            gentle_stop_can_raise: s.gentle_stop_speed < GENTLE_STOP_SPEED_RANGE.1,
             ramp_lead: s.ramp_lead,
             export_fit_on_finish: s.export_fit_on_finish,
             density: s.density,

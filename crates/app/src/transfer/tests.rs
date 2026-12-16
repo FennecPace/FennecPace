@@ -495,6 +495,8 @@ mod layout {
             keep_screen_on: !defaults.keep_screen_on,
             pin_app: false,
             gentle_stop: !defaults.gentle_stop,
+            // Not carried.
+            gentle_stop_speed: defaults.gentle_stop_speed,
             export_fit_on_finish: !defaults.export_fit_on_finish,
             density: Density::Compact,
             cap_speed: 1450,
@@ -652,12 +654,17 @@ mod layout {
             hr_sensor: Some("AA:BB:CC:DD:EE:FF".to_owned()),
             safety_notice: 7,
             pin_app: true,
+            gentle_stop_speed: 150,
             ..Settings::default()
         };
         let bytes = codec::encode(&settings, &[]);
         assert!(!bytes.windows(5).any(|w| w == b"AA:BB"));
         let read = codec::decode_everything(&bytes).expect("readable").0;
         assert!(!read.pin_app);
+        assert_eq!(
+            read.gentle_stop_speed,
+            Settings::default().gentle_stop_speed
+        );
         assert_eq!((read.hr_sensor, read.safety_notice), (None, 0));
     }
 
@@ -893,6 +900,7 @@ mod layout {
 fn an_everything_set_is_byte_identical_to_release_0_2_1() {
     let mut settings = Settings {
         cap_speed: 1450,
+        record_logs: true,
         ..Settings::default()
     };
     settings.hr_zones.max = 191;

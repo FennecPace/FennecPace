@@ -518,6 +518,67 @@ fn density_is_saved() {
     )));
 }
 
+// --- gentle stop speed --------------------------------------------------------------------
+
+#[test]
+fn gentle_stop_speed_steps_to_both_limits_and_holds_there() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    let start = rig.view().settings.gentle_stop_speed;
+    rig.ui(UiIntent::ChangeGentleStopSpeed(50));
+    assert_eq!(rig.view().settings.gentle_stop_speed, start + 50);
+    rig.ui(UiIntent::ChangeGentleStopSpeed(i32::MIN));
+    let view = rig.view().settings;
+    assert_eq!(view.gentle_stop_speed, 100);
+    assert!(!view.gentle_stop_can_lower && view.gentle_stop_can_raise);
+    let saves = rig.commands.len();
+    rig.ui(UiIntent::ChangeGentleStopSpeed(-50));
+    assert_eq!(rig.commands.len(), saves, "nothing stored at the limit");
+    rig.ui(UiIntent::ChangeGentleStopSpeed(i32::MAX));
+    let view = rig.view().settings;
+    assert_eq!(view.gentle_stop_speed, 600);
+    assert!(view.gentle_stop_can_lower && !view.gentle_stop_can_raise);
+    assert!(rig.commands.iter().any(|c| matches!(
+        c,
+        Command::SaveSettings(s) if s.gentle_stop_speed == 600
+    )));
+}
+
+#[test]
+fn gentle_stop_speed_limits_hold_at_load() {
+    for (stored, loaded) in [(0, 100), (99, 100), (100, 100), (600, 600), (601, 600)] {
+        let settings: Settings =
+            serde_json::from_str(&format!(r#"{{"gentle-stop-speed":{stored}}}"#)).expect("valid");
+        assert_eq!(settings.sanitized().gentle_stop_speed, loaded, "{stored}");
+    }
+}
+
+#[test]
+fn gentle_stop_speed_set_while_connected_holds_for_the_next_stop() {
+    use fennecpace_ftms::codec::control_point::Request;
+    for speed in [150_u16, 600] {
+        let mut rig = Rig::connected();
+        rig.ui(UiIntent::StartFreeRun);
+        rig.start_belt();
+        rig.ui(UiIntent::RequestSpeed(1000));
+        rig.advance(secs(30));
+        let now = rig.view().settings.gentle_stop_speed;
+        rig.ui(UiIntent::ChangeGentleStopSpeed(i32::from(speed) - now));
+        let before = rig.write_count();
+        rig.ui(UiIntent::Stop);
+        rig.advance(secs(30));
+        let slowest = rig
+            .writes_since(before)
+            .iter()
+            .filter_map(|r| match r {
+                Request::SetTargetSpeed(v) => Some(*v),
+                _ => None,
+            })
+            .min();
+        assert_eq!(slowest, Some(speed));
+        assert_eq!(rig.view().run.mode, crate::model::view::RunMode::None);
+    }
+}
+
 // --- custom ramp rate ---------------------------------------------------------------------
 
 #[test]

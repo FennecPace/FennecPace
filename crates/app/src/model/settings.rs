@@ -49,6 +49,13 @@ pub const RAMP_RATE_RANGE: (u16, u16) = (
 pub const DEFAULT_RAMP_RATE: u16 = RampRate::DEFAULT.centi_kmh_per_s();
 /// Step of the custom ramp rate in Settings, 0.01 km/h per second: 0.1 km/h per second.
 pub const RAMP_RATE_STEP: u16 = 10;
+/// Range of the speed the gentle stop slows to, 0.01 km/h: 1.0 to 6.0 km/h. A machine whose
+/// lowest speed is higher slows to that.
+pub const GENTLE_STOP_SPEED_RANGE: (u16, u16) = (100, 600);
+/// The speed the gentle stop slows to unless the user sets another, 0.01 km/h: a slow walk.
+pub const DEFAULT_GENTLE_STOP_SPEED: u16 = 300;
+/// One step of its stepper, 0.01 km/h, as [`CAP_SPEED_STEP`].
+pub const GENTLE_STOP_SPEED_STEP: u16 = 50;
 /// The ramp rates offered in Settings. Chosen, not measured: replace with what a real
 /// treadmill shows to be comfortable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +106,8 @@ impl RampPreset {
 ///   (see [`Settings::migrate_feature_switches`]).
 /// - 2: the ramp lead is switched by the setting [`Settings::ramp_lead`], no longer by the
 ///   flag `ramp-lead` (see [`Settings::migrate_ramp_lead`]).
-/// - 3: the session log is on by default (see [`Settings::migrate_session_log_on`]).
+/// - 3: the session log is switched by the setting [`Settings::record_logs`]; its flag
+///   `run-log` is on by default (see [`Settings::migrate_session_log`]).
 pub const SETTINGS_VERSION: u32 = 3;
 
 /// Custom auto lap range, metres.
@@ -147,6 +155,9 @@ pub struct Settings {
     pub pin_app: bool,
     /// Gentle stop.
     pub gentle_stop: bool,
+    /// The speed the gentle stop slows to before the belt is stopped, 0.01 km/h. The transfer
+    /// codes do not carry it: an older app refuses data it does not know.
+    pub gentle_stop_speed: u16,
     /// Export a FIT file when a run is finished on its summary.
     pub export_fit_on_finish: bool,
     /// Display density outside a run.
@@ -186,7 +197,7 @@ pub struct Settings {
     pub pace_zones: Box<PaceZones>,
     /// Session logs are recorded while the feature `run-log` is on too. Since version 1 the
     /// one switch "Session log" sets both together; before, "Record session logs" was a
-    /// second switch next to the flag.
+    /// second switch next to the flag. Off by default.
     pub record_logs: bool,
     /// The quick speed buttons, 0.01 km/h: 3 to 8, ascending, no duplicates, 1.0 to 25.0 km/h
     /// in 0.1 km/h steps. Read leniently: a broken list is repaired, never the whole file
@@ -230,6 +241,7 @@ impl Default for Settings {
             keep_screen_on: true,
             pin_app: false,
             gentle_stop: true,
+            gentle_stop_speed: DEFAULT_GENTLE_STOP_SPEED,
             export_fit_on_finish: false,
             density: Density::Auto,
             cap_speed: DEFAULT_CAP_SPEED,
@@ -243,7 +255,7 @@ impl Default for Settings {
             heart_rate_zones: true,
             hr_zones: HrZones::default(),
             pace_zones: Box::default(),
-            record_logs: true,
+            record_logs: false,
             quick_speeds: DEFAULT_QUICK_SPEEDS.to_vec(),
             quick_inclines: DEFAULT_QUICK_INCLINES.to_vec(),
             workout_profile_collapsed: false,
@@ -268,7 +280,7 @@ impl Settings {
             self.migrate_ramp_lead();
         }
         if self.version < 3 {
-            self.migrate_session_log_on();
+            self.migrate_session_log();
         }
         // A newer version's number is kept, so it is not migrated again by an older build.
         self.version = self.version.max(SETTINGS_VERSION);
@@ -277,6 +289,9 @@ impl Settings {
             .cap_incline
             .clamp(CAP_INCLINE_RANGE.0, CAP_INCLINE_RANGE.1);
         self.ramp_rate = self.ramp_rate.clamp(RAMP_RATE_RANGE.0, RAMP_RATE_RANGE.1);
+        self.gentle_stop_speed = self
+            .gentle_stop_speed
+            .clamp(GENTLE_STOP_SPEED_RANGE.0, GENTLE_STOP_SPEED_RANGE.1);
         self.auto_lap_custom_m = self
             .auto_lap_custom_m
             .clamp(CUSTOM_LAP_RANGE.0, CUSTOM_LAP_RANGE.1);
@@ -345,13 +360,12 @@ impl Settings {
         }
     }
 
-    /// Version 2 to 3: the session log is on by default, and it is switched on once on every
-    /// device that had it off, which before was every device that never touched the switch.
-    /// A user who wants none switches it off again (Settings, About, Developer). The flag
-    /// `run-log` is on by default from here, so its key leaves both lists; other keys stay.
-    pub fn migrate_session_log_on(&mut self) {
+    /// Version 2 to 3: the flag `run-log` is on by default from here, and the choice alone
+    /// decides. What was in effect is kept: on only if the flag was switched on and the choice
+    /// was on. The flag's key leaves both lists; other keys stay.
+    pub fn migrate_session_log(&mut self) {
         let key = Feature::RunLog.key();
-        self.record_logs = true;
+        self.record_logs = self.record_logs && self.features.iter().any(|k| k == key);
         self.features.retain(|k| k != key);
         self.features_off.retain(|k| k != key);
     }
@@ -374,10 +388,17 @@ impl Settings {
         )
     }
 
-    /// The belt controller configuration. The ramp rate can also be changed on a live
-    /// controller (`Intent::SetRampRate`); gentle stop is fixed per controller, so its change
-    /// takes effect when the next controller is built: at once while no treadmill is linked,
-    /// else at the next connection.
+    /// The gentle stop for the belt controller, or `None` to stop at once.
+    #[must_use]
+    pub fn gentle_stop_config(&self) -> Option<GentleStop> {
+        self.gentle_stop.then(|| GentleStop {
+            walking_pace: Speed::from_centi_kmh(self.gentle_stop_speed),
+            ..GentleStop::default()
+        })
+    }
+
+    /// The belt controller configuration. The ramp rate (`Intent::SetRampRate`) and the gentle
+    /// stop (`BeltController::set_gentle_stop`) can also be changed on a live controller.
     #[must_use]
     pub fn control_config(&self) -> ControlConfig {
         ControlConfig {
@@ -385,7 +406,7 @@ impl Settings {
                 ramp: RampConfig::from_rate(RampRate::from_centi_kmh_per_s(self.ramp_rate)),
                 ..TargetConfig::default()
             },
-            gentle_stop: self.gentle_stop.then(GentleStop::default),
+            gentle_stop: self.gentle_stop_config(),
             ..ControlConfig::default()
         }
     }

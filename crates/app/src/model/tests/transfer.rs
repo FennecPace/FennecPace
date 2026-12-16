@@ -408,6 +408,7 @@ fn codes_in_any_order_lead_to_the_partial_import_and_leave_devices_alone() {
     rig.app = rig.app.with_saved_devices(own_devices.clone());
     rig.app.settings.hr_sensor = Some("my-strap".to_owned());
     rig.app.settings.pin_app = true;
+    rig.app.settings.gentle_stop_speed = 150;
 
     // The last code first, from outside: the sheet opens with one slot of two ticked.
     open_link(&mut rig, &codes[1]);
@@ -452,6 +453,7 @@ fn codes_in_any_order_lead_to_the_partial_import_and_leave_devices_alone() {
     assert_eq!(app.settings.units, Units::Imperial);
     assert_eq!(app.settings.cap_speed, 1450);
     assert!(app.settings.pin_app, "this device's choice stays");
+    assert_eq!(app.settings.gentle_stop_speed, 150, "this device's");
     assert_eq!(
         app.settings.hr_sensor.as_deref(),
         Some("my-strap"),

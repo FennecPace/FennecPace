@@ -440,9 +440,13 @@ impl Machine {
     }
 
     fn treadmill_data(&self) -> TreadmillData {
+        let speed = match self.reported_speed() {
+            0 => 0,
+            speed => speed.saturating_add(self.config.quirks.reads_high),
+        };
         TreadmillData {
             heart_rate: self.reported_heart_rate(),
-            instantaneous_speed: Some(self.reported_speed()),
+            instantaneous_speed: Some(speed),
             total_distance: Some(self.reported_distance()),
             inclination: Some(Inclination {
                 inclination: self.reported_incline(),
@@ -506,8 +510,10 @@ impl Machine {
                 }
                 loop {
                     self.step_to(Duration::from_secs(tick));
-                    let data = self.treadmill_data().encode();
-                    self.notify(TREADMILL_DATA, data);
+                    if self.belt == BeltState::Running || !self.config.quirks.quiet_when_stopped {
+                        let data = self.treadmill_data().encode();
+                        self.notify(TREADMILL_DATA, data);
+                    }
                     if tick == last {
                         break;
                     }

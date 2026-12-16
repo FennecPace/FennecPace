@@ -206,8 +206,8 @@ impl Feature {
     pub const fn stage(self) -> Stage {
         match self {
             Self::SimulatedTreadmill => Stage::Experimental,
-            // The session log is on by default while the first machines are being tried: a
-            // tester's debug file then always holds what happened.
+            // The session log's switch is always offered; whether a log is recorded is the
+            // user's choice, which the app keeps as a setting.
             Self::RunLog | Self::MachineCheck | Self::WorkoutSharing | Self::PaceZones => {
                 Stage::Preview
             }

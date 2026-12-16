@@ -125,8 +125,6 @@ pub struct Facts<'a> {
     pub mode: Option<ProductMode>,
     /// Control permission.
     pub control: ControlState,
-    /// The machine's speed increment, for the workout's step list.
-    pub speed_increment: Speed,
     /// The open run.
     pub run: Option<RunFacts<'a>>,
     /// Measured speed, 0.01 km/h.
@@ -680,7 +678,7 @@ impl Journal {
                     kind: run.kind,
                     workout: run.workout.map(|(name, engine)| WorkoutInfo {
                         name: name.to_owned(),
-                        steps: workout_steps(engine, facts.speed_increment),
+                        steps: workout_steps(engine, super::EXACT_SPEED),
                     }),
                 });
                 self.push(Record::Run(Run {

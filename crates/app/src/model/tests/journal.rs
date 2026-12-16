@@ -227,8 +227,8 @@ fn the_same_session_is_identical_with_the_log_off_on_and_failing() {
 }
 
 #[test]
-fn on_by_default_a_session_is_recorded_and_switched_off_nothing_is() {
-    // A fresh install: the session log is on, no environment override needed.
+fn a_session_is_recorded_while_the_switch_is_on_and_nothing_while_it_is_off() {
+    // Switched on by its one switch, no environment override needed.
     let mut rig = Rig::with(
         Settings::default(),
         Some(WITHOUT_LOG),
@@ -236,6 +236,7 @@ fn on_by_default_a_session_is_recorded_and_switched_off_nothing_is() {
     );
     let (tap, incoming) = capture();
     rig.tap = tap;
+    rig.ui(UiIntent::SetRecordLogs(true));
     assert!(rig.app.settings().record_logs);
     rig.connect();
     rig.ui(UiIntent::StartFreeRun);
@@ -251,11 +252,7 @@ fn on_by_default_a_session_is_recorded_and_switched_off_nothing_is() {
 
     // Switched off by its one switch, with the feature kept on by the environment: nothing
     // is noted, started or shown.
-    let mut rig = Rig::with(
-        Settings::default(),
-        Some(WITH_LOG),
-        SimConfig::full_control(),
-    );
+    let mut rig = Rig::with(recording(), Some(WITH_LOG), SimConfig::full_control());
     rig.ui(UiIntent::SetRecordLogs(false));
     let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = Arc::clone(&started);
@@ -499,10 +496,10 @@ fn every_written_speed_target_is_a_ramp_step_with_its_goal() {
     assert!(
         stopped
             .iter()
-            .all(|s| s.stopping && s.goal_raw == Some(400) && s.written_raw < 1200),
+            .all(|s| s.stopping && s.goal_raw == Some(300) && s.written_raw < 1200),
         "{stopped:?}"
     );
-    assert_eq!(stopped.last().map(|s| s.written_raw), Some(400));
+    assert_eq!(stopped.last().map(|s| s.written_raw), Some(300));
     let log = climbed;
     let written: Vec<i32> = log
         .iter()

@@ -157,6 +157,9 @@ export component SettingsPage inherits Rectangle {
     in property <bool> pin-app;
     in property <bool> pin-app-supported;
     in property <bool> gentle-stop;
+    in property <int> gentle-stop-speed: 300;
+    in property <bool> gentle-stop-can-lower: true;
+    in property <bool> gentle-stop-can-raise: true;
     in property <bool> ramp-lead;
     in property <bool> export-fit-on-finish;
     in property <Density> density;
@@ -244,6 +247,7 @@ export component SettingsPage inherits Rectangle {
     callback change-cap-incline(int);
     callback set-ramp-preset(int);
     callback change-ramp-rate(int);
+    callback change-gentle-stop-speed(int);
     callback set-feature(string, bool);
     callback change-hr-max(int);
     callback change-hr-zone-upper(int, int);
@@ -456,8 +460,9 @@ export component SettingsPage inherits Rectangle {
         { tab: 5, title: "Licences", sub: root.licences-sub + " License open source third party" },
         // The row shows `safety-sub`; the search also reads the words of the notice.
         { tab: 5, title: "Safety notice", sub: root.safety-sub + " Warranty risk safety key limits" },
-        // Device transfer (feature `phone-transfer`, stable): rows of the Data tab, shown under
-        // its other rows. They stand last in this table so that no other row's number moves.
+        // Device transfer (feature `phone-transfer`, stable): rows of the Data tab, shown between
+        // Import data and Export debug info. They stand last in this table so that no other
+        // row's number moves.
         // 32 Send to another device, 33 Receive from another device. The search also reads the
         // words people look for them by ("phone" from when it was the phone transfer).
         { tab: 4, title: "Send to another device", sub: root.send-sub + " phone sync transfer barcode" },
@@ -470,6 +475,8 @@ export component SettingsPage inherits Rectangle {
         // 37 Pin the app during a run (only where the platform can), shown under "Keep the
         // screen on". The search also reads the words people look for it by.
         { tab: 0, title: "Pin the app during a run", sub: root.pin-sub + " lock screen pinning home" },
+        // 38 Gentle stop speed, shown under "Gentle stop".
+        { tab: 3, title: "Gentle stop speed", sub: "Stop slows the belt to this first. Choose an easy walk." },
     ];
     property <string> pin-sub: "Blocks Home and the recent apps. Android asks each time, and may lock the screen after the run (its settings: App pinning).";
     property <string> safety-sub: "What you agreed to before your first run.";
@@ -490,7 +497,7 @@ export component SettingsPage inherits Rectangle {
     }
     // Whether row `i` exists on this platform and in this state.
     pure function present(i: int) -> bool {
-        i == 37 ? root.pin-app-supported : i >= 34 ? root.pace-zones-on : i == 7 ? !root.compact : i == 13 ? root.voices-shown : i == 17 || i == 18 ? root.hr : i == 26 ? root.data-import-available : i == 32 ? root.transfer-send : i == 33 ? root.transfer-receive : true
+        i == 38 ? true : i == 37 ? root.pin-app-supported : i >= 34 ? root.pace-zones-on : i == 7 ? !root.compact : i == 13 ? root.voices-shown : i == 17 || i == 18 ? root.hr : i == 26 ? root.data-import-available : i == 32 ? root.transfer-send : i == 33 ? root.transfer-receive : true
     }
     // Row `i` is on screen: in its open tab, or found by the search.
     pure function shown(i: int) -> bool {
@@ -533,7 +540,7 @@ export component SettingsPage inherits Rectangle {
     // A tab's panel: the open tab, or a group of results.
     pure function group(t: int) -> bool {
         t == 6 ? root.pace-zones-on && (root.searching ? root.found-between(34, 37) : root.tab == 6)
-            : root.searching ? root.found-in(t) || (t == 0 && root.shown(37)) || (t == 1 && root.voice-found) || (t == 4 && (root.shown(32) || root.shown(33))) : root.tab == t
+            : root.searching ? root.found-in(t) || (t == 0 && root.shown(37)) || (t == 1 && root.voice-found) || (t == 3 && root.shown(38)) || (t == 4 && (root.shown(32) || root.shown(33))) : root.tab == t
     }
     property <bool> experimental-group: root.has-experimental && (root.searching ? root.experimental-found : root.tab == 5);
     property <bool> developer-group: root.searching ? root.developer-found : root.tab == 5;
@@ -1406,6 +1413,38 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
+                    // Always there, so nothing moves with the switch above.
+                    if root.shown(38): gentle-stop-speed-row := ListRow {
+                        title: root.rows[38].title;
+                        subtitle: root.rows[38].sub;
+                        subtitle-lines: 0;
+                        trailing-width: root.slot;
+                        stacked: root.stack;
+
+                        Stepper {
+                            enabled: root.gentle-stop;
+                            size: ButtonSize.small;
+                            label: "Gentle stop speed";
+                            editable: true;
+                            value: Format.speed(root.gentle-stop-speed) + " " + Format.speed-unit();
+                            edit-text: Format.speed(root.gentle-stop-speed);
+                            unit: Format.speed-unit();
+                            value-color: Theme.speed-text;
+                            value-width: root.stepper-value;
+                            can-decrease: root.gentle-stop-can-lower;
+                            can-increase: root.gentle-stop-can-raise;
+                            decrement => {
+                                root.change-gentle-stop-speed(-50);
+                            }
+                            increment => {
+                                root.change-gentle-stop-speed(50);
+                            }
+                            typed(t) => {
+                                root.type-value(SteppedValue.gentle-stop-speed, 0, t);
+                            }
+                        }
+                    }
+
                     if root.shown(24): machine-check := ListRow {
                         title: root.rows[24].title;
                         subtitle: root.rows[24].sub;
@@ -1458,27 +1497,6 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(27): export-debug := ListRow {
-                        title: root.rows[27].title;
-                        // One text whatever is switched.
-                        subtitle: root.rows[27].sub;
-                        subtitle-lines: 0;
-                        stacked: root.stack;
-
-                        Button {
-                            // The other buttons' width, whichever text it shows; the row's
-                            // when it stands under its text.
-                            width: root.stack ? root.wide : root.action;
-                            size: ButtonSize.small;
-                            fill: true;
-                            text: root.log-exporting ? "Exporting…" : "Export debug info";
-                            enabled: !root.log-exporting;
-                            clicked => {
-                                root.export-debug();
-                            }
-                        }
-                    }
-
                     if root.shown(32): send-to-phone := ListRow {
                         title: root.rows[32].title;
                         subtitle: root.send-sub;
@@ -1524,6 +1542,28 @@ export component SettingsPage inherits Rectangle {
                                 clicked => {
                                     root.scan-codes();
                                 }
+                            }
+                        }
+                    }
+
+                    // Last of the rows: for a report to us, not for everyday use.
+                    if root.shown(27): export-debug := ListRow {
+                        title: root.rows[27].title;
+                        // One text whatever is switched.
+                        subtitle: root.rows[27].sub;
+                        subtitle-lines: 0;
+                        stacked: root.stack;
+
+                        Button {
+                            // The other buttons' width, whichever text it shows; the row's
+                            // when it stands under its text.
+                            width: root.stack ? root.wide : root.action;
+                            size: ButtonSize.small;
+                            fill: true;
+                            text: root.log-exporting ? "Exporting…" : "Export debug info";
+                            enabled: !root.log-exporting;
+                            clicked => {
+                                root.export-debug();
                             }
                         }
                     }

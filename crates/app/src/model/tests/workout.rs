@@ -2,11 +2,14 @@
 
 use std::time::Duration;
 
+use fennecpace_core::units::{Pace, Speed};
+use fennecpace_core::workout::model::{Block, Step, StepEnd, StepKind, Target, Workout, WorkoutId};
 use fennecpace_ftms::codec::control_point::Request;
+use fennecpace_ftms::codec::range::SpeedRange;
 
 use super::{Rig, secs};
 use crate::model::view::{RunMode, StepState, TargetKind};
-use crate::model::{Settings, SimOp, UiIntent};
+use crate::model::{App, Settings, SimOp, UiIntent};
 use fennecpace_sim::SimConfig;
 
 /// Opens the reference workout (the first template) with the belt running.
@@ -56,9 +59,9 @@ fn templates_are_listed_when_shown() {
         ]
     );
     let view = rig.view().workouts;
-    // 58:40 planned; peak 5:30 /km is 10.9 km/h, within the default cap of 12.
+    // 58:40 planned; peak 5:30 /km is 10.91 km/h, within the default cap of 12.
     assert_eq!(view.selected_duration_s, 3520);
-    assert_eq!(view.selected_peak_speed, 1090);
+    assert_eq!(view.selected_peak_speed, 1091);
     assert!(view.selected_within_limits);
     assert!(view.workouts.iter().all(|w| !w.over_cap));
 }
@@ -218,9 +221,9 @@ fn add_rep_and_today_offset_change_the_plan() {
     assert_eq!(rig.view().run.workout.step_count, 23);
     rig.ui(UiIntent::SetTodayOffset(10));
     rig.advance(secs(20));
-    // 5:40 /km = 10.6 km/h.
+    // 5:40 /km = 10.59 km/h, which the simulator rounds down to its own 0.1 steps.
     assert_eq!(rig.view().run.workout.today_offset_s, 10);
-    assert_eq!(rig.sim_target(), 1060);
+    assert_eq!(rig.sim_target(), 1050);
 }
 
 #[test]
@@ -345,4 +348,41 @@ fn speed_and_incline_changed_on_the_console_are_one_message() {
     assert_eq!(rig.sim_target(), 800);
     assert!(!rig.view().run.workout.target_overridden);
     assert!(!rig.view().notices.console_override.visible);
+}
+
+/// A machine that counts in miles (0.80 to 19.32 km/h in steps of 0.16): the steps of a workout
+/// are written as planned, not rounded to its increment.
+#[test]
+fn the_steps_of_a_workout_are_written_exactly_on_a_machine_that_counts_in_miles() {
+    let step = |target| Block::Step(Step::new(StepKind::Work, StepEnd::Time(secs(30)), target));
+    let workout = Workout {
+        id: WorkoutId::from_u128(0x2024),
+        name: "Fine".to_owned(),
+        blocks: vec![
+            step(Target::Speed(Speed::from_centi_kmh(1000))),
+            step(Target::Speed(Speed::from_centi_kmh(1005))),
+            step(Target::Pace(Pace::from_secs_per_km(330))),
+        ],
+    };
+    let mut config = SimConfig::full_control();
+    config.speed_range = SpeedRange::new(80, 1932, 16).unwrap();
+    let mut rig = Rig::new(config);
+    let app = std::mem::replace(&mut rig.app, App::new(Settings::default(), None));
+    rig.app = app.with_workouts(vec![workout]);
+    rig.connect();
+    rig.start_belt();
+    rig.ui(UiIntent::SelectWorkout(0));
+    rig.ui(UiIntent::StartSelected);
+    rig.ui(UiIntent::ConfirmStart);
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        let from = rig.write_count();
+        rig.advance(secs(25));
+        held.extend(rig.writes_since(from).iter().rev().find_map(|r| match r {
+            Request::SetTargetSpeed(speed) => Some(*speed),
+            _ => None,
+        }));
+        rig.advance(secs(5));
+    }
+    assert_eq!(held, [1000, 1005, 1091]);
 }

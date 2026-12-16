@@ -589,6 +589,12 @@ export component AppRoot inherits Rectangle {
                     pin-app: Settings.pin-app;
                     pin-app-supported: Settings.pin-app-supported;
                     gentle-stop: Settings.gentle-stop;
+                    gentle-stop-speed: Settings.gentle-stop-speed;
+                    gentle-stop-can-lower: Settings.gentle-stop-can-lower;
+                    gentle-stop-can-raise: Settings.gentle-stop-can-raise;
+                    change-gentle-stop-speed(d) => {
+                        Settings.change-gentle-stop-speed(d);
+                    }
                     ramp-lead: Settings.ramp-lead;
                     export-fit-on-finish: Settings.export-fit-on-finish;
                     cap-speed: Settings.cap-speed;

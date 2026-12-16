@@ -766,6 +766,11 @@ export global Settings {
     callback quick-remove(QuickAxis);
     callback quick-reset(QuickAxis);
     in property <bool> gentle-stop: true;
+    // The speed it slows the belt to (0.01 km/h); the host holds it within 1.0 to 6.0 km/h.
+    in property <int> gentle-stop-speed: 300;
+    in property <bool> gentle-stop-can-lower: true;
+    in property <bool> gentle-stop-can-raise: true;
+    callback change-gentle-stop-speed(/* 0.01 km/h */ int);
     // "Ramp lead": a workout speeds up before a faster step. Off unless switched on.
     in property <bool> ramp-lead: false;
     // Finishing a run on its summary also exports its FIT file.

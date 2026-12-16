@@ -28,6 +28,8 @@ pub enum Target {
     CapIncline,
     /// The custom ramp rate, display unit per second.
     RampRate,
+    /// The speed the gentle stop slows to, in the display unit.
+    GentleStopSpeed,
     /// The maximum heart rate, bpm.
     HrMax,
     /// The upper boundary of heart-rate zone `number` (1 to 4), bpm.

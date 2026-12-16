@@ -469,6 +469,7 @@ fn a_new_goal_mid_ramp_replaces_the_requested_button() {
 #[test]
 fn stop_and_pause_clear_the_marks() {
     let mut rig = state_rig();
+    rig.ui(UiIntent::ChangeGentleStopSpeed(100));
     rig.ui(UiIntent::QuickSpeed(800));
     ramp_until_reached(&mut rig, 800, 400);
     rig.ui(UiIntent::Pause);

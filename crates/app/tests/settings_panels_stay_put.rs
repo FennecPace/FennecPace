@@ -92,6 +92,7 @@ const TABS: [&[(&str, usize)]; 7] = [
         ("ramp-rate", 1),
         ("ramp-lead", 1),
         ("gentle-stop", 1),
+        ("gentle-stop-speed-row", 1),
         ("machine-check", 1),
     ],
     &[
@@ -825,6 +826,15 @@ fn settings_rows_stay_in_place_whatever_is_switched() {
                                 "{width}: tab {tab}: {id} shown {got} times, not {count}"
                             ));
                         }
+                    }
+                    // Data: the debug export stands under every other row.
+                    let top = |id: &str| now.get(id).and_then(|r| r.first()).map(|r| r.1);
+                    if let Some(debug) = top("export-debug")
+                        && let Some((id, _)) = want
+                            .iter()
+                            .find(|(id, _)| *id != "export-debug" && top(id) >= Some(debug))
+                    {
+                        failed.push(format!("{width}: {id} stands under export-debug"));
                     }
                     println!("{width}: tab {tab}: {now:?}");
                 }

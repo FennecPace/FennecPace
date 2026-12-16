@@ -356,6 +356,13 @@ const STOP_CONTROL_WAIT: Duration = Duration::from_secs(3);
 /// 0.01 km/h.
 const WIDEST_TOLERANCE: i32 = 17;
 
+/// How far above the walking pace, in 0.01 km/h, a reported speed may lie and still be it at the
+/// end of a gentle stop. Covers a belt that runs at whole tenths of a mile per hour (0.16 km/h)
+/// and a machine that reports a few hundredths too much. It decides only when the machine's Stop
+/// goes out, so it may be wider than [`WIDEST_TOLERANCE`], which tells an echo from a press on
+/// the console.
+const WALKING_PACE_SLACK: u16 = 20;
+
 /// An incline is written as a value the machine has, so its echo differs by rounding at most.
 const INCLINE_TOLERANCE: i32 = 1;
 
@@ -945,6 +952,12 @@ impl BeltController {
     /// by itself when the link comes back, only if the user confirms it.
     pub const fn ask_before_resuming(&mut self) {
         self.gate.ask_first();
+    }
+
+    /// Changes the gentle stop for the next Stop. A Stop that is ramping down already keeps the
+    /// pace it heads for; nothing is written because of the change.
+    pub const fn set_gentle_stop(&mut self, gentle: Option<GentleStop>) {
+        self.config.gentle_stop = gentle;
     }
 
     /// Whether control is missing and being asked for right now.
@@ -1590,10 +1603,9 @@ impl BeltController {
         }
 
         if let StopPhase::GentleSettle { goal, remaining } = self.stop {
-            let slow_enough = self
-                .follower
-                .measured_speed()
-                .is_none_or(|measured| measured <= goal);
+            let slow_enough = self.follower.measured_speed().is_none_or(|measured| {
+                measured.centi_kmh() <= goal.centi_kmh().saturating_add(WALKING_PACE_SLACK)
+            });
             if slow_enough || remaining.is_zero() {
                 self.command_stop(fx);
                 changed = true;

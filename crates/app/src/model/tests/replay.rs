@@ -590,6 +590,9 @@ fn replay_a_log_file() {
             settings.cap_incline = s.max_incline_raw;
             settings.ramp_rate = s.ramp_raw_per_s;
             settings.gentle_stop = s.gentle_stop_raw > 0;
+            if settings.gentle_stop {
+                settings.gentle_stop_speed = s.gentle_stop_raw;
+            }
         }
         flags = context.flags.join(",");
     }

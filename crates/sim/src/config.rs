@@ -94,6 +94,11 @@ pub struct Quirks {
     pub tenth_mph: bool,
     /// Every notification and indication has one more octet than it should.
     pub extra_octet: bool,
+    /// No Treadmill Data from a stop or pause until the next start: the last speed a client
+    /// heard is the one before the belt slowed down.
+    pub quiet_when_stopped: bool,
+    /// A moving belt is reported this much faster than it is, 0.01 km/h.
+    pub reads_high: u16,
 }
 
 impl Quirks {
@@ -109,6 +114,8 @@ impl Quirks {
         reject_off_grid: false,
         tenth_mph: false,
         extra_octet: false,
+        quiet_when_stopped: false,
+        reads_high: 0,
     };
 }
 

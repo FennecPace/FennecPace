@@ -147,6 +147,7 @@ const fn typed_target(kind: ui::SteppedValue, zone: i32) -> typed::Target {
         ui::SteppedValue::CapSpeed => typed::Target::CapSpeed,
         ui::SteppedValue::CapIncline => typed::Target::CapIncline,
         ui::SteppedValue::RampRate => typed::Target::RampRate,
+        ui::SteppedValue::GentleStopSpeed => typed::Target::GentleStopSpeed,
         ui::SteppedValue::HrMax => typed::Target::HrMax,
         ui::SteppedValue::HrZoneUpper => typed::Target::HrZoneUpper(zone),
         ui::SteppedValue::QuickSpeed => typed::Target::Quick(QuickAxis::Speed),
@@ -588,6 +589,9 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
         keep_screen_on => set_keep_screen_on,
         pin_app => set_pin_app,
         gentle_stop => set_gentle_stop,
+        gentle_stop_speed => set_gentle_stop_speed,
+        gentle_stop_can_lower => set_gentle_stop_can_lower,
+        gentle_stop_can_raise => set_gentle_stop_can_raise,
         ramp_lead => set_ramp_lead,
         export_fit_on_finish => set_export_fit_on_finish,
         density => set_density,
@@ -1212,6 +1216,9 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(Settings, on_change_ramp_rate, |d| UiIntent::ChangeRampRate(
         d
     ));
+    on!(Settings, on_change_gentle_stop_speed, |d| {
+        UiIntent::ChangeGentleStopSpeed(d)
+    });
     on!(Settings, on_set_density, |d| UiIntent::SetDensity(d.into()));
     on!(Settings, on_set_volume, |v| UiIntent::SetVolume(v.into()));
     on!(Settings, on_test_sound, || UiIntent::TestSound);

@@ -178,8 +178,9 @@ use self::local_time::UtcOffset;
 use self::saved::{SavedDevice, SavedDevices};
 use self::sensor::{HrSensor, SensorId};
 use self::settings::{
-    CAP_INCLINE_RANGE, CAP_INCLINE_STEP, CAP_SPEED_RANGE, CAP_SPEED_STEP, RAMP_RATE_RANGE,
-    RAMP_RATE_STEP, RampPreset, Settings, step_i16, step_u16,
+    CAP_INCLINE_RANGE, CAP_INCLINE_STEP, CAP_SPEED_RANGE, CAP_SPEED_STEP, GENTLE_STOP_SPEED_RANGE,
+    GENTLE_STOP_SPEED_STEP, RAMP_RATE_RANGE, RAMP_RATE_STEP, RampPreset, Settings, step_i16,
+    step_u16,
 };
 use self::text::Notice;
 use self::toasts::{Axis, ToastKey, Toasts};
@@ -401,6 +402,11 @@ struct RunState {
     /// When the recorder stood still, for the exported file.
     pauses: Vec<history::Pause>,
 }
+
+/// The grid of a workout's speeds: every 0.01 km/h. The belt controller writes speeds exactly and
+/// rounds them, downwards, only for a machine that refuses them; rounding here as well would move
+/// the belt off the planned speed, and above it half the time.
+const EXACT_SPEED: Speed = Speed::from_centi_kmh(1);
 
 /// A run that ended and was saved: its summary is on screen until the user finishes or
 /// discards it. No run is open meanwhile and nothing is sent to the belt.
@@ -2189,9 +2195,7 @@ impl App {
             cap_incline: self.settings.cap_incline,
             ramp_rate: self.live_ramp_rate(),
             gentle_stop: if self.settings.gentle_stop {
-                fennecpace_core::control::belt::GentleStop::default()
-                    .walking_pace
-                    .centi_kmh()
+                self.settings.gentle_stop_speed
             } else {
                 0
             },
@@ -2204,7 +2208,6 @@ impl App {
             capabilities: self.capabilities,
             mode: self.belt.mode(),
             control: self.belt.control(),
-            speed_increment: self.speed_increment(),
             run,
             speed: machine.measured_speed().map(Speed::centi_kmh),
             incline: machine.measured_incline().map(Incline::deci_percent),
@@ -2724,6 +2727,8 @@ impl App {
         self.run = Some(self.new_run(None));
     }
 
+    /// The machine's speed step as it reports it: how close to a target the belt can be
+    /// expected to get. Not a grid for targets, see [`EXACT_SPEED`].
     fn speed_increment(&self) -> Speed {
         self.speed_range().map_or(PREVIEW_INCREMENT, |range| {
             Speed::from_centi_kmh(range.increment())
@@ -2748,7 +2753,7 @@ impl App {
             return;
         }
         let config = EngineConfig {
-            speed_increment: self.speed_increment(),
+            speed_increment: EXACT_SPEED,
             ramp_lead: self.ramp_lead(),
             ..EngineConfig::default()
         };
@@ -2863,7 +2868,7 @@ impl App {
             .map_or_else(|| "Free run".to_owned(), |w| w.workout.name.clone());
         let workout_id = run.workout.as_ref().map(|w| w.workout.id);
         let plan = run.workout.as_ref().map(|w| {
-            let bars = workouts::profile(&w.workout, self.speed_increment());
+            let bars = workouts::profile(&w.workout, EXACT_SPEED);
             let snapshot = w.engine.snapshot();
             FinishedPlan {
                 peak: bars.iter().map(|b| b.speed).max().unwrap_or(0),
@@ -3257,6 +3262,8 @@ impl App {
                 self.settings.set_option(key, on);
                 self.update_ramp_lead();
                 self.rebuild_belt_if_idle();
+                self.belt
+                    .set_gentle_stop(self.settings.gentle_stop_config());
                 self.save();
                 self.follow_voice_switch(voice_was_on);
             }
@@ -3451,6 +3458,7 @@ impl App {
             | UiIntent::Scanner(_) => self.transfer_intent(intent),
             UiIntent::WorkoutShare(intent) => self.share_intent(intent),
             UiIntent::ChangeRampRate(delta) => self.change_ramp_rate(delta),
+            UiIntent::ChangeGentleStopSpeed(delta) => self.change_gentle_stop_speed(delta),
             UiIntent::SwitchFootPod(on) => self.switch_foot_pod(on),
             UiIntent::RetryFootPod => self.retry_foot_pod(),
             UiIntent::QuickSpeed(_)
@@ -3591,16 +3599,21 @@ impl App {
         let agreed = self.settings.safety_notice;
         let sensor = self.settings.hr_sensor.clone();
         let pin_app = self.settings.pin_app;
+        let gentle_stop_speed = self.settings.gentle_stop_speed;
         let partial = imported.scope == crate::backup::Scope::SettingsAndWorkouts;
         self.settings = imported.settings.sanitized();
         self.settings.safety_notice = agreed;
         if partial {
-            // The phone transfer's codes: this device's heart-rate sensor and its choice to
-            // pin the app stay, and its saved devices and runs are not touched at all.
+            // The phone transfer's codes: this device's heart-rate sensor, its choice to pin
+            // the app and its gentle stop speed stay, and its saved devices and runs are not
+            // touched at all.
             self.settings.hr_sensor = sensor;
             self.settings.pin_app = pin_app;
+            self.settings.gentle_stop_speed = gentle_stop_speed;
         }
         self.rebuild_belt_if_idle();
+        self.belt
+            .set_gentle_stop(self.settings.gentle_stop_config());
         self.update_ramp_lead();
         self.save();
         self.catalogue = Catalogue::new().with_saved(imported.workouts);
@@ -3834,6 +3847,20 @@ impl App {
         self.save();
     }
 
+    /// The speed the gentle stop slows to: by `delta`, held in [`GENTLE_STOP_SPEED_RANGE`],
+    /// stored, and in force for the next Stop.
+    fn change_gentle_stop_speed(&mut self, delta: i32) {
+        let (low, high) = GENTLE_STOP_SPEED_RANGE;
+        let next = step_u16(self.settings.gentle_stop_speed, delta, low, high);
+        if next == self.settings.gentle_stop_speed {
+            return;
+        }
+        self.settings.gentle_stop_speed = next;
+        self.belt
+            .set_gentle_stop(self.settings.gentle_stop_config());
+        self.save();
+    }
+
     /// The ramp lead for a workout, from the "Ramp lead" setting, the ramp rate and the highest
     /// speed the belt controller would write; `None` while the setting is off.
     fn ramp_lead(&self) -> Option<RampLead> {
@@ -4030,6 +4057,14 @@ impl App {
                     .and_then(|v| u16::try_from(v).ok())
                 {
                     self.set_ramp_rate(rate);
+                }
+            }
+            Target::GentleStopSpeed => {
+                let (low, high) = GENTLE_STOP_SPEED_RANGE;
+                let step = i32::from(GENTLE_STOP_SPEED_STEP);
+                let scale = Scale::speed(units);
+                if let Some(v) = stepper_value(text, scale, step, low.into(), high.into()) {
+                    self.change_gentle_stop_speed(v - i32::from(self.settings.gentle_stop_speed));
                 }
             }
             Target::HrMax => {

@@ -406,14 +406,15 @@ fn a_changed_zone_changes_the_next_run_and_never_the_one_under_way() {
     rig.ui(UiIntent::SaveWorkout);
     assert_eq!(
         rig.view().workouts.selected_peak_speed,
-        930,
-        "9.29 on the 0.1 grid"
+        929,
+        "the middle of the zone, not rounded"
     );
     rig.ui(UiIntent::StartSelected);
     rig.ui(UiIntent::ConfirmStart);
     rig.advance(secs(90));
     assert_eq!(rig.view().run.workout.step_index, 1);
-    assert_eq!(rig.sim_target(), 930);
+    // 9.29 is sent; the simulator rounds down to its own 0.1 steps.
+    assert_eq!(rig.sim_target(), 920);
     // Tempo becomes 6:00–5:00 while the run is in its tempo step.
     let before = rig.write_count();
     pace(&mut rig, PaceAction::FastStep, TEMPO, -12, "");
@@ -424,8 +425,8 @@ fn a_changed_zone_changes_the_next_run_and_never_the_one_under_way() {
     // ... and the run goes on as it was started: no new target, the same step list.
     rig.advance(secs(60));
     assert_eq!(speed_writes(rig.writes_since(before)), Vec::<u16>::new());
-    assert_eq!(rig.sim_target(), 930);
-    assert_eq!(rig.view().run.steps[1].speed, 930);
+    assert_eq!(rig.sim_target(), 920);
+    assert_eq!(rig.view().run.steps[1].speed, 929);
     rig.advance(secs(200));
     assert_eq!(rig.view().run.mode, RunMode::None, "finished");
     // The next run of the same workout uses the zone as it is now.
@@ -482,7 +483,7 @@ fn a_step_takes_a_zone_in_the_editor_and_keeps_its_speed_when_the_zone_is_delete
     let row = rig.view().workouts.editor_rows[0].clone();
     assert_eq!(row.target, TargetMode::Zone);
     assert_eq!((row.target_text.as_str(), row.zone_index), ("Easy", 1));
-    assert_eq!(row.belt_speed, 710, "7.08 on the grid");
+    assert_eq!(row.belt_speed, 708, "the middle of the zone");
     // A place the list does not have changes nothing.
     for text in ["99", "-1", "x", ""] {
         rig.ui(UiIntent::SetField {

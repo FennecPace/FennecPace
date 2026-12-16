@@ -821,15 +821,19 @@ mod tests {
     }
 
     #[test]
-    fn migration_session_log_ends_on_whatever_an_old_file_stored() {
+    fn migration_session_log_needs_flag_and_setting() {
         // Before version 3 the session log was off unless both its flag and its choice were
-        // on. The step to version 3 switches it on once, so every combination ends on.
+        // on. What was in effect is kept.
         for (flag, record) in [(true, true), (true, false), (false, true), (false, false)] {
             let features = if flag { r#"["run-log"]"# } else { "[]" };
             let s = migrated(&format!(
                 r#"{{"record-logs":{record},"features":{features}}}"#
             ));
-            assert!(s.record_logs, "flag {flag}, record {record}");
+            assert_eq!(
+                s.record_logs,
+                flag && record,
+                "flag {flag}, record {record}"
+            );
             assert!(
                 s.flags()
                     .is_enabled(fennecpace_core::features::Feature::RunLog)
@@ -839,13 +843,13 @@ mod tests {
     }
 
     #[test]
-    fn migration_session_log_switched_off_in_version_2_is_switched_on() {
+    fn migration_session_log_switched_off_in_version_2_stays_off() {
         let s = migrated(
             r#"{"version":2,"record-logs":false,"features":["from-the-future"],
                 "features-off":["run-log","gone"]}"#,
         );
         assert_eq!(s.version, 3);
-        assert!(s.record_logs);
+        assert!(!s.record_logs);
         assert!(
             s.flags()
                 .is_enabled(fennecpace_core::features::Feature::RunLog)

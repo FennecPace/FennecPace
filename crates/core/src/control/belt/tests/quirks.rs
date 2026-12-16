@@ -421,6 +421,169 @@ fn stop_without_any_hope_of_control_asks_for_the_console_and_ends() {
     assert_eq!(rig.wrote(Request::StopOrPause(StopKind::Stop)), 1);
 }
 
+// --- a machine that sends no data while the belt stands -----------------------------------
+
+/// How the belt was halted, and by whom it is started again.
+#[derive(Debug, Clone, Copy)]
+enum Halt {
+    Stop,
+    Pause,
+}
+
+/// Ran at 12 km/h, halted for a minute, and not a word from the machine since.
+fn halted_at_speed(halt: Halt, quirks: Quirks) -> Rig {
+    let mut rig = running(Quirks {
+        quiet_when_stopped: true,
+        ..quirks
+    });
+    reaches(&mut rig, 1200);
+    rig.run(20_000);
+    match halt {
+        Halt::Stop => rig.intent(Intent::StopNow),
+        Halt::Pause => rig.intent(Intent::Pause),
+    }
+    rig.run(60_000);
+    assert_eq!(rig.sim.state().speed, 0);
+    rig.clear();
+    rig
+}
+
+#[test]
+fn old_speed_is_not_taken_for_a_running_belt_after_the_next_start() {
+    for halt in [Halt::Stop, Halt::Pause] {
+        for on_console in [false, true] {
+            let mut rig = halted_at_speed(halt, Quirks::NONE);
+            if on_console {
+                rig.sim.console_start();
+                rig.pump();
+            } else {
+                rig.intent(Intent::Start);
+            }
+            rig.intent(Intent::SetSpeed(kmh(1000)));
+            let case = format!("{halt:?}, started on the console: {on_console}");
+            // The countdown: nothing goes out before the belt moves.
+            rig.run(3000);
+            assert_eq!(rig.sim.state().speed, 0, "{case}");
+            assert_eq!(rig.speed_writes(), Vec::<u16>::new(), "{case}");
+            // Then the ramp begins at what the belt really does, not at the old 12 km/h.
+            rig.run(60_000);
+            let first = rig.speed_writes().first().copied().unwrap_or(u16::MAX);
+            assert!(first <= 80 + STEP, "{case}: first speed {first}");
+            assert!(rig.sim.state().target_speed.abs_diff(1000) <= 8, "{case}");
+        }
+    }
+}
+
+/// As seen on a real machine: after the Stop it announces a target of 0.10 km/h and says nothing
+/// more. No speed goes out before the belt reports that it moves.
+#[test]
+fn target_announced_after_a_stop_does_not_start_the_ramp_on_a_standing_belt() {
+    let mut script = Script::running();
+    script.data(794);
+    script.intent(Intent::StopNow);
+    script.notify(Characteristic::Status, &[0x05, 0x0a, 0x00]);
+    script.elapse(5000);
+    let before = script.writes.len();
+    script.intent(Intent::Start);
+    script.intent(Intent::SetSpeed(kmh(800)));
+    for _ in 0..3 {
+        script.elapse(1000);
+    }
+    assert_eq!(wrote(&script, before, SET_SPEED), 0);
+    script.data(113);
+    assert_eq!(wrote(&script, before, SET_SPEED), 1);
+}
+
+#[test]
+fn belt_that_needs_a_speed_to_move_gets_the_lowest_one_at_the_second_start_too() {
+    let mut rig = halted_at_speed(
+        Halt::Stop,
+        Quirks {
+            start_needs_speed: true,
+            ..Quirks::NONE
+        },
+    );
+    rig.intent(Intent::Start);
+    rig.run(20_000);
+    assert_eq!(rig.speed_writes(), vec![80]);
+    assert!(rig.sim.state().speed > 0);
+}
+
+// --- a machine that reports a little too much --------------------------------------------
+
+/// How long a gentle stop from 8 km/h takes until the machine's Stop goes out, ms.
+fn gentle_stop_takes(reads_high: u16) -> u64 {
+    let mut rig = Rig::running(SimConfig {
+        quirks: Quirks {
+            reads_high,
+            ..Quirks::NONE
+        },
+        ..SimConfig::full_control()
+    });
+    rig.intent(Intent::SetSpeed(kmh(800)));
+    rig.run(30_000);
+    rig.clear();
+    rig.intent(Intent::Stop);
+    for waited in 0..400 {
+        if rig.wrote(Request::StopOrPause(StopKind::Stop)) > 0 {
+            assert_eq!(rig.speed_writes().last(), Some(&400));
+            return waited * 100;
+        }
+        rig.run(100);
+    }
+    unreachable!("never stopped")
+}
+
+#[test]
+fn gentle_stop_takes_a_speed_just_above_the_walking_pace_for_it() {
+    let exact = gentle_stop_takes(0);
+    // As on the first real machine, and the most that still counts.
+    for reads_high in [3, 20] {
+        let took = gentle_stop_takes(reads_high);
+        assert!(took <= exact + 1000, "{reads_high}: {took} ms, not {exact}");
+    }
+    // One more is not the walking pace: the belt is stopped when the wait is over.
+    let took = gentle_stop_takes(21);
+    assert!(
+        (exact + 5000..=exact + 11_000).contains(&took),
+        "{took} ms, not {exact}"
+    );
+}
+
+#[test]
+fn changed_gentle_stop_holds_for_the_next_stop_and_not_for_the_one_under_way() {
+    let pace = |speed| {
+        Some(GentleStop {
+            walking_pace: kmh(speed),
+            ..GentleStop::default()
+        })
+    };
+    let mut rig = Rig::running(SimConfig::full_control());
+    rig.intent(Intent::SetSpeed(kmh(800)));
+    rig.run(30_000);
+    rig.clear();
+    rig.belt.set_gentle_stop(pace(600));
+    rig.run(2000);
+    assert_eq!(rig.writes, vec![], "a change writes nothing");
+    rig.intent(Intent::Stop);
+    rig.run(1000);
+    rig.belt.set_gentle_stop(pace(200));
+    rig.run(20_000);
+    assert_eq!(rig.speed_writes().last(), Some(&600));
+    assert!(rig.saw(&Effect::Stopped));
+
+    // Switched off while it ramps: the belt still stops.
+    let mut rig = Rig::running(SimConfig::full_control());
+    rig.intent(Intent::SetSpeed(kmh(800)));
+    rig.run(30_000);
+    rig.intent(Intent::Stop);
+    rig.run(1000);
+    rig.belt.set_gentle_stop(None);
+    rig.run(20_000);
+    assert!(rig.saw(&Effect::Stopped));
+    assert_eq!(rig.sim.state().belt, BeltState::Stopped);
+}
+
 // --- dropouts -----------------------------------------------------------------------------
 
 /// At `speed`, then without a link for ten seconds.

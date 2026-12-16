@@ -946,6 +946,10 @@ pub struct SettingsView {
     /// "Pin the app during a run"; shown where the platform can.
     pub pin_app: bool,
     pub gentle_stop: bool,
+    /// The speed the gentle stop slows to, 0.01 km/h, and whether it can go down / up.
+    pub gentle_stop_speed: i32,
+    pub gentle_stop_can_lower: bool,
+    pub gentle_stop_can_raise: bool,
     /// "Ramp lead" on the Treadmill tab of Settings.
     pub ramp_lead: bool,
     pub export_fit_on_finish: bool,
