@@ -68,6 +68,22 @@ pub enum Silence {
     Always,
 }
 
+/// How the machine answers Request Control, and what it does for a client it refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ControlAccess {
+    /// Control is granted.
+    #[default]
+    Granted,
+    /// Refused with "Operation Failed" while the belt stands, granted while it runs. Control
+    /// once granted stays when the belt stops.
+    WhileRunning,
+    /// Always refused with "Operation Failed", but every command is carried out.
+    RefusedButObeys,
+    /// Always refused with "Operation Failed". Every other command is answered with "Success"
+    /// and has no effect, Stop included.
+    RefusedAndIgnores,
+}
+
 /// Ways in which a machine departs from FTMS, or does what FTMS leaves open in an awkward way.
 /// All off by default. Each can be combined with every other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -77,6 +93,8 @@ pub struct Quirks {
     /// How many Request Control procedures are refused with "Operation Failed", on each link,
     /// before one is granted.
     pub refuse_control: u8,
+    /// Who gets control, once [`Self::refuse_control`] is used up.
+    pub control: ControlAccess,
     /// Speed targets are refused with "Control Not Permitted" until the client has sent Start
     /// or Resume on this link, whoever started the belt.
     pub speed_needs_start: bool,
@@ -99,6 +117,13 @@ pub struct Quirks {
     pub quiet_when_stopped: bool,
     /// A moving belt is reported this much faster than it is, 0.01 km/h.
     pub reads_high: u16,
+    /// A speed target starts a standing belt.
+    pub starts_on_speed: bool,
+    /// Pause is accepted and the belt runs on.
+    pub ignores_pause: bool,
+    /// A speed or incline target is accepted and dropped if it comes sooner than this after the
+    /// one before it. Stop, Pause and Start are always carried out.
+    pub target_spacing: Duration,
 }
 
 impl Quirks {
@@ -106,6 +131,7 @@ impl Quirks {
     pub const NONE: Self = Self {
         silence: Silence::Never,
         refuse_control: 0,
+        control: ControlAccess::Granted,
         speed_needs_start: false,
         refuse_start: false,
         start_needs_speed: false,
@@ -116,6 +142,9 @@ impl Quirks {
         extra_octet: false,
         quiet_when_stopped: false,
         reads_high: 0,
+        starts_on_speed: false,
+        ignores_pause: false,
+        target_spacing: Duration::ZERO,
     };
 }
 

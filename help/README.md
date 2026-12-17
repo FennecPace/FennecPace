@@ -1,0 +1,134 @@
+# FennecPace help
+
+- [Before your first run](#before-your-first-run)
+- [Free run](#free-run)
+- [Workouts](#workouts)
+- [Stop](#stop)
+- [Something doesn't work](#something-doesnt-work)
+
+The pictures show the phone app with a simulated treadmill. On a computer the same buttons are there,
+only arranged differently.
+
+<img alt="The same app on a computer, during a workout" src="images/workout-desktop.png" width="420">
+
+## Before your first run
+
+FennecPace moves a real belt, and it has been tried on very few treadmills so far. Do these steps in
+order, and stay **off the belt** until step 6. If anything looks wrong, stop there and don't run with
+the app.
+
+### 1. Try the safety key without the app
+
+Start the belt slowly from the console and pull the safety key. The belt must stop. The key is the one
+stop that always works; the Stop button in the app needs a working Bluetooth connection.
+
+### 2. Read the safety notice
+
+The app shows it at the first start. You find it again under **Settings, About**.
+
+<img alt="The safety notice at the first start" src="images/safety-notice.png" width="200">
+
+### 3. Set your limits
+
+Open **Settings, Treadmill** and set **Max speed** and **Max incline** to values you are comfortable
+with. The app never sends more than this. Start low; you can raise them later.
+
+<img alt="Settings, Treadmill: max speed, max incline, ramp rate and gentle stop" src="images/settings-treadmill.png" width="200">
+
+### 4. Test your treadmill
+
+Switch the treadmill on. On the **Devices** page press **Scan for devices**, then **Test** under
+"Check my treadmill". For about half a minute the app only reads what the treadmill reports.
+
+<img alt="The Devices page with a treadmill found by the scan" src="images/devices.png" width="200">
+
+Then it asks before the belt moves. Nobody and nothing on the belt, safety key within reach, then press
+**Start**. The belt starts, changes speed and stops on its own for a few minutes. If it has to be
+started on the treadmill itself, the app says so and waits.
+
+<img alt="The question before the belt moves" src="images/control-test.png" width="200">
+
+The result tells you what works. The app remembers it and adapts to this treadmill.
+
+<img alt="The result of the test: works with FennecPace" src="images/check-result.png" width="200">
+
+### 5. Do a short free run with nobody on the belt
+
+Stay beside the treadmill and keep the speed low. Check each point:
+
+- The belt starts slowly and follows the speed you set.
+- The app shows about the same speed as the console.
+- **Hold Stop** in the app: the belt slows down, then stops.
+- Start it again: it starts slowly, not at the old speed.
+- The stop button on the console still works while the app is connected.
+
+### 6. Now step on
+
+Clip the safety key to your clothes, start at walking pace, and stay within reach of the console. Try
+Stop once at walking pace before you go faster.
+
+Repeat these steps on every new treadmill, and after every update of the app.
+
+## Free run
+
+1. On the **Devices** page press **Connect** next to your treadmill.
+2. Press **Start free run**.
+3. Press **Start** in the app or on the treadmill. Some treadmills can only be started on their own
+   console; the app tells you.
+4. Change speed and incline with **+** and **−**, or jump with the quick buttons. The belt always moves
+   there step by step. On a treadmill that counts in miles, each press is 0.1 mph, also when the app
+   shows km/h.
+
+<img alt="A free run: speed, incline, quick buttons, Lap, Pause and Stop" src="images/free-run.png" width="200">
+
+If you change the speed on the treadmill itself, the app follows.
+
+After the run you see the summary. The run is already saved in the **History**. **Export FIT** gives you
+a file for other running services.
+
+<img alt="The summary after a run with heart rate, speed and incline" src="images/run-summary.png" width="200">
+
+## Workouts
+
+The **Workouts** page has ready-made templates. Pick one and press **Start**, or use it as the base for
+your own. **New** builds one from scratch.
+
+<img alt="The workout templates" src="images/workouts.png" width="200">
+
+During a workout the app changes speed and incline for you and shows what comes next. **Skip** goes to
+the next step, **+30 s** makes the current step longer, **Easier** and **Harder** shift the paces.
+
+<img alt="A workout during an interval" src="images/workout.png" width="200">
+
+## Stop
+
+**Hold** the Stop button for one second, so a stray touch can't stop the belt. The belt first slows down
+to a walk, then stops. You choose that speed under **Settings, Treadmill, Gentle stop speed** (1.0 to
+6.0 km/h), or switch **Gentle stop** off to stop without slowing down first.
+
+In an emergency don't use the app: **pull the safety key.**
+
+## Something doesn't work
+
+Please tell us, even if it is only "it doesn't connect". A log helps us most.
+
+1. Open **Settings, About, Developer** and switch on **Session log**.
+
+   <img alt="Settings, About with Developer open and Session log switched on" src="images/settings-session-log.png" width="200">
+
+2. Do again what went wrong, but only if it is safe. If the belt did something unexpected, stay off it.
+3. Open **Settings, Data** and press **Export debug info**. You get one zip file.
+
+   <img alt="Settings, Data with the button Export debug info" src="images/settings-data.png" width="200">
+
+4. [Open an issue](https://github.com/FennecPace/FennecPace/issues), attach the zip, and tell us:
+   - the brand and model of your treadmill
+   - your phone or computer and its system version
+   - what you did, what you expected, and what happened instead
+
+**What is in the zip:** your app settings, the names and abilities of your saved devices, the last
+treadmill check, the Bluetooth trace and your session logs. The logs include speeds, times and heart
+rate if you use a sensor. Bluetooth addresses are left out. Anything attached to an issue is public, so
+look inside first if you are unsure.
+
+You can switch the session log off again afterwards.

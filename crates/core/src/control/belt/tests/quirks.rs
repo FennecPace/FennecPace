@@ -126,6 +126,8 @@ fn control_that_never_comes_is_surfaced_and_the_target_becomes_a_prompt() {
     rig.pump();
     rig.intent(Intent::SetSpeed(kmh(900)));
     rig.run(60_000);
+    // Asked while the belt stood, and after the last refusal no more: that one came with the belt
+    // running.
     assert_eq!(rig.wrote(Request::RequestControl), 6);
     assert_eq!(rig.speed_writes(), Vec::<u16>::new());
     assert!(rig.saw(&Effect::NotWritten {
@@ -826,4 +828,395 @@ fn unanswered_stop_says_nothing_about_a_belt_started_again_since() {
     script.elapse(3000);
     assert!(!script.effects[effects..].contains(&Effect::Stopped));
     assert_ne!(script.belt.machine().motion(), Motion::Stopped);
+}
+
+// --- what a control test finds out -------------------------------------------------------
+
+fn with_habits(quirks: Quirks, habits: Habits) -> Rig {
+    let control = ControlConfig {
+        habits,
+        ..ControlConfig::default()
+    };
+    let mut rig = Rig::with(
+        SimConfig {
+            quirks,
+            ..SimConfig::full_control()
+        },
+        control,
+    );
+    rig.connect();
+    // Long enough for the retries of a refused Request Control.
+    rig.run(8000);
+    rig
+}
+
+fn refusing(control: ControlAccess) -> Quirks {
+    Quirks {
+        control,
+        ..Quirks::NONE
+    }
+}
+
+const DESPITE: Habits = Habits {
+    start: StartWay::Unknown,
+    pause: true,
+    spacing: Duration::ZERO,
+    despite_refusal: true,
+};
+
+#[test]
+fn control_refused_with_the_belt_standing_is_asked_for_once_more_when_it_runs() {
+    let mut rig = with_habits(refusing(ControlAccess::WhileRunning), Habits::default());
+    assert!(!rig.belt.may_command());
+    rig.clear();
+    rig.sim.console_start();
+    rig.pump();
+    rig.run(5000);
+    assert_eq!(rig.belt.control(), ControlState::Granted);
+    assert_eq!(
+        adapted(&rig, |a| *a == Adaptation::ControlForRunningBelt),
+        1
+    );
+    // Asking moves nothing.
+    assert_eq!(rig.speed_writes(), Vec::<u16>::new());
+    reaches(&mut rig, 500);
+}
+
+#[test]
+fn control_refused_again_with_the_belt_running_is_not_asked_for_in_a_loop() {
+    let mut rig = with_habits(
+        refusing(ControlAccess::RefusedAndIgnores),
+        Habits::default(),
+    );
+    rig.sim.console_start();
+    rig.pump();
+    rig.run(20_000);
+    rig.clear();
+    rig.run(60_000);
+    assert_eq!(rig.wrote(Request::RequestControl), 0);
+    assert_eq!(
+        adapted(&rig, |a| *a == Adaptation::ControlForRunningBelt),
+        0
+    );
+}
+
+#[test]
+fn control_taken_away_at_the_machine_is_not_asked_back_when_the_belt_starts() {
+    let mut rig = with_habits(Quirks::NONE, Habits::default());
+    rig.sim.console_start();
+    rig.pump();
+    rig.run(3000);
+    rig.sim.console_take_control();
+    rig.pump();
+    rig.sim.console_stop();
+    rig.pump();
+    rig.run(5000);
+    rig.clear();
+    rig.sim.console_start();
+    rig.pump();
+    rig.run(10_000);
+    assert_eq!(rig.wrote(Request::RequestControl), 0);
+    assert!(!rig.belt.may_command());
+}
+
+#[test]
+fn a_refusing_machine_is_commanded_only_when_that_was_allowed() {
+    let quirks = refusing(ControlAccess::RefusedButObeys);
+    let mut rig = with_habits(quirks, Habits::default());
+    rig.sim.console_start();
+    rig.pump();
+    rig.run(10_000);
+    rig.intent(Intent::SetSpeed(kmh(500)));
+    rig.run(20_000);
+    assert_eq!(rig.speed_writes(), Vec::<u16>::new());
+
+    rig.belt.set_habits(DESPITE);
+    assert!(rig.belt.commands_despite_refusal());
+    reaches(&mut rig, 500);
+    // Taken back in the middle of a ramp: nothing more is written.
+    rig.intent(Intent::SetSpeed(kmh(1500)));
+    rig.run(2000);
+    rig.belt.set_habits(Habits::default());
+    rig.clear();
+    rig.run(20_000);
+    assert_eq!(rig.speed_writes(), Vec::<u16>::new());
+    rig.intent(Intent::StopNow);
+    rig.run(1000);
+    assert_eq!(rig.wrote(Request::StopOrPause(StopKind::Stop)), 1);
+}
+
+#[test]
+fn control_despite_a_refusal_does_not_cover_control_that_was_lost() {
+    // Granted, then taken away at the machine, then refused.
+    let mut rig = with_habits(refusing(ControlAccess::WhileRunning), DESPITE);
+    rig.sim.console_start();
+    rig.pump();
+    rig.run(5000);
+    assert_eq!(rig.belt.control(), ControlState::Granted);
+    rig.sim.console_take_control();
+    rig.pump();
+    assert!(!rig.belt.may_command());
+    rig.sim.console_stop();
+    rig.pump();
+    rig.run(5000);
+    rig.intent(Intent::RequestControl);
+    rig.run(10_000);
+    assert!(matches!(
+        rig.belt.control(),
+        ControlState::Denied(NoControl::Refused(_))
+    ));
+    assert!(!rig.belt.commands_despite_refusal());
+    rig.clear();
+    rig.intent(Intent::Start);
+    rig.run(2000);
+    assert_eq!(starts(&rig), 0);
+}
+
+#[test]
+fn control_despite_a_refusal_still_waits_for_the_reconnect_confirmation() {
+    let mut rig = with_habits(refusing(ControlAccess::RefusedButObeys), DESPITE);
+    rig.sim.console_start();
+    rig.pump();
+    rig.run(8000);
+    reaches(&mut rig, 500);
+    rig.drop_link();
+    // Somebody is at the console meanwhile: the run does not carry on by itself.
+    rig.sim.console_set_speed(1200);
+    rig.run(8000);
+    rig.clear();
+    rig.connect();
+    rig.run(10_000);
+    assert_eq!(rig.belt.gate(), GateState::AwaitingConfirmation);
+    // `check_write` refuses any target before the confirmation.
+    rig.intent(Intent::SetSpeed(kmh(600)));
+    rig.run(5000);
+    assert_eq!(rig.speed_writes(), Vec::<u16>::new());
+}
+
+#[test]
+fn every_way_to_start_moves_the_machine_it_is_for() {
+    let after_start = Quirks {
+        start_needs_speed: true,
+        ..Quirks::NONE
+    };
+    let on_speed = Quirks {
+        refuse_start: true,
+        starts_on_speed: true,
+        ..Quirks::NONE
+    };
+    for (quirks, way) in [
+        (Quirks::NONE, StartWay::Start),
+        (after_start, StartWay::StartThenSpeed),
+        (on_speed, StartWay::Speed),
+        (Quirks::NONE, StartWay::SpeedThenStart),
+    ] {
+        let mut rig = with_habits(
+            quirks,
+            Habits {
+                start: way,
+                ..Habits::default()
+            },
+        );
+        rig.clear();
+        rig.intent(Intent::Start);
+        // Sooner than the lowest speed that comes late on an unknown machine.
+        rig.run(3000);
+        assert_eq!(rig.sim.state().speed, 100, "{way:?}");
+        assert_eq!(command_failures(&rig.effects), 0, "{way:?}");
+        assert!(rig.saw(&Effect::PlanTimer(PlanTimer::Run)), "{way:?}");
+    }
+}
+
+#[test]
+fn start_alone_does_not_add_a_speed() {
+    let quirks = Quirks {
+        start_needs_speed: true,
+        ..Quirks::NONE
+    };
+    let mut rig = with_habits(
+        quirks,
+        Habits {
+            start: StartWay::Start,
+            ..Habits::default()
+        },
+    );
+    rig.intent(Intent::Start);
+    rig.run(20_000);
+    assert_eq!(rig.sim.state().speed, 0);
+    assert_eq!(rig.speed_writes(), Vec::<u16>::new());
+}
+
+#[test]
+fn start_by_speed_never_slows_a_running_belt() {
+    let mut rig = with_habits(
+        Quirks::NONE,
+        Habits {
+            start: StartWay::Speed,
+            ..Habits::default()
+        },
+    );
+    rig.sim.console_start();
+    rig.sim.console_set_speed(900);
+    rig.pump();
+    rig.run(12_000);
+    rig.clear();
+    rig.intent(Intent::Start);
+    rig.run(3000);
+    assert_eq!(rig.speed_writes(), Vec::<u16>::new());
+    assert_eq!(rig.sim.state().target_speed, 900);
+}
+
+#[test]
+fn stop_right_after_a_start_by_speed_wins() {
+    let mut rig = with_habits(
+        Quirks::NONE,
+        Habits {
+            start: StartWay::SpeedThenStart,
+            ..Habits::default()
+        },
+    );
+    rig.mute = true;
+    rig.clear();
+    rig.intent(Intent::Start);
+    rig.intent(Intent::StopNow);
+    rig.mute = false;
+    rig.run(10_000);
+    assert_eq!(rig.wrote(Request::StopOrPause(StopKind::Stop)), 1);
+    assert_eq!(starts(&rig), 0);
+    assert_eq!(rig.sim.state().belt, BeltState::Stopped);
+}
+
+#[test]
+fn targets_keep_the_spacing_the_machine_needs_and_steps_stay_as_small() {
+    let quirks = Quirks {
+        target_spacing: Duration::from_millis(1400),
+        ..Quirks::NONE
+    };
+    let run = |spacing| {
+        let mut rig = with_habits(
+            quirks,
+            Habits {
+                spacing,
+                ..Habits::default()
+            },
+        );
+        rig.sim.console_start();
+        rig.pump();
+        rig.run(3000);
+        // `check_write` holds every step to the ramp.
+        rig.intent(Intent::SetSpeed(kmh(500)));
+        rig.intent(Intent::SetIncline(percent(30)));
+        rig.run(60_000);
+        let state = rig.sim.state();
+        (state.target_speed, state.target_incline)
+    };
+    assert_ne!(run(Duration::ZERO), (500, 30));
+    assert_eq!(run(Duration::from_secs(2)), (500, 30));
+}
+
+#[test]
+fn a_stop_does_not_wait_for_the_spacing() {
+    let time_to_stop = |spacing| {
+        let mut rig = with_habits(
+            Quirks::NONE,
+            Habits {
+                spacing,
+                ..Habits::default()
+            },
+        );
+        rig.sim.console_start();
+        rig.sim.console_set_speed(900);
+        rig.pump();
+        rig.run(12_000);
+        rig.intent(Intent::SetSpeed(kmh(910)));
+        rig.run(300);
+        rig.intent(Intent::Stop);
+        let mut ticks = 0;
+        while rig.sim.state().belt != BeltState::Stopped && ticks < 600 {
+            rig.run(100);
+            ticks += 1;
+        }
+        ticks
+    };
+    assert_eq!(
+        time_to_stop(Duration::from_secs(3)),
+        time_to_stop(Duration::ZERO)
+    );
+}
+
+#[test]
+fn a_stop_during_a_spacing_probe_ramps_at_the_users_pace() {
+    let mut rig = with_habits(Quirks::NONE, Habits::default());
+    rig.sim.console_start();
+    rig.sim.console_set_speed(900);
+    rig.pump();
+    rig.run(12_000);
+    let step = rig.belt.probe_spacing(Some(Duration::from_secs(3)));
+    assert_eq!(step.map(NonZeroU16::get), Some(10));
+    rig.intent(Intent::SetSpeed(kmh(940)));
+    rig.run(1000);
+    rig.intent(Intent::Stop);
+    rig.run(14_000);
+    assert_eq!(rig.sim.state().belt, BeltState::Stopped);
+}
+
+#[test]
+fn a_spacing_probe_is_never_faster_than_the_ramp() {
+    let mut rig = with_habits(Quirks::NONE, Habits::default());
+    rig.intent(Intent::SetRampRate(RampRate::from_centi_kmh_per_s(20)));
+    assert!(
+        rig.belt
+            .probe_spacing(Some(Duration::from_millis(500)))
+            .is_some()
+    );
+    assert!(
+        rig.belt
+            .probe_spacing(Some(Duration::from_millis(250)))
+            .is_none()
+    );
+}
+
+#[test]
+fn a_pause_that_does_not_work_holds_the_timer_only() {
+    let mut rig = with_habits(
+        Quirks {
+            ignores_pause: true,
+            ..Quirks::NONE
+        },
+        Habits {
+            pause: false,
+            ..Habits::default()
+        },
+    );
+    rig.intent(Intent::Start);
+    rig.run(5000);
+    rig.clear();
+    rig.intent(Intent::Pause);
+    assert!(rig.saw(&Effect::PauseHoldsTimerOnly));
+    assert_eq!(rig.wrote(Request::StopOrPause(StopKind::Pause)), 0);
+    rig.intent(Intent::Start);
+    assert!(rig.saw(&Effect::PlanTimer(PlanTimer::Run)));
+    assert_eq!(starts(&rig), 0);
+}
+
+#[test]
+fn reset_is_sent_to_a_standing_belt_only() {
+    let mut rig = with_habits(Quirks::NONE, Habits::default());
+    rig.sim.console_start();
+    rig.pump();
+    rig.run(3000);
+    rig.intent(Intent::Reset);
+    assert!(rig.saw(&Effect::NotWritten {
+        intent: Intent::Reset,
+        reason: Refusal::NotStanding,
+    }));
+    assert_eq!(rig.wrote(Request::Reset), 0);
+    rig.intent(Intent::StopNow);
+    rig.run(5000);
+    rig.intent(Intent::Reset);
+    rig.run(1000);
+    assert_eq!(rig.wrote(Request::Reset), 1);
+    rig.intent(Intent::RequestControl);
+    rig.run(1000);
+    assert_eq!(rig.belt.control(), ControlState::Granted);
 }

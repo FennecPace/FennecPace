@@ -13,7 +13,9 @@ use fennecpace_ftms::codec::range::InclinationRange;
 use fennecpace_ftms::codec::status::Status;
 use fennecpace_ftms::session::{Characteristic, GattFailure};
 use fennecpace_ftms::transport::{Transport, TransportError};
-use fennecpace_sim::{BeltState, Quirks, Silence, SimConfig, SimLink, SimulatedTreadmill, Support};
+use fennecpace_sim::{
+    BeltState, ControlAccess, Quirks, Silence, SimConfig, SimLink, SimulatedTreadmill, Support,
+};
 
 use super::*;
 use crate::safety::caps::Adjustment;
@@ -390,6 +392,7 @@ impl Rig {
         assert!(
             state.control_granted
                 || self.allow_without_control
+                || self.belt.commands_despite_refusal()
                 // A machine that does not answer Request Control does not say no either.
                 || self.belt.control() == ControlState::Assumed
                 || matches!(
@@ -3505,6 +3508,10 @@ fn rule_3_belt_moving_requests_are_built_only_behind_the_gate() {
     assert!(!controller.contains("Request::"));
     assert!(!controller.contains("control_point"));
     assert_eq!(controller.matches("self.session.submit(").count(), 2);
+    // The same two places hand a request over despite a refusal of control, and only in the
+    // state the controller defines in one function.
+    assert_eq!(controller.matches(".submit_despite_refusal(").count(), 2);
+    assert_eq!(controller.matches("habits.despite_refusal").count(), 1);
     assert_eq!(controller.matches("write.request()").count(), 1);
     assert_eq!(controller.matches("command.request()").count(), 1);
     // The belt-moving requests are built in the gate only, after its checks: each once in

@@ -170,7 +170,8 @@ pub enum UiIntent {
     StartFreeRun,
     /// Absolute speed, 0.01 km/h.
     RequestSpeed(i32),
-    /// Relative speed, 0.01 km/h.
+    /// Relative speed, 0.01 km/h, 10 per press. On a machine that counts in miles per hour a
+    /// press is 0.1 mph.
     RequestSpeedDelta(i32),
     /// Absolute incline, 0.1 %.
     RequestIncline(i32),
@@ -393,8 +394,15 @@ pub enum UiIntent {
     CloseCheck,
     /// Check: write the report file.
     ExportCheck,
-    /// Check: the user wants the control test (connects; the confirmation follows).
+    /// Check: the user wants the part that moves the belt after all, or again (connects; the
+    /// confirmation follows). The first time it follows the reading by itself.
     StartControlTest,
+    /// Control test, the treadmill refuses control: `true` sends one small speed change
+    /// all the same.
+    AnswerControlTest(bool),
+    /// Allow commands to the connected treadmill although it refuses control (after a test in
+    /// which it obeyed), or take that back.
+    AllowDespiteRefusal(bool),
     /// Control test confirmation: yes, the belt may move.
     ConfirmControlTest,
     /// Control test confirmation: no.

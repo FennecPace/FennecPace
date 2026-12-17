@@ -61,6 +61,10 @@ export struct Capabilities {
 }
 
 // Result of the last Request Control.
+// Commands to a treadmill that refuses control: not a question, on offer (it obeyed in a control
+// test), or allowed by the user.
+export enum DespiteRefusal { no, offered, allowed }
+
 export enum ControlResult { not-requested, pending, granted, refused, timed-out }
 
 // ---------------------------------------------------------------- run
@@ -479,6 +483,7 @@ export struct RunDetail {
 export struct RunFinished {
     visible: bool,            // on screen: a run ended, was saved, and is not finished or discarded yet
     workout: bool,            // the run was a workout
+    belt-may-move: bool,      // the machine has not said that the belt stands: warn
     detail: RunDetail,        // what the History shows for this run
     plan: [ProfileBar],       // the workout's planned profile; empty after a free run
     plan-peak: int,           // fastest planned belt speed, 0.01 km/h
@@ -586,6 +591,9 @@ export enum CheckVerdict { unknown, works, should-work, works-partly, control-fa
 // State of one control-test step.
 export enum StepMark { pending, current, ok, warning, skipped, failed }
 
+// What the user has to press on the treadmill's console for the control test.
+export enum ConsoleAsk { nothing, start, stop }
+
 // One line of a key and its value, both preformatted.
 export struct Fact {
     key: string,
@@ -595,7 +603,7 @@ export struct Fact {
 // One step of the control test.
 export struct TestRow {
     title: string,
-    detail: string,           // what was asked, the answer, the measured value; "" before it ran
+    detail: string,           // `ok` and `pending`: the value asked for; else what happened; or ""
     mark: StepMark,
 }
 

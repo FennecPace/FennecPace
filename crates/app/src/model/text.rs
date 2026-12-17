@@ -74,6 +74,7 @@ pub fn command_failed(
         BeltCommand::Stop => "Stop".to_owned(),
         BeltCommand::Pause => "Pause".to_owned(),
         BeltCommand::RequestControl => "Request control".to_owned(),
+        BeltCommand::Reset => "Reset".to_owned(),
     };
     Some(Notice::new(
         "",
@@ -95,6 +96,12 @@ fn unavailable(axis: Axis, reason: Unavailable) -> Notice {
         Unavailable::NoControl(NoControl::ControlPointAbsent) => Notice::new(
             "Data only",
             "This treadmill only reports data. Change speed and incline on the console.".to_owned(),
+        ),
+        Unavailable::NoControl(NoControl::Refused(_)) => Notice::new(
+            "Not in control",
+            "The treadmill refuses control, so nothing was sent. Use the console. After the run, \
+             Check my treadmill on the Devices page can find out what this treadmill needs."
+                .to_owned(),
         ),
         Unavailable::NoControl(_) => Notice::new(
             "Not in control",
@@ -125,7 +132,8 @@ fn unavailable(axis: Axis, reason: Unavailable) -> Notice {
 #[must_use]
 pub fn refused(axis: Axis, reason: Refusal) -> Option<Notice> {
     match reason {
-        Refusal::Gate(_) | Refusal::NothingToConfirm => None,
+        // A reset is part of a control test, which says in its own rows what became of it.
+        Refusal::Gate(_) | Refusal::NothingToConfirm | Refusal::NotStanding => None,
         Refusal::Axis(reason) => Some(unavailable(axis, reason)),
         Refusal::Stopping => Some(Notice::new(
             "Stopping",
@@ -205,6 +213,10 @@ pub const fn adapted(adaptation: &Adaptation) -> &'static str {
         Adaptation::StartUnanswered => "The treadmill did not answer Start.",
         Adaptation::LowestSpeedAfterStart(_) => {
             "The belt stood after Start; the lowest speed was sent."
+        }
+        Adaptation::LowestSpeedToStart(_) => "The lowest speed was sent to start the belt.",
+        Adaptation::ControlForRunningBelt => {
+            "The belt runs now, so control was asked for once more."
         }
         Adaptation::LowestSpeedEnded(outcome) => {
             if outcome.is_success() {

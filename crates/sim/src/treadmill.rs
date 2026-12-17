@@ -17,7 +17,7 @@ use fennecpace_ftms::codec::treadmill_data::{Inclination, SINT16_NOT_AVAILABLE, 
 use fennecpace_ftms::transport::{Notification, Transport, TransportError, error_code};
 use fennecpace_ftms::uuid;
 
-use crate::config::{Silence, SimConfig, Support};
+use crate::config::{ControlAccess, Silence, SimConfig, Support};
 use crate::heart_rate::{heart_rate_goal_milli, settle_milli};
 use crate::physics::{self, METRE_AREA2, SCALE};
 
@@ -90,6 +90,8 @@ struct Link {
     refusals_left: u8,
     /// The client has sent Start or Resume on this link.
     start_sent: bool,
+    /// When the last speed or incline target came in.
+    last_target: Option<Duration>,
     response_pending: bool,
     queue: VecDeque<Notification>,
 }
@@ -226,6 +228,7 @@ impl SimulatedTreadmill {
             control: false,
             refusals_left,
             start_sent: false,
+            last_target: None,
             response_pending: false,
             queue: VecDeque::new(),
         });
@@ -734,7 +737,13 @@ impl Machine {
         }
         let control = self.link.as_ref().is_some_and(|l| l.control);
         if op != u8::from(OpCode::RequestControl) && !control {
-            return ResultCode::ControlNotPermitted;
+            match self.config.quirks.control {
+                ControlAccess::RefusedButObeys => {}
+                ControlAccess::RefusedAndIgnores => return ResultCode::Success,
+                ControlAccess::Granted | ControlAccess::WhileRunning => {
+                    return ResultCode::ControlNotPermitted;
+                }
+            }
         }
         if let Support::Refused(code) = support {
             return code;
@@ -742,6 +751,13 @@ impl Machine {
         let Ok(request) = decoded else {
             return ResultCode::InvalidParameter;
         };
+        if matches!(
+            request,
+            Request::SetTargetSpeed(_) | Request::SetTargetInclination(_)
+        ) && self.too_soon()
+        {
+            return ResultCode::Success;
+        }
         match request {
             Request::RequestControl => {
                 let Some(link) = self.link.as_mut() else {
@@ -749,6 +765,14 @@ impl Machine {
                 };
                 if link.refusals_left > 0 {
                     link.refusals_left -= 1;
+                    return ResultCode::OperationFailed;
+                }
+                let granted = match self.config.quirks.control {
+                    ControlAccess::Granted => true,
+                    ControlAccess::WhileRunning => self.belt == BeltState::Running,
+                    ControlAccess::RefusedButObeys | ControlAccess::RefusedAndIgnores => false,
+                };
+                if !granted {
                     return ResultCode::OperationFailed;
                 }
                 link.control = true;
@@ -787,6 +811,9 @@ impl Machine {
                         );
                         u16::try_from(snapped).unwrap_or(range.minimum())
                     };
+                    if quirks.starts_on_speed {
+                        self.start();
+                    }
                     ResultCode::Success
                 }
             }
@@ -832,13 +859,28 @@ impl Machine {
             }
             Request::StopOrPause(StopKind::Pause) => {
                 if self.belt == BeltState::Running {
-                    self.belt = BeltState::Paused;
+                    if !self.config.quirks.ignores_pause {
+                        self.belt = BeltState::Paused;
+                    }
                     ResultCode::Success
                 } else {
                     ResultCode::OperationFailed
                 }
             }
         }
+    }
+
+    /// Notes a target, and says whether it came too soon after the one before it
+    /// ([`Quirks::target_spacing`]).
+    ///
+    /// [`Quirks::target_spacing`]: crate::Quirks::target_spacing
+    fn too_soon(&mut self) -> bool {
+        let (now, spacing) = (self.now, self.config.quirks.target_spacing);
+        let Some(link) = self.link.as_mut() else {
+            return false;
+        };
+        let last = link.last_target.replace(now);
+        last.is_some_and(|last| now.saturating_sub(last) < spacing)
     }
 
     fn poll_notification(

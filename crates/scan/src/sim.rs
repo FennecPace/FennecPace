@@ -13,13 +13,14 @@ use std::time::Duration;
 use fennecpace_ble::{Advertisement, GattCharacteristic, GattService, GattTable, Properties};
 use fennecpace_ftms::transport::{Notification, Transport, TransportError};
 use fennecpace_ftms::uuid::{self, expand};
-use fennecpace_sim::{SimConfig, SimLink, SimulatedTreadmill};
+use fennecpace_sim::{ControlAccess, Quirks, SimConfig, SimLink, SimulatedTreadmill};
 use tokio::time::Instant;
 
 /// How often a waiting [`SimTransport`] moves the simulator clock.
 pub const TICK: Duration = Duration::from_millis(50);
 
-/// A simulator profile, one per probe outcome: A full control, B incline only, C data only.
+/// A simulator profile. The first three stand for the outcomes of a probe (A full control, B
+/// incline only, C data only); the others are full control with one awkward habit each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Profile {
     /// Outcome A.
@@ -28,11 +29,40 @@ pub enum Profile {
     InclineOnly,
     /// Outcome C: no control point.
     DataOnly,
+    /// Control is refused until the belt runs.
+    ControlWhenRunning,
+    /// Control is always refused, every command is carried out.
+    RefusesButObeys,
+    /// Control is always refused, every command is acknowledged and ignored.
+    RefusesAndIgnores,
+    /// Start alone does not move the belt: it waits for a speed.
+    SpeedAfterStart,
+    /// Start is refused, a speed starts the belt.
+    StartsOnSpeed,
+    /// Pause is acknowledged and the belt runs on.
+    NoPause,
+    /// Targets less than [`DROPPED_UNDER`] apart are acknowledged and dropped.
+    SlowCommands,
 }
+
+/// Spacing below which [`Profile::SlowCommands`] drops a target. More than the second between
+/// the steps of a speed ramp, so the app has to know about it.
+pub const DROPPED_UNDER: Duration = Duration::from_millis(1400);
 
 impl Profile {
     /// Every profile.
-    pub const ALL: [Self; 3] = [Self::FullControl, Self::InclineOnly, Self::DataOnly];
+    pub const ALL: [Self; 10] = [
+        Self::FullControl,
+        Self::InclineOnly,
+        Self::DataOnly,
+        Self::ControlWhenRunning,
+        Self::RefusesButObeys,
+        Self::RefusesAndIgnores,
+        Self::SpeedAfterStart,
+        Self::StartsOnSpeed,
+        Self::NoPause,
+        Self::SlowCommands,
+    ];
 
     /// Name used on the command line and in the report.
     #[must_use]
@@ -41,6 +71,13 @@ impl Profile {
             Self::FullControl => "full-control",
             Self::InclineOnly => "incline-only",
             Self::DataOnly => "data-only",
+            Self::ControlWhenRunning => "control-when-running",
+            Self::RefusesButObeys => "refuses-but-obeys",
+            Self::RefusesAndIgnores => "refuses-and-ignores",
+            Self::SpeedAfterStart => "speed-after-start",
+            Self::StartsOnSpeed => "starts-on-speed",
+            Self::NoPause => "no-pause",
+            Self::SlowCommands => "slow-commands",
         }
     }
 
@@ -53,10 +90,43 @@ impl Profile {
     /// The simulator configuration.
     #[must_use]
     pub const fn config(self) -> SimConfig {
-        match self {
-            Self::FullControl => SimConfig::full_control(),
-            Self::InclineOnly => SimConfig::incline_only(),
-            Self::DataOnly => SimConfig::data_only(),
+        let quirks = match self {
+            Self::FullControl => Quirks::NONE,
+            Self::InclineOnly => return SimConfig::incline_only(),
+            Self::DataOnly => return SimConfig::data_only(),
+            Self::ControlWhenRunning => Quirks {
+                control: ControlAccess::WhileRunning,
+                ..Quirks::NONE
+            },
+            Self::RefusesButObeys => Quirks {
+                control: ControlAccess::RefusedButObeys,
+                ..Quirks::NONE
+            },
+            Self::RefusesAndIgnores => Quirks {
+                control: ControlAccess::RefusedAndIgnores,
+                ..Quirks::NONE
+            },
+            Self::SpeedAfterStart => Quirks {
+                start_needs_speed: true,
+                ..Quirks::NONE
+            },
+            Self::StartsOnSpeed => Quirks {
+                refuse_start: true,
+                starts_on_speed: true,
+                ..Quirks::NONE
+            },
+            Self::NoPause => Quirks {
+                ignores_pause: true,
+                ..Quirks::NONE
+            },
+            Self::SlowCommands => Quirks {
+                target_spacing: DROPPED_UNDER,
+                ..Quirks::NONE
+            },
+        };
+        SimConfig {
+            quirks,
+            ..SimConfig::full_control()
         }
     }
 }

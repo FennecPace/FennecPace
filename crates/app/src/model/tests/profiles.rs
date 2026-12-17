@@ -39,7 +39,7 @@ fn incline_only_profile_shows_speed_unavailable() {
 }
 
 #[test]
-fn incline_only_stop_tells_the_user_to_use_the_console() {
+fn incline_only_stop_ends_the_run_and_sends_the_user_to_the_console() {
     let mut rig = Rig::new(SimConfig::incline_only());
     rig.connect();
     rig.ui(UiIntent::StartFreeRun);
@@ -47,16 +47,18 @@ fn incline_only_stop_tells_the_user_to_use_the_console() {
     rig.ui(UiIntent::Stop);
     rig.advance(secs(1));
     let view = rig.view();
-    assert_eq!(view.notices.command_failure.title, "Stop on the console");
     assert_eq!(view.connection.capabilities.start_stop, Support::No);
-    assert_eq!(
-        view.run.mode,
-        RunMode::Free,
-        "the run waits for the belt to stop"
+    assert_eq!(view.run.mode, RunMode::None, "the run does not wait");
+    assert!(view.run.finished.visible);
+    assert!(
+        view.run.finished.belt_may_move,
+        "the belt still runs: the summary warns"
     );
     rig.ui(UiIntent::Sim(crate::model::SimOp::StopBelt));
     rig.advance(secs(10));
-    assert_eq!(rig.view().run.mode, RunMode::None);
+    let finished = rig.view().run.finished;
+    assert!(finished.visible);
+    assert!(!finished.belt_may_move, "the machine says it stands");
 }
 
 #[test]

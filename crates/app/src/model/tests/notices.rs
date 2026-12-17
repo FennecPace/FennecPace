@@ -7,19 +7,17 @@ use fennecpace_core::units::Speed;
 use fennecpace_ftms::session::CommandOutcome;
 use fennecpace_sim::SimConfig;
 
-use super::{Rig, secs};
+use super::{Rig, no_machine_stop, running_free_on, secs};
 use crate::model::toasts::{BASE_LIFETIME, lifetime};
 use crate::model::view::{RunMode, ToastTone};
 use crate::model::{SimOp, UiIntent};
 
 #[test]
 fn a_blocking_notice_never_expires() {
-    let mut rig = Rig::new(SimConfig::incline_only());
-    rig.connect();
-    rig.ui(UiIntent::StartFreeRun);
-    rig.start_belt();
+    // A machine the app can slow but not stop: the run waits for the console.
+    let mut rig = running_free_on(no_machine_stop());
     rig.ui(UiIntent::Stop);
-    rig.advance(secs(1));
+    rig.advance(secs(30));
     assert_eq!(
         rig.view().notices.command_failure.title,
         "Stop on the console"

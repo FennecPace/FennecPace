@@ -205,6 +205,10 @@ export component SettingsPage inherits Rectangle {
     // Experimental features ("Experimental") and developer-only ones ("Developer").
     in property <[FeatureFlag]> features;
     in property <[FeatureFlag]> developer-features;
+    // The simulated treadmill is switched on: which machine it stands for.
+    in property <bool> simulator-enabled;
+    in property <int> sim-profile;
+    callback set-sim-profile(int);
     in-out property <bool> experimental-open;
     in-out property <bool> developer-open;
     // "Check my treadmill" (preview feature `machine-check`).
@@ -1758,6 +1762,32 @@ export component SettingsPage inherits Rectangle {
                                     toggled(on) => {
                                         root.set-feature(f.key, on);
                                     }
+                                }
+                            }
+                        }
+
+                        // In the order of `fennecpace_scan::sim::Profile::ALL`.
+                        if root.simulator-enabled && !root.searching: VerticalLayout {
+                            padding-top: Theme.space-sm;
+                            spacing: Theme.space-xs;
+
+                            Small {
+                                text: "The simulated treadmill behaves like this one:";
+                                color: Theme.text-muted;
+                            }
+
+                            Choice {
+                                label: "Simulated machine";
+                                options: [
+                                    "Full control", "Incline only", "Data only",
+                                    "Control only while the belt runs",
+                                    "Refuses control, obeys", "Refuses control, ignores commands",
+                                    "Starts with a speed after Start", "Starts only on a speed",
+                                    "Pause does not work", "Drops quick commands",
+                                ];
+                                selected: root.sim-profile;
+                                activated(i) => {
+                                    root.set-sim-profile(i);
                                 }
                             }
                         }

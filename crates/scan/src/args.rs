@@ -28,7 +28,9 @@ Options:
   --output <PATH>       Report file (default fennecpace-scan-<yyyymmdd-hhmmss>.json, UTC)
   --control             Test the control point. MOVES THE BELT. Asks for a typed confirmation
   --simulate [PROFILE]  Inspect a simulated treadmill instead: full-control (default),
-                        incline-only or data-only
+                        incline-only, data-only, control-when-running,
+                        refuses-but-obeys, refuses-and-ignores, speed-after-start,
+                        starts-on-speed, no-pause or slow-commands
   -h, --help            Show this text
   -V, --version         Show the version
 
@@ -136,7 +138,8 @@ where
                     None => Profile::FullControl,
                     Some(n) => Profile::parse(&n).ok_or_else(|| {
                         format!(
-                            "unknown simulator profile {n:?}; use full-control, incline-only or data-only"
+                            "unknown simulator profile {n:?}; use one of: {}",
+                            Profile::ALL.map(Profile::name).join(", ")
                         )
                     })?,
                 });

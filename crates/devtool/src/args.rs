@@ -38,7 +38,9 @@ Options:
   --device <TEXT>         Device: advertised name, address or id (default: the only FTMS device)
   --adapter <INDEX>       Use only this Bluetooth adapter
   --scan <SECONDS>        Scan time, 1 to {MAX_SCAN_SECS} (default {DEFAULT_SCAN_SECS})
-  --simulate [PROFILE]    Use the simulator: full-control (default), incline-only, data-only
+  --simulate [PROFILE]    Use the simulator: full-control (default), incline-only, data-only,
+                          control-when-running, refuses-but-obeys, refuses-and-ignores,
+                          speed-after-start, starts-on-speed, no-pause, slow-commands
   --max-speed <KM/H>      Session speed cap (default {}; at most {})
   --max-incline <%>       Session incline cap (default {}; at most {})
   --raw                   Allow the raw layer. Asks for a second typed confirmation
@@ -192,7 +194,8 @@ where
                     None => Profile::FullControl,
                     Some(n) => Profile::parse(&n).ok_or_else(|| {
                         format!(
-                            "unknown simulator profile {n:?}; use full-control, incline-only or data-only"
+                            "unknown simulator profile {n:?}; use one of: {}",
+                            Profile::ALL.map(Profile::name).join(", ")
                         )
                     })?,
                 });

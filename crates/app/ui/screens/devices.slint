@@ -5,8 +5,8 @@
 
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
-import { Capabilities, ControlResult, Device, DeviceKind, DeviceStatus, LinkState, ScanState, SteppedValue, Support } from "../types.slint";
-import { Banner, Button, ButtonKind, ButtonSize, Chip, ChipSlot, IconName, KeyValue, ListRow, ListRowStyle, PageHeader, Panel, ScrollColumn, SectionLabel, Segmented, Small, Stepper, Switch, Tone } from "../components/kit.slint";
+import { Capabilities, ControlResult, DespiteRefusal, Device, DeviceKind, DeviceStatus, LinkState, ScanState, SteppedValue, Support } from "../types.slint";
+import { Banner, Button, ButtonKind, ButtonSize, Chip, ChipSlot, Choice, IconName, KeyValue, ListRow, ListRowStyle, PageHeader, Panel, ScrollColumn, SectionLabel, Small, Stepper, Switch, Tone } from "../components/kit.slint";
 import { Watch, WatchTone } from "../types.slint";
 
 // Status of a device as a chip: text and tone. Available devices show no chip.
@@ -324,6 +324,7 @@ component TreadmillPanel inherits Panel {
     in property <LinkState> link;
     in property <Capabilities> caps;
     in property <ControlResult> control-result;
+    in property <DespiteRefusal> despite-refusal;
     in property <string> treadmill-name;
     // Set by a narrow column: the row's chip and action go under its text.
     in property <bool> narrow;
@@ -335,6 +336,8 @@ component TreadmillPanel inherits Panel {
     // become its start and a cancel (same cells, nothing moves).
     in property <string> wanted-workout;
     callback request-control();
+    // The user takes back "Allow commands without control".
+    callback withdraw();
     callback start-free-run();
     callback open-workouts();
     callback start-workout();
@@ -345,6 +348,7 @@ component TreadmillPanel inherits Panel {
     property <bool> in-control: root.link == LinkState.in-control;
     property <bool> speed-ok: root.in-control && root.caps.speed-target == Support.yes;
     property <bool> incline-ok: root.in-control && root.caps.incline-target == Support.yes;
+    property <bool> despite: root.despite-refusal == DespiteRefusal.allowed;
     property <bool> control-failed: root.control-result == ControlResult.refused || root.control-result == ControlResult.timed-out;
 
     property <string> link-text: root.link == LinkState.in-control ? "In control"
@@ -388,6 +392,7 @@ component TreadmillPanel inherits Panel {
         : Tone.neutral;
     property <string> control-reserve: "Only one app can control a treadmill at a time. Close other training apps first.";
     property <string> control-hint: root.control-text == "" ? "FennecPace asks for it when a treadmill connects."
+        : root.control-failed && root.despite ? "FennecPace sends commands all the same, as you allowed."
         : root.control-failed ? root.control-reserve
         : root.control-result == ControlResult.granted ? "The treadmill takes targets from FennecPace."
         : root.control-result == ControlResult.pending ? "Waiting for the machine to answer."
@@ -424,10 +429,14 @@ component TreadmillPanel inherits Panel {
                 width: parent.width;
                 height: parent.height;
                 size: ButtonSize.small;
-                text: "Ask again";
-                label: "Request control again";
+                text: root.despite ? "Withdraw" : "Ask again";
+                label: root.despite ? "Do not allow commands without control" : "Request control again";
                 clicked => {
-                    root.request-control();
+                    if root.despite {
+                        root.withdraw();
+                    } else {
+                        root.request-control();
+                    }
                 }
             }
         }
@@ -501,19 +510,16 @@ component TreadmillPanel inherits Panel {
     }
 }
 
-// "Check my treadmill" (feature `machine-check`): one row per treadmill with its Check action
-// in a fixed slot. The simulator also picks the machine it stands for. With nothing to check
-// the panel says how to get there instead of showing a button that does nothing.
+// "Check my treadmill" (feature `machine-check`): one row per treadmill with its Test action
+// in a fixed slot. With nothing to test the panel says how to get there instead of showing a button that does nothing.
 component CheckPanel inherits Panel {
     in property <[Device]> devices;
     // No treadmill in `devices` and no simulator.
     in property <bool> empty;
     in property <bool> simulator;
-    in property <int> profile;
     // Set by a narrow column: the action goes under the text.
     in property <bool> narrow;
     callback check(string);
-    callback set-profile(int);
 
     property <length> action-width: (Theme.dense ? Theme.height-sm * 3.25 : Theme.height-sm * 2.5);
     property <bool> stacked: Theme.small || root.narrow;
@@ -521,12 +527,12 @@ component CheckPanel inherits Panel {
     title: "Check my treadmill";
 
     Small {
-        text: "Finds out what FennecPace can do with a treadmill and writes a report you can share. It only reads and listens for about half a minute; nothing is sent to the belt.";
+        text: "Finds out what works with your treadmill and sets FennecPace up for it. You are asked before the belt moves.";
         wrap: word-wrap;
     }
 
     if root.empty: Small {
-        text: "No treadmill to check yet. Switch the treadmill on, press Scan, then check it here.";
+        text: "No treadmill to test yet. Switch the treadmill on, press Scan, then test it here.";
         color: Theme.text;
         wrap: word-wrap;
     }
@@ -545,8 +551,8 @@ component CheckPanel inherits Panel {
                     max-width: root.stacked ? 100000px : root.action-width;
                     fill: root.stacked;
                     size: ButtonSize.small;
-                    text: "Check";
-                    label: "Check " + d.name;
+                    text: "Test";
+                    label: "Test " + d.name;
                     clicked => {
                         root.check(d.id);
                     }
@@ -557,7 +563,7 @@ component CheckPanel inherits Panel {
         if root.simulator: ListRow {
             divider: true;
             title: "Simulated treadmill";
-            subtitle: "Stands for the machine chosen below";
+            subtitle: "Chosen in Settings, Developer";
             stacked: root.stacked;
             trailing-width: root.action-width;
 
@@ -566,22 +572,12 @@ component CheckPanel inherits Panel {
                 max-width: root.stacked ? 100000px : root.action-width;
                 fill: root.stacked;
                 size: ButtonSize.small;
-                text: "Check";
-                label: "Check the simulated treadmill";
+                text: "Test";
+                label: "Test the simulated treadmill";
                 clicked => {
                     root.check("simulator");
                 }
             }
-        }
-    }
-
-    if root.simulator: Segmented {
-        label: "Simulated machine";
-        size: ButtonSize.small;
-        options: ["Full control", "Incline only", "Data only"];
-        selected: root.profile;
-        activated(i) => {
-            root.set-profile(i);
         }
     }
 }
@@ -858,16 +854,16 @@ export component DevicesPage inherits Rectangle {
     in property <string> last-machine-note;
     in property <ControlResult> control-result;
     in property <string> control-detail;
+    in property <DespiteRefusal> despite-refusal;
+    callback withdraw-despite-refusal();
     in property <int> cap-speed;
     in property <int> cap-incline;
     // Feature `machine-check`: offer "Check my treadmill".
     in property <bool> check-enabled;
-    // The machine the simulator stands for: 0 full control, 1 incline only, 2 data only.
-    in property <int> check-profile;
+    // The machine the simulator stands for, see `CheckPanel`.
 
     // Check the device with this id ("simulator" for the simulator).
     callback check(string);
-    callback set-check-profile(int);
     callback start-scan();
     callback stop-scan();
     callback connect(string);
@@ -1034,6 +1030,10 @@ export component DevicesPage inherits Rectangle {
                     link: root.link;
                     caps: root.capabilities;
                     control-result: root.control-result;
+                    despite-refusal: root.despite-refusal;
+                    withdraw => {
+                        root.withdraw-despite-refusal();
+                    }
                     treadmill-name: root.treadmill-name;
                     narrow: root.details-w / Theme.zoom < 480px;
                     next-step: true;
@@ -1060,13 +1060,9 @@ export component DevicesPage inherits Rectangle {
                     devices: root.devices;
                     empty: !root.has-kind(DeviceKind.treadmill) && !root.simulator-enabled;
                     simulator: root.simulator-enabled;
-                    profile: root.check-profile;
                     narrow: root.details-w / Theme.zoom < 480px;
                     check(id) => {
                         root.check(id);
-                    }
-                    set-profile(i) => {
-                        root.set-check-profile(i);
                     }
                 }
 
@@ -1186,12 +1182,8 @@ export component DevicesPage inherits Rectangle {
                 devices: root.devices;
                 empty: !root.has-kind(DeviceKind.treadmill) && !root.simulator-enabled;
                 simulator: root.simulator-enabled;
-                profile: root.check-profile;
                 check(id) => {
                     root.check(id);
-                }
-                set-profile(i) => {
-                    root.set-check-profile(i);
                 }
             }
 
@@ -1199,6 +1191,10 @@ export component DevicesPage inherits Rectangle {
                 link: root.link;
                 caps: root.capabilities;
                 control-result: root.control-result;
+                despite-refusal: root.despite-refusal;
+                withdraw => {
+                    root.withdraw-despite-refusal();
+                }
                 treadmill-name: root.treadmill-name;
                 request-control => {
                     root.request-control();

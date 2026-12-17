@@ -686,7 +686,8 @@ fn tripwire_a_stale_stored_range_never_widens_what_is_sent() {
     assert!(rig.sim_target() <= 2000);
 }
 
-/// Tripwire: the model reads the stored facts only to show them. No code line of the model
+/// Tripwire: the model reads the stored facts only to show them, but for what a control test
+/// found out, which reaches the controller as habits and through one type only. No code line of the model
 /// that touches the saved list feeds the belt controller, sets the caps or the machine range,
 /// and the machine range the app keeps (`self.capabilities`) is set in one place only: from
 /// the belt controller's `Effect::Connected`, i.e. from the live link. (The stored facts are
@@ -757,6 +758,18 @@ fn tripwire_saved_devices_never_reach_the_belt() {
         }
     }
     assert_eq!(set_range, 1, "the machine range is set in one place");
+    let given = |what: &str| -> usize {
+        files
+            .iter()
+            .map(|(_, code)| code.matches(what).count())
+            .sum()
+    };
+    assert_eq!(given("belt.set_habits("), given("belt.set_habits(habits)"));
+    assert_eq!(
+        given("fn habits(&self) -> Habits"),
+        1,
+        "bounded in one place"
+    );
     let saved = include_str!("../saved.rs");
     let code = saved.split("#[cfg(test)]").next().unwrap_or("");
     for word in ["belt", "Belt", "Gatt", "Effect", "feed(", "Command"] {

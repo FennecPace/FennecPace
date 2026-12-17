@@ -559,6 +559,8 @@ pub struct AppSection {
 /// safety rule of a normal run in force.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ControlTest {
+    /// `"short"` or `"extended"`.
+    pub kind: &'static str,
     /// Why the test ended: `"completed"`, `"user_stop"`, `"link_lost"`, `"step_failed"`,
     /// `"timeout"`, `"control_lost"`, `"could_not_connect"`, `"no_control"` or `"interrupted"`
     /// (the check was closed or the report exported while the test ran).
@@ -570,6 +572,8 @@ pub struct ControlTest {
     /// `"worked"`, `"failed"`, `"not_tested"` or `"not_supported"` (the belt has to be stopped
     /// on the console).
     pub stop: &'static str,
+    /// What the test found out about the machine, as the app will use it.
+    pub findings: ControlFindings,
     /// The steps in order.
     pub steps: Vec<TestStep>,
     /// Most packets kept in `packets`.
@@ -581,22 +585,79 @@ pub struct ControlTest {
     pub packets: Vec<Packet>,
 }
 
+/// What a control test found out. Every value is `null` if the test did not get to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ControlFindings {
+    /// The first sequence that moved the belt: `"start"`, `"start-then-speed"` (the lowest speed
+    /// right after Start), `"speed"` (the lowest speed alone) or `"speed-then-start"`.
+    pub start: Option<&'static str>,
+    /// Control was refused while the belt stood and granted while it ran.
+    pub control_needs_running_belt: Option<bool>,
+    /// Pause stopped the belt. Whether it moved again is the step "resume".
+    pub pause: Option<bool>,
+    /// The shortest time between two commands, in ms, at which every one of a few small speed
+    /// changes was accepted and followed.
+    pub spacing_ms: Option<u16>,
+    /// The belt followed one speed change although control was refused.
+    pub obeys_despite_refusal: Option<bool>,
+}
+
+/// One value written to, or answered by, the Fitness Machine Control Point.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Exchange {
+    /// ms since the test's start.
+    pub t_ms: u64,
+    /// `"app"` for a write, `"treadmill"` for an answer.
+    pub from: &'static str,
+    /// The procedure: `"request_control"`, `"reset"`, `"set_target_speed"`,
+    /// `"set_target_inclination"`, `"start_or_resume"`, `"stop"`, `"pause"` (an answer to the
+    /// last two says `"stop_or_pause"`) or `"other"`.
+    pub procedure: &'static str,
+    /// For an answer: `"accepted"` or the name of the result code, as in
+    /// [`TestStep::response`].
+    pub result: Option<&'static str>,
+    /// The octets as lower-case hex.
+    pub raw_hex: String,
+}
+
+/// What the machine reported at one moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Sample {
+    /// ms since the test's start.
+    pub t_ms: u64,
+    /// Belt speed in 0.01 km/h.
+    pub speed_raw: Option<i32>,
+    /// Inclination in 0.1 %.
+    pub incline_raw: Option<i32>,
+}
+
+/// Most entries of [`TestStep::exchange`] and of [`TestStep::samples`] in one step. All packets
+/// are in [`ControlTest::packets`] as well, within its own limit.
+pub const STEP_LOG_LIMIT: usize = 200;
+
 /// One step of the app's control test.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TestStep {
-    /// `"start"`, `"speed_minimum"`, `"speed_up"`, `"speed_back"`, `"incline_up"`,
-    /// `"incline_back"` or `"stop"`.
+    /// `"console_start"` (the user starts the belt on the console), `"control"`
+    /// (control is asked for with the belt running), `"stop"`,
+    /// `"start_alone"`, `"start_then_speed"`, `"speed_only"`,
+    /// `"speed_then_start"` (tries to start the belt, until one works), `"stop_between"`,
+    /// `"try_anyway"` (one speed change after control was refused), `"spacing"`,
+    /// `"speed_point"`, `"incline_point"`, `"pause"`, `"resume"`, `"reset"`,
+    /// `"control_again"`. Reports of older versions also have a shorter test with `"start"`,
+    /// `"speed_minimum"`, `"speed_up"`, `"speed_back"`, `"incline_up"`, `"incline_back"`.
     pub action: &'static str,
     /// When the step began, ms since the test's start.
     pub t_ms: u64,
     /// How long the step took, in ms.
     pub duration_ms: u64,
-    /// The value asked for: speed in 0.01 km/h, inclination in 0.1 %. `null` for start and stop.
+    /// The value asked for: speed in 0.01 km/h, inclination in 0.1 %, for `"spacing"` the time
+    /// between two commands in ms. `null` for the other steps.
     pub asked_raw: Option<i32>,
     /// The value the belt controller resolved it to (caps and machine range applied); `null`
     /// if nothing was resolved.
     pub sent_raw: Option<i32>,
-    /// `"0.01 km/h"`, `"0.1 %"` or `null`.
+    /// `"0.01 km/h"`, `"0.1 %"`, `"ms"` or `null`.
     pub unit: Option<&'static str>,
     /// What came back: `"accepted"`, a control point result name (`"op_code_not_supported"`,
     /// `"invalid_parameter"`, `"operation_failed"`, `"control_not_permitted"`), `"timeout"`,
@@ -608,6 +669,17 @@ pub struct TestStep {
     pub measured_raw: Option<i32>,
     /// Whether the measured value got to the value sent; `null` if that was not waited for.
     pub reached: Option<bool>,
+    /// What the belt or the deck did: `"reached"`, `"late"` (reached, but
+    /// slowly), `"held"` (went to another value), `"no_change"` or `"refused"`. `null`
+    /// where nothing is measured. An accepted command alone is never
+    /// `"reached"`.
+    pub outcome: Option<&'static str>,
+    /// What was written to the control point during the step and what came back, in order. At
+    /// most [`STEP_LOG_LIMIT`] entries.
+    pub exchange: Vec<Exchange>,
+    /// The speed and inclination the machine reported during the step: each change, and at
+    /// least one per second. At most [`STEP_LOG_LIMIT`] entries.
+    pub samples: Vec<Sample>,
     /// Anything else worth knowing, in plain words.
     pub note: Option<String>,
 }

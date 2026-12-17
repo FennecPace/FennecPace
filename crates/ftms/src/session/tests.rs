@@ -1215,3 +1215,48 @@ fn transport_errors_map_to_gatt_failures() {
     }
     assert_eq!(SubmitError::NotReady.to_string(), "session is not ready");
 }
+
+#[test]
+fn a_command_despite_a_refusal_needs_a_refusal_and_never_outlives_one() {
+    let refused = ControlState::Denied(NoControl::Refused(CommandOutcome::OperationFailed));
+    let mut session = Session::new(SessionConfig::default());
+    run(&mut session, &Peripheral::FULL, Event::LinkUp);
+    respond(&mut session, OpCode::RequestControl, 0x04);
+    assert_eq!(session.control(), refused);
+    let mut out = Vec::new();
+    // Without the explicit call the refusal counts, and a reset is not covered by it.
+    for result in [
+        session.submit(Request::SetTargetSpeed(150), &mut out),
+        session.submit_despite_refusal(Request::Reset, &mut out),
+    ] {
+        assert!(matches!(
+            result,
+            Err(SubmitError::NoControl(NoControl::Refused(_)))
+        ));
+    }
+    assert!(out.is_empty());
+    let result = session.submit_despite_refusal(Request::SetTargetSpeed(150), &mut out);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(writes(&out), vec![vec![0x02, 0x96, 0x00]]);
+    respond(&mut session, OpCode::SetTargetSpeed, 0x01);
+    assert_eq!(session.control(), refused, "still no permission");
+
+    // Control the machine took away is not a refusal of a request: nothing is sent.
+    let mut session = Session::new(SessionConfig::default());
+    run(&mut session, &Peripheral::FULL, Event::LinkUp);
+    respond(&mut session, OpCode::RequestControl, 0x01);
+    feed(
+        &mut session,
+        Event::Notification {
+            characteristic: Characteristic::Status,
+            value: &[0xFF],
+        },
+    );
+    let mut out = Vec::new();
+    assert!(
+        session
+            .submit_despite_refusal(Request::SetTargetSpeed(150), &mut out)
+            .is_err()
+    );
+    assert!(out.is_empty());
+}

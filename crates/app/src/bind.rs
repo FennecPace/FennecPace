@@ -105,6 +105,7 @@ bridge!(one view::DeviceStatus, ui::DeviceStatus { Available, Connecting, Connec
 bridge!(one view::LinkState, ui::LinkState { Disconnected, Connecting, Connected, InControl, Lost });
 bridge!(one view::Support, ui::Support { Unknown, Yes, No });
 bridge!(one view::ControlResult, ui::ControlResult { NotRequested, Pending, Granted, Refused, TimedOut });
+bridge!(one view::DespiteRefusal, ui::DespiteRefusal { No, Offered, Allowed });
 bridge!(one view::RunMode, ui::RunMode { None, Free, Workout });
 bridge!(one view::RunPhase, ui::RunPhase { WaitingForBelt, Running, Paused });
 bridge!(one view::SpeedNote, ui::SpeedNote { None, SpeedingUp, AtSpeed });
@@ -137,6 +138,7 @@ bridge!(one view::CheckStage, ui::CheckStage {
     Closed, Connecting, Reading, Listening, Failed, Result, TestConnecting, TestConfirm, Testing,
 });
 bridge!(one view::CheckVerdict, ui::CheckVerdict { Unknown, Works, ShouldWork, WorksPartly, ControlFailed, DataOnly, NotFtms });
+bridge!(one view::ConsoleAsk, ui::ConsoleAsk { Nothing, Start, Stop });
 bridge!(one view::StepMark, ui::StepMark { Pending, Current, Ok, Warning, Skipped, Failed });
 bridge!(one view::LogStatus, ui::LogStatus { Off, Recording, Full, Stopped });
 bridge!(one ui::QuickAxis, QuickAxis { Speed, Incline });
@@ -240,6 +242,7 @@ fn connection(w: &ui::AppWindow, n: &view::ConnectionView, p: Option<&view::Conn
         last_machine_note => set_last_machine_note via s,
         control_result => set_control_result,
         control_detail => set_control_detail,
+        despite_refusal => set_despite_refusal,
         watch => set_watch via watch,
     });
 }
@@ -300,6 +303,7 @@ fn run(w: &ui::AppWindow, n: &view::RunView, p: Option<&view::RunView>) {
         finished => set_finished via |f: &view::FinishedView| ui::RunFinished {
             visible: f.visible,
             workout: f.workout,
+            belt_may_move: f.belt_may_move,
             detail: run_detail(&f.detail),
             plan: model(&f.plan, profile_bar),
             plan_peak: f.plan_peak,
@@ -903,12 +907,22 @@ fn check(w: &ui::AppWindow, n: &view::CheckView, p: Option<&view::CheckView>) {
             detail: s(&r.detail),
             mark: r.mark.into(),
         }),
+        test_rows_note => set_test_rows_note,
+        test_step => set_test_step,
+        test_step_count => set_test_step_count,
+        test_step_title => set_test_step_title,
+        test_step_detail => set_test_step_detail,
+        test_console => set_test_console,
         test_message => set_test_message,
         test_speed => set_test_speed,
         test_incline => set_test_incline,
         test_link_lost => set_test_link_lost,
         test_stopping => set_test_stopping,
         test_done => set_test_done,
+        test_question => set_test_question,
+        test_simulated => set_test_simulated,
+        test_sim_start => set_test_sim_start,
+        test_sim_stop => set_test_sim_stop,
         test_summary => set_test_summary via |v: &Vec<view::Fact>| model(v, fact),
     });
 }
@@ -1271,6 +1285,12 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(Check, on_close, || UiIntent::CloseCheck);
     on!(Check, on_export_report, || UiIntent::ExportCheck);
     on!(Check, on_start_control_test, || UiIntent::StartControlTest);
+    on!(Check, on_answer_control_test, |yes| {
+        UiIntent::AnswerControlTest(yes)
+    });
+    on!(Check, on_allow_despite_refusal, |on| {
+        UiIntent::AllowDespiteRefusal(on)
+    });
     on!(Check, on_confirm_control_test, || {
         UiIntent::ConfirmControlTest
     });

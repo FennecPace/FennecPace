@@ -4,6 +4,7 @@ name: CI
 # minutes; CI runs only on main and on tags.
 #
 # - A push to main is checked (format, lint, tests). No packages.
+#   A push with only texts and pictures (`*.md`, `help/`) runs nothing.
 # - A push to any other branch runs nothing.
 # - A tag `v*` is checked and packaged, and the packages are published as a GitHub release,
 #   only when the checks and every package succeeded.
@@ -15,6 +16,9 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    # A push that changes only texts and pictures needs no check. GitHub does not look at this
+    # for a tag: a release is always checked and built.
+    paths-ignore: ["**.md", "help/**"]
   workflow_dispatch:
 
 concurrency:

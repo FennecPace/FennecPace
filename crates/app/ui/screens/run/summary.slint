@@ -1,10 +1,11 @@
-// The end of a run: its summary, in place of the run screen once the belt stands. The run is
+// The end of a run: its summary, in place of the run screen once the belt stands, or at once
+// on a treadmill the app cannot stop (then with a warning that the belt may move). The run is
 // saved in the History by then; Finish only closes this screen, Discard deletes the run after
 // a confirmation. The figures, the chart and the laps are the History's detail of the run
 // (`DetailColumn`), so both always show the same thing. After a workout the planned profile
 // stands above them, with how much of it was done.
 //
-// Nothing here talks to the treadmill: no Stop, no targets. The belt stands.
+// Nothing here talks to the treadmill: no Stop, no targets.
 //
 //   compact                         phone layout
 //   workout                         the run was a workout (titles, the plan)
@@ -14,7 +15,7 @@
 
 import { HrZone, RunFinished } from "../../types.slint";
 import {
-    Theme, Button, ButtonKind, ButtonSize, Panel, Scrim, Sheet, Small, Title, WorkoutProfile,
+    Theme, Banner, Tone, Button, ButtonKind, ButtonSize, Panel, Scrim, Sheet, Small, Title, WorkoutProfile,
 } from "../../components/kit.slint";
 import { DetailColumn } from "../history/parts.slint";
 
@@ -62,6 +63,12 @@ export component RunSummaryScreen inherits Rectangle {
                 color: Theme.text-muted;
                 overflow: elide;
             }
+        }
+
+        if root.finished.belt-may-move: Banner {
+            title: "The belt may still be moving";
+            text: "Stop it on the console or pull the safety key.";
+            tone: Tone.danger;
         }
 
         if root.finished.plan.length > 0: Panel {

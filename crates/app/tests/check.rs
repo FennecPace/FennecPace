@@ -27,12 +27,13 @@ use fennecpace::ui::{
 use fennecpace::{Options, attach};
 use slint::{ComponentHandle, Model};
 
-const LIMIT: Duration = Duration::from_secs(150);
+const LIMIT: Duration = Duration::from_secs(400);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Start,
     Checking,
+    Declined,
     Exported,
     Confirm,
     Testing,
@@ -128,7 +129,12 @@ fn check_export_and_control_test_with_the_simulator_in_the_real_window() {
                         check.invoke_check_device("simulator".into());
                         Some(Stage::Checking)
                     }
-                    Stage::Checking
+                    // The question comes by itself. "Not now" leaves the result of the reading.
+                    Stage::Checking if check.get_stage() == CheckStage::TestConfirm => {
+                        check.invoke_cancel_control_test();
+                        Some(Stage::Declined)
+                    }
+                    Stage::Declined
                         if check.get_stage() == CheckStage::Result
                             && check.get_verdict() == CheckVerdict::ShouldWork
                             && check.get_can_test() =>
@@ -162,6 +168,7 @@ fn check_export_and_control_test_with_the_simulator_in_the_real_window() {
                         *summary.borrow_mut() = check
                             .get_test_summary()
                             .iter()
+                            .take(3)
                             .map(|f| (f.key.to_string(), f.value.to_string()))
                             .collect();
                         check.invoke_export_report();

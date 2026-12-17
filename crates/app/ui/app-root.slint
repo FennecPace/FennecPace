@@ -306,6 +306,10 @@ export component AppRoot inherits Rectangle {
                     last-machine-note: Connection.last-machine-note;
                     control-result: Connection.control-result;
                     control-detail: Connection.control-detail;
+                    despite-refusal: Connection.despite-refusal;
+                    withdraw-despite-refusal => {
+                        Check.allow-despite-refusal(false);
+                    }
                     cap-speed: Settings.cap-speed;
                     cap-incline: Settings.cap-incline;
                     treadmill-name: Connection.treadmill-name;
@@ -353,12 +357,8 @@ export component AppRoot inherits Rectangle {
                         Settings.type-value(k, n, t);
                     }
                     check-enabled: Check.enabled;
-                    check-profile: Check.sim-profile;
                     check(id) => {
                         Check.check-device(id);
-                    }
-                    set-check-profile(i) => {
-                        Check.set-sim-profile(i);
                     }
                     watch: Connection.watch;
                     set-watch(on) => {
@@ -545,6 +545,11 @@ export component AppRoot inherits Rectangle {
                 }
 
                 if Nav.page == Page.settings: SettingsPage {
+                    simulator-enabled: Connection.simulator-enabled;
+                    sim-profile: Check.sim-profile;
+                    set-sim-profile(i) => {
+                        Check.set-sim-profile(i);
+                    }
                     compact: root.phone;
                     units: Settings.units;
                     auto-lap: Settings.auto-lap;
@@ -1094,6 +1099,17 @@ export component AppRoot inherits Rectangle {
         test-stopping: Check.test-stopping;
         test-done: Check.test-done;
         test-summary: Check.test-summary;
+        test-question: Check.test-question;
+        test-rows-note: Check.test-rows-note;
+        test-step: Check.test-step;
+        test-step-count: Check.test-step-count;
+        test-step-title: Check.test-step-title;
+        test-step-detail: Check.test-step-detail;
+        test-console: Check.test-console;
+        test-simulated: Check.test-simulated;
+        test-sim-start: Check.test-sim-start;
+        test-sim-stop: Check.test-sim-stop;
+        despite-refusal: Connection.despite-refusal;
         close-confirm: Notices.close;
         stop-latched: Run.stop-latched;
         cancel => {
@@ -1107,6 +1123,19 @@ export component AppRoot inherits Rectangle {
         }
         start-control-test => {
             Check.start-control-test();
+        }
+        answer-control-test(yes) => {
+            Check.answer-control-test(yes);
+        }
+        allow-despite-refusal(on) => {
+            Check.allow-despite-refusal(on);
+        }
+        // The simulated machine's own console, never the control point.
+        sim-start => {
+            SimConsole.start-belt();
+        }
+        sim-stop => {
+            SimConsole.stop-belt();
         }
         confirm-control-test => {
             Check.confirm-control-test();

@@ -21,10 +21,14 @@
 //!   location. Fresh values replace stored ones whenever they differ. They are shown, marked as
 //!   from the last connection, and nothing else: the belt controller never sees them. When a
 //!   link comes up it gets the ranges the machine reports on that link, as always.
+//! - What a control test found out about a treadmill ([`ControlFacts`]) is the one thing that is
+//!   handed to the belt controller, as habits that raise no limit. It is dropped when the
+//!   treadmill reports other features or ranges than it did then.
 
 use fennecpace_core::session::UnixMillis;
 
 use super::local_time::{self, UtcOffset};
+use super::steering::ControlFacts;
 use super::types::FoundKind;
 use super::view::Capabilities;
 
@@ -64,6 +68,8 @@ pub struct Learned {
     pub control: Option<bool>,
     /// Heart-rate sensor: the Body Sensor Location it reported, raw. `None`: not read.
     pub location: Option<u8>,
+    /// Treadmill: what a control test found out, for the belt controller.
+    pub facts: Option<ControlFacts>,
 }
 
 /// The remembered devices, most recently used first. See the [module documentation](self).
@@ -168,6 +174,17 @@ impl SavedDevices {
         };
         let changed = entry.learned.location != Some(location);
         entry.learned.location = Some(location);
+        changed
+    }
+
+    /// Replaces what a control test found out about the saved treadmill `id`. Returns whether
+    /// anything changed; an id that is not saved changes nothing.
+    pub fn learn_facts(&mut self, id: &str, facts: Option<ControlFacts>) -> bool {
+        let Some(entry) = self.list.iter_mut().find(|d| d.id == id) else {
+            return false;
+        };
+        let changed = entry.learned.facts != facts;
+        entry.learned.facts = facts;
         changed
     }
 

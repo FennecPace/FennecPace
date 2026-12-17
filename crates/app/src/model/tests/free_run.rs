@@ -307,3 +307,87 @@ fn stop_is_shown_as_stopping_from_the_hold_until_the_run_ends() {
     assert_eq!(run.mode, RunMode::None);
     assert!(!run.stopping, "nothing is being stopped without a run");
 }
+
+/// A free run on a machine that reports its range as 0.5 to 12.0 mph in steps of 0.1 mph.
+fn run_on_a_machine_in_miles(units: Units, cap_speed: u16) -> Rig {
+    let settings = Settings {
+        units,
+        cap_speed,
+        ..super::rig_settings()
+    };
+    let mut config = SimConfig::full_control();
+    config.speed_range = fennecpace_ftms::codec::range::SpeedRange::new(80, 1932, 16).unwrap();
+    let mut rig = Rig::with(settings, Some("simulated-treadmill"), config);
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig
+}
+
+fn last_speed_written(rig: &Rig, from: usize) -> Option<u16> {
+    rig.writes_since(from).iter().rev().find_map(|r| match r {
+        Request::SetTargetSpeed(speed) => Some(*speed),
+        _ => None,
+    })
+}
+
+#[test]
+fn plus_and_minus_step_a_tenth_of_a_mile_on_a_machine_that_counts_in_miles() {
+    // The machine decides, not the display unit.
+    for units in [Units::Metric, Units::Imperial] {
+        let mut rig = run_on_a_machine_in_miles(units, 2000);
+        rig.ui(UiIntent::RequestSpeed(1320)); // 8.2 mph
+        rig.advance(secs(40));
+        // 8.3, 8.4, 8.3 mph.
+        for (delta, sent) in [(10, 1336), (10, 1352), (-10, 1336)] {
+            let from = rig.write_count();
+            rig.ui(UiIntent::RequestSpeedDelta(delta));
+            rig.advance(secs(5));
+            assert_eq!(last_speed_written(&rig, from), Some(sent), "{units:?}");
+        }
+        // Presses in quick succession add up: 8.6 mph.
+        let from = rig.write_count();
+        for _ in 0..3 {
+            rig.ui(UiIntent::RequestSpeedDelta(10));
+        }
+        rig.advance(secs(5));
+        assert_eq!(last_speed_written(&rig, from), Some(1385), "{units:?}");
+    }
+}
+
+#[test]
+fn a_quick_speed_goes_to_the_nearest_tenth_of_a_mile_and_its_button_is_marked() {
+    use crate::model::view::QuickState;
+    let mut rig = run_on_a_machine_in_miles(Units::Metric, 2000);
+    let from = rig.write_count();
+    rig.ui(UiIntent::QuickSpeed(1000));
+    let marked = |rig: &Rig| -> Vec<(i32, QuickState)> {
+        rig.view()
+            .run
+            .quick_speeds
+            .iter()
+            .filter(|b| b.state != QuickState::None)
+            .map(|b| (b.value, b.state))
+            .collect()
+    };
+    assert_eq!(marked(&rig), [(1000, QuickState::Requested)]);
+    rig.advance(secs(40));
+    assert_eq!(last_speed_written(&rig, from), Some(998)); // 6.2 mph
+    assert_eq!(marked(&rig).iter().map(|m| m.0).collect::<Vec<_>>(), [1000]);
+}
+
+#[test]
+fn the_cap_holds_on_a_machine_that_counts_in_miles() {
+    let mut rig = run_on_a_machine_in_miles(Units::Metric, 1200);
+    // 12.0 km/h is nearest to 7.5 mph, which is above the cap: 7.4 mph, without a warning.
+    let from = rig.write_count();
+    rig.ui(UiIntent::QuickSpeed(1200));
+    assert!(rig.view().notices.toasts.is_empty());
+    rig.advance(secs(40));
+    assert_eq!(last_speed_written(&rig, from), Some(1191));
+    // One more press stops at the cap and says so.
+    rig.ui(UiIntent::RequestSpeedDelta(10));
+    assert_eq!(rig.view().notices.toasts[0].title, "Target limited");
+    rig.advance(secs(5));
+    assert_eq!(last_speed_written(&rig, from), Some(1200));
+}

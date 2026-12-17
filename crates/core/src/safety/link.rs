@@ -23,8 +23,9 @@
 //!   an FTMS request only from an `AuthorizedWrite` or a [`SafeCommand`]; it does not name the
 //!   FTMS request type at all. A test in that module checks this against the source text.
 //!
-//! [`SafeCommand`] covers what needs no gate: Request Control, Stop and Pause. Stopping or
-//! pausing the belt is never held back by a missing confirmation.
+//! [`SafeCommand`] covers what cannot speed the belt up: Request Control, Stop, Pause and Reset.
+//! Stopping or pausing the belt is never held back by a missing confirmation. Reset is part of
+//! a control test; the controller sends it only with the gate open and the belt standing.
 //!
 //! # Carrying on without a confirmation
 //!
@@ -242,7 +243,7 @@ impl AuthorizedWrite {
     }
 }
 
-/// A command that needs no gate because it cannot speed the belt up or move the deck.
+/// A command that needs no gate because it cannot speed the belt up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SafeCommand {
     /// Ask the machine for control permission.
@@ -251,6 +252,9 @@ pub enum SafeCommand {
     Stop,
     /// Pause the belt (safety rule 8).
     Pause,
+    /// Reset the machine: it stops the belt if it runs, and control is lost. The deck may go
+    /// level. The controller sends it only while the belt stands and the gate is open.
+    Reset,
 }
 
 impl SafeCommand {
@@ -261,6 +265,7 @@ impl SafeCommand {
             Self::RequestControl => Request::RequestControl,
             Self::Stop => Request::StopOrPause(StopKind::Stop),
             Self::Pause => Request::StopOrPause(StopKind::Pause),
+            Self::Reset => Request::Reset,
         }
     }
 }
@@ -1123,6 +1128,7 @@ mod tests {
             SafeCommand::Pause.request(),
             Request::StopOrPause(StopKind::Pause)
         );
+        assert_eq!(SafeCommand::Reset.request(), Request::Reset);
     }
 
     #[test]

@@ -514,6 +514,8 @@ mod tests {
             speed_control: speed,
             incline_control: incline,
             stop: "worked",
+            kind: "short",
+            findings: crate::report::ControlFindings::default(),
             steps: Vec::new(),
             packet_limit: 0,
             packets_dropped: 0,

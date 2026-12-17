@@ -118,6 +118,7 @@ pub mod foot_pod;
 pub mod history;
 pub mod journal;
 pub mod local_time;
+mod miles;
 mod pace_intent;
 pub mod pace_zones;
 mod present;
@@ -126,6 +127,7 @@ pub mod safety_notice;
 pub mod saved;
 pub mod sensor;
 pub mod settings;
+pub mod steering;
 pub mod text;
 pub mod toasts;
 pub mod transfer;
@@ -146,8 +148,8 @@ pub(crate) mod tests;
 use std::time::Duration;
 
 use fennecpace_core::control::belt::{
-    BeltCommand, BeltController, Effect, Input as BeltInput, Intent, ReconnectOffer, StopState,
-    TargetView,
+    BeltCommand, BeltController, Effect, Habits, Input as BeltInput, Intent, ReconnectOffer,
+    StopState, TargetView,
 };
 use fennecpace_core::control::follow::{MachineChange, Motion};
 use fennecpace_core::control::targets::RampRate;
@@ -166,7 +168,8 @@ use fennecpace_core::workout::target::{PaceTable, TodayOffset};
 use fennecpace_ftms::codec::range::{InclinationRange, SpeedRange};
 use fennecpace_ftms::codec::treadmill_data::TreadmillData;
 use fennecpace_ftms::session::{
-    Capabilities, Characteristic, CommandOutcome, ControlState, Event, RangeReport, SessionState,
+    Action, Capabilities, Characteristic, CommandOutcome, ControlState, Event, RangeReport,
+    SessionState,
 };
 use fennecpace_scan::runlog::IntentSource;
 
@@ -182,6 +185,7 @@ use self::settings::{
     GENTLE_STOP_SPEED_STEP, RAMP_RATE_RANGE, RAMP_RATE_STEP, RampPreset, Settings, step_i16,
     step_u16,
 };
+use self::steering::ControlFacts;
 use self::text::Notice;
 use self::toasts::{Axis, ToastKey, Toasts};
 use self::troubleshoot::DebugExport;
@@ -371,6 +375,9 @@ struct RunState {
     stopping: bool,
     /// The machine confirmed a stop since `stopping` was set.
     stop_confirmed: bool,
+    /// The app can neither stop nor slow this machine, as far as the last usable link showed.
+    /// Remembered for the time the link is down: nothing will come of a Stop held for it.
+    beyond_control: bool,
     flash: LapFlash,
     console: Option<ConsoleNotice>,
     /// Speed and incline as the toast about console changes in a free run names them.
@@ -416,6 +423,9 @@ struct FinishedRun {
     id: RunId,
     /// The plan that was run, after a workout.
     plan: Option<FinishedPlan>,
+    /// The run ended without word from the machine that the belt stands: the summary warns
+    /// until the machine says so.
+    belt_may_move: bool,
 }
 
 /// What a finished workout's summary shows of its plan.
@@ -466,6 +476,8 @@ pub struct App {
     sensor: HrSensor,
     /// The Bluetooth devices the user has connected (never the simulated ones).
     saved: SavedDevices,
+    /// What a control test found out about the simulated treadmill, until the app closes.
+    sim_facts: Option<ControlFacts>,
     /// Why the last connect of a treadmill failed, by its key, for its card.
     treadmill_note: Option<(String, String)>,
     /// Why the last connect of a sensor failed, by its key, for its card.
@@ -577,6 +589,7 @@ impl App {
             sim: None,
             sensor: HrSensor::default(),
             saved: SavedDevices::default(),
+            sim_facts: None,
             treadmill_note: None,
             sensor_note: None,
             sim_sensor_faults: (true, true),
@@ -947,7 +960,14 @@ impl App {
                 }
             }
             Input::CheckStage(stage) => self.check.stage(stage),
-            Input::CheckDone(done) => self.check.done(*done),
+            Input::CheckDone(done) => {
+                self.check.done(*done);
+                // One test: after the reading it goes on by itself, up to the question before
+                // the belt moves.
+                if !self.safety.due {
+                    self.check_intent(UiIntent::StartControlTest);
+                }
+            }
             Input::CheckFailed(reason) => self.check.failed(reason),
             Input::Exported(result) => self.check.exported(result),
             Input::RunsLoaded(list) => {
@@ -1031,10 +1051,14 @@ impl App {
 
     fn effect(&mut self, effect: Effect) {
         self.journal.effect(&effect);
+        if let Effect::Gatt(Action::Write { value, .. }) = &effect {
+            self.check.sent(value);
+        }
         match effect {
             Effect::Gatt(action) => self.out.push(Command::Gatt(action)),
             Effect::Connected { capabilities, .. } => {
                 self.capabilities = Some(capabilities);
+                self.steer();
                 self.backoff.reset();
                 self.failed = None;
                 self.remember_treadmill();
@@ -1140,6 +1164,8 @@ impl App {
                     Intent::SetSpeed(_) => Some(Kind::Speed),
                     Intent::SetIncline(_) => Some(Kind::Incline),
                     Intent::Start => Some(Kind::Start),
+                    Intent::RequestControl => Some(Kind::Control),
+                    Intent::Reset => Some(Kind::Reset),
                     _ => None,
                 };
                 if let Some(kind) = kind {
@@ -1174,11 +1200,14 @@ impl App {
                 self.start_over();
                 self.block(text::start_on_console(), &[]);
             }
-            Effect::PauseHoldsTimerOnly => self.toast(
-                ToastKey::PauseTimerOnly,
-                &text::pause_timer_only(),
-                ToastTone::Warning,
-            ),
+            Effect::PauseHoldsTimerOnly => {
+                let notice = text::pause_timer_only();
+                self.check.belt_event(&BeltEvent::NotSent {
+                    kind: Kind::Pause,
+                    why: "The treadmill takes no Pause from the app.".to_owned(),
+                });
+                self.toast(ToastKey::PauseTimerOnly, &notice, ToastTone::Warning);
+            }
             Effect::PlanTimer(timer) => {
                 if let Some(run) = &mut self.run {
                     run.held_by_user = timer == fennecpace_core::control::belt::PlanTimer::Hold;
@@ -1214,7 +1243,9 @@ impl App {
             BeltCommand::Incline(_) => Some(Kind::Incline),
             BeltCommand::Start => Some(Kind::Start),
             BeltCommand::Stop => Some(Kind::Stop),
-            BeltCommand::Pause | BeltCommand::RequestControl => None,
+            BeltCommand::Pause => Some(Kind::Pause),
+            BeltCommand::RequestControl => Some(Kind::Control),
+            BeltCommand::Reset => Some(Kind::Reset),
         };
         // A command replaced or dropped by the app itself is not an answer of the machine.
         if let Some(kind) = kind
@@ -1245,7 +1276,8 @@ impl App {
             BeltCommand::Start
             | BeltCommand::Stop
             | BeltCommand::Pause
-            | BeltCommand::RequestControl => None,
+            | BeltCommand::RequestControl
+            | BeltCommand::Reset => None,
         };
         if axis == Some(Axis::Speed)
             && let Some(w) = self.run.as_mut().and_then(|r| r.workout.as_mut())
@@ -1540,6 +1572,111 @@ impl App {
         if self.saved.learn_machine(&id, &machine, control) {
             self.save_devices();
         }
+    }
+
+    // --- what a control test found out ------------------------------------------------------
+
+    /// What is known about the connected treadmill from a control test.
+    fn facts(&self) -> Option<&ControlFacts> {
+        match self.device.as_ref()? {
+            DeviceId::Simulator => self.sim_facts.as_ref(),
+            DeviceId::Ble(id) => self.saved.get(id)?.learned.facts.as_ref(),
+        }
+    }
+
+    /// Stores `facts` for the connected treadmill: with the saved device, or for the simulated
+    /// one until the app closes.
+    fn keep_facts(&mut self, facts: Option<ControlFacts>) {
+        match &self.device {
+            None => {}
+            Some(DeviceId::Simulator) => self.sim_facts = facts,
+            Some(DeviceId::Ble(id)) => {
+                let id = id.clone();
+                if self.saved.learn_facts(&id, facts) {
+                    self.save_devices();
+                }
+            }
+        }
+    }
+
+    /// The treadmill has just said what it is: hands the belt controller what
+    /// a control test found out about it, or drops that if the treadmill has changed since.
+    fn steer(&mut self) {
+        let mark = self.mark();
+        let known = self.facts().cloned();
+        let habits = match (&mark, &known) {
+            (Some(mark), Some(facts)) if facts.machine == *mark => facts.habits(),
+            (Some(_), Some(_)) => {
+                self.journal
+                    .remark(&"the treadmill reports other features: control test findings dropped");
+                self.keep_facts(None);
+                Habits::default()
+            }
+            // Not everything could be read this time: nothing is used and nothing is lost.
+            _ => Habits::default(),
+        };
+        self.belt.set_habits(habits);
+        if habits != Habits::default() {
+            self.journal
+                .remark(&format_args!("control test findings in use: {habits:?}"));
+        }
+    }
+
+    /// Takes over what a control test that just ended found out.
+    fn learn_control(&mut self) {
+        let found = self.check.take_found();
+        let mark = self.mark();
+        if let (Some(mut found), Some(mark)) = (found, mark) {
+            found.machine = mark;
+            let mut facts = self.facts().cloned().unwrap_or_default();
+            facts.merge(&found);
+            self.journal
+                .remark(&format_args!("control test found: {found:?}"));
+            self.keep_facts(Some(facts));
+        }
+        self.use_facts();
+    }
+
+    /// What the connected treadmill says about itself, to compare.
+    fn mark(&self) -> Option<String> {
+        self.capabilities.as_ref().and_then(steering::machine_mark)
+    }
+
+    /// Hands the stored findings to the belt controller again.
+    fn use_facts(&mut self) {
+        let mark = self.mark();
+        let habits = self
+            .facts()
+            .filter(|facts| mark.as_ref() == Some(&facts.machine))
+            .map_or_else(Habits::default, ControlFacts::habits);
+        let _none = self.belt.probe_spacing(None);
+        self.belt.set_habits(habits);
+    }
+
+    /// The user allows commands to a treadmill that refuses control, or takes that back. Only
+    /// after a test in which it obeyed, and not from within a run; taking it back works always.
+    fn allow_despite_refusal(&mut self, allowed: bool) {
+        if allowed && self.run.is_some() {
+            return;
+        }
+        let Some(mut facts) = self.facts().cloned() else {
+            return;
+        };
+        if allowed && facts.obeys_despite_refusal != Some(true) {
+            return;
+        }
+        if facts.despite_refusal_allowed == allowed {
+            return;
+        }
+        facts.despite_refusal_allowed = allowed;
+        let what = if allowed {
+            "the user allows commands although the treadmill refuses control"
+        } else {
+            "the user no longer allows commands without control"
+        };
+        self.journal.remark(&what);
+        self.keep_facts(Some(facts));
+        self.use_facts();
     }
 
     fn save_workouts(&mut self) {
@@ -1983,7 +2120,17 @@ impl App {
 
     /// The link is up and the write gate is open: the app can act on the belt.
     fn link_ok(&self) -> bool {
-        self.link == Link::Up && self.session_ready() && self.belt.gate() == GateState::Open
+        self.link == Link::Up
+            && self.session_ready()
+            && (self.belt.gate() == GateState::Open || self.takes_no_commands())
+    }
+
+    /// The machine on this link only sends data. After a reconnect there is nothing to confirm:
+    /// no write is possible, whatever the answer. The gate itself stays closed, so should the
+    /// machine take commands later on this link, the confirmation is asked for then.
+    fn takes_no_commands(&self) -> bool {
+        self.belt.mode() == Some(fennecpace_core::control::belt::ProductMode::Coach)
+            && !self.belt.can_stop_or_slow()
     }
 
     fn timers_should_run(&self) -> bool {
@@ -2111,6 +2258,17 @@ impl App {
 
     /// Runs after every input: timers, workout targets, end of a stopping run.
     fn settle(&mut self) {
+        if self.link == Link::Up && self.session_ready() {
+            let beyond_control = !self.belt.can_stop_or_slow();
+            if let Some(run) = &mut self.run {
+                run.beyond_control = beyond_control;
+            }
+        }
+        if self.belt_reported_stopped()
+            && let Some(finished) = &mut self.finished
+        {
+            finished.belt_may_move = false;
+        }
         self.sync_timers();
         self.push_targets();
         // A stop that still waits for the machine's first report after a reconnect is not
@@ -2120,6 +2278,7 @@ impl App {
             run.stopping
                 && self.link == Link::Up
                 && self.session_ready()
+                && !(self.belt.machine().belt_moving() && self.check.waits_for_standstill())
                 && (run.stop_confirmed
                     || (self.belt.stop_state() == StopState::Idle
                         && !self.belt.stop_expired()
@@ -2131,7 +2290,16 @@ impl App {
         let expired = self.closing == Closing::No
             && self.belt.stop_expired()
             && self.run.as_ref().is_some_and(|run| run.stopping);
-        if finished || expired {
+        // The app has no way left to stop or slow this machine: only the user can. The run does
+        // not wait for that. A close and a control test end their run themselves.
+        let beyond_control = self.closing == Closing::No
+            && !self.check.is_testing()
+            && self.link == Link::Up
+            && self.session_ready()
+            && self.belt.stop_state() == StopState::Idle
+            && !self.belt.can_stop_or_slow()
+            && self.run.as_ref().is_some_and(|run| run.stopping);
+        if finished || expired || beyond_control {
             self.finish_run(true);
         }
         self.settle_close();
@@ -2228,10 +2396,18 @@ impl App {
         let machine = self.belt.machine();
         Belt {
             link_ok: self.link_ok(),
-            in_control: self.belt.control().is_usable(),
+            in_control: self.belt.may_command(),
+            granted: self.belt.control().is_usable(),
+            refused: matches!(
+                self.belt.control(),
+                ControlState::Denied(fennecpace_ftms::session::NoControl::Refused(_))
+            ),
             asking_control: self.belt.regaining_control(),
             link_idle: self.link == Link::Idle,
             running: machine.belt_running(),
+            standing: self.belt.belt_stands(),
+            stopping: self.belt.stop_state() != StopState::Idle,
+            ramp_step: i32::from(self.belt.ramp().step.get()),
             speed: machine.measured_speed().map(|s| i32::from(s.centi_kmh())),
             incline: machine
                 .measured_incline()
@@ -2244,15 +2420,16 @@ impl App {
         }
     }
 
-    /// What the belt controller would write now on each axis: caps and machine range applied.
+    /// What the belt controller would write on each axis once it may command the machine: caps and
+    /// machine range applied.
     fn test_plan(&self) -> Plan {
         Plan {
-            speed: self.belt.speed_bounds().ok().map(|b| Bounds {
+            speed: self.belt.speed_bounds_with_control().map(|b| Bounds {
                 low: i32::from(b.lowest().centi_kmh()),
                 high: i32::from(b.highest().centi_kmh()),
                 step: i32::from(b.limits().increment().get()),
             }),
-            incline: self.belt.incline_bounds().ok().map(|b| Bounds {
+            incline: self.belt.incline_bounds_with_control().map(|b| Bounds {
                 low: i32::from(b.lowest().deci_percent()),
                 high: i32::from(b.highest().deci_percent()),
                 step: i32::from(b.limits().increment().get()),
@@ -2265,8 +2442,12 @@ impl App {
         if !self.check.is_open() {
             return;
         }
+        let testing = self.check.is_testing();
         let wishes = self.check.poll(&self.belt_snapshot(), self.test_plan());
         self.grant(wishes);
+        if testing && !self.check.is_testing() {
+            self.learn_control();
+        }
     }
 
     /// Does what the check asked for.
@@ -2311,12 +2492,35 @@ impl App {
             return;
         }
         let asked = self.journal.scope(&IntentSource::Check);
+        if let Some(habits) = self.check.habits() {
+            self.belt.set_habits(habits);
+        }
+        if !matches!(ask, Ask::Pace { .. }) {
+            let _none = self.belt.probe_spacing(None);
+        }
         match ask {
             Ask::Start => self.intent_to_belt(Intent::Start),
             Ask::Speed(value) => self.intent_to_belt(Intent::SetSpeed(speed_of(i64::from(value)))),
             Ask::Incline(value) => {
                 self.intent_to_belt(Intent::SetIncline(incline_of(i64::from(value))));
             }
+            Ask::Pause => self.intent_to_belt(Intent::Pause),
+            Ask::Control => self.intent_to_belt(Intent::RequestControl),
+            Ask::Pace { ms, goal } => {
+                let spacing = Duration::from_millis(u64::from(ms));
+                if self.belt.probe_spacing(Some(spacing)).is_some() {
+                    self.intent_to_belt(Intent::SetSpeed(speed_of(i64::from(goal))));
+                } else {
+                    self.check.belt_event(&BeltEvent::NotSent {
+                        kind: Kind::Speed,
+                        why: "Faster than your ramp, so the app never needs it.".to_owned(),
+                    });
+                }
+            }
+            Ask::Reset => self.intent_to_belt(Intent::Reset),
+            // The test goes on, and so does its run.
+            Ask::Halt => self.intent_to_belt(Intent::Stop),
+            Ask::Finish => self.finish_run(false),
             Ask::Stop => self.stop(),
         }
         self.journal.scope(&asked);
@@ -2405,6 +2609,17 @@ impl App {
                 }
                 self.check.request_test().into_iter().collect()
             }
+            UiIntent::AnswerControlTest(yes) => {
+                let wish = self.check.answer_test(yes);
+                if let Some(habits) = self.check.habits() {
+                    self.belt.set_habits(habits);
+                }
+                wish.into_iter().collect()
+            }
+            UiIntent::AllowDespiteRefusal(allowed) => {
+                self.allow_despite_refusal(allowed);
+                return;
+            }
             UiIntent::ConfirmControlTest => {
                 if self.run.is_some() || !self.link_ok() {
                     return;
@@ -2420,6 +2635,10 @@ impl App {
                 // The simulator changes machine only while nothing is connected to it.
                 if wish.is_some() && self.device == Some(DeviceId::Simulator) {
                     self.disconnect(types::SIMULATOR_KEY);
+                }
+                if wish.is_some() {
+                    // Another simulated machine: nothing found on the last one holds.
+                    self.sim_facts = None;
                 }
                 wish.into_iter().collect()
             }
@@ -2519,7 +2738,7 @@ impl App {
             let under_way = self.run.as_ref().is_some_and(|run| run.stopping)
                 && self.belt.stop_state() != StopState::Idle;
             if !under_way {
-                self.stop();
+                self.stop_belt();
             }
             self.closing = Closing::Stopping {
                 waited: Duration::ZERO,
@@ -2547,7 +2766,7 @@ impl App {
         let under_way = self.run.as_ref().is_some_and(|run| run.stopping)
             && self.belt.stop_state() != StopState::Idle;
         if !under_way {
-            self.stop();
+            self.stop_belt();
         }
         self.closing = Closing::Stopping {
             waited: Duration::ZERO,
@@ -2700,6 +2919,7 @@ impl App {
             held_by_user: false,
             stopping: false,
             stop_confirmed: false,
+            beyond_control: false,
             flash: LapFlash::default(),
             console: None,
             console_labels: (None, None),
@@ -2804,8 +3024,19 @@ impl App {
     }
 
     /// Stop (safety rule: Stop is always on screen during a run): passed to the belt controller in
-    /// every state, run or not.
+    /// every state, run or not. The run does not wait for a belt the app has no hold on: see
+    /// [`Self::stop_is_up_to_the_user`].
     fn stop(&mut self) {
+        let again = self.run.as_ref().is_some_and(|run| run.stopping);
+        self.stop_belt();
+        if self.stop_is_up_to_the_user(again) {
+            self.finish_run(true);
+        }
+    }
+
+    /// The Stop itself. Closing the window uses it directly: there the close decides when the
+    /// run ends.
+    fn stop_belt(&mut self) {
         let mut last_lap = None;
         let voice_on = self.voice_on();
         if let Some(run) = &mut self.run {
@@ -2833,6 +3064,41 @@ impl App {
         self.intent_to_belt(Intent::Stop);
     }
 
+    /// Whether the run ends with this Stop although the belt may still move, because waiting
+    /// for the app's own stop leads nowhere. Only the console or the safety key stops the belt
+    /// then, and the summary says so ([`FinishedRun::belt_may_move`]). `again`: Stop was asked
+    /// for before in this run.
+    ///
+    /// - The app can neither stop nor slow the machine: at once, link or no link. (With the
+    ///   link up [`Self::settle`] does it, as a machine may first have to refuse the Stop.)
+    /// - It could only slow the belt, or the machine went silent: with the second Stop.
+    ///
+    /// The Stop went to the belt controller before this, which carries on with whatever it can
+    /// still send. A control test is never cut short here: its script ends it.
+    fn stop_is_up_to_the_user(&self, again: bool) -> bool {
+        if self.check.is_testing() {
+            return false;
+        }
+        let Some(run) = &self.run else {
+            return false;
+        };
+        if self.link != Link::Up || !self.session_ready() {
+            return run.beyond_control;
+        }
+        let idle = self.belt.stop_state() == StopState::Idle;
+        let silent = self.since_data.is_none_or(|age| age > DATA_STALE_AFTER);
+        again && (idle || silent)
+    }
+
+    /// Whether the machine says that the belt stands (or is coming to a stop).
+    fn belt_reported_stopped(&self) -> bool {
+        let machine = self.belt.machine();
+        self.link == Link::Up
+            && self.session_ready()
+            && machine.measured_speed().is_some()
+            && !machine.belt_running()
+    }
+
     /// Asks the store for the selected run's series if it is not in memory yet.
     fn want_series(&mut self) {
         if let Some(id) = self.history.want_series() {
@@ -2851,6 +3117,7 @@ impl App {
         let Some(run) = self.run.take() else {
             return;
         };
+        let belt_may_move = !run.stop_confirmed && !self.belt_reported_stopped();
         // Without a run nothing carries on when the link comes back.
         self.belt.ask_before_resuming();
         self.notice = None;
@@ -2903,7 +3170,11 @@ impl App {
         if self.closing == Closing::No {
             // The run is saved; its summary stays on screen until Finish or Discard. Being
             // closed or killed there loses nothing.
-            self.finished = Some(FinishedRun { id, plan });
+            self.finished = Some(FinishedRun {
+                id,
+                plan,
+                belt_may_move,
+            });
         } else {
             // The window is closing: nobody is there to read a summary.
             self.navigate(Page::History);
@@ -3045,7 +3316,7 @@ impl App {
             }
             UiIntent::RequestSpeed(value) => {
                 if self.can_request() {
-                    self.intent_to_belt(Intent::SetSpeed(speed_of(i64::from(value))));
+                    self.intent_to_belt(Intent::SetSpeed(speed_of(self.machine_speed(value))));
                 }
             }
             UiIntent::RequestSpeedDelta(delta) => {
@@ -3056,7 +3327,11 @@ impl App {
                         .or(self.targets.speed)
                         .or(self.belt.machine().measured_speed())
                         .map_or(0, Speed::centi_kmh);
-                    let next = i64::from(base).saturating_add(i64::from(delta));
+                    let next = if self.counts_in_miles() {
+                        miles::stepped(base, delta)
+                    } else {
+                        i64::from(base).saturating_add(i64::from(delta))
+                    };
                     self.intent_to_belt(Intent::SetSpeed(speed_of(next)));
                 }
             }
@@ -3358,6 +3633,8 @@ impl App {
             | UiIntent::CloseCheck
             | UiIntent::ExportCheck
             | UiIntent::StartControlTest
+            | UiIntent::AnswerControlTest(_)
+            | UiIntent::AllowDespiteRefusal(_)
             | UiIntent::ConfirmControlTest
             | UiIntent::CancelControlTest
             | UiIntent::SetCheckProfile(_) => self.check_intent(intent),
@@ -4009,6 +4286,22 @@ impl App {
         }
     }
 
+    /// The machine counts in miles per hour, whatever unit the app displays.
+    fn counts_in_miles(&self) -> bool {
+        self.speed_range()
+            .is_some_and(|range| miles::counts_in_miles(&range))
+    }
+
+    /// The speed to request for one the user asked for, 0.01 km/h: the nearest the machine can
+    /// show, if it counts in miles per hour, else as asked.
+    fn machine_speed(&self, value: i32) -> i64 {
+        if self.counts_in_miles() {
+            miles::nearest(value, self.speed_ceiling())
+        } else {
+            i64::from(value)
+        }
+    }
+
     /// The machine's inclination range, if it reported a usable one.
     fn incline_range(&self) -> Option<InclinationRange> {
         match self.capabilities?.inclination_range {
@@ -4154,6 +4447,7 @@ pub(super) fn intent_note(intent: &Intent) -> (&'static str, Option<i32>) {
         Intent::StopNow => ("stop_now", None),
         Intent::ConfirmReconnect { resume } => ("confirm_reconnect", Some(i32::from(resume))),
         Intent::RequestControl => ("request_control", None),
+        Intent::Reset => ("reset", None),
         Intent::SetCaps(_) => ("set_caps", None),
         Intent::SetRampRate(rate) => ("set_ramp_rate", Some(i32::from(rate.centi_kmh_per_s()))),
     }
@@ -4171,6 +4465,7 @@ pub(super) fn command_note(command: &BeltCommand) -> (&'static str, Option<i32>)
         BeltCommand::Stop => ("stop", None),
         BeltCommand::Pause => ("pause", None),
         BeltCommand::RequestControl => ("request_control", None),
+        BeltCommand::Reset => ("reset", None),
     }
 }
 

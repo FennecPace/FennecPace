@@ -1,18 +1,18 @@
-// Check my treadmill: the read-only check with its progress, the result (verdict, key facts,
-// report), and the optional control test. One scrolling column of panels with the action row
-// pinned at the bottom, so on a phone the buttons (and Stop during the control test) never
-// scroll away. On a wide window the column keeps a readable width in the middle.
+// Check my treadmill: one test. It reads what the treadmill reports, then asks before the belt
+// moves, runs the control test and shows one result (verdict, key facts, report). One scrolling
+// column of panels with the action row pinned at the bottom, so on a phone the buttons (and Stop
+// during the control test) never scroll away. On a wide window the column keeps a readable width
+// in the middle.
 //
-// The control test moves the belt. It is asked for on the result, confirmed in a sheet, and
-// from then on this screen stands in for the run screen: Stop (hold-to-stop) is in the action
-// row at every moment of the test, and the close sheet of a run applies.
+// While the belt is under test this screen stands in for the run screen: Stop (hold-to-stop) is
+// in the action row at every moment, and the close sheet of a run applies.
 
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
-import { CheckStage, CheckVerdict, CloseAsk, CloseConfirm, Fact, StepMark, TestRow } from "../types.slint";
+import { CheckStage, CheckVerdict, CloseAsk, CloseConfirm, ConsoleAsk, DespiteRefusal, Fact, StepMark, TestRow } from "../types.slint";
 import {
-    Banner, Button, ButtonKind, Chip, HoldStopButton, IconName, KeyValue, ListRow, PageHeader, Panel, ProgressBar,
-    Scrim, ScrollColumn, SectionLabel, Sheet, Small, StatTile, Tone,
+    Banner, Button, ButtonKind, ButtonSize, Chip, HoldStopButton, Icon, IconName, KeyValue, ListRow, PageHeader, Panel,
+    ProgressBar, Scrim, ScrollColumn, Sheet, Small, StatTile, Tone, ToneStyle,
 } from "../components/kit.slint";
 
 global CheckText {
@@ -67,30 +67,69 @@ component StageRow inherits ListRow {
     }
 }
 
-// The steps of the control test, each with what was asked and what came back.
-component TestSteps inherits VerticalLayout {
-    in property <[TestRow]> rows;
+// One step of the control test. Done as asked, or still to come: one quiet line. Anything else
+// has a label and says what happened on a line of its own.
+component StepLine {
+    in property <TestRow> step;
 
-    spacing: Theme.space-xs;
+    property <bool> quiet: root.step.mark == StepMark.ok || root.step.mark == StepMark.pending;
 
-    // The detail is a line of its own under the row: it wraps over as many lines as it needs.
-    for r in root.rows: VerticalLayout {
-        ListRow {
-            // A plain line, nothing to press: no touch-target height needed.
-            min-height: 0;
-            title: r.title;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.step.title;
+    accessible-value: CheckText.mark-text(root.step.mark) + (root.step.detail != "" ? ", " + root.step.detail : "");
 
-            Chip {
-                text: CheckText.mark-text(r.mark);
-                tone: CheckText.mark-tone(r.mark);
+    VerticalLayout {
+        spacing: Theme.space-xs;
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+
+            Small {
+                text: root.step.title;
+                strong: root.step.mark != StepMark.pending;
+                color: root.step.mark == StepMark.pending ? Theme.text-muted : Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+
+            if root.quiet: Small {
+                text: root.step.detail;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+            }
+
+            if root.quiet: VerticalLayout {
+                alignment: center;
+
+                Icon {
+                    name: root.step.mark == StepMark.ok ? IconName.check : IconName.pending;
+                    size: Theme.icon-size-small;
+                    color: root.step.mark == StepMark.ok ? ToneStyle.ink(Tone.ok) : Theme.text-muted;
+                }
+            }
+
+            if !root.quiet: Chip {
+                text: CheckText.mark-text(root.step.mark);
+                tone: CheckText.mark-tone(root.step.mark);
             }
         }
 
-        if r.detail != "": Small {
-            text: r.detail;
+        if !root.quiet && root.step.detail != "": Small {
+            text: root.step.detail;
             color: Theme.text-muted;
             wrap: word-wrap;
         }
+    }
+}
+
+component TestSteps inherits VerticalLayout {
+    in property <[TestRow]> rows;
+
+    spacing: Theme.space-sm;
+
+    for r in root.rows: StepLine {
+        step: r;
     }
 }
 
@@ -149,6 +188,12 @@ export component CheckScreen inherits Rectangle {
     in property <bool> can-test;
     in property <[string]> test-plan;
     in property <[TestRow]> test-rows;
+    in property <string> test-rows-note;
+    in property <int> test-step;
+    in property <int> test-step-count;
+    in property <string> test-step-title;
+    in property <string> test-step-detail;
+    in property <ConsoleAsk> test-console;
     in property <string> test-message;
     in property <int> test-speed;
     in property <int> test-incline;
@@ -156,6 +201,13 @@ export component CheckScreen inherits Rectangle {
     in property <bool> test-stopping;
     in property <bool> test-done;
     in property <[Fact]> test-summary;
+    // "Try anyway" is being asked.
+    in property <bool> test-question;
+    // The simulated treadmill is under test: its console's Start and Stop are offered here.
+    in property <bool> test-simulated;
+    in property <bool> test-sim-start;
+    in property <bool> test-sim-stop;
+    in property <DespiteRefusal> despite-refusal;
     // The close sheet of the run that carries the control test.
     in property <CloseConfirm> close-confirm;
     // A Stop is held ready for a link that is down.
@@ -165,6 +217,10 @@ export component CheckScreen inherits Rectangle {
     callback close();
     callback export-report();
     callback start-control-test();
+    callback answer-control-test(bool);
+    callback allow-despite-refusal(bool);
+    callback sim-start();
+    callback sim-stop();
     callback confirm-control-test();
     callback cancel-control-test();
     // Hold-to-stop fired: the same Stop as on the run screen.
@@ -175,11 +231,20 @@ export component CheckScreen inherits Rectangle {
     callback confirm-close();
     callback cancel-close();
 
-    property <bool> checking: root.stage == CheckStage.connecting || root.stage == CheckStage.reading || root.stage == CheckStage.listening;
+    // The reading is over, the belt comes next: connecting for it, or asking the user.
+    property <bool> read-done: root.stage == CheckStage.test-connecting || root.stage == CheckStage.test-confirm;
+    property <bool> checking: root.stage == CheckStage.connecting || root.stage == CheckStage.reading || root.stage == CheckStage.listening || root.read-done;
     property <bool> testing: root.stage == CheckStage.testing;
+    // The details are folded until the user opens them.
+    property <bool> steps-open;
+    property <bool> facts-open;
+    property <bool> contents-open;
+    // The sheet that sends the user to the treadmill's console. It goes by itself.
+    property <bool> console-sheet: root.testing && root.test-console != ConsoleAsk.nothing
+        && !root.close-confirm.visible && !root.test-question;
     // Checking or failed, on a window (not a phone): little content, see the layout.
     property <bool> short: !root.compact && (root.checking || root.stage == CheckStage.failed);
-    property <bool> has-result: root.stage == CheckStage.result || root.stage == CheckStage.test-connecting || root.stage == CheckStage.test-confirm;
+    property <bool> has-result: root.stage == CheckStage.result;
     // From the window width, not from this element (that would loop through the layout).
     property <length> column-w: min(Theme.window-width - 2 * Theme.space-page, Theme.reading-width);
     property <length> side: (root.width - root.column-w) / 2;
@@ -208,7 +273,7 @@ export component CheckScreen inherits Rectangle {
         }
 
         PageHeader {
-            title: root.testing ? "Control test" : "Check my treadmill";
+            title: "Check my treadmill";
             subtitle: root.device-name;
         }
 
@@ -220,11 +285,11 @@ export component CheckScreen inherits Rectangle {
 
             // ------------------------------------------------------ read-only check running
             if root.checking: Panel {
-                title: "Checking";
-                note: "Read-only";
+                title: "Testing";
+                note: root.read-done ? "Belt next" : "Reading only";
 
                 Small {
-                    text: "Nothing is sent to the belt. Leave the treadmill switched on and stay close to it.";
+                    text: "The belt does not move yet. You are asked first. Leave the treadmill switched on and stay close to it.";
                     wrap: word-wrap;
                 }
 
@@ -239,19 +304,26 @@ export component CheckScreen inherits Rectangle {
                     StageRow {
                         title: "Read what it reports";
                         subtitle: "Services, features, speed and incline ranges";
-                        done: root.stage == CheckStage.listening;
+                        done: root.stage == CheckStage.listening || root.read-done;
                         current: root.stage == CheckStage.reading;
                     }
 
                     StageRow {
                         title: "Listen for live data";
                         subtitle: root.listen-s + " s";
+                        done: root.read-done;
                         current: root.stage == CheckStage.listening;
+                    }
+
+                    StageRow {
+                        title: "Move the belt";
+                        subtitle: "Only if you say yes";
+                        current: root.read-done;
                     }
                 }
 
                 ProgressBar {
-                    progress: root.stage == CheckStage.listening ? root.progress / 1000 : 0;
+                    progress: root.read-done ? 1 : root.stage == CheckStage.listening ? root.progress / 1000 : 0;
                     label: "Listening";
                 }
 
@@ -260,7 +332,8 @@ export component CheckScreen inherits Rectangle {
                     height: Theme.height-sm / 2;
                     horizontal-alignment: right;
                     vertical-alignment: center;
-                    text: root.stage == CheckStage.listening ? root.seconds-left + " s left" : "";
+                    text: root.stage == CheckStage.listening ? root.seconds-left + " s left"
+                        : root.stage == CheckStage.test-connecting ? "Connecting…" : "";
                     color: Theme.text-muted;
                 }
             }
@@ -268,7 +341,7 @@ export component CheckScreen inherits Rectangle {
             // ------------------------------------------------------ could not run
             if root.stage == CheckStage.failed: Banner {
                 tone: Tone.danger;
-                title: "The check could not run";
+                title: "The test could not run";
                 text: root.failure + ". Switch the treadmill on, stay close to it, scan again and try once more.";
             }
 
@@ -295,15 +368,64 @@ export component CheckScreen inherits Rectangle {
 
                 Banner {
                     tone: root.test-link-lost ? Tone.danger : Tone.warning;
-                    title: root.test-link-lost ? "Link lost" : root.test-stopping ? "Ending the test" : "The belt is moving";
+                    title: root.test-link-lost ? "Link lost" : root.test-stopping ? "Ending the test" : "The belt may move at any time";
                     text: root.test-message;
+                }
+
+                VerticalLayout {
+                    spacing: Theme.space-sm;
+
+                    HorizontalLayout {
+                        spacing: Theme.gap;
+
+                        Small {
+                            text: root.test-step-title;
+                            strong: true;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+
+                        Small {
+                            text: root.test-step-title != "" ? "Step " + root.test-step + " of " + root.test-step-count : "";
+                            color: Theme.text-muted;
+                        }
+                    }
+
+                    ProgressBar {
+                        progress: root.test-step-count > 0 ? root.test-step / root.test-step-count : 0;
+                        label: "Steps of the test";
+                    }
+
+                    // One line, always there: the text changes, nothing moves.
+                    Small {
+                        text: root.test-step-detail;
+                        color: Theme.text-muted;
+                        overflow: elide;
+                    }
+                }
+
+                // The sheet has its own button.
+                if root.test-simulated && root.test-sim-stop && !root.console-sheet: Button {
+                    fill: true;
+                    size: ButtonSize.small;
+                    text: "Console: Stop";
+                    label: "Press Stop on the simulated console";
+                    clicked => {
+                        root.sim-stop();
+                    }
                 }
             }
 
             if root.testing: Panel {
                 title: "Steps";
+                note: root.test-rows-note;
+                collapsible: true;
+                collapsed: !root.steps-open;
+                toggled => {
+                    root.steps-open = !root.steps-open;
+                }
 
-                TestSteps {
+                if root.steps-open: TestSteps {
                     rows: root.test-rows;
                 }
             }
@@ -330,30 +452,13 @@ export component CheckScreen inherits Rectangle {
                 }
             }
 
-            if root.has-result && root.facts.length > 0: Panel {
-                title: "What the treadmill reports";
-
-                VerticalLayout {
-                    spacing: Theme.space-sm;
-
-                    for f in root.facts: KeyValue {
-                        key: f.key;
-                        value: f.value;
-                    }
-                }
-            }
-
             if root.has-result && (root.can-test || root.test-done): Panel {
-                title: "Control test";
-                note: root.test-done ? "Done" : "Optional";
+                title: "Belt test";
+                note: root.test-done ? "Done" : "Not done yet";
 
-                if !root.test-done: Small {
-                    text: "The check above only reads what the treadmill says about itself. The control test finds out whether it does it: it starts the belt, changes speed and incline a little, and stops. Your limits apply. Nobody may stand on the belt.";
-                    wrap: word-wrap;
-                }
-
-                if root.test-done: Small {
-                    text: root.test-message;
+                Small {
+                    text: root.test-done ? root.test-message
+                        : "The belt starts, changes speed and stops on its own for a few minutes. FennecPace then adapts to this treadmill. Nobody may stand on the belt.";
                     wrap: word-wrap;
                 }
 
@@ -366,39 +471,86 @@ export component CheckScreen inherits Rectangle {
                     }
                 }
 
-                if root.test-done && root.test-rows.length > 0: SectionLabel {
-                    text: "Steps";
-                }
-
-                if root.test-done: TestSteps {
-                    rows: root.test-rows;
-                }
-
                 if root.can-test: Button {
                     fill: true;
-                    text: root.stage == CheckStage.test-connecting ? "Connecting…"
-                        : root.test-done ? "Test control again: the belt will move"
-                        : "Test control: the belt will move";
-                    enabled: root.stage == CheckStage.result;
+                    text: root.test-done ? "Test again" : "Test with the belt";
+                    label: "Test with the belt: it will move";
                     clicked => {
                         root.start-control-test();
                     }
                 }
             }
 
-            if root.has-result: Panel {
-                title: "Report";
+            // A treadmill that refuses control and followed a speed all the same.
+            if root.has-result && root.despite-refusal != DespiteRefusal.no: Panel {
+                title: "Commands without control";
+                note: root.despite-refusal == DespiteRefusal.allowed ? "Allowed" : "Not allowed";
 
                 Small {
-                    text: root.contents;
+                    text: "This treadmill refuses control but followed a speed in the test. You may allow FennecPace to set speed and incline on it all the same. Your limits apply. It may ignore a command at any time, also Stop: keep the safety key on you. You can take this back here or under Devices.";
                     wrap: word-wrap;
                 }
 
-                if root.export-message != "": Banner {
-                    tone: root.export-ok ? Tone.ok : Tone.danger;
-                    title: root.export-ok ? "Report exported" : "Not exported";
-                    text: root.export-message;
+                Button {
+                    fill: true;
+                    text: root.despite-refusal == DespiteRefusal.allowed ? "Do not allow any more" : "Allow commands without control";
+                    enabled: root.stage == CheckStage.result;
+                    clicked => {
+                        root.allow-despite-refusal(root.despite-refusal != DespiteRefusal.allowed);
+                    }
                 }
+            }
+
+            if root.has-result && root.test-done && root.test-rows.length > 0: Panel {
+                title: "Test steps";
+                note: root.test-rows-note;
+                collapsible: true;
+                collapsed: !root.steps-open;
+                toggled => {
+                    root.steps-open = !root.steps-open;
+                }
+
+                if root.steps-open: TestSteps {
+                    rows: root.test-rows;
+                }
+            }
+
+            if root.has-result && root.facts.length > 0: Panel {
+                title: "What the treadmill reports";
+                collapsible: true;
+                collapsed: !root.facts-open;
+                toggled => {
+                    root.facts-open = !root.facts-open;
+                }
+
+                if root.facts-open: VerticalLayout {
+                    spacing: Theme.space-sm;
+
+                    for f in root.facts: KeyValue {
+                        key: f.key;
+                        value: f.value;
+                    }
+                }
+            }
+
+            if root.has-result: Panel {
+                title: "What is in the report file";
+                collapsible: true;
+                collapsed: !root.contents-open;
+                toggled => {
+                    root.contents-open = !root.contents-open;
+                }
+
+                if root.contents-open: Small {
+                    text: root.contents;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.has-result && root.export-message != "": Banner {
+                tone: root.export-ok ? Tone.ok : Tone.danger;
+                title: root.export-ok ? "Report exported" : "Not exported";
+                text: root.export-message;
             }
         }
 
@@ -408,7 +560,11 @@ export component CheckScreen inherits Rectangle {
             fill: true;
             text: "Cancel";
             clicked => {
-                root.cancel();
+                if root.read-done {
+                    root.cancel-control-test();
+                } else {
+                    root.cancel();
+                }
             }
         }
 
@@ -425,13 +581,9 @@ export component CheckScreen inherits Rectangle {
 
             Button {
                 fill: true;
-                text: root.stage == CheckStage.test-connecting ? "Cancel" : "Close";
+                text: "Close";
                 clicked => {
-                    if root.stage == CheckStage.test-connecting {
-                        root.cancel-control-test();
-                    } else {
-                        root.close();
-                    }
+                    root.close();
                 }
             }
 
@@ -485,7 +637,7 @@ export component CheckScreen inherits Rectangle {
 
     // -------------------------------------------------------------- sheets
 
-    if root.stage == CheckStage.test-confirm || (root.testing && root.close-confirm.visible): Scrim {
+    if root.stage == CheckStage.test-confirm || (root.testing && (root.close-confirm.visible || root.test-question || root.console-sheet)): Scrim {
         y: 0;
         height: root.sheet-area-h;
     }
@@ -498,8 +650,8 @@ export component CheckScreen inherits Rectangle {
         padding-right: self.padding-left;
 
         if root.stage == CheckStage.test-confirm: Sheet {
-            title: "The belt will move";
-            text: "Make sure nobody stands on the belt and nothing lies on it. Stay next to the treadmill with the safety key in reach. Stop is on screen the whole time; any problem ends the test with a stop.";
+            title: "Nobody on the belt!";
+            text: "The belt now starts, stops and changes speed on its own, within your limits. Nothing may lie on it either. Stay next to the treadmill with the safety key in reach. Stop is on screen the whole time.";
 
             VerticalLayout {
                 spacing: Theme.space-xs;
@@ -511,7 +663,8 @@ export component CheckScreen inherits Rectangle {
             }
 
             Button {
-                text: "Start the test";
+                text: "Start";
+                label: "Start: the belt will move";
                 kind: ButtonKind.primary;
                 clicked => {
                     root.confirm-control-test();
@@ -519,9 +672,49 @@ export component CheckScreen inherits Rectangle {
             }
 
             Button {
-                text: "Cancel";
+                text: "Not now";
                 clicked => {
                     root.cancel-control-test();
+                }
+            }
+        }
+
+        if root.testing && root.test-question && !root.close-confirm.visible: Sheet {
+            title: "Try anyway?";
+            text: "The treadmill refuses control while the belt runs. FennecPace can still send one small speed change to see whether the belt follows. It may then not follow a Stop from the app either: use the console or the safety key. Nobody may stand on the belt.";
+
+            Button {
+                text: "End the test";
+                kind: ButtonKind.primary;
+                clicked => {
+                    root.answer-control-test(false);
+                }
+            }
+
+            Button {
+                text: "Try anyway: the speed will change";
+                clicked => {
+                    root.answer-control-test(true);
+                }
+            }
+        }
+
+        if root.console-sheet: Sheet {
+            title: root.test-console == ConsoleAsk.start ? "Start the belt on the treadmill" : "Stop the belt on the treadmill";
+            text: root.test-console == ConsoleAsk.start
+                ? "Make sure nobody stands on the belt. Then press Start on the treadmill's console. The test goes on by itself once the belt runs. To give up, hold Stop."
+                : "FennecPace cannot stop this treadmill. Press Stop on its console, or pull the safety key.";
+
+            if root.test-simulated: Button {
+                text: root.test-console == ConsoleAsk.start ? "Console: Start" : "Console: Stop";
+                label: root.test-console == ConsoleAsk.start ? "Press Start on the simulated console" : "Press Stop on the simulated console";
+                enabled: root.test-console == ConsoleAsk.start ? root.test-sim-start : root.test-sim-stop;
+                clicked => {
+                    if root.test-console == ConsoleAsk.start {
+                        root.sim-start();
+                    } else {
+                        root.sim-stop();
+                    }
                 }
             }
         }

@@ -34,7 +34,7 @@
 //! tool                { name, version }
 //! os                  { family, arch }            std::env::consts
 //! source              "bluetooth" | "simulator"
-//! simulator_profile   "full-control" | "incline-only" | "data-only" | null
+//! simulator_profile   "full-control" | "incline-only" | "data-only" | ... | null, see [`sim::Profile`]
 //! mode                "read_only" | "control"
 //! started_at_utc, finished_at_utc   "YYYY-MM-DDTHH:MM:SSZ"
 //! settings            { scan_ms, listen_ms, response_timeout_ms, device_filter, adapter_filter }
@@ -116,11 +116,22 @@
 //! app                 { verdict "should_work"|"data_only"|"not_ftms"|"unknown", or after a
 //!                       control test "works"|"works_partly"|"control_failed", verdict_reason,
 //!                       notes[], packet_limit, packets_dropped, redacted[], control_test }
-//!   control_test      null, or { ended_by, speed_control, incline_control, stop,
+//!   control_test      null, or { kind, ended_by, speed_control, incline_control, stop,
+//!                       findings { start, control_needs_running_belt, pause, spacing_ms,
+//!                                 obeys_despite_refusal },
 //!                       steps[] { action, t_ms, duration_ms, asked_raw, sent_raw, unit,
-//!                                 response, measured_raw, reached, note },
+//!                                 response, measured_raw, reached, outcome,
+//!                                 exchange[] { t_ms, from, procedure, result, raw_hex },
+//!                                 samples[] { t_ms, speed_raw, incline_raw }, note },
 //!                       packet_limit, packets_dropped, packets[] (as notifications[]) }
 //! ```
+//!
+//! `kind` is "short" or "extended". `response` is the answer of the machine, `outcome` (extended
+//! test) what the belt did after it: "reached", "late", "held", "no_change" or "refused". Only
+//! the measured value makes a step "reached"; `exchange` holds the commands and answers of the
+//! step, `samples` the values measured during it. `findings` is what the app takes from the test
+//! for this treadmill, null where the test did not find out. See [`report::ControlTest`],
+//! [`report::TestStep`] and [`report::ControlFindings`].
 //!
 //! Each packet log (`notifications`, `app.control_test.packets`) holds at most
 //! [`inspect::PACKET_LOG_LIMIT`] packets in an app report; later packets are counted in

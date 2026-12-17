@@ -98,10 +98,8 @@ impl App {
             Link::Up => match self.belt.session_state() {
                 SessionState::Idle | SessionState::Connecting => LinkState::Connecting,
                 SessionState::Failed(_) => LinkState::Disconnected,
-                SessionState::Ready => match self.belt.control() {
-                    ControlState::Granted | ControlState::Assumed => LinkState::InControl,
-                    ControlState::Denied(_) => LinkState::Connected,
-                },
+                SessionState::Ready if self.belt.may_command() => LinkState::InControl,
+                SessionState::Ready => LinkState::Connected,
             },
         }
     }
@@ -176,6 +174,7 @@ impl App {
                 .unwrap_or_default(),
             control_result,
             control_detail,
+            despite_refusal: self.despite_view(),
             watch: self.watch_view(),
         }
     }
@@ -365,6 +364,17 @@ impl App {
         }
     }
 
+    /// Whether commands without control are on offer or in use for the connected treadmill.
+    fn despite_view(&self) -> view::DespiteRefusal {
+        match self.facts().filter(|_| self.link == Link::Up) {
+            Some(facts) if facts.commands_despite_refusal() => view::DespiteRefusal::Allowed,
+            Some(facts) if facts.obeys_despite_refusal == Some(true) => {
+                view::DespiteRefusal::Offered
+            }
+            _ => view::DespiteRefusal::No,
+        }
+    }
+
     fn control_view(&self) -> (ControlResult, String) {
         match self.link_state() {
             LinkState::Disconnected => return (ControlResult::NotRequested, String::new()),
@@ -387,6 +397,24 @@ impl App {
                     ControlResult::TimedOut,
                     "no answer to Request Control".to_owned(),
                 ),
+                NoControl::Refused(_) if self.belt.commands_despite_refusal() => (
+                    ControlResult::Refused,
+                    "the treadmill refuses control; commands are sent all the same, as you \
+                     allowed"
+                        .to_owned(),
+                ),
+                NoControl::Refused(_)
+                    if self
+                        .facts()
+                        .is_some_and(|facts| facts.needs_running_belt == Some(true)) =>
+                {
+                    (
+                        ControlResult::Refused,
+                        "the treadmill gives control only while the belt runs; it is asked again \
+                         when you start the belt on the console"
+                            .to_owned(),
+                    )
+                }
                 NoControl::Refused(_) | NoControl::NotPermitted => (
                     ControlResult::Refused,
                     "the treadmill refused control".to_owned(),
@@ -519,6 +547,7 @@ impl App {
                 view.finished = FinishedView {
                     visible: true,
                     workout: finished.plan.is_some(),
+                    belt_may_move: finished.belt_may_move,
                     detail,
                     plan: finished
                         .plan
@@ -604,12 +633,20 @@ impl App {
             Some(goal) => Some((int(goal.deci_percent()), false)),
             None => t.incline.map(|i| (int(i.deci_percent()), true)),
         };
+        // A button is compared by the speed its tap requests; it keeps its own figure.
+        let figures: Vec<i32> = view.quick_speeds.iter().map(|b| b.value).collect();
+        for button in &mut view.quick_speeds {
+            button.value = i32::try_from(self.machine_speed(button.value)).unwrap_or(button.value);
+        }
         mark_quick(
             &mut view.quick_speeds,
             speed,
             view.telemetry.speed,
             QUICK_SPEED_REACHED_WITHIN,
         );
+        for (button, figure) in view.quick_speeds.iter_mut().zip(figures) {
+            button.value = figure;
+        }
         mark_quick(
             &mut view.quick_inclines,
             incline,
@@ -776,6 +813,7 @@ impl App {
             && self.belt.gate() == GateState::AwaitingConfirmation
             && !self.belt.may_carry_on()
             && !run.stopping
+            && !self.takes_no_commands()
         {
             notices.reconnect = self.reconnect_view(run, belt_speed, belt_incline);
         }

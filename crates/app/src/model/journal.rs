@@ -542,6 +542,14 @@ impl Journal {
         }
     }
 
+    /// Something about the connected treadmill that steers the app: what a control test found
+    /// out, what of it is in use, what the user allowed. Never a name or an address.
+    pub fn remark(&mut self, what: &dyn std::fmt::Display) {
+        if self.on {
+            self.note(&format!("treadmill: {}", scrub(&what.to_string())));
+        }
+    }
+
     /// A workout step began.
     pub fn step(&mut self, info: &StepInfo) {
         if !self.on {

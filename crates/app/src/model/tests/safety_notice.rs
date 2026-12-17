@@ -189,10 +189,11 @@ fn no_check_starts_under_it() {
 fn no_control_test_starts_under_it() {
     let mut rig = Rig::with(Settings::default(), Some(FLAGS), SimConfig::full_control());
     rig.ui(UiIntent::CheckDevice(SIMULATOR_KEY.to_owned()));
-    rig.finish_check();
-    assert_eq!(rig.view().check.stage, CheckStage::Result);
     rig.app.safety.due = true;
     let writes = rig.write_count();
+    rig.finish_check();
+    rig.advance(secs(5));
+    assert_eq!(rig.view().check.stage, CheckStage::Result, "not by itself");
     rig.ui(UiIntent::StartControlTest);
     rig.advance(secs(1));
     rig.ui(UiIntent::ConfirmControlTest);

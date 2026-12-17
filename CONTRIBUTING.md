@@ -35,8 +35,13 @@ Code, comments, docs, commits and issues are in English.
 
 ## License
 
-FennecPace is licensed under GPL-3.0-or-later. By contributing, you agree that your work is released under
-the same license.
+FennecPace is licensed under GPL-3.0-or-later with the additional permissions in
+[APP-STORE-EXCEPTION.md](APP-STORE-EXCEPTION.md). By contributing, you agree that your work is released
+under the same license, including those permissions, and you confirm that you have the right to do so.
+You keep your copyright.
+
+Don't add code or libraries under the GPL, LGPL or AGPL from other projects without asking first: their
+authors have not granted the exception, so they could block an iOS version.
 
 ## AI tools
 

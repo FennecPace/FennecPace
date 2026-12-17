@@ -322,8 +322,22 @@ pub struct ConnectionView {
     pub last_machine_note: String,
     pub control_result: ControlResult,
     pub control_detail: String,
+    /// Commands to the connected treadmill although it refuses control.
+    pub despite_refusal: DespiteRefusal,
     /// Feature `foot-pod`: the Watch section.
     pub watch: super::foot_pod::WatchView,
+}
+
+/// `DespiteRefusal`: commands to a treadmill that refuses control and obeyed in a control test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DespiteRefusal {
+    /// Not a question: control is granted, or the treadmill was not seen to obey without it.
+    #[default]
+    No,
+    /// It obeyed in the test; the user has not allowed it.
+    Offered,
+    /// The user allowed it.
+    Allowed,
 }
 
 /// `Telemetry`.
@@ -798,6 +812,8 @@ pub struct FinishedView {
     pub visible: bool,
     /// The run was a workout.
     pub workout: bool,
+    /// The machine has not said that the belt stands: warn.
+    pub belt_may_move: bool,
     /// The run's figures, laps and chart: what the History shows for it.
     pub detail: RunDetail,
     /// The planned profile of the workout that was run; empty after a free run.
@@ -1146,6 +1162,18 @@ pub enum StepMark {
     Failed,
 }
 
+/// `ConsoleAsk`: what the user has to press on the treadmill's console for the control test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConsoleAsk {
+    /// Nothing.
+    #[default]
+    Nothing,
+    /// Start: the app cannot start the belt, or control is given only while it runs.
+    Start,
+    /// Stop: the app cannot stop the belt.
+    Stop,
+}
+
 /// `Fact`: one line of a key and its value.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[allow(missing_docs, reason = "fields mirror `Fact` in ui/types.slint")]
@@ -1175,7 +1203,7 @@ pub struct CheckView {
     pub open: bool,
     pub stage: CheckStage,
     pub device_name: String,
-    /// Index of the simulator profile in use (full control, incline only, data only).
+    /// Index of the simulator profile in use (`fennecpace_scan::sim::Profile::ALL`).
     pub sim_profile: i32,
     /// How long the check listens, seconds.
     pub listen_s: i32,
@@ -1200,6 +1228,16 @@ pub struct CheckView {
     /// What the control test will do, for its confirmation.
     pub test_plan: Vec<String>,
     pub test_rows: Vec<TestRow>,
+    /// How the steps went, in a few words.
+    pub test_rows_note: String,
+    /// The running step: its number, how many there are as things stand, its name and what it
+    /// waits for.
+    pub test_step: i32,
+    pub test_step_count: i32,
+    pub test_step_title: String,
+    pub test_step_detail: String,
+    /// What the test waits for on the treadmill's console.
+    pub test_console: ConsoleAsk,
     pub test_message: String,
     /// Measured belt speed during the test, 0.01 km/h.
     pub test_speed: i32,
@@ -1209,6 +1247,13 @@ pub struct CheckView {
     pub test_stopping: bool,
     /// A control test is over; `test_rows` and `test_summary` are its record.
     pub test_done: bool,
+    /// The treadmill refuses control: "Try anyway" is being asked.
+    pub test_question: bool,
+    /// The simulated treadmill is under test.
+    pub test_simulated: bool,
+    /// The simulated treadmill waits for its console: Start, or Stop, is to be pressed there.
+    pub test_sim_start: bool,
+    pub test_sim_stop: bool,
     pub test_summary: Vec<Fact>,
 }
 

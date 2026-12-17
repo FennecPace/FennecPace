@@ -10,10 +10,10 @@ use fennecpace_scan::sim::Profile;
 use fennecpace_sim::{BeltState, SimConfig, Support};
 
 use super::{Rig, inspect_simulator, secs};
-use crate::model::check::{ACCEPT_BUDGET, LISTEN, START_BUDGET};
+use crate::model::check::{LISTEN, START_BUDGET};
 use crate::model::settings::Settings;
 use crate::model::types::SIMULATOR_KEY;
-use crate::model::view::{CheckStage, CheckVerdict, RunMode, StepMark};
+use crate::model::view::{CheckStage, CheckVerdict, ConsoleAsk, RunMode, StepMark};
 use crate::model::{Command, DeviceId, Input, SimOp, UiIntent};
 
 const FLAGS: &str = "simulated-treadmill,machine-check";
@@ -37,9 +37,17 @@ fn checked(profile: Profile) -> Rig {
     let index = Profile::ALL.iter().position(|p| *p == profile).unwrap();
     rig.ui(UiIntent::SetCheckProfile(i32::try_from(index).unwrap()));
     rig.ui(check_device());
-    rig.finish_check();
+    read_only(&mut rig);
     assert_eq!(rig.view().check.stage, CheckStage::Result);
     rig
+}
+
+/// Finishes the reading and declines the part that moves the belt.
+fn read_only(rig: &mut Rig) {
+    rig.finish_check();
+    if rig.view().check.stage != CheckStage::Result {
+        rig.ui(UiIntent::CancelControlTest);
+    }
 }
 
 /// A rig with a finished check whose control test waits for its confirmation.
@@ -53,9 +61,12 @@ fn at_confirmation(mut rig: Rig) -> Rig {
 fn checked_on(config: SimConfig) -> Rig {
     let mut rig = rig_on(config);
     rig.ui(check_device());
-    rig.finish_check();
+    read_only(&mut rig);
     rig
 }
+
+/// Longer than a whole test takes.
+const TEST_LIMIT: Duration = Duration::from_secs(900);
 
 /// Advances until the control test is over, at most `limit`.
 fn run_test(rig: &mut Rig, limit: Duration) {
@@ -64,7 +75,10 @@ fn run_test(rig: &mut Rig, limit: Duration) {
         assert!(!left.is_zero(), "the test did not end within {limit:?}");
         let view = rig.view();
         assert_eq!(view.check.stage, CheckStage::Testing);
-        assert_ne!(view.run.mode, RunMode::None, "a run carries the test");
+        assert!(
+            view.run.mode != RunMode::None || rig.device.sim.state().belt == BeltState::Stopped,
+            "a run carries the test until the belt stands"
+        );
         rig.advance(Duration::from_millis(100));
         left = left.saturating_sub(Duration::from_millis(100));
     }
@@ -107,11 +121,13 @@ fn tested_verdict(rig: &mut Rig) -> (CheckVerdict, String, String) {
     (view.verdict, view.verdict_title, name)
 }
 
+/// Speed, incline and Stop. What else the test found out is in `control_test.rs`.
 fn summary(rig: &Rig) -> Vec<(String, String)> {
     rig.view()
         .check
         .test_summary
         .into_iter()
+        .take(3)
         .map(|f| (f.key, f.value))
         .collect()
 }
@@ -347,7 +363,8 @@ fn the_profile_changes_the_simulated_machine_everywhere() {
     );
     assert_eq!(rig.view().check.sim_profile, 2);
     // One past the last profile, and a negative index: unchanged.
-    rig.ui(UiIntent::SetCheckProfile(3));
+    let count = i32::try_from(Profile::ALL.len()).unwrap();
+    rig.ui(UiIntent::SetCheckProfile(count));
     rig.ui(UiIntent::SetCheckProfile(-1));
     assert_eq!(rig.view().check.sim_profile, 2);
     assert_eq!(rig.profile, Profile::DataOnly);
@@ -443,15 +460,7 @@ fn nothing_moves_before_the_confirmation_and_declining_leaves_the_belt_alone() {
     rig.advance(secs(1));
     let view = rig.view().check;
     assert_eq!(view.stage, CheckStage::TestConfirm);
-    assert_eq!(
-        view.test_plan,
-        [
-            "The belt starts.",
-            "Speed goes to 1.0 km/h, up to 1.5 km/h and back.",
-            "Incline moves by 1 % and back.",
-            "The belt stops."
-        ]
-    );
+    assert!(view.test_plan[0].starts_with("The belt starts."));
     // The question can stay open for any time: nothing is sent.
     rig.advance(secs(120));
     assert_eq!(rig.view().check.stage, CheckStage::TestConfirm);
@@ -475,7 +484,7 @@ fn confirmation_without_a_question_does_nothing() {
     rig.advance(secs(2));
     assert_eq!(rig.view().check.stage, CheckStage::Result);
     assert_eq!(rig.view().run.mode, RunMode::None);
-    assert!(rig.writes.is_empty());
+    assert!(rig.moving_writes_since(0).is_empty());
     // Nor does it start a test in an ordinary run.
     let mut rig = rig_on(SimConfig::full_control());
     rig.connect();
@@ -486,28 +495,11 @@ fn confirmation_without_a_question_does_nothing() {
 }
 
 #[test]
-fn the_control_test_runs_its_sequence_through_the_belt_controller() {
+fn the_control_test_is_an_ordinary_run_and_decides_the_verdict() {
     let mut rig = at_confirmation(checked(Profile::FullControl));
-    let from = rig.write_count();
     rig.ui(UiIntent::ConfirmControlTest);
     assert_eq!(rig.view().run.mode, RunMode::Free, "an ordinary free run");
-    run_test(&mut rig, secs(120));
-
-    let writes = rig.writes_since(from).to_vec();
-    assert_eq!(
-        writes
-            .iter()
-            .filter(|r| **r == Request::StartOrResume)
-            .count(),
-        1
-    );
-    // Lowest speed, up half a km/h and back; every value on the machine's grid.
-    let speeds = speed_writes(&writes);
-    assert_eq!(speeds.first(), Some(&100));
-    assert_eq!(speeds.iter().max(), Some(&150));
-    assert_eq!(speeds.last(), Some(&100));
-    assert_eq!(incline_writes(&writes), [10, 0]);
-    assert_eq!(writes.last(), Some(&STOP), "{writes:?}");
+    run_test(&mut rig, TEST_LIMIT);
     assert_eq!(rig.device.sim.state().belt, BeltState::Stopped);
 
     let view = rig.view();
@@ -515,8 +507,6 @@ fn the_control_test_runs_its_sequence_through_the_belt_controller() {
     assert_eq!(view.check.stage, CheckStage::Result);
     assert_eq!(summary(&rig), summary_of("Worked", "Worked", "Worked"));
     assert_eq!(view.check.test_message, "The test ran to its end.");
-    assert_eq!(view.check.test_rows.len(), 7);
-    assert!(view.check.test_rows.iter().all(|r| r.mark == StepMark::Ok));
     assert!(
         rig.app.history().runs().is_empty(),
         "a test is not a run of the user's"
@@ -539,35 +529,6 @@ fn the_control_test_runs_its_sequence_through_the_belt_controller() {
     let json = report(&mut rig);
     let test = &json["app"]["control_test"];
     assert_eq!(test["ended_by"], "completed");
-    assert_eq!(test["speed_control"], "worked");
-    assert_eq!(test["incline_control"], "worked");
-    assert_eq!(test["stop"], "worked");
-    let steps = test["steps"].as_array().unwrap();
-    let actions: Vec<&str> = steps
-        .iter()
-        .map(|s| s["action"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        actions,
-        [
-            "start",
-            "speed_minimum",
-            "speed_up",
-            "speed_back",
-            "incline_up",
-            "incline_back",
-            "stop"
-        ]
-    );
-    let up = &steps[2];
-    assert_eq!(up["asked_raw"], 150);
-    assert_eq!(up["sent_raw"], 150);
-    assert_eq!(up["unit"], "0.01 km/h");
-    assert_eq!(up["response"], "accepted");
-    assert_eq!(up["reached"], true);
-    assert!((up["measured_raw"].as_i64().unwrap() - 150).abs() <= 20);
-    assert_eq!(steps[4]["asked_raw"], 10);
-    assert_eq!(steps[4]["unit"], "0.1 %");
     // The packets of the test: relative time, characteristic, bytes.
     let packets = test["packets"].as_array().unwrap();
     assert!(!packets.is_empty());
@@ -581,7 +542,36 @@ fn the_control_test_runs_its_sequence_through_the_belt_controller() {
         packets[0]
     );
     assert_eq!(test["packet_limit"], PACKET_LOG_LIMIT);
-    assert_eq!(test["packets_dropped"], 0);
+}
+
+#[test]
+fn one_test_goes_from_the_reading_to_the_question_by_itself() {
+    let mut rig = rig();
+    rig.ui(check_device());
+    rig.finish_check();
+    rig.advance(secs(1));
+    assert_eq!(rig.view().check.stage, CheckStage::TestConfirm);
+    assert!(rig.moving_writes_since(0).is_empty());
+    assert_eq!(rig.device.sim.state().belt, BeltState::Stopped);
+    // "Not now" leaves the result of the reading, and the question can be asked again.
+    rig.ui(UiIntent::CancelControlTest);
+    let view = rig.view().check;
+    assert_eq!(view.stage, CheckStage::Result);
+    assert_eq!(view.verdict, CheckVerdict::ShouldWork);
+    assert!(view.can_test && !view.test_done);
+    let _rig = at_confirmation(rig);
+
+    // Nothing to move: the reading is the whole test.
+    let mut rig = rig_on(SimConfig::full_control());
+    let index = Profile::ALL.iter().position(|p| *p == Profile::DataOnly);
+    rig.ui(UiIntent::SetCheckProfile(
+        i32::try_from(index.unwrap()).unwrap(),
+    ));
+    rig.ui(check_device());
+    rig.finish_check();
+    rig.advance(secs(2));
+    assert_eq!(rig.view().check.stage, CheckStage::Result);
+    assert!(rig.writes.is_empty());
 }
 
 #[test]
@@ -598,7 +588,7 @@ fn the_users_caps_bound_the_test() {
     rig.finish_check();
     let mut rig = at_confirmation(rig);
     rig.ui(UiIntent::ConfirmControlTest);
-    run_test(&mut rig, secs(120));
+    run_test(&mut rig, TEST_LIMIT);
     let speeds = speed_writes(&rig.writes);
     assert!(!speeds.is_empty());
     assert!(
@@ -620,19 +610,16 @@ fn a_machine_without_speed_targets_is_tested_on_incline_only() {
         speed_target: Support::Refused(ResultCode::OperationFailed),
         ..SimConfig::full_control()
     }));
-    assert_eq!(
-        rig.view().check.test_plan,
-        [
-            "The belt starts.",
-            "Speed is not changed: this treadmill takes no speed targets.",
-            "Incline moves by 1 % and back.",
-            "The belt stops."
-        ]
+    assert!(
+        rig.view()
+            .check
+            .test_plan
+            .contains(&"Speed is not changed.".to_owned())
     );
     rig.ui(UiIntent::ConfirmControlTest);
-    run_test(&mut rig, secs(60));
+    run_test(&mut rig, TEST_LIMIT);
     assert!(speed_writes(&rig.writes).is_empty());
-    assert_eq!(incline_writes(&rig.writes), [10, 0]);
+    assert!(!incline_writes(&rig.writes).is_empty());
     assert_eq!(
         summary(&rig),
         summary_of("Not supported", "Worked", "Worked")
@@ -640,61 +627,36 @@ fn a_machine_without_speed_targets_is_tested_on_incline_only() {
 }
 
 #[test]
-fn a_rejected_command_ends_the_test_with_a_stop() {
+fn refused_speeds_are_recorded_and_the_rest_is_tested() {
     let mut rig = at_confirmation(checked(Profile::FullControl));
     rig.ui(UiIntent::ConfirmControlTest);
-    while rig.view().check.test_rows[1].mark != StepMark::Ok {
+    while rig.view().check.test_rows[0].mark != StepMark::Ok {
         rig.advance(Duration::from_millis(100));
         assert!(rig.now < secs(600));
     }
     // From here the machine answers "Operation Failed" to every speed target.
     rig.fail_speed_answers = true;
-    let from = rig.write_count();
-    run_test(&mut rig, secs(60));
-    let after = rig.writes_since(from).to_vec();
-    assert_eq!(
-        speed_writes(&after).len(),
-        3,
-        "again after asking for control, and once more after Start: {after:?}"
-    );
-    assert!(
-        incline_writes(&after).is_empty(),
-        "no step after the failed one"
-    );
-    assert_eq!(after.last(), Some(&STOP));
+    run_test(&mut rig, TEST_LIMIT);
     assert_eq!(rig.device.sim.state().belt, BeltState::Stopped);
     assert_eq!(
         summary(&rig),
-        summary_of("Did not work", "Not tested", "Worked")
+        summary_of("Did not work", "Worked", "Worked")
     );
-    let view = rig.view().check;
-    assert_eq!(view.test_message, "A step failed.");
-    assert_eq!(view.test_rows[2].mark, StepMark::Failed);
-    // Nothing was shown to work: the claim no longer carries the card.
-    assert_eq!(
-        tested_verdict(&mut rig),
-        (
-            CheckVerdict::ControlFailed,
-            "Control did not work, live data only".to_owned(),
-            "control_failed".to_owned()
-        )
+    assert!(
+        rig.view()
+            .check
+            .verdict_text
+            .contains("speed control did not work")
     );
-    assert_eq!(
-        rig.view().check.verdict_text,
-        "A step failed. Tested: speed control did not work, incline control was not tested, \
-         stop from the app worked."
-    );
+    assert_eq!(tested_verdict(&mut rig).0, CheckVerdict::WorksPartly);
     let json = report(&mut rig);
-    let test = &json["app"]["control_test"];
-    assert_eq!(test["ended_by"], "step_failed");
-    let steps = test["steps"].as_array().unwrap();
-    assert_eq!(steps[2]["action"], "speed_up");
-    assert_eq!(steps[2]["asked_raw"], 150);
-    assert_eq!(steps[2]["response"], "operation_failed");
-    assert_eq!(steps[2]["reached"], serde_json::Value::Null);
-    assert_eq!(steps.last().unwrap()["action"], "stop");
-    assert_eq!(steps.last().unwrap()["response"], "accepted");
-    assert_eq!(steps.len(), 4, "start, lowest speed, the failed step, stop");
+    let steps = json["app"]["control_test"]["steps"].as_array().unwrap();
+    assert!(
+        steps
+            .iter()
+            .any(|s| s["action"] == "speed_point" && s["response"] == "operation_failed"),
+        "{steps:?}"
+    );
 }
 
 #[test]
@@ -708,7 +670,7 @@ fn control_taken_away_ends_the_test() {
     // The console takes control: the machine would refuse whatever comes next.
     rig.device.sim.console_take_control();
     let from = rig.write_count();
-    run_test(&mut rig, secs(60));
+    run_test(&mut rig, TEST_LIMIT);
     // The test's Stop is refused once; control is asked for and it is sent again.
     assert_eq!(
         rig.writes_since(from),
@@ -717,7 +679,7 @@ fn control_taken_away_ends_the_test() {
     assert_eq!(rig.device.sim.state().belt, BeltState::Stopped);
     assert_eq!(
         summary(&rig),
-        summary_of("Did not work", "Not tested", "Worked")
+        summary_of("Not tested", "Not tested", "Worked")
     );
     let json = report(&mut rig);
     let test = &json["app"]["control_test"];
@@ -741,7 +703,7 @@ fn a_stubborn_machine_is_tested_to_the_end() {
     rig.advance(secs(5));
     assert_eq!(rig.view().check.stage, CheckStage::TestConfirm);
     rig.ui(UiIntent::ConfirmControlTest);
-    run_test(&mut rig, secs(120));
+    run_test(&mut rig, TEST_LIMIT);
     assert_eq!(summary(&rig), summary_of("Worked", "Worked", "Worked"));
 }
 
@@ -763,7 +725,7 @@ fn a_device_that_does_not_connect_gets_no_test() {
         summary(&rig),
         summary_of("Not tested", "Not tested", "Not tested")
     );
-    assert!(rig.writes.is_empty());
+    assert!(rig.moving_writes_since(0).is_empty());
     let json = report(&mut rig);
     assert_eq!(json["app"]["control_test"]["ended_by"], "could_not_connect");
 }
@@ -773,28 +735,36 @@ fn a_machine_that_refuses_start_and_stop_is_told_apart() {
     // No speed targets, and no Start or Stop for the app.
     let mut rig = at_confirmation(checked(Profile::InclineOnly));
     rig.ui(UiIntent::ConfirmControlTest);
-    rig.advance(secs(2));
-    let view = rig.view().check;
-    assert_eq!(view.stage, CheckStage::Testing);
-    assert!(
-        view.test_message.contains("Press Start on the console"),
-        "{}",
-        view.test_message
-    );
-    assert_eq!(rig.device.sim.state().belt, BeltState::Stopped);
-    // The user starts it on the console; the incline steps follow, then the Stop it refuses.
-    rig.ui(UiIntent::Sim(SimOp::StartBelt));
-    while !rig.view().check.test_stopping {
+    // It tries by itself first, then sends the user to the console.
+    while rig.view().check.test_console != ConsoleAsk::Start {
         rig.advance(Duration::from_millis(100));
         assert!(rig.now < secs(600));
     }
-    rig.advance(secs(6));
+    let view = rig.view().check;
+    assert_eq!(view.stage, CheckStage::Testing);
+    assert!(
+        view.test_message.contains("press Start on the console"),
+        "{}",
+        view.test_message
+    );
+    assert_eq!(view.test_console, ConsoleAsk::Start);
+    assert_eq!(rig.device.sim.state().belt, BeltState::Stopped);
+    // The user starts it on the console; the incline steps follow, then the Stop it refuses.
+    rig.ui(UiIntent::Sim(SimOp::StartBelt));
+    rig.advance(secs(1));
+    assert_eq!(rig.view().check.test_console, ConsoleAsk::Nothing);
+    while rig.view().check.test_console != ConsoleAsk::Stop {
+        rig.advance(Duration::from_millis(100));
+        assert!(rig.now < secs(600));
+    }
+    rig.advance(secs(5));
     let view = rig.view().check;
     assert_eq!(
         view.stage,
         CheckStage::Testing,
         "the belt still moves: Stop stays"
     );
+    assert_eq!(view.test_console, ConsoleAsk::Stop);
     assert!(
         view.test_message.contains("Press Stop on the console"),
         "{}",
@@ -820,10 +790,10 @@ fn a_machine_that_refuses_start_and_stop_is_told_apart() {
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(steps[0]["action"], "start");
+    assert_eq!(steps[0]["action"], "start_alone");
     assert_eq!(steps[0]["response"], "op_code_not_supported");
-    assert_eq!(steps.last().unwrap()["action"], "stop");
-    assert_eq!(steps.last().unwrap()["response"], "op_code_not_supported");
+    let stop = steps.iter().find(|s| s["action"] == "stop").unwrap();
+    assert_eq!(stop["response"], "console");
 }
 
 #[test]
@@ -853,20 +823,20 @@ fn a_belt_that_obeys_without_answers_passes_and_the_report_says_so() {
         .check
         .test_rows
         .iter()
-        .any(|r| r.title == "Speed up a little" && r.mark == StepMark::Current)
+        .any(|r| r.title == "Speed" && r.mark == StepMark::Current)
     {
         rig.advance(Duration::from_millis(100));
         assert!(rig.now < secs(600));
     }
     rig.mute_indications = true;
-    run_test(&mut rig, ACCEPT_BUDGET + secs(120));
+    run_test(&mut rig, TEST_LIMIT);
     assert_eq!(rig.device.sim.state().belt, BeltState::Stopped);
     let json = report(&mut rig);
     let test = &json["app"]["control_test"];
     assert_eq!(test["ended_by"], "completed");
     assert_eq!(test["speed_control"], "worked");
-    let up = &test["steps"][2];
-    assert_eq!(up["action"], "speed_up");
+    let steps = test["steps"].as_array().unwrap();
+    let up = steps.iter().find(|s| s["action"] == "speed_point").unwrap();
     assert!(
         up["note"]
             .as_str()
@@ -888,7 +858,7 @@ fn stop_from_the_user_ends_the_test_at_any_step() {
         rig.ui(UiIntent::Stop);
         let view = rig.view().check;
         assert!(view.test_stopping || view.test_done, "after {wait} s");
-        run_test(&mut rig, secs(60));
+        run_test(&mut rig, TEST_LIMIT);
         let after = rig.writes_since(from);
         assert!(
             !after
@@ -944,13 +914,13 @@ fn the_run_screens_own_controls_do_nothing_during_the_test() {
         CheckStage::Testing,
         "the screen stays"
     );
-    run_test(&mut rig, secs(120));
+    run_test(&mut rig, TEST_LIMIT);
     assert!(
-        speed_writes(&rig.writes).iter().all(|s| *s <= 150),
+        speed_writes(&rig.writes).iter().all(|s| *s < 1600),
         "{:?}",
         rig.writes
     );
-    assert_eq!(incline_writes(&rig.writes), [10, 0]);
+    assert!(!incline_writes(&rig.writes).contains(&100));
     assert_eq!(summary(&rig), summary_of("Worked", "Worked", "Worked"));
 }
 
@@ -966,6 +936,7 @@ fn a_lost_link_ends_the_test_and_the_stop_is_sent_when_it_is_back() {
     let view = rig.view().check;
     assert_eq!(view.stage, CheckStage::Testing, "Stop stays on screen");
     assert!(view.test_link_lost);
+    assert_eq!(view.test_console, ConsoleAsk::Nothing);
     assert!(
         view.test_message.contains("link dropped"),
         "{}",
@@ -974,7 +945,7 @@ fn a_lost_link_ends_the_test_and_the_stop_is_sent_when_it_is_back() {
     assert!(rig.writes_since(from).is_empty());
 
     rig.ui(UiIntent::Sim(SimOp::RestoreLink));
-    run_test(&mut rig, secs(60));
+    run_test(&mut rig, TEST_LIMIT);
     let after = rig.writes_since(from);
     assert!(after.contains(&STOP), "{after:?}");
     assert!(
@@ -1047,7 +1018,7 @@ fn the_packet_log_of_the_test_is_bounded() {
             value: vec![0x00, 0x01],
         });
     }
-    run_test(&mut rig, secs(120));
+    run_test(&mut rig, TEST_LIMIT);
     let json = report(&mut rig);
     let test = &json["app"]["control_test"];
     let packets = test["packets"].as_array().unwrap();
@@ -1062,11 +1033,11 @@ fn the_packet_log_of_the_test_is_bounded() {
 fn the_test_can_be_run_again_and_the_check_left() {
     let mut rig = at_confirmation(checked(Profile::FullControl));
     rig.ui(UiIntent::ConfirmControlTest);
-    run_test(&mut rig, secs(120));
+    run_test(&mut rig, TEST_LIMIT);
     let mut rig = at_confirmation(rig);
     assert!(!rig.view().check.test_done, "the old record is gone");
     rig.ui(UiIntent::ConfirmControlTest);
-    run_test(&mut rig, secs(120));
+    run_test(&mut rig, TEST_LIMIT);
     assert_eq!(summary(&rig), summary_of("Worked", "Worked", "Worked"));
     rig.ui(UiIntent::CloseCheck);
     let view = rig.view();
@@ -1087,7 +1058,8 @@ fn source(relative: &str) -> String {
 /// controller nor its intents, and the model grants its wishes in one place.
 #[test]
 fn the_script_cannot_reach_the_belt_controller() {
-    let script = source("src/model/check.rs");
+    // Both files: what the test needs of the controller are plain values, never a way to it.
+    let script = source("src/model/check.rs") + &source("src/model/check/extended.rs");
     for word in [
         ["Belt", "Controller"].concat(),
         ["Intent", "::"].concat(),

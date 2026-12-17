@@ -19,8 +19,8 @@ human read and a test on real hardware. Passing tests alone aren't enough.
 
 ## Sources and licensing
 
-- Contributions are GPL-3.0-or-later, see [LICENSE](LICENSE). Only submit what you have the right to license
-  that way.
+- Contributions are GPL-3.0-or-later, see [LICENSE](LICENSE), with the permissions in
+  [APP-STORE-EXCEPTION.md](APP-STORE-EXCEPTION.md). Only submit what you have the right to license that way.
 - Don't submit code from decompiled or reverse-engineered apps.
 
 ## Privacy

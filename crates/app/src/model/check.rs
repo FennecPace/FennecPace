@@ -1,7 +1,7 @@
-//! "Check my treadmill" (feature `machine-check`): the state of a check, its optional control
-//! test, and the report file. No Slint, no clock, no I/O, and no way to the belt.
+//! "Check my treadmill" (feature `machine-check`): the state of the test of a treadmill
+//! and the report file. No Slint, no clock, no I/O, and no way to the belt.
 //!
-//! # The read-only check
+//! # Reading
 //!
 //! The driver connects the device on a link of its own and runs the scanner's read-only
 //! inspection (`fennecpace_scan::inspect::inspect_read_only`): GATT table, every readable
@@ -10,16 +10,17 @@
 //!
 //! # The control test
 //!
-//! A second, explicit step: it moves the belt. This module holds the *script* only: which step
-//! is due, what it waits for, and what it recorded. It cannot send anything. It hands the model
-//! an [`Ask`]; the model passes each one to the belt controller as the same intent a run screen
-//! control sends, during an ordinary free run, so the caps, the ramp, the write gate and Stop
-//! apply exactly as in any run. What comes back reaches the script as [`BeltEvent`]s and as the
-//! [`Belt`] snapshot.
+//! It follows the reading if the treadmill has a control point, and moves the belt, so the user
+//! is asked first; declined, the result of the reading stands. This module holds the *script*
+//! ([`extended`]) only: which step is due, what it waits for, and what it recorded. It cannot
+//! send anything. It hands the model an [`Ask`]; the model passes each one to the belt
+//! controller as the same intent a run screen control sends, during an ordinary free run, so the
+//! caps, the ramp, the write gate and Stop apply exactly as in any run. What comes back reaches
+//! the script as [`BeltEvent`]s and as the [`Belt`] snapshot.
 //!
-//! The sequence: start the belt, speed to the machine minimum, a small step up and back, one
-//! incline step up and back (if the machine takes incline targets), stop. Any failed command,
-//! timeout, lost link or Stop from the user ends the test with a stop.
+//! A lost link or Stop from the user ends the test with a stop. If no command moves the belt, or
+//! control is refused while it stands, the user starts it on the console, with nobody on it.
+//! The test also finds out what works best with this treadmill ([`super::steering`]).
 //!
 //! # The report
 //!
@@ -31,16 +32,25 @@
 use std::time::Duration;
 
 use fennecpace_core::units::{Incline, Speed};
+use fennecpace_ftms::codec::control_point::{OpCode, Response, ResultCode};
 use fennecpace_ftms::session::CommandOutcome;
+use fennecpace_ftms::uuid;
 use fennecpace_scan::inspect::{PACKET_LOG_LIMIT, PacketLog, Stage as InspectStage};
+use fennecpace_scan::names::hex;
 use fennecpace_scan::privacy;
-use fennecpace_scan::report::{AppReport, AppSection, ControlTest, Report, TestStep};
+use fennecpace_scan::report::{
+    AppReport, AppSection, ControlFindings, ControlTest, Exchange, Report, STEP_LOG_LIMIT, Sample,
+    TestStep,
+};
 use fennecpace_scan::sim::Profile;
 use fennecpace_scan::verdict::{Assessment, Facts, Verdict, after_test, assess, ended_words};
 
 use super::fields::{incline_label, speed_label};
+use super::steering::{self, ControlFacts, Habits, StartWay};
 use super::types::{DeviceId, Units};
-use super::view::{CheckStage, CheckVerdict, CheckView, Fact, StepMark, TestRow, int};
+use super::view::{CheckStage, CheckVerdict, CheckView, ConsoleAsk, Fact, StepMark, TestRow, int};
+
+mod extended;
 
 /// How long the read-only check listens for live data.
 pub const LISTEN: Duration = Duration::from_secs(20);
@@ -60,6 +70,10 @@ pub const INCLINE_SETTLE: Duration = Duration::from_secs(20);
 
 /// Longest wait for the device to connect and grant control before the test.
 pub const CONNECT_BUDGET: Duration = Duration::from_secs(60);
+
+/// How long the run of a test stays open for the belt to stand after the last Stop was confirmed.
+/// After it the user is told to stop the belt on the console.
+const STOP_HOLD: Duration = Duration::from_secs(20);
 
 /// A target is taken as accepted no earlier than this after it was asked for, so that the
 /// target shown from before the request is not mistaken for the answer.
@@ -98,7 +112,24 @@ pub enum Ask {
     Speed(i32),
     /// Go to this incline, 0.1 %.
     Incline(i32),
-    /// Stop, as the Stop button does.
+    /// Pause the belt.
+    Pause,
+    /// Ask for control.
+    Control,
+    /// Go to this speed in small steps with this time between the commands.
+    Pace {
+        /// ms from the answer to one command to the next.
+        ms: u16,
+        /// 0.01 km/h.
+        goal: i32,
+    },
+    /// Reset the treadmill. The belt controller sends it to a standing belt only.
+    Reset,
+    /// Stop the belt and go on with the test.
+    Halt,
+    /// Close the run: the belt was seen standing.
+    Finish,
+    /// Stop, as the Stop button does. The test is over with it.
     Stop,
 }
 
@@ -113,6 +144,14 @@ pub enum Kind {
     Incline,
     /// Stopping the belt.
     Stop,
+    /// Pausing the belt.
+    Pause,
+    /// Asking for control.
+    Control,
+    /// A reset.
+    Reset,
+    /// The time between commands, in ms.
+    Spacing,
 }
 
 /// What the belt controller said, as far as the script needs it.
@@ -154,14 +193,25 @@ pub enum BeltEvent {
 pub struct Belt {
     /// The link is up, the session ready and the write gate open.
     pub link_ok: bool,
-    /// The app holds control.
+    /// The app may command the machine: it holds control, or the user has allowed it for a
+    /// machine that refuses control.
     pub in_control: bool,
+    /// The machine gives control to the app.
+    pub granted: bool,
+    /// The machine answered the last request for control with a refusal.
+    pub refused: bool,
     /// Control is missing and being asked for.
     pub asking_control: bool,
     /// The connect of the device failed or was given up.
     pub link_idle: bool,
     /// The belt runs.
     pub running: bool,
+    /// The machine has said that the belt stands.
+    pub standing: bool,
+    /// A Stop is being carried out.
+    pub stopping: bool,
+    /// The largest change of the speed in one command, 0.01 km/h.
+    pub ramp_step: i32,
     /// Measured speed.
     pub speed: Option<i32>,
     /// Measured incline.
@@ -198,14 +248,6 @@ pub struct Plan {
     pub incline: Option<Bounds>,
 }
 
-impl Plan {
-    /// The speed of the "up" step: one test step above the lowest, kept inside the bounds.
-    fn speed_up(&self) -> Option<i32> {
-        self.speed
-            .map(|b| (b.low + bump(SPEED_STEP, b.step)).min(b.high))
-    }
-}
-
 /// `wanted` rounded up to a whole number of `step`s; at least one step.
 fn bump(wanted: i32, step: i32) -> i32 {
     let step = step.max(1);
@@ -214,46 +256,118 @@ fn bump(wanted: i32, step: i32) -> i32 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Move {
-    Start,
-    SpeedMinimum,
-    SpeedUp,
-    SpeedBack,
-    InclineUp,
-    InclineBack,
+    /// The last Stop. It ends the run.
     Stop,
+    // After a refusal of control.
+    ConsoleStart,
+    Control,
+    /// One of the sequences that may start the belt.
+    StartTry(StartWay),
+    /// Stop and wait until the belt stands, then go on.
+    Halt,
+    /// One small speed change although control was refused.
+    TryAnyway,
+    /// A few small speed changes with this many ms between them.
+    Spacing(u16),
+    SpeedPoint(i32),
+    InclinePoint(i32),
+    Pause,
+    Resume,
+    /// The Stop under test.
+    StopBelt,
+    Reset,
+    ControlAgain,
+    /// Closes the run of a belt that stands. Not a step of its own.
+    Finish,
+    /// A step that is not taken: its name in the report, and why.
+    LeftOut(&'static str, &'static str),
+}
+
+/// What [`done_row`] calls a step of the report.
+fn step_title(name: &str) -> Option<(&'static str, Kind)> {
+    const ALL: [Move; 19] = [
+        Move::Stop,
+        Move::ConsoleStart,
+        Move::Control,
+        Move::StartTry(StartWay::Start),
+        Move::StartTry(StartWay::StartThenSpeed),
+        Move::StartTry(StartWay::Speed),
+        Move::StartTry(StartWay::SpeedThenStart),
+        Move::Halt,
+        Move::TryAnyway,
+        Move::Spacing(0),
+        Move::SpeedPoint(0),
+        Move::InclinePoint(0),
+        Move::Pause,
+        Move::Resume,
+        Move::StopBelt,
+        Move::Reset,
+        Move::ControlAgain,
+        Move::Finish,
+        Move::LeftOut("", ""),
+    ];
+    ALL.iter()
+        .find(|action| action.name() == name)
+        .map(|action| (action.title(), action.kind()))
 }
 
 impl Move {
     const fn name(self) -> &'static str {
         match self {
-            Self::Start => "start",
-            Self::SpeedMinimum => "speed_minimum",
-            Self::SpeedUp => "speed_up",
-            Self::SpeedBack => "speed_back",
-            Self::InclineUp => "incline_up",
-            Self::InclineBack => "incline_back",
-            Self::Stop => "stop",
+            Self::Stop | Self::StopBelt => "stop",
+            Self::ConsoleStart => "console_start",
+            Self::Control => "control",
+            Self::StartTry(StartWay::Unknown | StartWay::Start) => "start_alone",
+            Self::StartTry(StartWay::StartThenSpeed) => "start_then_speed",
+            Self::StartTry(StartWay::Speed) => "speed_only",
+            Self::StartTry(StartWay::SpeedThenStart) => "speed_then_start",
+            Self::Halt => "stop_between",
+            Self::TryAnyway => "try_anyway",
+            Self::Spacing(_) => "spacing",
+            Self::SpeedPoint(_) => "speed_point",
+            Self::InclinePoint(_) => "incline_point",
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+            Self::Reset => "reset",
+            Self::ControlAgain => "control_again",
+            Self::Finish => "finish",
+            Self::LeftOut(name, _) => name,
         }
     }
 
     const fn title(self) -> &'static str {
         match self {
-            Self::Start => "Start the belt",
-            Self::SpeedMinimum => "Lowest speed",
-            Self::SpeedUp => "Speed up a little",
-            Self::SpeedBack => "Speed back down",
-            Self::InclineUp => "Incline one step",
-            Self::InclineBack => "Incline back",
-            Self::Stop => "Stop the belt",
+            Self::Stop | Self::StopBelt => "Stop the belt",
+            Self::ConsoleStart => "Start on the console",
+            Self::Control => "Ask for control, belt running",
+            Self::StartTry(StartWay::Unknown | StartWay::Start) => "Start the belt",
+            Self::StartTry(StartWay::StartThenSpeed) => "Start, then lowest speed",
+            Self::StartTry(StartWay::Speed) => "Lowest speed only",
+            Self::StartTry(StartWay::SpeedThenStart) => "Lowest speed, then Start",
+            Self::Halt => "Stop before the next step",
+            Self::TryAnyway => "One speed change without control",
+            Self::Spacing(_) => "Four small speed changes",
+            Self::SpeedPoint(_) => "Speed",
+            Self::InclinePoint(_) => "Incline",
+            Self::Pause => "Pause",
+            Self::Resume => "Resume",
+            Self::Reset => "Reset, belt standing",
+            Self::ControlAgain => "Ask for control again",
+            Self::Finish => "Finish",
+            Self::LeftOut(..) => "Left out",
         }
     }
 
     const fn kind(self) -> Kind {
         match self {
-            Self::Start => Kind::Start,
-            Self::SpeedMinimum | Self::SpeedUp | Self::SpeedBack => Kind::Speed,
-            Self::InclineUp | Self::InclineBack => Kind::Incline,
-            Self::Stop => Kind::Stop,
+            Self::Stop | Self::StopBelt | Self::Halt => Kind::Stop,
+            Self::ConsoleStart | Self::StartTry(_) | Self::Resume => Kind::Start,
+            Self::Control | Self::ControlAgain | Self::Finish | Self::LeftOut(..) => Kind::Control,
+            Self::TryAnyway | Self::SpeedPoint(_) => Kind::Speed,
+            Self::Spacing(_) => Kind::Spacing,
+            Self::InclinePoint(_) => Kind::Incline,
+            Self::Pause => Kind::Pause,
+            Self::Reset => Kind::Reset,
         }
     }
 
@@ -261,8 +375,30 @@ impl Move {
         match self.kind() {
             Kind::Speed => Some("0.01 km/h"),
             Kind::Incline => Some("0.1 %"),
-            Kind::Start | Kind::Stop => None,
+            Kind::Spacing => Some("ms"),
+            Kind::Start | Kind::Stop | Kind::Pause | Kind::Control | Kind::Reset => None,
         }
+    }
+
+    /// Whether what the belt controller says about `kind` is about this step.
+    fn hears(self, kind: Kind) -> bool {
+        self.kind() == kind || (self.kind() == Kind::Spacing && kind == Kind::Speed)
+    }
+
+    /// Whether the step only makes sense while the app may command the machine.
+    const fn needs_control(self) -> bool {
+        !matches!(
+            self,
+            Self::ConsoleStart
+                | Self::Control
+                | Self::Halt
+                | Self::StopBelt
+                | Self::TryAnyway
+                | Self::Reset
+                | Self::ControlAgain
+                | Self::Finish
+                | Self::LeftOut(..)
+        )
     }
 }
 
@@ -276,6 +412,15 @@ struct Current {
     response: Option<&'static str>,
     accepted_at: Option<Duration>,
     note: Option<String>,
+    /// Where the step wants the belt or the deck, if the controller has not said yet.
+    goal: Option<i32>,
+    /// The measured value when the step began.
+    from: Option<i32>,
+    /// The last answer of the machine: op code and result.
+    answer: Option<(u8, &'static str)>,
+    outcome: Option<&'static str>,
+    exchange: Vec<Exchange>,
+    samples: Vec<Sample>,
     /// What the app worked around during the step, each once.
     adapted: Vec<&'static str>,
 }
@@ -290,43 +435,48 @@ struct Script {
     log: PacketLog,
     steps: Vec<TestStep>,
     current: Option<Current>,
-    incline_base: Option<i32>,
     /// Why the test is ending early; the stop is under way.
     ending: Option<&'static str>,
     /// A Stop was asked for, by the script or by the user.
     stop_asked: bool,
     machine_stopped: bool,
     stop_on_console: bool,
-    start_on_console: bool,
     /// The last belt snapshot, for the display.
     belt: Belt,
+    /// How the belt controller is to treat the machine during the test. `None`: as in
+    /// a run.
+    habits: Option<Habits>,
+    findings: ControlFacts,
+    /// "Try anyway" is on screen since then.
+    question_since: Option<Duration>,
+    /// Points in a row that were not reached.
+    misses: u8,
+    /// The belt stands, the run is being closed.
+    finishing: bool,
 }
 
 impl Script {
-    fn new(plan: Plan) -> Self {
-        let mut actions = vec![Move::Start];
-        if plan.speed.is_some() {
-            actions.extend([Move::SpeedMinimum, Move::SpeedUp, Move::SpeedBack]);
-        }
-        if plan.incline.is_some() {
-            actions.extend([Move::InclineUp, Move::InclineBack]);
-        }
-        actions.push(Move::Stop);
+    /// The test. `belt` is the belt as the test begins. `console`: control was refused with the
+    /// belt standing, so the user starts it.
+    fn new(plan: Plan, belt: &Belt, console: bool) -> Self {
         Self {
+            actions: extended::moves(&plan, belt, console),
             plan,
-            actions,
             at: 0,
             clock: Duration::ZERO,
             log: PacketLog::new(PACKET_LOG_LIMIT),
             steps: Vec::new(),
             current: None,
-            incline_base: None,
             ending: None,
             stop_asked: false,
             machine_stopped: false,
             stop_on_console: false,
-            start_on_console: false,
             belt: Belt::default(),
+            habits: Some(extended::first_habits()),
+            findings: ControlFacts::default(),
+            question_since: None,
+            misses: 0,
+            finishing: false,
         }
     }
 
@@ -337,7 +487,64 @@ impl Script {
     fn measured(&self, kind: Kind) -> Option<i32> {
         match kind {
             Kind::Incline => self.belt.incline,
-            Kind::Start | Kind::Speed | Kind::Stop => self.belt.speed,
+            Kind::Start | Kind::Speed | Kind::Stop | Kind::Pause => self.belt.speed,
+            Kind::Control | Kind::Reset | Kind::Spacing => None,
+        }
+    }
+
+    /// Notes what the machine reports, for the step in progress: each change, and one a second.
+    fn sample(&mut self) {
+        let sample = Sample {
+            t_ms: self.ms(),
+            speed_raw: self.belt.speed,
+            incline_raw: self.belt.incline,
+        };
+        if let Some(current) = &mut self.current {
+            let due = current.samples.last().is_none_or(|last| {
+                (last.speed_raw, last.incline_raw) != (sample.speed_raw, sample.incline_raw)
+                    || sample.t_ms.saturating_sub(last.t_ms) >= 1000
+            });
+            if due && current.samples.len() < STEP_LOG_LIMIT {
+                current.samples.push(sample);
+            }
+        }
+    }
+
+    /// Notes a control point value the app wrote.
+    fn sent(&mut self, value: &[u8]) {
+        self.exchanged("app", written_name(value), None, value);
+    }
+
+    /// Notes a control point value the machine sent.
+    fn answered_with(&mut self, value: &[u8]) {
+        let (op, result) = match Response::decode(value) {
+            Ok(response) => (response.request_op_code, result_name(response.result)),
+            Err(_) => (value.get(1).copied().unwrap_or(u8::MAX), "unknown_result"),
+        };
+        if let Some(current) = &mut self.current {
+            current.answer = Some((op, result));
+        }
+        self.exchanged("treadmill", op_name(op), Some(result), value);
+    }
+
+    fn exchanged(
+        &mut self,
+        from: &'static str,
+        procedure: &'static str,
+        result: Option<&'static str>,
+        value: &[u8],
+    ) {
+        let t_ms = self.ms();
+        if let Some(current) = &mut self.current
+            && current.exchange.len() < STEP_LOG_LIMIT
+        {
+            current.exchange.push(Exchange {
+                t_ms,
+                from,
+                procedure,
+                result,
+                raw_hex: hex(value),
+            });
         }
     }
 
@@ -349,6 +556,7 @@ impl Script {
         let notes: Vec<String> = note
             .or(current.note)
             .into_iter()
+            .filter(|note| !note.is_empty())
             .chain(current.adapted.iter().map(|&text| text.to_owned()))
             .collect();
         let began = u64::try_from(current.began.as_millis()).unwrap_or(u64::MAX);
@@ -362,6 +570,9 @@ impl Script {
             response,
             measured_raw: self.measured(current.action.kind()),
             reached,
+            outcome: current.outcome,
+            exchange: current.exchange,
+            samples: current.samples,
             note: (!notes.is_empty()).then(|| notes.join(" ")),
         });
     }
@@ -375,6 +586,15 @@ impl Script {
             response: None,
             accepted_at: None,
             note: None,
+            goal: None,
+            from: self.measured(match action.kind() {
+                Kind::Spacing => Kind::Speed,
+                kind => kind,
+            }),
+            answer: None,
+            outcome: None,
+            exchange: Vec::new(),
+            samples: Vec::new(),
             adapted: Vec::new(),
         });
     }
@@ -392,6 +612,7 @@ impl Script {
         if stopping {
             return None;
         }
+        self.question_since = None;
         self.close(response, None, Some(note));
         self.open(Move::Stop, None);
         if self.stop_asked {
@@ -429,36 +650,25 @@ impl Script {
             // The same is said while the link is down ("nothing can be sent now"); only with
             // the link up does it mean that the machine takes no Stop from the app.
             BeltEvent::StopOnConsole => self.stop_on_console |= self.belt.link_ok,
-            BeltEvent::StartOnConsole => {
-                self.start_on_console = true;
-                if let Some(current) = &mut self.current
-                    && current.action == Move::Start
-                    && current.response.is_none()
-                {
-                    current.response = Some("console");
-                }
-            }
+            // Other ways to start the belt are tried first, then the user is asked.
+            BeltEvent::StartOnConsole => {}
             BeltEvent::Resolved { kind, sent } => {
                 if let Some(current) = &mut self.current
-                    && current.action.kind() == *kind
+                    && current.action.hears(*kind)
                 {
                     current.sent = Some(*sent);
                 }
             }
             BeltEvent::Failed { kind, response } => {
                 if let Some(current) = &mut self.current
-                    && current.action.kind() == *kind
+                    && current.action.hears(*kind)
                 {
                     current.response = Some(response);
-                    if *kind == Kind::Start {
-                        // The machine takes no Start from the app: the user presses it.
-                        self.start_on_console = true;
-                    }
                 }
             }
             BeltEvent::NotSent { kind, why } => {
                 if let Some(current) = &mut self.current
-                    && current.action.kind() == *kind
+                    && current.action.hears(*kind)
                     && current.response.is_none()
                 {
                     current.response = Some("not_sent");
@@ -475,6 +685,10 @@ impl Script {
 
     /// The run closed: the stop step, if one is open, ends here.
     fn run_closed(&mut self) {
+        if self.finishing {
+            self.at = self.actions.len();
+            return;
+        }
         if let Some(current) = &self.current {
             if current.action == Move::Stop {
                 let response = match current.response {
@@ -483,9 +697,14 @@ impl Script {
                     None if self.stop_on_console => "console",
                     None => "not_sent",
                 };
-                let note = (response == "not_sent")
+                let mut note = (response == "not_sent")
                     .then(|| "The run ended without a Stop being confirmed.".to_owned());
-                self.close(response, None, note);
+                // Confirmed is not enough: the belt has to stand.
+                let stands = self.belt.speed.map(|speed| speed == 0);
+                if stands == Some(false) {
+                    note = Some("The belt still moves. Stop it on the console.".to_owned());
+                }
+                self.close(response, stands, note);
             } else {
                 self.close(
                     "interrupted",
@@ -502,9 +721,18 @@ impl Script {
         self.at = self.actions.len();
     }
 
+    /// The step in progress or the next one.
+    fn action(&self) -> Option<Move> {
+        self.current
+            .as_ref()
+            .map(|c| c.action)
+            .or_else(|| self.actions.get(self.at).copied())
+    }
+
     /// Moves the script on. Returns what to ask the belt controller for, if anything.
     fn poll(&mut self, belt: &Belt) -> Option<Ask> {
         self.belt = *belt;
+        self.sample();
         if self.finished() {
             return None;
         }
@@ -527,7 +755,19 @@ impl Script {
             // The run's own stop sequence decides when the belt stands; the script waits.
             return None;
         }
-        if !belt.in_control && !belt.asking_control {
+        if self.finishing {
+            return None;
+        }
+        if let Some(since) = self.question_since {
+            // Nothing is sent while the user decides. Too long, or somebody stopped the belt:
+            // that is a no.
+            if !belt.running || self.clock.saturating_sub(since) >= extended::QUESTION_BUDGET {
+                return self.answer(false);
+            }
+            return None;
+        }
+        let needs_control = self.action().is_some_and(Move::needs_control);
+        if needs_control && !belt.in_control && !belt.asking_control {
             return self.fail(
                 "control_lost",
                 "control_lost",
@@ -544,89 +784,21 @@ impl Script {
     fn begin(&mut self, belt: &Belt) -> Option<Ask> {
         loop {
             let action = *self.actions.get(self.at)?;
-            match action {
-                Move::Start => {
-                    self.open(action, None);
-                    if belt.running {
-                        self.close(
-                            "skipped",
-                            None,
-                            Some("The belt was already running.".to_owned()),
-                        );
-                        self.at += 1;
-                        continue;
-                    }
-                    return Some(Ask::Start);
-                }
-                Move::SpeedMinimum | Move::SpeedBack => {
-                    let low = self.plan.speed?.low;
-                    self.open(action, Some(low));
-                    return Some(Ask::Speed(low));
-                }
-                Move::SpeedUp => {
-                    let bounds = self.plan.speed?;
-                    let up = self.plan.speed_up()?;
-                    self.open(action, Some(up));
-                    if up <= bounds.low {
-                        self.close(
-                            "skipped",
-                            None,
-                            Some("No room between the lowest speed and your limit.".to_owned()),
-                        );
-                        self.at += 1;
-                        continue;
-                    }
-                    return Some(Ask::Speed(up));
-                }
-                Move::InclineUp => {
-                    let bounds = self.plan.incline?;
-                    let base = belt
-                        .target_incline
-                        .or(belt.incline)
-                        .unwrap_or(bounds.low)
-                        .clamp(bounds.low, bounds.high);
-                    self.incline_base = Some(base);
-                    let step = bump(INCLINE_STEP, bounds.step);
-                    // Up if there is room, else down and back.
-                    let to = if base + step <= bounds.high {
-                        base + step
-                    } else {
-                        base - step
-                    };
-                    self.open(action, Some(to));
-                    if to < bounds.low {
-                        self.close(
-                            "skipped",
-                            None,
-                            Some("No room for an incline step inside your limit.".to_owned()),
-                        );
-                        self.at += 1;
-                        continue;
-                    }
-                    return Some(Ask::Incline(to));
-                }
-                Move::InclineBack => {
-                    let base = self.incline_base?;
-                    self.open(action, Some(base));
-                    let moved = self
-                        .steps
-                        .last()
-                        .is_some_and(|s| s.action == "incline_up" && s.response == "accepted");
-                    if !moved {
-                        self.close(
-                            "skipped",
-                            None,
-                            Some("The incline was not changed.".to_owned()),
-                        );
-                        self.at += 1;
-                        continue;
-                    }
-                    return Some(Ask::Incline(base));
-                }
-                Move::Stop => {
-                    self.open(action, None);
-                    self.stop_asked = true;
-                    return Some(Ask::Stop);
+            if action == Move::Stop {
+                self.open(action, None);
+                self.stop_asked = true;
+                return Some(Ask::Stop);
+            }
+            let asked = match action {
+                Move::Spacing(ms) => Some(i32::from(ms)),
+                _ => None,
+            };
+            self.open(action, asked);
+            match self.begin_more(action, belt) {
+                Ok(ask) => return ask,
+                Err(why) => {
+                    self.close("skipped", None, Some(why));
+                    self.at += 1;
                 }
             }
         }
@@ -634,137 +806,52 @@ impl Script {
 
     /// Looks at the step in progress.
     fn progress(&mut self, belt: &Belt) -> Option<Ask> {
-        let current = self.current.clone()?;
-        let age = self.clock.saturating_sub(current.began);
-        match current.action.kind() {
-            Kind::Start => {
-                if belt.running {
-                    let response = current.response.unwrap_or("accepted");
-                    self.close(response, Some(true), None);
-                    self.at += 1;
-                    return None;
-                }
-                if age >= START_BUDGET {
-                    let response = current.response.unwrap_or("timeout");
-                    return self.fail("timeout", response, "The belt did not start.".to_owned());
-                }
-                None
-            }
-            Kind::Speed | Kind::Incline => {
-                let speed = current.action.kind() == Kind::Speed;
-                if let Some(failed) = current.response.filter(|r| *r != "accepted") {
-                    let note = current
-                        .note
-                        .clone()
-                        .unwrap_or_else(|| "The treadmill did not take the target.".to_owned());
-                    let reason = if failed == "timeout" {
-                        "timeout"
-                    } else {
-                        "step_failed"
-                    };
-                    return self.fail(reason, failed, note);
-                }
-                if speed && !belt.running && current.accepted_at.is_none() {
-                    return self.fail(
-                        "step_failed",
-                        "not_sent",
-                        "The belt stopped during the test.".to_owned(),
-                    );
-                }
-                let (target, pending, measured, tolerance, settle) = if speed {
-                    (
-                        belt.target_speed,
-                        belt.speed_pending,
-                        belt.speed,
-                        SPEED_TOLERANCE,
-                        SPEED_SETTLE,
-                    )
-                } else {
-                    (
-                        belt.target_incline,
-                        belt.incline_pending,
-                        belt.incline,
-                        INCLINE_TOLERANCE,
-                        INCLINE_SETTLE,
-                    )
-                };
-                let Some(accepted_at) = current.accepted_at else {
-                    if age >= ACCEPT_DELAY
-                        && current.sent.is_some()
-                        && target == current.sent
-                        && !pending
-                    {
-                        if let Some(c) = &mut self.current {
-                            c.accepted_at = Some(self.clock);
-                            c.response = Some("accepted");
-                        }
-                    } else if age >= ACCEPT_BUDGET {
-                        return self.fail(
-                            "timeout",
-                            "timeout",
-                            "The treadmill did not confirm the target in time.".to_owned(),
-                        );
-                    }
-                    return None;
-                };
-                let near = matches!(
-                    (measured, current.sent),
-                    (Some(m), Some(s)) if (m - s).abs() <= tolerance
-                );
-                if near {
-                    self.close("accepted", Some(true), None);
-                    self.at += 1;
-                } else if self.clock.saturating_sub(accepted_at) >= settle {
-                    self.close(
-                        "accepted",
-                        Some(false),
-                        Some(
-                            "The treadmill accepted the target but did not report reaching it."
-                                .to_owned(),
-                        ),
-                    );
-                    self.at += 1;
-                }
-                None
-            }
-            Kind::Stop => None,
-        }
+        let action = self.current.as_ref()?.action;
+        self.progress_more(action, belt)
     }
 
-    fn outcome(&self, kind: Kind, probe: &str) -> &'static str {
-        let planned = self.actions.iter().any(|a| a.kind() == kind);
-        if !planned {
+    /// An axis works if the belt or the deck got to
+    /// one of the points. The rows say which points it did not get to.
+    fn outcome_of_points(&self, kind: Kind) -> &'static str {
+        let offered = match kind {
+            Kind::Speed => self.plan.speed.is_some(),
+            _ => self.plan.incline.is_some(),
+        };
+        if !offered {
             return "not_supported";
         }
-        let of_kind: Vec<&TestStep> = self
+        let name = if kind == Kind::Speed {
+            "speed_point"
+        } else {
+            "incline_point"
+        };
+        let points: Vec<&TestStep> = self
             .steps
             .iter()
-            .filter(|s| {
-                self.actions
-                    .iter()
-                    .any(|a| a.name() == s.action && a.kind() == kind)
-            })
+            .filter(|s| s.action == name && s.outcome.is_some())
             .collect();
-        let failed = of_kind.iter().any(|s| {
-            !matches!(s.response, "accepted" | "skipped" | "interrupted")
-                || s.reached == Some(false)
-        });
-        if failed {
-            return "failed";
+        if points.iter().any(|s| s.reached == Some(true)) {
+            "worked"
+        } else if points.is_empty() {
+            "not_tested"
+        } else {
+            "failed"
         }
-        let worked = of_kind
-            .iter()
-            .any(|s| s.action == probe && s.response == "accepted" && s.reached == Some(true));
-        if worked { "worked" } else { "not_tested" }
     }
 
     fn stop_outcome(&self) -> &'static str {
         match self.steps.iter().find(|s| s.action == "stop") {
             None => "not_tested",
             Some(step) => match step.response {
+                // Confirmed, and the belt was seen moving on.
+                "accepted" if step.reached == Some(false) || step.outcome == Some("no_change") => {
+                    "failed"
+                }
                 "accepted" => "worked",
                 // Without control nothing shows whether the machine has a Stop for the app.
-                "console" if self.ending == Some("control_lost") => "not_tested",
+                "console" if matches!(self.ending, Some("control_lost" | "no_control")) => {
+                    "not_tested"
+                }
                 "console" | "op_code_not_supported" => "not_supported",
                 _ => "failed",
             },
@@ -773,15 +860,56 @@ impl Script {
 
     fn record(&self) -> ControlTest {
         ControlTest {
+            kind: TEST_KIND,
             ended_by: self.ending.unwrap_or("completed"),
-            speed_control: self.outcome(Kind::Speed, "speed_up"),
-            incline_control: self.outcome(Kind::Incline, "incline_up"),
+            speed_control: self.outcome_of_points(Kind::Speed),
+            incline_control: self.outcome_of_points(Kind::Incline),
             stop: self.stop_outcome(),
+            findings: ControlFindings {
+                start: self.findings.start.map(steering::way_name),
+                control_needs_running_belt: self.findings.needs_running_belt,
+                pause: self.findings.pause,
+                spacing_ms: self.findings.spacing_ms,
+                obeys_despite_refusal: self.findings.obeys_despite_refusal,
+            },
             steps: self.steps.clone(),
             packet_limit: self.log.limit(),
             packets_dropped: self.log.dropped(),
             packets: self.log.packets().to_vec(),
         }
+    }
+}
+
+/// The procedure of a value written to the control point.
+fn written_name(value: &[u8]) -> &'static str {
+    let name = value.first().map_or("other", |op| op_name(*op));
+    match (name, value.get(1)) {
+        ("stop_or_pause", Some(1)) => "stop",
+        ("stop_or_pause", Some(2)) => "pause",
+        _ => name,
+    }
+}
+
+fn op_name(op: u8) -> &'static str {
+    match OpCode::try_from(op) {
+        Ok(OpCode::RequestControl) => "request_control",
+        Ok(OpCode::Reset) => "reset",
+        Ok(OpCode::SetTargetSpeed) => "set_target_speed",
+        Ok(OpCode::SetTargetInclination) => "set_target_inclination",
+        Ok(OpCode::StartOrResume) => "start_or_resume",
+        Ok(OpCode::StopOrPause) => "stop_or_pause",
+        _ => "other",
+    }
+}
+
+const fn result_name(result: ResultCode) -> &'static str {
+    match result {
+        ResultCode::Success => "accepted",
+        ResultCode::OpCodeNotSupported => "op_code_not_supported",
+        ResultCode::InvalidParameter => "invalid_parameter",
+        ResultCode::OperationFailed => "operation_failed",
+        ResultCode::ControlNotPermitted => "control_not_permitted",
+        _ => "unknown_result",
     }
 }
 
@@ -805,9 +933,14 @@ pub const fn response_name(outcome: CommandOutcome) -> &'static str {
     }
 }
 
+/// The name of the test in the report. Older reports also have a "short" one.
+const TEST_KIND: &str = "extended";
+
 /// A control test that ended before its first step.
 fn unstarted(ended_by: &'static str) -> ControlTest {
     ControlTest {
+        kind: TEST_KIND,
+        findings: ControlFindings::default(),
         ended_by,
         speed_control: "not_tested",
         incline_control: "not_tested",
@@ -826,12 +959,22 @@ enum Test {
     Idle,
     /// The device is being connected as for a run.
     Connecting { waited: Duration },
-    /// Connected and in control: the confirmation is on screen. Nothing was sent.
-    Confirm(Plan),
+    /// Connected: the confirmation is on screen. Nothing that moves the belt was sent.
+    Confirm(Box<Question>),
     /// The belt is under test.
     Running(Box<Script>),
     /// Over; the record is kept for the result and the report.
     Done(Box<ControlTest>),
+}
+
+/// What is asked before the belt moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Question {
+    plan: Plan,
+    /// The belt when the question was last updated.
+    belt: Belt,
+    /// Control was refused with the belt standing: the user will start it on the console.
+    console: bool,
 }
 
 /// Where the read-only check is.
@@ -889,6 +1032,8 @@ pub struct Check {
     name: String,
     profile: Profile,
     test: Test,
+    /// What a test that just ended found out, until the model takes it.
+    found: Option<ControlFacts>,
     export: Export,
 }
 
@@ -900,6 +1045,7 @@ impl Default for Check {
             name: String::new(),
             profile: Profile::FullControl,
             test: Test::Idle,
+            found: None,
             export: Export::No,
         }
     }
@@ -1059,7 +1205,8 @@ impl Check {
             && matches!(self.test, Test::Idle | Test::Done(_))
     }
 
-    /// "Test control" was pressed: connect the device as for a run.
+    /// The reading is done, or the test is wanted again: connect the device as for a run. The
+    /// question before the belt moves follows.
     pub fn request_test(&mut self) -> Option<Wish> {
         if !self.can_test() {
             return None;
@@ -1082,11 +1229,55 @@ impl Check {
 
     /// The user confirmed that the belt may move.
     pub fn confirm_test(&mut self) -> Option<Wish> {
-        let Test::Confirm(plan) = self.test else {
+        let Test::Confirm(shown) = &self.test else {
             return None;
         };
-        self.test = Test::Running(Box::new(Script::new(plan)));
+        let script = Script::new(shown.plan, &shown.belt, shown.console);
+        self.test = Test::Running(Box::new(script));
         Some(Wish::OpenRun)
+    }
+
+    /// The user's answer to "Try anyway". Returns what to ask the belt controller for.
+    pub fn answer_test(&mut self, yes: bool) -> Option<Wish> {
+        let Test::Running(script) = &mut self.test else {
+            return None;
+        };
+        script.answer(yes).map(Wish::Belt)
+    }
+
+    /// How the belt controller is to treat the machine right now, while the test runs.
+    #[must_use]
+    pub fn habits(&self) -> Option<Habits> {
+        match &self.test {
+            Test::Running(script) => script.habits,
+            _ => None,
+        }
+    }
+
+    /// Whether the run of the test stays open although the Stop was confirmed, because the belt
+    /// still moves: the test looks whether it really stops.
+    #[must_use]
+    pub fn waits_for_standstill(&self) -> bool {
+        let Test::Running(script) = &self.test else {
+            return false;
+        };
+        script.belt.link_ok
+            && script.current.as_ref().is_some_and(|c| {
+                c.action == Move::Stop && script.clock.saturating_sub(c.began) < STOP_HOLD
+            })
+    }
+
+    /// What the test that just ended found out, once. The machine it belongs to is not filled
+    /// in: this module does not know it.
+    pub const fn take_found(&mut self) -> Option<ControlFacts> {
+        self.found.take()
+    }
+
+    /// A value was written to the control point.
+    pub fn sent(&mut self, value: &[u8]) {
+        if let Test::Running(script) = &mut self.test {
+            script.sent(value);
+        }
     }
 
     /// The model's Stop ran.
@@ -1108,6 +1299,9 @@ impl Check {
         if let Test::Running(script) = &mut self.test {
             let t_ms = script.ms();
             script.log.push(t_ms, "control", characteristic, value);
+            if characteristic == uuid::expand(uuid::FITNESS_MACHINE_CONTROL_POINT) {
+                script.answered_with(value);
+            }
         }
     }
 
@@ -1128,6 +1322,11 @@ impl Check {
     pub fn poll(&mut self, belt: &Belt, plan: Plan) -> Vec<Wish> {
         let mut wishes = Vec::new();
         let device = self.device.clone();
+        // The test finds out about control by itself: a permission the user gave earlier does not
+        // stand in for it. It goes on after a refusal: on a standing belt that says nothing
+        // about a running one.
+        let commands = belt.granted;
+        let console = belt.refused;
         let disconnect = |wishes: &mut Vec<Wish>| {
             if let Some(device) = device.clone() {
                 wishes.push(Wish::Disconnect(device));
@@ -1136,8 +1335,12 @@ impl Check {
         match &mut self.test {
             Test::Idle | Test::Done(_) => {}
             Test::Connecting { waited } => {
-                if belt.link_ok && belt.in_control {
-                    self.test = Test::Confirm(plan);
+                if belt.link_ok && !belt.asking_control && (commands || console) {
+                    self.test = Test::Confirm(Box::new(Question {
+                        plan,
+                        belt: *belt,
+                        console: !commands,
+                    }));
                 } else if belt.link_idle {
                     self.test = Test::Done(Box::new(unstarted("could_not_connect")));
                 } else if belt.link_ok && !belt.asking_control {
@@ -1150,12 +1353,16 @@ impl Check {
                 }
             }
             Test::Confirm(shown) => {
-                if !belt.link_ok || !(belt.in_control || belt.asking_control) {
+                if !belt.link_ok || !(commands || console || belt.asking_control) {
                     // The link or the control went away while the question was open.
                     self.test = Test::Done(Box::new(unstarted("could_not_connect")));
                     disconnect(&mut wishes);
                 } else {
-                    *shown = plan;
+                    **shown = Question {
+                        plan,
+                        belt: *belt,
+                        console: !commands,
+                    };
                 }
             }
             Test::Running(script) => {
@@ -1165,6 +1372,7 @@ impl Check {
                 if script.finished() {
                     // The link stays as after any run: a Stop that is still waiting for a
                     // dropped link can be carried out when it is back.
+                    self.found = (!script.findings.is_empty()).then(|| script.findings.clone());
                     self.test = Test::Done(Box::new(script.record()));
                 }
             }
@@ -1292,22 +1500,56 @@ impl Check {
         match &self.test {
             Test::Idle => {}
             Test::Connecting { .. } => view.stage = CheckStage::TestConnecting,
-            Test::Confirm(plan) => {
+            Test::Confirm(shown) => {
                 view.stage = CheckStage::TestConfirm;
-                view.test_plan = plan_lines(plan, units);
+                view.test_plan = plan_lines(shown, units);
             }
             Test::Running(script) => {
                 view.stage = CheckStage::Testing;
                 view.test_rows = script_rows(script, units);
+                view.test_rows_note = rows_note(&view.test_rows);
+                view.test_step_count = int(view.test_rows.len());
+                view.test_step = int((script.steps.len() + 1).min(view.test_rows.len()));
+                if let Some(row) = view.test_rows.iter().find(|r| r.mark == StepMark::Current) {
+                    view.test_step_title.clone_from(&row.title);
+                    view.test_step_detail.clone_from(&row.detail);
+                }
                 view.test_message = script_message(script);
                 view.test_speed = script.belt.speed.unwrap_or(0);
                 view.test_incline = script.belt.incline.unwrap_or(0);
                 view.test_link_lost = !script.belt.link_ok;
                 view.test_stopping = script.stop_asked;
+                view.test_question = script.question_since.is_some();
+                let waits = |action| script.current.as_ref().is_some_and(|c| c.action == action);
+                let starting = waits(Move::ConsoleStart);
+                let simulated = self.device == Some(DeviceId::Simulator);
+                view.test_simulated = simulated;
+                view.test_sim_start = simulated && starting;
+                let stopping = script.stop_on_console
+                    && (script.stop_asked || waits(Move::StopBelt) || waits(Move::Halt));
+                // While the link is down the page says what to do.
+                view.test_console = if !script.belt.link_ok {
+                    ConsoleAsk::Nothing
+                } else if stopping && !script.belt.standing {
+                    ConsoleAsk::Stop
+                } else if starting && !script.stop_asked && script.ending.is_none() {
+                    ConsoleAsk::Start
+                } else {
+                    ConsoleAsk::Nothing
+                };
+                view.test_sim_stop = simulated
+                    && !starting
+                    && script.belt.speed.is_some_and(|speed| speed > 0)
+                    && if script.stop_on_console {
+                        script.stop_asked || waits(Move::StopBelt) || waits(Move::Halt)
+                    } else {
+                        waits(Move::Stop) && script.machine_stopped
+                    };
             }
             Test::Done(record) => {
                 view.test_done = true;
                 view.test_rows = record.steps.iter().map(|s| done_row(s, units)).collect();
+                view.test_rows_note = rows_note(&view.test_rows);
                 view.test_summary = test_summary(record);
                 view.test_message = ended_text(record.ended_by).to_owned();
             }
@@ -1344,7 +1586,9 @@ fn incline_text(deci: i32) -> String {
 fn value_text(kind: Kind, value: i32, units: Units) -> String {
     match kind {
         Kind::Incline => incline_text(value),
-        Kind::Start | Kind::Speed | Kind::Stop => speed_text(value, units),
+        Kind::Spacing if value % 1000 == 0 => format!("{} s apart", value / 1000),
+        Kind::Spacing => format!("{value} ms apart"),
+        _ => speed_text(value, units),
     }
 }
 
@@ -1471,24 +1715,37 @@ fn result_view(
     ];
 }
 
-fn plan_lines(plan: &Plan, units: Units) -> Vec<String> {
-    let mut lines = vec!["The belt starts.".to_owned()];
-    if let (Some(bounds), Some(up)) = (plan.speed, plan.speed_up()) {
+/// What the user has to do first when control was refused with the belt standing.
+const CONSOLE_LINE: &str = "The treadmill refused control while the belt stands. When the test \
+                            asks for it, start the belt on the console, with nobody on it.";
+
+fn plan_lines(shown: &Question, units: Units) -> Vec<String> {
+    let plan = &shown.plan;
+    let mut lines = if shown.console {
+        vec![CONSOLE_LINE.to_owned()]
+    } else {
+        vec![
+            "The belt starts. If it does not move, up to three other ways to start it are tried."
+                .to_owned(),
+        ]
+    };
+    if let Some(top) = extended::speed_points(plan).into_iter().max() {
         lines.push(format!(
-            "Speed goes to {}, up to {} and back.",
-            speed_text(bounds.low, units),
-            speed_text(up, units)
+            "Speed goes up in steps to {} and back down, at your ramp.",
+            speed_text(top, units)
         ));
     } else {
-        lines.push("Speed is not changed: this treadmill takes no speed targets.".to_owned());
+        lines.push("Speed is not changed.".to_owned());
     }
-    if let Some(bounds) = plan.incline {
-        lines.push(format!(
-            "Incline moves by {} and back.",
-            incline_text(bump(INCLINE_STEP, bounds.step))
-        ));
+    if let Some(top) = extended::incline_points(plan, &shown.belt)
+        .into_iter()
+        .max()
+    {
+        lines.push(format!("Incline goes to {} and back.", incline_text(top)));
     }
-    lines.push("The belt stops.".to_owned());
+    lines.push("The belt pauses, starts again and stops.".to_owned());
+    lines.push("The treadmill is reset once the belt stands.".to_owned());
+    lines.push("This takes a few minutes.".to_owned());
     lines
 }
 
@@ -1512,23 +1769,20 @@ fn response_words(response: &str) -> &str {
     }
 }
 
-fn action_of(name: &str) -> Option<Move> {
-    [
-        Move::Start,
-        Move::SpeedMinimum,
-        Move::SpeedUp,
-        Move::SpeedBack,
-        Move::InclineUp,
-        Move::InclineBack,
-        Move::Stop,
-    ]
-    .into_iter()
-    .find(|a| a.name() == name)
+/// What the belt or the deck did, in plain words.
+fn belt_words(outcome: &str) -> &str {
+    match outcome {
+        "reached" => "the belt did it",
+        "late" => "the belt did it, slowly",
+        "held" => "went to another value",
+        "no_change" => "nothing changed",
+        "refused" => "refused",
+        other => other,
+    }
 }
 
 fn done_row(step: &TestStep, units: Units) -> TestRow {
-    let action = action_of(step.action);
-    let kind = action.map_or(Kind::Stop, Move::kind);
+    let (title, kind) = step_title(step.action).unwrap_or((step.action, Kind::Stop));
     let mut parts = Vec::new();
     if let Some(asked) = step.asked_raw {
         parts.push(format!("asked {}", value_text(kind, asked, units)));
@@ -1536,23 +1790,61 @@ fn done_row(step: &TestStep, units: Units) -> TestRow {
     if let Some(sent) = step.sent_raw.filter(|s| Some(*s) != step.asked_raw) {
         parts.push(format!("sent {}", value_text(kind, sent, units)));
     }
-    parts.push(response_words(step.response).to_owned());
+    // The label says "Skipped" already; the note says why.
+    if step.response != "skipped" || step.note.is_none() {
+        parts.push(response_words(step.response).to_owned());
+    }
+    if let Some(outcome) = step.outcome {
+        parts.push(belt_words(outcome).to_owned());
+    }
     if let Some(measured) = step.measured_raw {
         parts.push(format!("measured {}", value_text(kind, measured, units)));
     }
     if let Some(note) = &step.note {
         parts.push(note.clone());
     }
+    // One way to start the belt that does not work is a finding, not a failure.
+    let tried = matches!(
+        step.action,
+        "start_alone" | "start_then_speed" | "speed_only" | "speed_then_start" | "spacing"
+    );
     let mark = match (step.response, step.reached) {
+        _ if tried && step.reached == Some(false) => StepMark::Warning,
+        _ if step.outcome == Some("late") => StepMark::Warning,
+        _ if step.outcome.is_some() => {
+            if step.reached == Some(true) {
+                StepMark::Ok
+            } else {
+                StepMark::Failed
+            }
+        }
         ("accepted", Some(false)) => StepMark::Warning,
         ("accepted", _) => StepMark::Ok,
+        ("console", Some(true)) if step.action == "console_start" => StepMark::Ok,
         ("skipped" | "console", _) => StepMark::Skipped,
         _ => StepMark::Failed,
     };
+    // A step that went as asked needs no more than its value. The report has the rest.
+    let detail = if mark == StepMark::Ok {
+        step.asked_raw
+            .map(|asked| value_text(kind, asked, units))
+            .unwrap_or_default()
+    } else {
+        parts.join(" · ")
+    };
     TestRow {
-        title: action.map_or(step.action, Move::title).to_owned(),
-        detail: parts.join(" · "),
+        title: title.to_owned(),
+        detail,
         mark,
+    }
+}
+
+/// How the steps went, for the title line of their folded list: short, and the trouble first.
+fn rows_note(rows: &[TestRow]) -> String {
+    let count = |marks: &[StepMark]| rows.iter().filter(|r| marks.contains(&r.mark)).count();
+    match count(&[StepMark::Warning, StepMark::Failed]) {
+        0 => format!("{} done", count(&[StepMark::Ok])),
+        trouble => format!("{trouble} did not work"),
     }
 }
 
@@ -1561,9 +1853,10 @@ fn script_rows(script: &Script, units: Units) -> Vec<TestRow> {
     if let Some(current) = &script.current {
         let kind = current.action.kind();
         let detail = match (current.asked, current.accepted_at) {
+            (Some(asked), _) if kind == Kind::Spacing => value_text(kind, asked, units),
             (Some(asked), None) => format!("asking for {}", value_text(kind, asked, units)),
             (Some(asked), Some(_)) => format!(
-                "accepted {}, waiting for the belt to get there",
+                "{} accepted, waiting for the belt",
                 value_text(kind, asked, units)
             ),
             (None, _) => "in progress".to_owned(),
@@ -1576,10 +1869,21 @@ fn script_rows(script: &Script, units: Units) -> Vec<TestRow> {
     }
     if script.ending.is_none() {
         let from = script.at + usize::from(script.current.is_some());
-        for action in script.actions.iter().skip(from) {
+        for action in script
+            .actions
+            .iter()
+            .skip(from)
+            .filter(|action| !matches!(action, Move::Finish | Move::LeftOut(..)))
+        {
             rows.push(TestRow {
                 title: action.title().to_owned(),
-                detail: String::new(),
+                detail: match *action {
+                    Move::SpeedPoint(value) | Move::InclinePoint(value) => {
+                        value_text(action.kind(), value, units)
+                    }
+                    Move::Spacing(ms) => value_text(Kind::Spacing, i32::from(ms), units),
+                    _ => String::new(),
+                },
                 mark: StepMark::Pending,
             });
         }
@@ -1588,22 +1892,28 @@ fn script_rows(script: &Script, units: Units) -> Vec<TestRow> {
 }
 
 fn script_message(script: &Script) -> String {
-    let starting = script
+    let by_hand = script
         .current
         .as_ref()
-        .is_some_and(|c| c.action == Move::Start);
+        .is_some_and(|c| c.action == Move::ConsoleStart);
+    let checking_stop = script
+        .current
+        .as_ref()
+        .is_some_and(|c| matches!(c.action, Move::StopBelt | Move::Halt));
     if !script.belt.link_ok {
         "The link dropped. Stop the belt on the console or pull the safety key. The stop is \
          sent as soon as the link is back."
             .to_owned()
-    } else if script.stop_on_console && script.stop_asked {
+    } else if script.stop_on_console && (script.stop_asked || checking_stop) {
         "This treadmill cannot be stopped from the app. Press Stop on the console.".to_owned()
+    } else if script.stop_asked && script.machine_stopped {
+        "Stopping the belt. If it keeps moving, press Stop on the console.".to_owned()
     } else if let Some(reason) = script.ending {
         format!("{} Stopping the belt.", ended_text(reason))
-    } else if starting && script.start_on_console {
-        "This treadmill cannot be started from the app. Press Start on the console.".to_owned()
-    } else if starting {
-        "Starting the belt. If it does not move, press Start on the console.".to_owned()
+    } else if script.question_since.is_some() {
+        "The treadmill refuses control. You decide how to go on.".to_owned()
+    } else if by_hand {
+        "Make sure nobody is on the belt. Then press Start on the console.".to_owned()
     } else {
         "Stay next to the treadmill. Hold Stop at any time.".to_owned()
     }
@@ -1623,7 +1933,7 @@ fn outcome_words(outcome: &str) -> &'static str {
 }
 
 fn test_summary(record: &ControlTest) -> Vec<Fact> {
-    vec![
+    let mut summary = vec![
         fact("Speed control", outcome_words(record.speed_control)),
         fact("Incline control", outcome_words(record.incline_control)),
         fact(
@@ -1634,7 +1944,20 @@ fn test_summary(record: &ControlTest) -> Vec<Fact> {
                 outcome_words(record.stop)
             },
         ),
-    ]
+    ];
+    let findings = ControlFacts {
+        start: record.findings.start.and_then(steering::way_of),
+        needs_running_belt: record.findings.control_needs_running_belt,
+        pause: record.findings.pause,
+        spacing_ms: record.findings.spacing_ms,
+        ..ControlFacts::default()
+    };
+    summary.extend(
+        steering::lines(&findings)
+            .into_iter()
+            .map(|(key, value)| fact(key, value)),
+    );
+    summary
 }
 
 #[cfg(test)]
@@ -1658,35 +1981,29 @@ mod tests {
     }
 
     #[test]
-    fn speed_up_stays_inside_the_bounds() {
-        let plan = Plan {
-            speed: Some(bounds(100, 2000, 10)),
-            incline: None,
-        };
-        assert_eq!(plan.speed_up(), Some(150));
-        let narrow = Plan {
-            speed: Some(bounds(100, 120, 10)),
-            incline: None,
-        };
-        assert_eq!(narrow.speed_up(), Some(120), "clamped to the highest");
-        let none = Plan {
-            speed: Some(bounds(100, 100, 10)),
-            incline: None,
-        };
-        assert_eq!(none.speed_up(), Some(100), "no room: the step is skipped");
-        assert_eq!(Plan::default().speed_up(), None);
-    }
-
-    #[test]
     fn script_lists_only_the_axes_it_may_write() {
-        let both = Script::new(Plan {
-            speed: Some(bounds(100, 1200, 10)),
-            incline: Some(bounds(0, 100, 5)),
-        });
-        assert_eq!(both.actions.len(), 7);
-        let none = Script::new(Plan::default());
-        assert_eq!(none.actions, [Move::Start, Move::Stop]);
-        assert_eq!(none.outcome(Kind::Speed, "speed_up"), "not_supported");
+        let writes = |plan| {
+            let script = Script::new(plan, &Belt::default(), false);
+            [Kind::Speed, Kind::Incline].map(|kind| {
+                script
+                    .actions
+                    .iter()
+                    .any(|a| a.kind() == kind && !matches!(a, Move::LeftOut(..)))
+            })
+        };
+        let speed = Some(bounds(100, 1200, 10));
+        let incline = Some(bounds(0, 100, 5));
+        assert_eq!(writes(Plan { speed, incline }), [true, true]);
+        assert_eq!(
+            writes(Plan {
+                speed: None,
+                incline
+            }),
+            [false, true]
+        );
+        assert_eq!(writes(Plan::default()), [false, false]);
+        let none = Script::new(Plan::default(), &Belt::default(), false);
+        assert_eq!(none.outcome_of_points(Kind::Speed), "not_supported");
         assert_eq!(none.stop_outcome(), "not_tested");
     }
 
@@ -1694,7 +2011,11 @@ mod tests {
     fn profile_changes_only_while_closed_and_only_to_a_known_one() {
         let mut check = Check::default();
         assert_eq!(check.set_profile(0), None, "already full control");
-        assert_eq!(check.set_profile(3), None, "one past the last");
+        assert_eq!(
+            check.set_profile(i32::try_from(Profile::ALL.len()).unwrap_or(-1)),
+            None,
+            "one past the last"
+        );
         assert_eq!(check.set_profile(-1), None);
         assert_eq!(
             check.set_profile(2),

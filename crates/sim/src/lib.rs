@@ -24,7 +24,7 @@ mod heart_rate;
 mod physics;
 mod treadmill;
 
-pub use config::{Quirks, Silence, SimConfig, Support};
+pub use config::{ControlAccess, Quirks, Silence, SimConfig, Support};
 pub use fake::FakeTreadmill;
 pub use heart_rate::{Effort, SensorState, SimHeartRateLink, SimulatedHeartRateSensor};
 pub use treadmill::{

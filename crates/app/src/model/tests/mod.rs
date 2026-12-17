@@ -15,6 +15,7 @@ mod cancel;
 mod chart;
 mod check;
 mod close;
+mod control_test;
 mod cues;
 mod data;
 mod drafts;

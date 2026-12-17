@@ -510,6 +510,9 @@ enum Phase {
 struct Command {
     id: CommandId,
     request: Request,
+    /// Handed over with [`Session::submit_despite_refusal`]: another refusal of control does
+    /// not take it out of the queue.
+    despite_refusal: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -673,11 +676,42 @@ impl Session {
             (_, ControlState::Denied(reason)) => return Err(SubmitError::NoControl(reason)),
             (_, ControlState::Granted | ControlState::Assumed) => {}
         }
-        let id = self.enqueue(request, out);
+        let id = self.enqueue(request, false, out);
         self.send_next(out);
         if after_pause && let Some(flight) = self.in_flight.as_mut() {
             flight.after_pause = true;
         }
+        Ok(id)
+    }
+
+    /// As [`Self::submit`], for a caller who has been told by the user to command a machine
+    /// that refuses control and obeys all the same. The decision is the caller's; the session
+    /// only keeps it narrow: a target, Start or Pause is taken if the last Request Control was
+    /// refused ([`NoControl::Refused`]), not if control is missing for any other reason. So
+    /// control that the machine took away is never worked around here, nor is a missing control
+    /// point or missing status notifications.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::submit`].
+    pub fn submit_despite_refusal(
+        &mut self,
+        request: Request,
+        out: &mut Vec<Output>,
+    ) -> Result<CommandId, SubmitError> {
+        let refused = matches!(self.control, ControlState::Denied(NoControl::Refused(_)));
+        let covered = matches!(
+            request,
+            Request::SetTargetSpeed(_)
+                | Request::SetTargetInclination(_)
+                | Request::StartOrResume
+                | Request::StopOrPause(StopKind::Pause)
+        );
+        if self.phase != Phase::Ready || !refused || !covered {
+            return self.submit(request, out);
+        }
+        let id = self.enqueue(request, true, out);
+        self.send_next(out);
         Ok(id)
     }
 
@@ -739,7 +773,7 @@ impl Session {
             }
             None if self.capabilities.control_point && self.capabilities.status => {
                 self.phase = Phase::AwaitingControl;
-                self.enqueue(Request::RequestControl, out);
+                self.enqueue(Request::RequestControl, false, out);
                 self.send_next(out);
             }
             None => {
@@ -888,7 +922,7 @@ impl Session {
             && self.ask_in.is_some_and(|wait| wait.is_zero())
         {
             self.ask_in = None;
-            self.enqueue(Request::RequestControl, out);
+            self.enqueue(Request::RequestControl, false, out);
         }
     }
 
@@ -912,11 +946,20 @@ impl Session {
         }
     }
 
-    fn enqueue(&mut self, request: Request, out: &mut Vec<Output>) -> CommandId {
+    fn enqueue(
+        &mut self,
+        request: Request,
+        despite_refusal: bool,
+        out: &mut Vec<Output>,
+    ) -> CommandId {
         let id = CommandId(self.next_id);
         // 2^64 commands cannot be reached; saturating keeps the arithmetic total.
         self.next_id = self.next_id.saturating_add(1);
-        let command = Command { id, request };
+        let command = Command {
+            id,
+            request,
+            despite_refusal,
+        };
         let op_code = request.op_code();
 
         if op_code == OpCode::StopOrPause {
@@ -1065,11 +1108,16 @@ impl Session {
     }
 
     /// Changes control permission after setup. Losing it empties the queue: nothing queued
-    /// under the old permission may be written later, except a Stop.
+    /// under the old permission may be written later, except a Stop. What was queued despite a
+    /// refusal had no permission to lose and stays for as long as it is still that.
     fn set_control(&mut self, control: ControlState, out: &mut Vec<Output>) {
-        if matches!(control, ControlState::Denied(_)) {
+        if let ControlState::Denied(reason) = control {
+            let refused = matches!(reason, NoControl::Refused(_));
             self.drop_queued(
-                |command| !matches!(command.request, Request::RequestControl | STOP),
+                |command| {
+                    !matches!(command.request, Request::RequestControl | STOP)
+                        && !(command.despite_refusal && refused)
+                },
                 CommandOutcome::ControlLost,
                 out,
             );

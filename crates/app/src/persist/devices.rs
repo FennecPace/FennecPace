@@ -12,7 +12,10 @@
 //!                "speed-min-centi-kmh": 100, "speed-max-centi-kmh": 2000, "speed-step-centi-kmh": 10,
 //!                "incline-min-deci-percent": 0, "incline-max-deci-percent": 150,
 //!                "incline-step-deci-percent": 5, "firmware": ""},
-//!    "control-granted": true},
+//!    "control-granted": true,
+//!    "control-test": {"machine": "feature=...", "start": "start-then-speed",
+//!                     "needs-running-belt": false, "pause": true, "spacing-ms": 1000,
+//!                     "obeys-despite-refusal": true, "despite-refusal-allowed": false}},
 //!   {"id": "<platform id>", "kind": "heart-rate-sensor", "name": "", "last-used-ms": 1796774300000,
 //!    "body-sensor-location": 1}]}
 //! ```
@@ -20,6 +23,10 @@
 //! `machine`, `control-granted` and `body-sensor-location` are what the app learned while the
 //! device was connected (`crate::model::saved::Learned`); each may be left out. They are shown
 //! as from the last connection and never used as the machine's range for a command.
+//!
+//! `control-test` is what a control test found out (`crate::model::steering::ControlFacts`). It
+//! is read value by value: a value this version cannot read, of an unknown kind or name, counts
+//! as not found out, and never costs the user the list or the other values.
 //!
 //! On load the list is cleaned as `SavedDevices::from_list` does (no empty ids, one entry per
 //! id, at most `MAX_SAVED`). Keys this version does not know are ignored (and not written back):
@@ -38,6 +45,7 @@ use serde::{Deserialize, Serialize};
 use super::{Unread, read_text, write_atomic};
 use crate::model::saved::Learned;
 use crate::model::saved::{SavedDevice, SavedDevices};
+use crate::model::steering::{ControlFacts, way_name, way_of};
 use crate::model::types::FoundKind;
 use crate::model::view::{Capabilities, Support};
 
@@ -95,6 +103,55 @@ struct DeviceDto {
     control_granted: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body_sensor_location: Option<u8>,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    control_test: serde_json::Value,
+}
+
+/// What a control test found out, as JSON; null without anything.
+fn facts_value(facts: &ControlFacts) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    map.insert("machine".to_owned(), facts.machine.clone().into());
+    if let Some(way) = facts.start {
+        map.insert("start".to_owned(), way_name(way).into());
+    }
+    for (key, value) in [
+        ("needs-running-belt", facts.needs_running_belt),
+        ("pause", facts.pause),
+        ("obeys-despite-refusal", facts.obeys_despite_refusal),
+    ] {
+        if let Some(value) = value {
+            map.insert(key.to_owned(), value.into());
+        }
+    }
+    if let Some(ms) = facts.spacing_ms {
+        map.insert("spacing-ms".to_owned(), ms.into());
+    }
+    map.insert(
+        "despite-refusal-allowed".to_owned(),
+        facts.despite_refusal_allowed.into(),
+    );
+    map.into()
+}
+
+fn facts_of(value: &serde_json::Value) -> Option<ControlFacts> {
+    let yes_no = |key: &str| value.get(key).and_then(serde_json::Value::as_bool);
+    let facts = ControlFacts {
+        machine: value.get("machine")?.as_str()?.to_owned(),
+        start: value
+            .get("start")
+            .and_then(serde_json::Value::as_str)
+            .and_then(way_of),
+        needs_running_belt: yes_no("needs-running-belt"),
+        pause: yes_no("pause"),
+        spacing_ms: value
+            .get("spacing-ms")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|ms| u16::try_from(ms).ok()),
+        obeys_despite_refusal: yes_no("obeys-despite-refusal"),
+        // Only a plain yes is a permission.
+        despite_refusal_allowed: yes_no("despite-refusal-allowed") == Some(true),
+    };
+    (!facts.is_empty()).then_some(facts)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -206,6 +263,11 @@ pub fn to_text(devices: &[SavedDevice]) -> Result<String, serde_json::Error> {
                 machine: machine_dto(&d.learned.machine),
                 control_granted: d.learned.control,
                 body_sensor_location: d.learned.location,
+                control_test: d
+                    .learned
+                    .facts
+                    .as_ref()
+                    .map_or(serde_json::Value::Null, facts_value),
             })
             .collect(),
     };
@@ -237,6 +299,7 @@ pub(crate) fn from_text(text: &str) -> Result<Result<SavedDevices, u64>, String>
                 machine: d.machine.map(machine).unwrap_or_default(),
                 control: d.control_granted,
                 location: d.body_sensor_location,
+                facts: facts_of(&d.control_test),
             },
         })
         .collect();
@@ -286,6 +349,8 @@ mod tests {
 
     use std::fs;
 
+    use fennecpace_core::control::belt::StartWay;
+
     use super::*;
     use crate::model::saved::MAX_SAVED;
     use crate::persist::tests::temp_dir;
@@ -315,6 +380,15 @@ mod tests {
                     },
                     control: Some(true),
                     location: None,
+                    facts: Some(ControlFacts {
+                        machine: "feature=00".to_owned(),
+                        start: Some(StartWay::StartThenSpeed),
+                        needs_running_belt: Some(false),
+                        pause: Some(true),
+                        spacing_ms: Some(1000),
+                        obeys_despite_refusal: Some(true),
+                        despite_refusal_allowed: true,
+                    }),
                 },
             },
             SavedDevice {
@@ -357,7 +431,12 @@ mod tests {
         assert!(!entry.learned.machine.known);
         // Saved again it has no empty learned keys.
         let text = to_text(loaded.list()).expect("text");
-        for key in ["machine", "control-granted", "body-sensor-location"] {
+        for key in [
+            "machine",
+            "control-granted",
+            "body-sensor-location",
+            "control-test",
+        ] {
             assert!(!text.contains(key), "{key} in {text}");
         }
     }
@@ -424,6 +503,35 @@ mod tests {
         let one = two().into_iter().take(1).collect::<Vec<_>>();
         save(&path, &one).expect("saved");
         assert!(matches!(load(&path), Loaded::Read(d) if d.list() == one));
+    }
+
+    #[test]
+    fn findings_this_version_cannot_read_cost_neither_the_list_nor_the_others() {
+        for (block, pause) in [
+            (
+                r#"{"machine":"m","start":"by-magic","pause":false,"spacing-ms":"soon",
+                    "needs-running-belt":{"since":1},"despite-refusal-allowed":"yes","new":[1]}"#,
+                Some(false),
+            ),
+            (r#"{"pause":false}"#, None),
+            ("7", None),
+            ("[]", None),
+            ("null", None),
+        ] {
+            let text = format!(
+                r#"{{"version":1,"devices":[{{"id":"x","kind":"treadmill","name":"T",
+                    "last-used-ms":5,"control-test":{block}}}]}}"#
+            );
+            let loaded = from_text(&text)
+                .expect("not corrupt")
+                .expect("this version");
+            let facts = loaded.get("x").expect("kept").learned.facts.clone();
+            assert_eq!(facts.as_ref().and_then(|f| f.pause), pause, "{block}");
+            if let Some(facts) = facts {
+                assert_eq!((facts.start, facts.spacing_ms), (None, None));
+                assert!(!facts.despite_refusal_allowed);
+            }
+        }
     }
 
     fn assert_corrupt(text: &[u8]) {

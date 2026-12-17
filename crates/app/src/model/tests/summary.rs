@@ -2,7 +2,7 @@
 //! belt stands, and Finish or Discard. The run is saved when the belt stands, so nothing is
 //! lost if the app goes away on the summary.
 
-use fennecpace_sim::BeltState;
+use fennecpace_sim::{BeltState, SimConfig};
 
 use super::{Rig, no_machine_stop, running_free, running_free_on, secs};
 use crate::model::view::{RunMode, ToastTone};
@@ -401,4 +401,127 @@ fn discard_exports_nothing_even_with_the_setting_on() {
     rig.ui(UiIntent::DiscardRun);
     assert!(rig.run_files.is_empty());
     assert!(rig.stored_runs.is_empty());
+}
+
+// --- a machine the app cannot stop must not hold the run ------------------------------------
+
+/// A free run on a machine that sends data and takes no commands; the belt runs.
+fn view_only() -> Rig {
+    let mut rig = Rig::new(SimConfig::data_only());
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.advance(secs(5));
+    rig
+}
+
+#[test]
+fn stop_on_a_view_only_machine_saves_the_run_at_once_and_warns_about_the_belt() {
+    let mut rig = view_only();
+    rig.ui(UiIntent::Stop);
+    let run = rig.view().run;
+    assert_eq!(run.mode, RunMode::None);
+    assert!(run.finished.visible);
+    assert!(run.finished.belt_may_move);
+    assert_eq!(saves(&rig), 1);
+    assert_eq!(rig.device.sim.state().belt, BeltState::Running);
+
+    // The warning stays while the belt moves, and goes once the machine says it stands.
+    rig.advance(secs(60));
+    assert!(rig.view().run.finished.belt_may_move);
+    rig.ui(UiIntent::Sim(SimOp::StopBelt));
+    rig.advance(secs(10));
+    let finished = rig.view().run.finished;
+    assert!(finished.visible);
+    assert!(!finished.belt_may_move);
+    assert_eq!(rig.writes, vec![], "nothing was ever sent");
+}
+
+#[test]
+fn a_view_only_belt_stopped_first_ends_without_a_warning() {
+    let mut rig = view_only();
+    rig.ui(UiIntent::Sim(SimOp::StopBelt));
+    rig.advance(secs(10));
+    rig.ui(UiIntent::Stop);
+    let finished = rig.view().run.finished;
+    assert!(finished.visible);
+    assert!(!finished.belt_may_move);
+}
+
+#[test]
+fn a_view_only_machine_that_goes_silent_or_drops_the_link_does_not_hold_the_run() {
+    // Silent: the belt was stopped on the console and no packet says so.
+    let mut rig = view_only();
+    rig.tick_model(secs(30));
+    rig.ui(UiIntent::Stop);
+    let view = rig.view();
+    assert!(view.run.finished.visible);
+    assert!(view.run.finished.belt_may_move, "nothing says it stands");
+
+    // Link gone: no minute of waiting for a Stop that can never be sent.
+    let mut rig = view_only();
+    rig.ui(UiIntent::Sim(SimOp::DropLink));
+    rig.advance(secs(3));
+    rig.ui(UiIntent::Stop);
+    let view = rig.view();
+    assert!(view.run.finished.visible);
+    assert!(view.run.finished.belt_may_move);
+    assert_eq!(saves(&rig), 1);
+
+    // The old Stop asks nothing in the next run.
+    rig.ui(UiIntent::FinishRun);
+    rig.ui(UiIntent::Sim(SimOp::RestoreLink));
+    rig.advance(secs(10));
+    rig.ui(UiIntent::StartFreeRun);
+    rig.advance(secs(5));
+    let view = rig.view();
+    assert_eq!(view.run.mode, RunMode::Free);
+    assert!(!view.run.stopping && !view.run.stop_latched);
+    assert!(!view.notices.reconnect.visible);
+    assert!(view.run.telemetry.live);
+    assert!(view.run.telemetry.elapsed_s >= 4, "the run is timed");
+}
+
+#[test]
+fn where_the_app_can_only_slow_the_belt_the_second_stop_ends_the_run() {
+    let mut rig = running_free_on(no_machine_stop());
+    rig.ui(UiIntent::Stop);
+    // Still slowing down: a second Stop does not let go of the belt.
+    rig.advance(secs(1));
+    rig.ui(UiIntent::Stop);
+    assert_eq!(rig.view().run.mode, RunMode::Free);
+    rig.advance(secs(40));
+    let run = rig.view().run;
+    assert_eq!(run.mode, RunMode::Free, "waits for the console");
+    assert!(run.stopping);
+
+    let before = rig.write_count();
+    rig.ui(UiIntent::Stop);
+    let run = rig.view().run;
+    assert!(run.finished.visible);
+    assert!(run.finished.belt_may_move);
+    rig.advance(secs(5));
+    assert!(
+        rig.moving_writes_since(before).iter().all(|w| matches!(
+            w,
+            fennecpace_ftms::codec::control_point::Request::SetTargetSpeed(100)
+        )),
+        "at most the slowest speed again"
+    );
+}
+
+#[test]
+fn a_second_stop_ends_the_run_when_a_controlled_machine_goes_silent() {
+    let mut rig = running_free();
+    rig.ui(UiIntent::Stop);
+    rig.advance(secs(1));
+    rig.tick_model(secs(6));
+    let run = rig.view().run;
+    assert_eq!(
+        run.mode,
+        RunMode::Free,
+        "silence alone is no proof of a stop"
+    );
+    rig.ui(UiIntent::Stop);
+    assert!(rig.view().run.finished.visible);
 }

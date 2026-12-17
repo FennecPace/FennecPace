@@ -25,6 +25,7 @@ import {
 } from "types.slint";
 import { Watch, WatchTone, VoiceMessage, MuteConfirm } from "types.slint";
 import { LicenceRow } from "types.slint";
+import { ConsoleAsk, DespiteRefusal } from "types.slint";
 import { TransferSend, TransferReceive } from "types.slint";
 import { PaceZoneRow, HrSuggestion, PaceAction } from "types.slint";
 
@@ -90,6 +91,8 @@ export global Connection {
     in property <ControlResult> control-result: ControlResult.granted;
     // Extra line under the control result, preformatted ("granted · 80 00 01").
     in property <string> control-detail: "Response 80 00 01";
+    // Commands to the connected treadmill although it refuses control.
+    in property <DespiteRefusal> despite-refusal: DespiteRefusal.no;
 
     callback start-scan();
     callback stop-scan();
@@ -1153,7 +1156,7 @@ export global SimConsole {
 }
 
 // "Check my treadmill" (feature flag `machine-check`): a read-only check of a treadmill with a
-// verdict and a report file, and an optional control test that moves the belt.
+// verdict and a report file, and, once the user agrees, a control test that moves the belt.
 //
 // The check screen covers the window while `open`. During the control test (`stage` is
 // `testing`) a free run is open (`Run.mode` is `free`) and the check screen stands in for the
@@ -1164,7 +1167,7 @@ export global Check {
     in property <bool> open: false;
     in property <CheckStage> stage: CheckStage.closed;
     in property <string> device-name: "Treadmill";
-    // Simulator only: the machine it stands for. 0 full control, 1 incline only, 2 data only.
+    // Simulator only: the machine it stands for, in the order of `DevicesPage`'s list.
     in property <int> sim-profile: 0;
     // How long the check listens, seconds.
     in property <int> listen-s: 20;
@@ -1202,6 +1205,15 @@ export global Check {
         "The belt stops.",
     ];
     in property <[TestRow]> test-rows: [];
+    // How the steps went ("21 done", "1 did not work").
+    in property <string> test-rows-note: "";
+    // The running step: its number, how many there are, its name and what it waits for.
+    in property <int> test-step: 0;
+    in property <int> test-step-count: 0;
+    in property <string> test-step-title: "";
+    in property <string> test-step-detail: "";
+    // Start, or Stop, has to be pressed on the treadmill's console for the test to go on.
+    in property <ConsoleAsk> test-console: ConsoleAsk.nothing;
     in property <string> test-message: "";
     in property <int> test-speed: 0;      // 0.01 km/h, measured
     in property <int> test-incline: 0;    // 0.1 %, measured
@@ -1210,6 +1222,12 @@ export global Check {
     // A control test is over: `test-rows` and `test-summary` are its record.
     in property <bool> test-done: false;
     in property <[Fact]> test-summary: [];
+    // The treadmill refuses control: "Try anyway" is being asked (`answer-control-test`).
+    in property <bool> test-question: false;
+    // Simulator only: its console is needed. Start, or Stop, is to be pressed there.
+    in property <bool> test-simulated: false;
+    in property <bool> test-sim-start: false;
+    in property <bool> test-sim-stop: false;
 
     // Run the read-only check of this device (a `Connection.devices` id, or "simulator").
     callback check-device(string);
@@ -1218,6 +1236,10 @@ export global Check {
     callback export-report();
     // The user wants the control test: connects, then `stage` becomes `test-confirm`.
     callback start-control-test();
+    // The answer to "Try anyway": one small speed change, or end the test.
+    callback answer-control-test(bool);
+    // Allow commands to the connected treadmill although it refuses control, or take it back.
+    callback allow-despite-refusal(bool);
     // Confirmation: yes, the belt may move / no.
     callback confirm-control-test();
     callback cancel-control-test();
