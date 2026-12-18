@@ -326,7 +326,7 @@ fn zone_blocks(shorthand: &str) -> Vec<Block> {
                 }
                 after_effort = step.kind == StepKind::Work && !in_recovery_zone(step);
             }
-            Block::Repeat(_) => after_effort = true,
+            Block::Repeat(_) | Block::Outer(_) => after_effort = true,
         }
     }
     blocks
@@ -388,13 +388,7 @@ mod tests {
 
     /// Every step of `w` once, repeats not expanded.
     fn steps(w: &Workout) -> Vec<&Step> {
-        w.blocks
-            .iter()
-            .flat_map(|b| match b {
-                Block::Step(s) => std::slice::from_ref(s).iter(),
-                Block::Repeat(r) => r.steps.iter(),
-            })
-            .collect()
+        w.steps()
     }
 
     #[test]

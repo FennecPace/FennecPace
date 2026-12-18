@@ -6,6 +6,8 @@
 // - Keyboard: Tab focus (only while `Theme.keyboard-nav`, see there), Enter activates at once,
 //   Space shows the pressed state and activates on release. The focus ring is shown only when
 //   focus came from the keyboard (`focus-visible`), never after a click.
+// - `arrows: true`: Up and Down are taken and reported through `arrow(-1)` / `arrow(1)`, Home
+//   and End through `edge(false)` / `edge(true)` (a `Choice` steps through its options).
 // - `enabled: false`: no hover, no press, no focus, no activation.
 //
 // `InteractionStyle` holds the shared colour rules, so every pressable surface hovers and
@@ -33,7 +35,13 @@ export component Pressable inherits Rectangle {
     out property <bool> hovered: root.enabled && touch.has-hover;
     out property <bool> pressed: root.enabled && (touch.pressed || root.key-down);
     out property <bool> focus-visible: root.enabled && focus.has-focus && root.from-keyboard;
+    // Takes the arrow keys, Home and End while it has the focus.
+    in property <bool> arrows;
     callback activated();
+    // Up (-1) or Down (1), key repeat included.
+    callback arrow(int);
+    // Home (`false`) or End (`true`).
+    callback edge(bool);
 
     property <bool> key-down;
     property <bool> from-keyboard;
@@ -72,6 +80,16 @@ export component Pressable inherits Rectangle {
             if (event.text == " ") {
                 root.key-down = true;
                 return accept;
+            }
+            if (root.arrows) {
+                if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                    root.arrow(event.text == Key.UpArrow ? -1 : 1);
+                    return accept;
+                }
+                if (event.text == Key.Home || event.text == Key.End) {
+                    root.edge(event.text == Key.End);
+                    return accept;
+                }
             }
             reject
         }

@@ -19,7 +19,7 @@ fn canonical(s: &str) -> Option<String> {
 fn first_step(s: &str) -> Option<Step> {
     match parse(s).ok()?.into_iter().next()? {
         Block::Step(step) => Some(step),
-        Block::Repeat(_) => None,
+        Block::Repeat(_) | Block::Outer(_) => None,
     }
 }
 
@@ -108,10 +108,8 @@ fn kinds_are_inferred() {
         parse(s)
             .unwrap_or_default()
             .iter()
-            .flat_map(|b| match b {
-                Block::Step(s) => vec![s.kind],
-                Block::Repeat(r) => r.steps.iter().map(|s| s.kind).collect(),
-            })
+            .flat_map(Block::steps)
+            .map(|s| s.kind)
             .collect()
     };
     assert_eq!(kinds("1:00@5:00"), vec![Work]);
@@ -163,14 +161,93 @@ fn empty_repeat_is_refused() {
 }
 
 #[test]
-fn nested_repeat_is_refused() {
+fn a_group_in_a_group_is_an_outer_group() {
+    let text = "10:00@5:35 + 3x(4x(0:40@3:45 + 3:00@6:45) + 5:00@6:45) + 10:00@5:35";
+    let entry = QuickEntry {
+        blocks: parse(text).unwrap_or_default(),
+    };
+    assert_eq!(entry.to_string(), text);
+    assert_eq!(entry.blocks.len(), 3);
+    let outer = match entry.blocks.get(1) {
+        Some(Block::Outer(outer)) => Some(outer),
+        _ => None,
+    };
     assert_eq!(
-        err("2x(3x(1:00@5:00))"),
-        Some((3, ParseErrorKind::NestedRepeat))
+        outer.map(|o| (o.count.get(), o.skip_last_recovery)),
+        Some((3, true))
+    );
+    assert!(matches!(
+        outer.map(|o| o.blocks.as_slice()),
+        Some([Block::Repeat(inner), Block::Step(rest)])
+            if inner.count.get() == 4
+                && inner.skip_last_recovery
+                && inner.steps.len() == 2
+                && inner.steps[1].kind == StepKind::Recover
+                // The single step that closes each round is a recovery.
+                && rest.kind == StepKind::Recover
+    ));
+}
+
+#[test]
+fn a_group_holding_one_group_round_trips() {
+    let entry = QuickEntry {
+        blocks: parse("2x(3x(1:00@5:00))").unwrap_or_default(),
+    };
+    assert_eq!(entry.to_string(), "2x(3x(1:00@5:00))");
+    assert!(matches!(
+        entry.blocks.as_slice(),
+        [Block::Outer(outer)] if matches!(outer.blocks.as_slice(), [Block::Repeat(_)])
+    ));
+}
+
+#[test]
+fn single_steps_of_an_outer_group_are_work_but_a_closing_one() {
+    let entry = QuickEntry {
+        blocks: parse("2x(1:00@5:00 + 3x(1:00@4:00) + 2:00@6:00)").unwrap_or_default(),
+    };
+    assert!(matches!(
+        entry.blocks.as_slice(),
+        [Block::Outer(outer)] if matches!(
+            outer.blocks.as_slice(),
+            [Block::Step(first), Block::Repeat(_), Block::Step(last)]
+                if first.kind == StepKind::Work && last.kind == StepKind::Recover
+        )
+    ));
+    // A group that ends with a group has no closing step to mark.
+    let entry = QuickEntry {
+        blocks: parse("2x(1:00@5:00 + 3x(1:00@4:00))").unwrap_or_default(),
+    };
+    assert!(matches!(
+        entry.blocks.as_slice(),
+        [Block::Outer(outer)] if matches!(
+            outer.blocks.as_slice(),
+            [Block::Step(first), Block::Repeat(_)] if first.kind == StepKind::Work
+        )
+    ));
+}
+
+#[test]
+fn groups_nest_two_levels_and_not_three() {
+    assert!("1x(2x(1:00@5:00))".parse::<QuickEntry>().is_ok());
+    assert_eq!(
+        err("1x(1x(2x(1:00@5:00)))"),
+        Some((6, ParseErrorKind::TooDeep))
     );
     assert_eq!(
+        "1x(1x(2x(1:00@5:00)))"
+            .parse::<QuickEntry>()
+            .err()
+            .map(|e| e.to_string())
+            .as_deref(),
+        Some("repeat groups nest 2 levels only, at position 6")
+    );
+}
+
+#[test]
+fn a_bare_bracket_in_a_group_is_not_a_step() {
+    assert_eq!(
         err("2x((1:00@5:00))"),
-        Some((3, ParseErrorKind::NestedRepeat))
+        Some((3, ParseErrorKind::Expected(Expected::Step)))
     );
 }
 
@@ -383,14 +460,11 @@ fn non_ascii_input_reports_a_position_without_panicking() {
 
 #[test]
 fn errors_display_with_position() {
-    let e = "2x(3x(1:00@5:00))"
+    let e = "2x(0x(1:00@5:00))"
         .parse::<QuickEntry>()
         .err()
         .map(|e| e.to_string());
-    assert_eq!(
-        e.as_deref(),
-        Some("repeat groups nest one level only, at position 3")
-    );
+    assert_eq!(e.as_deref(), Some("repeat count of zero at position 3"));
 }
 
 #[test]

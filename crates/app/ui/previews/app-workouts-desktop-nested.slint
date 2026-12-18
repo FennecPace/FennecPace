@@ -1,0 +1,64 @@
+// Preview only: Workouts page on the desktop, a workout with a repeat group in a repeat group:
+// 10:00 + 3 × (4 × (0:40 + 3:00) + 5:00) + 10:00.
+
+import { Nav, Workouts } from "../globals.slint";
+import { EditorRowKind, Page, StepEnd, StepKind, TargetMode } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.workouts;
+        Workouts.workouts = [
+            { id: "1", name: "Sets", duration-s: 3900, distance-m: 9690, peak-speed: 1600, profile: [
+                { weight: 600, start: 0, speed: 1080, keeps-incline: true, kind: StepKind.warmup, row: 0, block: 0, rounds: 0, group-weight: 0, outer-block: 0, outer-rounds: 0, outer-weight: 0, levels: 2 },
+                { weight: 40, start: 600, speed: 1600, keeps-incline: true, kind: StepKind.work, row: 3, block: 131073, rounds: 4, group-weight: 700, outer-block: 2, outer-rounds: 3, outer-weight: 2700, levels: 0 },
+                { weight: 180, start: 640, speed: 890, keeps-incline: true, kind: StepKind.recover, row: 4, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 40, start: 820, speed: 1600, keeps-incline: true, kind: StepKind.work, row: 3, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 180, start: 860, speed: 890, keeps-incline: true, kind: StepKind.recover, row: 4, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 40, start: 1040, speed: 1600, keeps-incline: true, kind: StepKind.work, row: 3, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 180, start: 1080, speed: 890, keeps-incline: true, kind: StepKind.recover, row: 4, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 40, start: 1260, speed: 1600, keeps-incline: true, kind: StepKind.work, row: 3, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 300, start: 1300, speed: 890, keeps-incline: true, kind: StepKind.recover, row: 5, block: 0, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 40, start: 1600, speed: 1600, keeps-incline: true, kind: StepKind.work, row: 3, block: 131073, rounds: 4, group-weight: 700, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 180, start: 1640, speed: 890, keeps-incline: true, kind: StepKind.recover, row: 4, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 40, start: 1820, speed: 1600, keeps-incline: true, kind: StepKind.work, row: 3, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 180, start: 1860, speed: 890, keeps-incline: true, kind: StepKind.recover, row: 4, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 40, start: 2040, speed: 1600, keeps-incline: true, kind: StepKind.work, row: 3, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 180, start: 2080, speed: 890, keeps-incline: true, kind: StepKind.recover, row: 4, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 40, start: 2260, speed: 1600, keeps-incline: true, kind: StepKind.work, row: 3, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 300, start: 2300, speed: 890, keeps-incline: true, kind: StepKind.recover, row: 5, block: 0, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 40, start: 2600, speed: 1600, keeps-incline: true, kind: StepKind.work, row: 3, block: 131073, rounds: 4, group-weight: 700, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 180, start: 2640, speed: 890, keeps-incline: true, kind: StepKind.recover, row: 4, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 40, start: 2820, speed: 1600, keeps-incline: true, kind: StepKind.work, row: 3, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 180, start: 2860, speed: 890, keeps-incline: true, kind: StepKind.recover, row: 4, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 40, start: 3040, speed: 1600, keeps-incline: true, kind: StepKind.work, row: 3, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 180, start: 3080, speed: 890, keeps-incline: true, kind: StepKind.recover, row: 4, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 40, start: 3260, speed: 1600, keeps-incline: true, kind: StepKind.work, row: 3, block: 131073, rounds: 0, group-weight: 0, outer-block: 2, outer-rounds: 0, outer-weight: 0, levels: 0 },
+                { weight: 600, start: 3300, speed: 1080, keeps-incline: true, kind: StepKind.cooldown, row: 6, block: 0, rounds: 0, group-weight: 0, outer-block: 0, outer-rounds: 0, outer-weight: 0, levels: 0 },
+            ] },
+        ];
+        Workouts.selected-index = 0;
+        Workouts.selected-name = "Sets";
+        Workouts.selected-duration-s = 3900;
+        Workouts.selected-distance-m = 9690;
+        Workouts.selected-peak-speed = 1600;
+        Workouts.shorthand = "10:00@5:35 + 3x(4x(0:40@3:45 + 3:00@6:45) + 5:00@6:45) + 10:00@5:35";
+        Workouts.editor-rows = [
+            { kind: EditorRowKind.step, block: 0, step: -1, in-repeat: false, in-outer: false, step-kind: StepKind.warmup, end: StepEnd.time, end-text: "10:00", target: TargetMode.pace, target-text: "5:35", belt-speed: 1080, belt-pace-s: 335, can-move-up: false, can-move-down: true },
+            { kind: EditorRowKind.repeat, block: 1, step: -1, outer: true, repeat-count: 3, skip-last-recovery: true, can-move-up: true, can-move-down: true },
+            { kind: EditorRowKind.repeat, block: 131072, step: -1, in-outer: true, repeat-count: 4, skip-last-recovery: true, can-move-up: true, can-move-down: true },
+            { kind: EditorRowKind.step, block: 131072, step: 0, in-repeat: true, in-outer: true, step-kind: StepKind.work, end: StepEnd.time, end-text: "0:40", target: TargetMode.pace, target-text: "3:45", belt-speed: 1600, belt-pace-s: 225, can-move-up: true, can-move-down: true },
+            { kind: EditorRowKind.step, block: 131072, step: 1, in-repeat: true, in-outer: true, step-kind: StepKind.recover, end: StepEnd.time, end-text: "3:00", target: TargetMode.pace, target-text: "6:45", belt-speed: 890, belt-pace-s: 404, can-move-up: true, can-move-down: true },
+            { kind: EditorRowKind.step, block: 131073, step: -1, in-repeat: false, in-outer: true, step-kind: StepKind.recover, end: StepEnd.time, end-text: "5:00", target: TargetMode.pace, target-text: "6:45", belt-speed: 890, belt-pace-s: 404, can-move-up: true, can-move-down: true },
+            { kind: EditorRowKind.step, block: 2, step: -1, in-repeat: false, in-outer: false, step-kind: StepKind.cooldown, end: StepEnd.time, end-text: "10:00", target: TargetMode.pace, target-text: "5:35", belt-speed: 1080, belt-pace-s: 335, can-move-up: true, can-move-down: false },
+        ];
+        Workouts.cap-message = "";
+        Workouts.selected-within-limits = true;
+    }
+
+    AppRoot {
+    }
+}

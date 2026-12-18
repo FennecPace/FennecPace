@@ -340,11 +340,7 @@ fn rows(file: WorkoutFile, saved: &[Workout], zones: &PaceZones) -> Vec<Row> {
 /// Gives every step in a built-in zone the speed of the receiver's zone.
 fn own_zone_speeds(blocks: &mut [Block], zones: &PaceZones) {
     for block in blocks {
-        let steps = match block {
-            Block::Step(step) => std::slice::from_mut(step),
-            Block::Repeat(repeat) => repeat.steps.as_mut_slice(),
-        };
-        for step in steps {
+        for step in block.steps_mut() {
             if let Target::Zone { zone, speed } = &mut step.target
                 && let Some(own) = zones.speed_of(*zone)
             {

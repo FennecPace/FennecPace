@@ -697,6 +697,10 @@ pub struct ProfileBar {
     pub block: i32,
     pub rounds: i32,
     pub group_weight: i32,
+    pub outer_block: i32,
+    pub outer_rounds: i32,
+    pub outer_weight: i32,
+    pub levels: i32,
 }
 
 /// `WorkoutSummary`.
@@ -730,6 +734,8 @@ pub struct EditorRow {
     pub block: i32,
     pub step: i32,
     pub in_repeat: bool,
+    pub in_outer: bool,
+    pub outer: bool,
     pub step_kind: StepKind,
     pub end: StepEnd,
     pub end_text: String,

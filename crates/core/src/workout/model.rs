@@ -1,8 +1,9 @@
 //! The workout model: plain data, no behaviour.
 //!
-//! A [`Workout`] is a list of [`Block`]s; a block is a single [`Step`] or a [`Repeat`] group of
-//! steps. Repeat groups nest one level only in v1, which the types enforce: a [`Repeat`] holds
-//! steps, not blocks.
+//! A [`Workout`] is a list of [`Block`]s; a block is a single [`Step`], a [`Repeat`] group of
+//! steps, or an [`OuterRepeat`] group of steps and repeat groups ("3 × (4 × (run + recover) +
+//! rest)"). Groups nest two levels: a [`Repeat`] holds steps, and an [`OuterRepeat`] inside an
+//! [`OuterRepeat`] is refused by [`Workout::validate`] and passed over by the run plan.
 //!
 //! Values are stored canonically (seconds, metres, seconds per kilometre). Not modelled yet:
 //! the unit the user typed in, kept next to each value so the editor can show it back,
@@ -73,6 +74,41 @@ pub enum Block {
     Step(Step),
     /// A group of steps run several times.
     Repeat(Repeat),
+    /// A group of steps and repeat groups run several times.
+    Outer(OuterRepeat),
+}
+
+impl Block {
+    /// Every step of the block, each once, in workout order.
+    #[must_use]
+    pub fn steps(&self) -> Vec<&Step> {
+        match self {
+            Self::Step(step) => vec![step],
+            Self::Repeat(repeat) => repeat.steps.iter().collect(),
+            Self::Outer(outer) => outer.blocks.iter().flat_map(Self::steps).collect(),
+        }
+    }
+
+    /// Every step of the block, each once, in workout order, to change.
+    pub fn steps_mut(&mut self) -> Vec<&mut Step> {
+        match self {
+            Self::Step(step) => vec![step],
+            Self::Repeat(repeat) => repeat.steps.iter_mut().collect(),
+            Self::Outer(outer) => outer.blocks.iter_mut().flat_map(Self::steps_mut).collect(),
+        }
+    }
+}
+
+/// A group of steps and repeat groups run `count` times in a row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OuterRepeat {
+    /// Number of rounds. At least one.
+    pub count: NonZeroU16,
+    /// Blocks of one round, in order: steps and [`Repeat`] groups.
+    pub blocks: Vec<Block>,
+    /// Drop a trailing single [`StepKind::Recover`] step in the last round, as
+    /// [`Repeat::skip_last_recovery`] does for a repeat group.
+    pub skip_last_recovery: bool,
 }
 
 /// A group of steps run `count` times in a row.
@@ -179,10 +215,42 @@ impl Step {
 /// Where a step sits in a [`Workout`], for highlighting the offending step in the builder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StepRef {
-    /// Index into [`Workout::blocks`].
+    /// Index into [`Workout::blocks`] of the [`OuterRepeat`] the row is in, `None` at the top
+    /// level.
+    pub outer: Option<usize>,
+    /// Index into [`Workout::blocks`], or into [`OuterRepeat::blocks`] when `outer` is set.
     pub block: usize,
     /// Index into [`Repeat::steps`] when the block is a repeat group, `None` for a single step.
     pub step: Option<usize>,
+}
+
+impl StepRef {
+    /// A top-level block: a single step or the header of a group.
+    #[must_use]
+    pub const fn top(block: usize) -> Self {
+        Self {
+            outer: None,
+            block,
+            step: None,
+        }
+    }
+
+    /// A step of a top-level repeat group.
+    #[must_use]
+    pub const fn inner(block: usize, step: usize) -> Self {
+        Self {
+            outer: None,
+            block,
+            step: Some(step),
+        }
+    }
+
+    /// The same place inside the outer group at `outer` of [`Workout::blocks`].
+    #[must_use]
+    pub const fn within(mut self, outer: usize) -> Self {
+        self.outer = Some(outer);
+        self
+    }
 }
 
 /// Why a workout cannot be saved or started from the builder.
@@ -190,11 +258,10 @@ pub struct StepRef {
 pub enum WorkoutError {
     /// The workout has no blocks.
     Empty,
-    /// A repeat group has no steps.
-    EmptyRepeat {
-        /// Index into [`Workout::blocks`].
-        block: usize,
-    },
+    /// A group has nothing inside. The reference names its header.
+    EmptyRepeat(StepRef),
+    /// An outer group inside an outer group. The reference names the inner one's header.
+    TooDeep(StepRef),
     /// A step ends after zero time or zero distance.
     ZeroLengthStep(StepRef),
     /// A step targets a pace of 0 s/km, which has no belt speed.
@@ -205,7 +272,8 @@ impl fmt::Display for WorkoutError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Empty => f.write_str("workout has no steps"),
-            Self::EmptyRepeat { block } => write!(f, "repeat group {block} has no steps"),
+            Self::EmptyRepeat(at) => write!(f, "repeat group {at} has no steps"),
+            Self::TooDeep(at) => write!(f, "repeat group {at} is nested too deep"),
             Self::ZeroLengthStep(at) => write!(f, "step {at} has zero length"),
             Self::ZeroPace(at) => write!(f, "step {at} targets a pace of zero"),
         }
@@ -213,8 +281,12 @@ impl fmt::Display for WorkoutError {
 }
 
 impl fmt::Display for StepRef {
-    /// Formats as `2` for a single step or `1.3` for step 3 of repeat group 1 (zero-based).
+    /// Formats as `2` for a single step or `1.3` for step 3 of repeat group 1 (zero-based);
+    /// inside an outer group the group's index comes first: `0/2`, `0/1.3`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(outer) = self.outer {
+            write!(f, "{outer}/")?;
+        }
         match self.step {
             Some(step) => write!(f, "{}.{step}", self.block),
             None => write!(f, "{}", self.block),
@@ -225,36 +297,14 @@ impl fmt::Display for StepRef {
 impl std::error::Error for WorkoutError {}
 
 impl Workout {
-    /// Checks what the builder must refuse: no steps, an empty repeat group, a zero-length step,
-    /// a zero pace. Reports the first problem in workout order.
+    /// Checks what the builder must refuse: no steps, an empty group, an outer group inside an
+    /// outer group, a zero-length step, a zero pace. Reports the first problem in workout order.
     ///
     /// # Errors
     ///
     /// The first [`WorkoutError`] found.
     pub fn validate(&self) -> Result<(), WorkoutError> {
-        if self.blocks.is_empty() {
-            return Err(WorkoutError::Empty);
-        }
-        for (block, entry) in self.blocks.iter().enumerate() {
-            match entry {
-                Block::Step(step) => check_step(step, StepRef { block, step: None })?,
-                Block::Repeat(repeat) => {
-                    if repeat.steps.is_empty() {
-                        return Err(WorkoutError::EmptyRepeat { block });
-                    }
-                    for (index, step) in repeat.steps.iter().enumerate() {
-                        check_step(
-                            step,
-                            StepRef {
-                                block,
-                                step: Some(index),
-                            },
-                        )?;
-                    }
-                }
-            }
-        }
-        Ok(())
+        self.problems().into_iter().next().map_or(Ok(()), Err)
     }
 
     /// Every problem [`Self::validate`] checks for, in workout order; empty when the workout
@@ -266,26 +316,52 @@ impl Workout {
         if self.blocks.is_empty() {
             problems.push(WorkoutError::Empty);
         }
-        for (block, entry) in self.blocks.iter().enumerate() {
-            match entry {
-                Block::Step(step) => {
-                    step_problems(step, StepRef { block, step: None }, &mut problems);
+        block_problems(&self.blocks, None, &mut problems);
+        problems
+    }
+
+    /// Every step of the workout, each once, in workout order.
+    #[must_use]
+    pub fn steps(&self) -> Vec<&Step> {
+        self.blocks.iter().flat_map(Block::steps).collect()
+    }
+
+    /// Every step of the workout, each once, in workout order, to change.
+    pub fn steps_mut(&mut self) -> Vec<&mut Step> {
+        self.blocks.iter_mut().flat_map(Block::steps_mut).collect()
+    }
+}
+
+/// The problems of `blocks`: the top level (`outer` unset) or the inside of an outer group.
+fn block_problems(blocks: &[Block], outer: Option<usize>, out: &mut Vec<WorkoutError>) {
+    for (block, entry) in blocks.iter().enumerate() {
+        let at = StepRef {
+            outer,
+            block,
+            step: None,
+        };
+        match entry {
+            Block::Step(step) => step_problems(step, at, out),
+            Block::Repeat(repeat) => {
+                if repeat.steps.is_empty() {
+                    out.push(WorkoutError::EmptyRepeat(at));
                 }
-                Block::Repeat(repeat) => {
-                    if repeat.steps.is_empty() {
-                        problems.push(WorkoutError::EmptyRepeat { block });
-                    }
-                    for (index, step) in repeat.steps.iter().enumerate() {
-                        let at = StepRef {
-                            block,
-                            step: Some(index),
-                        };
-                        step_problems(step, at, &mut problems);
-                    }
+                for (index, step) in repeat.steps.iter().enumerate() {
+                    let at = StepRef {
+                        step: Some(index),
+                        ..at
+                    };
+                    step_problems(step, at, out);
                 }
             }
+            Block::Outer(_) if outer.is_some() => out.push(WorkoutError::TooDeep(at)),
+            Block::Outer(group) => {
+                if group.blocks.is_empty() {
+                    out.push(WorkoutError::EmptyRepeat(at));
+                }
+                block_problems(&group.blocks, Some(block), out);
+            }
         }
-        problems
     }
 }
 
@@ -301,20 +377,6 @@ fn step_problems(step: &Step, at: StepRef, out: &mut Vec<WorkoutError>) {
     if step.target == Target::Pace(Pace::from_secs_per_km(0)) {
         out.push(WorkoutError::ZeroPace(at));
     }
-}
-
-fn check_step(step: &Step, at: StepRef) -> Result<(), WorkoutError> {
-    match step.end {
-        StepEnd::Time(time) if time.is_zero() => return Err(WorkoutError::ZeroLengthStep(at)),
-        StepEnd::Distance(distance) if distance == Distance::ZERO => {
-            return Err(WorkoutError::ZeroLengthStep(at));
-        }
-        _ => {}
-    }
-    if step.target == Target::Pace(Pace::from_secs_per_km(0)) {
-        return Err(WorkoutError::ZeroPace(at));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -355,16 +417,16 @@ mod tests {
     #[test]
     fn repeat_without_steps_is_rejected() {
         let w = workout(vec![Block::Step(step(StepEnd::Open)), repeat(vec![])]);
-        assert_eq!(w.validate(), Err(WorkoutError::EmptyRepeat { block: 1 }));
+        assert_eq!(
+            w.validate(),
+            Err(WorkoutError::EmptyRepeat(StepRef::top(1)))
+        );
     }
 
     #[test]
     fn zero_time_step_is_rejected() {
         let w = workout(vec![Block::Step(step(StepEnd::Time(Duration::ZERO)))]);
-        let at = StepRef {
-            block: 0,
-            step: None,
-        };
+        let at = StepRef::top(0);
         assert_eq!(w.validate(), Err(WorkoutError::ZeroLengthStep(at)));
     }
 
@@ -375,10 +437,7 @@ mod tests {
             ok,
             step(StepEnd::Distance(Distance::ZERO)),
         ])]);
-        let at = StepRef {
-            block: 0,
-            step: Some(1),
-        };
+        let at = StepRef::inner(0, 1);
         assert_eq!(w.validate(), Err(WorkoutError::ZeroLengthStep(at)));
         assert_eq!(at.to_string(), "0.1");
     }
@@ -388,10 +447,7 @@ mod tests {
         let mut s = step(StepEnd::Open);
         s.target = Target::Pace(Pace::from_secs_per_km(0));
         let w = workout(vec![Block::Step(s)]);
-        let at = StepRef {
-            block: 0,
-            step: None,
-        };
+        let at = StepRef::top(0);
         assert_eq!(w.validate(), Err(WorkoutError::ZeroPace(at)));
     }
 
@@ -423,19 +479,10 @@ mod tests {
         assert_eq!(
             problems,
             [
-                WorkoutError::ZeroLengthStep(StepRef {
-                    block: 0,
-                    step: None
-                }),
-                WorkoutError::EmptyRepeat { block: 1 },
-                WorkoutError::ZeroLengthStep(StepRef {
-                    block: 2,
-                    step: Some(1)
-                }),
-                WorkoutError::ZeroPace(StepRef {
-                    block: 3,
-                    step: None
-                }),
+                WorkoutError::ZeroLengthStep(StepRef::top(0)),
+                WorkoutError::EmptyRepeat(StepRef::top(1)),
+                WorkoutError::ZeroLengthStep(StepRef::inner(2, 1)),
+                WorkoutError::ZeroPace(StepRef::top(3)),
             ]
         );
         assert_eq!(w.validate(), Err(problems[0]));
@@ -445,14 +492,66 @@ mod tests {
     fn problems_gives_both_problems_of_one_step() {
         let mut s = step(StepEnd::Distance(Distance::ZERO));
         s.target = Target::Pace(Pace::from_secs_per_km(0));
-        let at = StepRef {
-            block: 0,
-            step: None,
-        };
+        let at = StepRef::top(0);
         assert_eq!(
             workout(vec![Block::Step(s)]).problems(),
             [WorkoutError::ZeroLengthStep(at), WorkoutError::ZeroPace(at)]
         );
+    }
+
+    fn outer(blocks: Vec<Block>) -> Block {
+        Block::Outer(OuterRepeat {
+            count: NonZeroU16::MIN,
+            blocks,
+            skip_last_recovery: true,
+        })
+    }
+
+    #[test]
+    fn problems_inside_an_outer_group_name_the_group() {
+        let w = workout(vec![
+            Block::Step(step(StepEnd::Open)),
+            outer(vec![
+                repeat(vec![]),
+                repeat(vec![step(StepEnd::Time(Duration::ZERO))]),
+                Block::Step(step(StepEnd::Distance(Distance::ZERO))),
+            ]),
+            outer(vec![]),
+        ]);
+        assert_eq!(
+            w.problems(),
+            [
+                WorkoutError::EmptyRepeat(StepRef::top(0).within(1)),
+                WorkoutError::ZeroLengthStep(StepRef::inner(1, 0).within(1)),
+                WorkoutError::ZeroLengthStep(StepRef::top(2).within(1)),
+                WorkoutError::EmptyRepeat(StepRef::top(2)),
+            ]
+        );
+        assert_eq!(StepRef::inner(1, 0).within(1).to_string(), "1/1.0");
+    }
+
+    #[test]
+    fn an_outer_group_in_an_outer_group_is_too_deep() {
+        let w = workout(vec![outer(vec![outer(vec![Block::Step(step(
+            StepEnd::Open,
+        ))])])]);
+        assert_eq!(
+            w.validate(),
+            Err(WorkoutError::TooDeep(StepRef::top(0).within(0)))
+        );
+    }
+
+    #[test]
+    fn steps_lists_every_step_once_in_order() {
+        let a = step(StepEnd::Time(Duration::from_secs(1)));
+        let b = step(StepEnd::Time(Duration::from_secs(2)));
+        let c = step(StepEnd::Time(Duration::from_secs(3)));
+        let mut w = workout(vec![
+            Block::Step(a.clone()),
+            outer(vec![repeat(vec![b.clone()]), Block::Step(c.clone())]),
+        ]);
+        assert_eq!(w.steps(), [&a, &b, &c]);
+        assert_eq!(w.steps_mut().len(), 3);
     }
 
     #[test]

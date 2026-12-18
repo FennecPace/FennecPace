@@ -1,12 +1,19 @@
 //! The workout editor: edits on a workout's blocks and the flattened rows the UI shows.
 //!
 //! A row is addressed like [`StepRef`]: `block` indexes the blocks, `step` is the step inside a
-//! repeat group, `None` for a top-level step and for a repeat group's header row.
+//! repeat group, `None` for a single step and for a group's header row; `outer` names the outer
+//! group the row is in. The UI gets the outer group and the block as one number
+//! ([`row_block`], [`row_ref`]).
 //!
-//! Moves: a top-level row (a step or a whole group) swaps with the neighbouring block. A step in
-//! a group moves inside it; the first step moving up leaves the group and becomes a block just
-//! before it, the last one moving down a block just after it. Removing a header removes the whole
-//! group; removing the last step of a group leaves an empty group, which validation reports.
+//! Groups go two levels: an outer group holds steps and repeat groups. "Repeat in repeat" on a
+//! top-level repeat group puts it into a new outer group; on an outer group it adds a repeat
+//! group to it.
+//!
+//! Moves: a top-level row (a step or a whole group) swaps with the neighbouring block. A row
+//! in a group moves inside it; the first one moving up leaves the group and becomes a block
+//! just before it, the last one moving down a block just after it. Removing a header removes
+//! the whole group; removing the last row of a group leaves an empty group, which validation
+//! reports.
 
 use std::num::NonZeroU16;
 use std::time::Duration;
@@ -14,7 +21,7 @@ use std::time::Duration;
 use fennecpace_core::safety::caps::UserCaps;
 use fennecpace_core::units::{Pace, Speed};
 use fennecpace_core::workout::model::{
-    Block, Repeat, Step, StepEnd, StepKind, StepRef, Target, Workout, WorkoutError,
+    Block, OuterRepeat, Repeat, Step, StepEnd, StepKind, StepRef, Target, Workout, WorkoutError,
 };
 use fennecpace_core::workout::target::TodayOffset;
 use fennecpace_core::workout::zones::{ZoneKey, ZoneRef, default_range};
@@ -35,6 +42,39 @@ const DEFAULT_PACE: Pace = Pace::from_secs_per_km(360);
 const DEFAULT_SPEED: Speed = Speed::from_centi_kmh(1000);
 /// Rounds of a new repeat group.
 const NEW_REPEAT_ROUNDS: u16 = 4;
+/// Rounds of a new outer group.
+const NEW_OUTER_ROUNDS: u16 = 2;
+/// Bits of a row's block number that hold the block; the outer group's index plus one sits
+/// above them.
+const ROW_BLOCK_BITS: u32 = 16;
+
+/// The block number the UI gets for a row: the block's index, and above it the index of the
+/// outer group the row is in, plus one. A row past what fits gets -1, which names no row.
+#[must_use]
+pub fn row_block(at: StepRef) -> i32 {
+    let limit = 1usize << ROW_BLOCK_BITS;
+    let outer = at.outer.map_or(0, |o| o.saturating_add(1));
+    if at.block >= limit || outer >= limit / 2 {
+        return -1;
+    }
+    i32::try_from((outer << ROW_BLOCK_BITS) | at.block).unwrap_or(-1)
+}
+
+/// An editor row from the UI's integers ([`row_block`]): `step` -1 is a single step or a
+/// header; other negatives are not a row.
+#[must_use]
+pub fn row_ref(block: i32, step: i32) -> Option<StepRef> {
+    let packed = usize::try_from(block).ok()?;
+    let step = match step {
+        -1 => None,
+        step => Some(usize::try_from(step).ok()?),
+    };
+    Some(StepRef {
+        outer: (packed >> ROW_BLOCK_BITS).checked_sub(1),
+        block: packed & ((1 << ROW_BLOCK_BITS) - 1),
+        step,
+    })
+}
 
 /// The step a new workout and "Add step" start with: Work, 5:00, keep speed and incline.
 #[must_use]
@@ -54,13 +94,7 @@ const fn minute(kind: StepKind) -> Step {
 /// Steps of `blocks`, each counted once.
 #[must_use]
 pub fn step_count(blocks: &[Block]) -> usize {
-    blocks
-        .iter()
-        .map(|b| match b {
-            Block::Step(_) => 1,
-            Block::Repeat(r) => r.steps.len(),
-        })
-        .sum()
+    blocks.iter().map(|b| b.steps().len()).sum()
 }
 
 /// Room for `more` steps.
@@ -77,39 +111,99 @@ pub fn add_step(blocks: &mut Vec<Block>) -> bool {
     true
 }
 
+/// 4 × (Work 1:00 + Recover 1:00), skip last recovery on.
+fn new_repeat() -> Block {
+    Block::Repeat(Repeat {
+        count: NonZeroU16::new(NEW_REPEAT_ROUNDS).unwrap_or(NonZeroU16::MIN),
+        steps: vec![minute(StepKind::Work), minute(StepKind::Recover)],
+        skip_last_recovery: true,
+    })
+}
+
 /// A repeat group at the end: 4 × (Work 1:00 + Recover 1:00), skip last recovery on.
 pub fn add_repeat(blocks: &mut Vec<Block>) -> bool {
     if !room(blocks, 2) {
         return false;
     }
-    blocks.push(Block::Repeat(Repeat {
-        count: NonZeroU16::new(NEW_REPEAT_ROUNDS).unwrap_or(NonZeroU16::MIN),
-        steps: vec![minute(StepKind::Work), minute(StepKind::Recover)],
-        skip_last_recovery: true,
-    }));
+    blocks.push(new_repeat());
     true
 }
 
-/// A Work 1:00 step at the end of the group in `block`.
-pub fn add_step_to_repeat(blocks: &mut [Block], block: usize) -> bool {
-    if !room(blocks, 1) {
+/// The blocks a row's `block` indexes: the workout's, or those of its outer group.
+fn level(blocks: &[Block], outer: Option<usize>) -> Option<&[Block]> {
+    match outer {
+        None => Some(blocks),
+        Some(o) => match blocks.get(o)? {
+            Block::Outer(group) => Some(&group.blocks),
+            Block::Step(_) | Block::Repeat(_) => None,
+        },
+    }
+}
+
+fn level_mut(blocks: &mut Vec<Block>, outer: Option<usize>) -> Option<&mut Vec<Block>> {
+    match outer {
+        None => Some(blocks),
+        Some(o) => match blocks.get_mut(o)? {
+            Block::Outer(group) => Some(&mut group.blocks),
+            Block::Step(_) | Block::Repeat(_) => None,
+        },
+    }
+}
+
+/// A step at the end of the group whose header is `at`: Work 1:00 in a repeat group, Recover
+/// 1:00 (the rest between the rounds) in an outer group.
+pub fn add_step_to_repeat(blocks: &mut Vec<Block>, at: StepRef) -> bool {
+    if at.step.is_some() || !room(blocks, 1) {
         return false;
     }
-    match blocks.get_mut(block) {
+    match level_mut(blocks, at.outer).and_then(|l| l.get_mut(at.block)) {
         Some(Block::Repeat(repeat)) => {
             repeat.steps.push(minute(StepKind::Work));
+            true
+        }
+        Some(Block::Outer(group)) => {
+            group.blocks.push(Block::Step(minute(StepKind::Recover)));
             true
         }
         Some(Block::Step(_)) | None => false,
     }
 }
 
+/// "Repeat in repeat" on the top-level group whose header is `at`: a repeat group goes into a
+/// new outer group of 2 rounds (skip last recovery on), an outer group gets a new repeat group
+/// at its end. `false` for any other row, and when the workout is full.
+pub fn add_repeat_to_repeat(blocks: &mut [Block], at: StepRef) -> bool {
+    if at.outer.is_some() || at.step.is_some() {
+        return false;
+    }
+    let has_room = room(blocks, 2);
+    match blocks.get_mut(at.block) {
+        Some(Block::Outer(group)) if has_room => {
+            group.blocks.push(new_repeat());
+            true
+        }
+        Some(entry @ Block::Repeat(_)) => {
+            let inner = std::mem::replace(entry, Block::Step(default_step()));
+            *entry = Block::Outer(OuterRepeat {
+                count: NonZeroU16::new(NEW_OUTER_ROUNDS).unwrap_or(NonZeroU16::MIN),
+                blocks: vec![inner],
+                skip_last_recovery: true,
+            });
+            true
+        }
+        Some(Block::Step(_) | Block::Outer(_)) | None => false,
+    }
+}
+
 /// Whether `at` names a row: a block, or a step of a repeat group.
 fn exists(blocks: &[Block], at: StepRef) -> bool {
-    match (blocks.get(at.block), at.step) {
+    let Some(level) = level(blocks, at.outer) else {
+        return false;
+    };
+    match (level.get(at.block), at.step) {
         (Some(_), None) => true,
         (Some(Block::Repeat(r)), Some(i)) => i < r.steps.len(),
-        (Some(Block::Step(_)) | None, _) => false,
+        (Some(Block::Step(_) | Block::Outer(_)) | None, _) => false,
     }
 }
 
@@ -118,12 +212,15 @@ pub fn remove(blocks: &mut Vec<Block>, at: StepRef) -> bool {
     if !exists(blocks, at) {
         return false;
     }
+    let Some(level) = level_mut(blocks, at.outer) else {
+        return false;
+    };
     match at.step {
         None => {
-            blocks.remove(at.block);
+            level.remove(at.block);
         }
         Some(i) => {
-            if let Some(Block::Repeat(r)) = blocks.get_mut(at.block) {
+            if let Some(Block::Repeat(r)) = level.get_mut(at.block) {
                 r.steps.remove(i);
             }
         }
@@ -137,11 +234,11 @@ pub fn can_move(blocks: &[Block], at: StepRef, up: bool) -> bool {
     if !exists(blocks, at) {
         return false;
     }
-    match at.step {
-        // Steps in a group can always move: at its edge they leave it.
-        Some(_) => true,
-        None if up => at.block > 0,
-        None => at.block + 1 < blocks.len(),
+    match (at.step, at.outer) {
+        // Rows in a group can always move: at its edge they leave it.
+        (Some(_), _) | (None, Some(_)) => true,
+        (None, None) if up => at.block > 0,
+        (None, None) => at.block + 1 < blocks.len(),
     }
 }
 
@@ -156,22 +253,23 @@ pub fn move_row(blocks: &mut Vec<Block>, at: StepRef, delta: i32) -> bool {
         return false;
     }
     let Some(i) = at.step else {
-        let other = if up { at.block - 1 } else { at.block + 1 };
-        blocks.swap(at.block, other);
-        return true;
+        return move_block(blocks, at, up);
     };
-    let Some(Block::Repeat(repeat)) = blocks.get_mut(at.block) else {
+    let Some(level) = level_mut(blocks, at.outer) else {
+        return false;
+    };
+    let Some(Block::Repeat(repeat)) = level.get_mut(at.block) else {
         return false;
     };
     let last = repeat.steps.len() - 1;
     match (up, i) {
         (true, 0) => {
             let step = repeat.steps.remove(0);
-            blocks.insert(at.block, Block::Step(step));
+            level.insert(at.block, Block::Step(step));
         }
         (false, i) if i == last => {
             let step = repeat.steps.remove(i);
-            blocks.insert(at.block + 1, Block::Step(step));
+            level.insert(at.block + 1, Block::Step(step));
         }
         (true, i) => repeat.steps.swap(i, i - 1),
         (false, i) => repeat.steps.swap(i, i + 1),
@@ -179,19 +277,66 @@ pub fn move_row(blocks: &mut Vec<Block>, at: StepRef, delta: i32) -> bool {
     true
 }
 
+/// Moves a block (a single step or a whole group) one place; at the edge of an outer group it
+/// leaves the group.
+fn move_block(blocks: &mut Vec<Block>, at: StepRef, up: bool) -> bool {
+    let Some(outer) = at.outer else {
+        let other = if up { at.block - 1 } else { at.block + 1 };
+        blocks.swap(at.block, other);
+        return true;
+    };
+    let Some(level) = level_mut(blocks, at.outer) else {
+        return false;
+    };
+    let last = level.len() - 1;
+    match (up, at.block) {
+        (true, 0) => {
+            let block = level.remove(0);
+            blocks.insert(outer, block);
+        }
+        (false, i) if i == last => {
+            let block = level.remove(i);
+            blocks.insert(outer + 1, block);
+        }
+        (true, i) => level.swap(i, i - 1),
+        (false, i) => level.swap(i, i + 1),
+    }
+    true
+}
+
 /// The step a row shows, if it shows one.
-pub fn step_mut(blocks: &mut [Block], at: StepRef) -> Option<&mut Step> {
-    match (blocks.get_mut(at.block)?, at.step) {
+pub fn step_mut(blocks: &mut Vec<Block>, at: StepRef) -> Option<&mut Step> {
+    match (level_mut(blocks, at.outer)?.get_mut(at.block)?, at.step) {
         (Block::Step(step), None) => Some(step),
         (Block::Repeat(r), Some(i)) => r.steps.get_mut(i),
-        (Block::Step(_), Some(_)) | (Block::Repeat(_), None) => None,
+        (Block::Step(_) | Block::Outer(_), Some(_))
+        | (Block::Repeat(_) | Block::Outer(_), None) => None,
     }
 }
 
-/// The repeat group whose header is in `block`.
-pub fn repeat_mut(blocks: &mut [Block], block: usize) -> Option<&mut Repeat> {
-    match blocks.get_mut(block)? {
-        Block::Repeat(r) => Some(r),
+/// What a group's header row sets: its round count and *skip last recovery*.
+#[derive(Debug)]
+pub struct GroupMut<'a> {
+    /// Number of rounds.
+    pub count: &'a mut NonZeroU16,
+    /// Drop the trailing recovery of the last round.
+    pub skip_last_recovery: &'a mut bool,
+}
+
+/// The group whose header is `at`: a repeat group or an outer group.
+pub fn group_mut(blocks: &mut Vec<Block>, at: StepRef) -> Option<GroupMut<'_>> {
+    if at.step.is_some() {
+        return None;
+    }
+    match level_mut(blocks, at.outer)?.get_mut(at.block)? {
+        Block::Repeat(r) => Some(GroupMut {
+            count: &mut r.count,
+            skip_last_recovery: &mut r.skip_last_recovery,
+        }),
+        Block::Outer(g) => Some(GroupMut {
+            count: &mut g.count,
+            skip_last_recovery: &mut g.skip_last_recovery,
+        }),
         Block::Step(_) => None,
     }
 }
@@ -318,15 +463,15 @@ pub fn rows(
         problems
             .iter()
             .find_map(|p| match *p {
-                WorkoutError::EmptyRepeat { block } if at.step.is_none() && block == at.block => {
-                    Some("This repeat group has no steps.")
-                }
+                WorkoutError::EmptyRepeat(r) if r == at => Some("This repeat group has no steps."),
+                WorkoutError::TooDeep(r) if r == at => Some("Repeat groups go two levels only."),
                 WorkoutError::ZeroLengthStep(r) if r == at => {
                     Some("Ends after zero time or distance.")
                 }
                 WorkoutError::ZeroPace(r) if r == at => Some("Pace 0:00 has no belt speed."),
                 WorkoutError::Empty
-                | WorkoutError::EmptyRepeat { .. }
+                | WorkoutError::EmptyRepeat(_)
+                | WorkoutError::TooDeep(_)
                 | WorkoutError::ZeroLengthStep(_)
                 | WorkoutError::ZeroPace(_) => None,
             })
@@ -345,32 +490,54 @@ pub fn rows(
         }
         rows.push(row);
     };
+    let header = |at: StepRef, count: NonZeroU16, skip: bool, outer: bool| EditorRow {
+        kind: EditorRowKind::Repeat,
+        block: row_block(at),
+        step: -1,
+        in_outer: at.outer.is_some(),
+        outer,
+        repeat_count: int(count.get()),
+        skip_last_recovery: skip,
+        can_move_up: can_move(blocks, at, true),
+        can_move_down: can_move(blocks, at, false),
+        error: error_at(at),
+        ..EditorRow::default()
+    };
+    // The top level, and one level down inside each outer group.
+    let mut levels: Vec<(Option<usize>, usize, &Block)> = Vec::new();
     for (block, entry) in blocks.iter().enumerate() {
-        let at = StepRef { block, step: None };
+        levels.push((None, block, entry));
+        if let Block::Outer(group) = entry {
+            levels.extend(
+                group
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .map(|(inner, e)| (Some(block), inner, e)),
+            );
+        }
+    }
+    for (outer, block, entry) in levels {
+        let at = StepRef {
+            outer,
+            block,
+            step: None,
+        };
         match entry {
             Block::Step(step) => push_step(step, at, &mut rows),
             Block::Repeat(repeat) => {
-                rows.push(EditorRow {
-                    kind: EditorRowKind::Repeat,
-                    block: int(block),
-                    step: -1,
-                    repeat_count: int(repeat.count.get()),
-                    skip_last_recovery: repeat.skip_last_recovery,
-                    can_move_up: can_move(blocks, at, true),
-                    can_move_down: can_move(blocks, at, false),
-                    error: error_at(at),
-                    ..EditorRow::default()
-                });
+                rows.push(header(at, repeat.count, repeat.skip_last_recovery, false));
                 for (i, step) in repeat.steps.iter().enumerate() {
-                    push_step(
-                        step,
-                        StepRef {
-                            block,
-                            step: Some(i),
-                        },
-                        &mut rows,
-                    );
+                    let at = StepRef {
+                        step: Some(i),
+                        ..at
+                    };
+                    push_step(step, at, &mut rows);
                 }
+            }
+            // One inside another has no rows of its own: its header carries the problem.
+            Block::Outer(group) => {
+                rows.push(header(at, group.count, group.skip_last_recovery, true));
             }
         }
     }
@@ -404,9 +571,10 @@ fn step_row(
     };
     EditorRow {
         kind: EditorRowKind::Step,
-        block: int(at.block),
+        block: row_block(at),
         step: at.step.map_or(-1, int),
         in_repeat: at.step.is_some(),
+        in_outer: at.outer.is_some(),
         step_kind: step_kind(step.kind),
         end: step_end(step.end),
         end_text: match step.end {
@@ -478,14 +646,11 @@ mod tests {
     use super::*;
 
     fn top(block: usize) -> StepRef {
-        StepRef { block, step: None }
+        StepRef::top(block)
     }
 
     fn inner(block: usize, step: usize) -> StepRef {
-        StepRef {
-            block,
-            step: Some(step),
-        }
+        StepRef::inner(block, step)
     }
 
     fn kind_step(kind: StepKind) -> Step {
@@ -500,6 +665,7 @@ mod tests {
         blocks
     }
 
+    /// A step as its kind, a repeat group as `[a,b]`, an outer group as `{a,[b,c]}`.
     fn kinds(blocks: &[Block]) -> Vec<String> {
         blocks
             .iter()
@@ -513,8 +679,292 @@ mod tests {
                         .collect::<Vec<_>>()
                         .join(",")
                 ),
+                Block::Outer(o) => format!("{{{}}}", kinds(&o.blocks).join(",")),
             })
             .collect()
+    }
+
+    fn within(outer: usize, at: StepRef) -> StepRef {
+        at.within(outer)
+    }
+
+    /// Warm-up, 2 × (4 × (Work, Recover), Recover), Cool-down.
+    fn nested() -> Vec<Block> {
+        let mut blocks = sample();
+        assert!(add_repeat_to_repeat(&mut blocks, top(1)));
+        assert!(add_step_to_repeat(&mut blocks, top(1)));
+        blocks
+    }
+
+    #[test]
+    fn repeat_in_repeat_wraps_a_group_then_adds_groups_to_it() {
+        let mut blocks = sample();
+        assert!(add_repeat_to_repeat(&mut blocks, top(1)));
+        assert_eq!(kinds(&blocks), ["Warmup", "{[Work,Recover]}", "Cooldown"]);
+        assert!(matches!(
+            &blocks[1],
+            Block::Outer(o) if o.count.get() == 2 && o.skip_last_recovery
+        ));
+        assert!(add_repeat_to_repeat(&mut blocks, top(1)));
+        assert_eq!(
+            kinds(&blocks),
+            ["Warmup", "{[Work,Recover],[Work,Recover]}", "Cooldown"]
+        );
+        // The rest between the rounds: a recovery at the end of the outer group.
+        assert!(add_step_to_repeat(&mut blocks, top(1)));
+        assert_eq!(
+            kinds(&blocks),
+            [
+                "Warmup",
+                "{[Work,Recover],[Work,Recover],Recover}",
+                "Cooldown"
+            ]
+        );
+        // A step for a group inside it.
+        assert!(add_step_to_repeat(&mut blocks, within(1, top(0))));
+        assert_eq!(
+            kinds(&blocks),
+            [
+                "Warmup",
+                "{[Work,Recover,Work],[Work,Recover],Recover}",
+                "Cooldown"
+            ]
+        );
+    }
+
+    #[test]
+    fn repeat_in_repeat_is_refused_off_a_top_level_group() {
+        let mut blocks = nested();
+        let before = blocks.clone();
+        assert!(!add_repeat_to_repeat(&mut blocks, top(0)), "a single step");
+        assert!(
+            !add_repeat_to_repeat(&mut blocks, within(1, top(0))),
+            "a group that is in a group already"
+        );
+        assert!(
+            !add_repeat_to_repeat(&mut blocks, inner(1, 0)),
+            "a step row"
+        );
+        assert!(!add_repeat_to_repeat(&mut blocks, top(9)), "no such row");
+        assert_eq!(blocks, before);
+    }
+
+    #[test]
+    fn a_full_workout_can_still_wrap_a_group_but_adds_none() {
+        let mut blocks = sample();
+        while add_step(&mut blocks) {}
+        assert_eq!(step_count(&blocks), MAX_EDITOR_STEPS);
+        assert!(add_repeat_to_repeat(&mut blocks, top(1)), "no step more");
+        assert!(
+            !add_repeat_to_repeat(&mut blocks, top(1)),
+            "two more would not fit"
+        );
+        assert!(!add_step_to_repeat(&mut blocks, top(1)));
+        assert_eq!(step_count(&blocks), MAX_EDITOR_STEPS);
+    }
+
+    #[test]
+    fn blocks_of_an_outer_group_move_inside_and_leave_at_the_edges() {
+        let mut blocks = nested();
+        assert_eq!(
+            kinds(&blocks),
+            ["Warmup", "{[Work,Recover],Recover}", "Cooldown"]
+        );
+        assert!(move_row(&mut blocks, within(1, top(1)), -1));
+        assert_eq!(
+            kinds(&blocks),
+            ["Warmup", "{Recover,[Work,Recover]}", "Cooldown"]
+        );
+        assert!(move_row(&mut blocks, within(1, top(0)), -1));
+        assert_eq!(
+            kinds(&blocks),
+            ["Warmup", "Recover", "{[Work,Recover]}", "Cooldown"]
+        );
+        // The group inside leaves downwards and is a top-level group again.
+        assert!(move_row(&mut blocks, within(2, top(0)), 1));
+        assert_eq!(
+            kinds(&blocks),
+            ["Warmup", "Recover", "{}", "[Work,Recover]", "Cooldown"]
+        );
+        // The outer group itself swaps like any block.
+        assert!(move_row(&mut blocks, top(2), 1));
+        assert_eq!(
+            kinds(&blocks),
+            ["Warmup", "Recover", "[Work,Recover]", "{}", "Cooldown"]
+        );
+    }
+
+    #[test]
+    fn steps_of_a_group_in_an_outer_group_leave_into_the_outer_group() {
+        let mut blocks = nested();
+        assert!(move_row(&mut blocks, within(1, inner(0, 0)), -1));
+        assert_eq!(
+            kinds(&blocks),
+            ["Warmup", "{Work,[Recover],Recover}", "Cooldown"]
+        );
+        assert!(move_row(&mut blocks, within(1, inner(1, 0)), 1));
+        assert_eq!(
+            kinds(&blocks),
+            ["Warmup", "{Work,[],Recover,Recover}", "Cooldown"]
+        );
+    }
+
+    #[test]
+    fn rows_in_an_outer_group_are_removed_and_changed_by_their_place() {
+        let mut blocks = nested();
+        if let Some(step) = step_mut(&mut blocks, within(1, inner(0, 1))) {
+            step.kind = StepKind::Other;
+        }
+        if let Some(step) = step_mut(&mut blocks, within(1, top(1))) {
+            step.kind = StepKind::Cooldown;
+        }
+        assert_eq!(
+            kinds(&blocks),
+            ["Warmup", "{[Work,Other],Cooldown}", "Cooldown"]
+        );
+        assert!(
+            step_mut(&mut blocks, within(1, top(0))).is_none(),
+            "a header"
+        );
+        assert!(
+            step_mut(&mut blocks, within(0, top(0))).is_none(),
+            "no outer group there"
+        );
+        if let Some(group) = group_mut(&mut blocks, top(1)) {
+            *group.count = NonZeroU16::MAX;
+            *group.skip_last_recovery = false;
+        }
+        if let Some(group) = group_mut(&mut blocks, within(1, top(0))) {
+            *group.count = NonZeroU16::MIN;
+        }
+        assert!(matches!(
+            &blocks[1],
+            Block::Outer(o) if o.count == NonZeroU16::MAX && !o.skip_last_recovery
+                && matches!(&o.blocks[0], Block::Repeat(r) if r.count == NonZeroU16::MIN)
+        ));
+        assert!(
+            group_mut(&mut blocks, top(0)).is_none(),
+            "a step has no count"
+        );
+        assert!(remove(&mut blocks, within(1, inner(0, 0))));
+        assert!(remove(&mut blocks, within(1, top(1))));
+        assert_eq!(kinds(&blocks), ["Warmup", "{[Other]}", "Cooldown"]);
+        assert!(!remove(&mut blocks, within(1, top(1))), "no such row");
+        assert!(remove(&mut blocks, within(1, top(0))));
+        assert_eq!(kinds(&blocks), ["Warmup", "{}", "Cooldown"]);
+        assert!(remove(&mut blocks, top(1)));
+        assert_eq!(kinds(&blocks), ["Warmup", "Cooldown"]);
+    }
+
+    #[test]
+    fn row_numbers_carry_the_outer_group_and_read_back() {
+        for at in [
+            top(0),
+            inner(3, 7),
+            within(0, top(0)),
+            within(5, inner(2, 4)),
+            within(32766, top(65535)),
+        ] {
+            let block = row_block(at);
+            assert_eq!(row_ref(block, at.step.map_or(-1, int)), Some(at), "{at:?}");
+        }
+        assert_eq!(row_block(top(4)), 4, "a top-level block is its index");
+        // One past what fits names no row.
+        assert_eq!(row_block(top(65536)), -1);
+        assert_eq!(row_block(within(32767, top(0))), -1);
+        assert_eq!(row_ref(-1, -1), None);
+        assert_eq!(row_ref(0, -2), None);
+    }
+
+    #[test]
+    fn rows_of_an_outer_group_follow_its_header_in_order() {
+        let workout = Workout {
+            id: WorkoutId::from_u128(1),
+            name: "x".to_owned(),
+            blocks: nested(),
+        };
+        let zones = PaceZones::default();
+        let ctx = RowContext {
+            zones: &zones,
+            units: Units::Metric,
+            increment: Speed::from_centi_kmh(10),
+            caps: UserCaps::new(Speed::from_centi_kmh(1200), Incline::from_deci_percent(100)),
+        };
+        let (rows, _) = rows(&workout, None, ctx);
+        let shape: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.kind,
+                    row_ref(r.block, r.step),
+                    r.outer,
+                    r.in_outer,
+                    r.in_repeat,
+                )
+            })
+            .collect();
+        use EditorRowKind::{Repeat, Step};
+        assert_eq!(
+            shape,
+            [
+                (Step, Some(top(0)), false, false, false),
+                (Repeat, Some(top(1)), true, false, false),
+                (Repeat, Some(within(1, top(0))), false, true, false),
+                (Step, Some(within(1, inner(0, 0))), false, true, true),
+                (Step, Some(within(1, inner(0, 1))), false, true, true),
+                (Step, Some(within(1, top(1))), false, true, false),
+                (Step, Some(top(2)), false, false, false),
+            ]
+        );
+        assert_eq!(rows[1].repeat_count, 2);
+        assert_eq!(rows[2].repeat_count, 4);
+        // Rows in a group can always move: at its edge they leave it.
+        assert!(rows[2].can_move_up && rows[5].can_move_down);
+    }
+
+    #[test]
+    fn problems_of_groups_in_groups_land_on_their_headers() {
+        let mut blocks = nested();
+        assert!(remove(&mut blocks, within(1, inner(0, 0))));
+        assert!(remove(&mut blocks, within(1, inner(0, 0))));
+        if let Block::Outer(group) = &mut blocks[1] {
+            group.blocks.push(Block::Outer(OuterRepeat {
+                count: NonZeroU16::MIN,
+                blocks: vec![],
+                skip_last_recovery: true,
+            }));
+        }
+        blocks.push(Block::Outer(OuterRepeat {
+            count: NonZeroU16::MIN,
+            blocks: vec![],
+            skip_last_recovery: true,
+        }));
+        let workout = Workout {
+            id: WorkoutId::from_u128(1),
+            name: "x".to_owned(),
+            blocks,
+        };
+        let zones = PaceZones::default();
+        let ctx = RowContext {
+            zones: &zones,
+            units: Units::Metric,
+            increment: Speed::from_centi_kmh(10),
+            caps: UserCaps::new(Speed::from_centi_kmh(1200), Incline::from_deci_percent(100)),
+        };
+        let (rows, _) = rows(&workout, None, ctx);
+        let errors: Vec<_> = rows
+            .iter()
+            .filter(|r| !r.error.is_empty())
+            .map(|r| (row_ref(r.block, r.step), r.error.as_str()))
+            .collect();
+        assert_eq!(
+            errors,
+            [
+                (Some(within(1, top(0))), "This repeat group has no steps."),
+                (Some(within(1, top(2))), "Repeat groups go two levels only."),
+                (Some(top(3)), "This repeat group has no steps."),
+            ]
+        );
     }
 
     #[test]

@@ -156,6 +156,38 @@ fn a_saved_device_the_scan_found_appears_once_with_live_data() {
     assert_eq!(card(&rig, "hr").detail, "Saved · last used Mon 7 Dec");
 }
 
+#[test]
+fn scanned_devices_are_listed_nearest_first() {
+    let mut rig = rig_with_two();
+    rig.advance(secs(1));
+    let mut silent = found("silent", FoundKind::Treadmill, "No signal value", 0);
+    silent.rssi = None;
+    rig.input(Input::ScanResult(vec![
+        found("far", FoundKind::Treadmill, "Far", -90),
+        silent,
+        found("near", FoundKind::Treadmill, "Near", -40),
+        found("mid-a", FoundKind::Treadmill, "Mid A", -70),
+        found("mid-b", FoundKind::Treadmill, "Mid B", -70),
+        found("weakest", FoundKind::Treadmill, "Weakest", i16::MIN),
+    ]));
+    let order: Vec<String> = rig
+        .view()
+        .connection
+        .devices
+        .iter()
+        .filter(|d| d.kind == DeviceKind::Treadmill && !d.saved)
+        .map(|d| d.id.clone())
+        .collect();
+    // Equal strengths keep the scan's order; no value counts as the weakest there is.
+    assert_eq!(
+        order,
+        ["near", "mid-a", "mid-b", "far", "silent", "weakest"]
+    );
+    // The saved treadmill stays above them, found or not.
+    let first = rig.view().connection.devices.first().map(|d| d.id.clone());
+    assert_eq!(first.as_deref(), Some("tm"));
+}
+
 // --- what is stored, and when --------------------------------------------------------------
 
 #[test]

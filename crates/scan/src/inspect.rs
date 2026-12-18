@@ -354,6 +354,14 @@ pub async fn inspect_read_only<T: Transport>(
     run(transport, gatt, options, None, abort, progress).await
 }
 
+/// The Bond Management service. Its values are for a paired link: on one that is not paired a
+/// treadmill left the read unanswered until the phone gave up and closed the link (seen on a
+/// real machine, 2026-12-18), which ended the check. Nothing in it tells what a treadmill does.
+const BOND_MANAGEMENT_SERVICE: u16 = 0x181E;
+
+/// What the report says for a value that was left out for that reason.
+pub const NEEDS_PAIRING: &str = "not read: this service needs a paired link";
+
 async fn run<T: Transport>(
     transport: &mut T,
     gatt: &GattTable,
@@ -379,7 +387,6 @@ async fn run<T: Transport>(
         if !c.properties.contains(Properties::READ) || !link_up || abort.is_set() {
             continue;
         }
-        let result = transport.read(c.uuid).await;
         let mut entry = ReadEntry {
             service: names::uuid_text(service.uuid),
             characteristic: UuidEntry::new(c.uuid),
@@ -388,6 +395,12 @@ async fn run<T: Transport>(
             text: None,
             error: None,
         };
+        if service.uuid == expand(BOND_MANAGEMENT_SERVICE) {
+            entry.error = Some(NEEDS_PAIRING.to_owned());
+            reads.push(entry);
+            continue;
+        }
+        let result = transport.read(c.uuid).await;
         match &result {
             Ok(bytes) => {
                 entry.raw_hex = Some(names::hex(bytes));

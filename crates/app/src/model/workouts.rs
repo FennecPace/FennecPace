@@ -20,7 +20,7 @@ use std::time::Duration;
 use fennecpace_core::safety::caps::UserCaps;
 use fennecpace_core::units::{Incline, Speed};
 use fennecpace_core::workout::model::{
-    Block, Step, StepEnd, StepKind, StepRef, Target, Workout, WorkoutId,
+    Block, Repeat, Step, StepEnd, StepKind, StepRef, Target, Workout, WorkoutId,
 };
 use fennecpace_core::workout::plan::Plan;
 use fennecpace_core::workout::quick::QuickEntry;
@@ -217,17 +217,11 @@ impl Catalogue {
     /// exactly as changed or unchanged as before.
     pub fn apply_zones(&mut self, speed_of: impl Fn(ZoneRef) -> Option<Speed>) {
         let apply = |workout: &mut Workout| {
-            for block in &mut workout.blocks {
-                let steps = match block {
-                    Block::Step(step) => std::slice::from_mut(step),
-                    Block::Repeat(repeat) => repeat.steps.as_mut_slice(),
-                };
-                for step in steps {
-                    if let Target::Zone { zone, speed } = &mut step.target
-                        && let Some(current) = speed_of(*zone)
-                    {
-                        *speed = current;
-                    }
+            for step in workout.steps_mut() {
+                if let Target::Zone { zone, speed } = &mut step.target
+                    && let Some(current) = speed_of(*zone)
+                {
+                    *speed = current;
                 }
             }
         };
@@ -250,15 +244,9 @@ impl Catalogue {
     #[must_use]
     pub fn saved_uses(&self, zone: ZoneRef) -> bool {
         self.saved.iter().any(|workout| {
-            workout.blocks.iter().any(|block| {
-                let steps = match block {
-                    Block::Step(step) => std::slice::from_ref(step),
-                    Block::Repeat(repeat) => repeat.steps.as_slice(),
-                };
-                steps.iter().any(
-                    |step| matches!(step.target, Target::Zone { zone: asked, .. } if asked == zone),
-                )
-            })
+            workout.steps().iter().any(
+                |step| matches!(step.target, Target::Zone { zone: asked, .. } if asked == zone),
+            )
         })
     }
 
@@ -837,12 +825,7 @@ impl Catalogue {
     pub fn set_field(&mut self, at: StepRef, field: EditorField, text: &str, units: Units) -> bool {
         self.edit_row(at, |blocks| {
             if field == EditorField::RepeatCount {
-                let Some(repeat) = at
-                    .step
-                    .is_none()
-                    .then(|| editor::repeat_mut(blocks, at.block))
-                    .flatten()
-                else {
+                let Some(group) = editor::group_mut(blocks, at) else {
                     return Ok(false);
                 };
                 // The count's stepper: typed or a button, 1 and up; no number keeps it.
@@ -853,8 +836,8 @@ impl Catalogue {
                 else {
                     return Ok(false);
                 };
-                let changed = repeat.count != count;
-                repeat.count = count;
+                let changed = *group.count != count;
+                *group.count = count;
                 return Ok(changed);
             }
             let Some(step) = editor::step_mut(blocks, at) else {
@@ -886,14 +869,14 @@ impl Catalogue {
         })
     }
 
-    /// *Skip last recovery* of the group in `block`.
-    pub fn set_skip_last_recovery(&mut self, block: usize, on: bool) -> bool {
-        self.edit_row(StepRef { block, step: None }, |blocks| {
-            let Some(repeat) = editor::repeat_mut(blocks, block) else {
+    /// *Skip last recovery* of the group whose header is `at`.
+    pub fn set_skip_last_recovery(&mut self, at: StepRef, on: bool) -> bool {
+        self.edit_row(at, |blocks| {
+            let Some(group) = editor::group_mut(blocks, at) else {
                 return Ok(false);
             };
-            let changed = repeat.skip_last_recovery != on;
-            repeat.skip_last_recovery = on;
+            let changed = *group.skip_last_recovery != on;
+            *group.skip_last_recovery = on;
             Ok(changed)
         })
     }
@@ -1190,95 +1173,179 @@ fn estimated_secs(end: StepEnd, speed: u16) -> u64 {
     }
 }
 
-/// The bars of the profile chart: the expanded plan (repeat groups unrolled, *skip last
-/// recovery* applied, cut at [`MAX_STEPS`]), each bar weighted by its estimated seconds, placed
-/// at the sum of the weights before it, and pointing back at its editor row (see
-/// [`editor::rows`]: a repeat group is a header row followed by its steps). The first bar of a
-/// repeat group carries the round count and the weight of the group's bars, for one "×N" bracket.
-/// The bars of a repeat group share `block` = the group's workout block index plus one (so
-/// `EditorRow.block + 1`); 0 marks a bar outside any repeat.
+/// The bars of the profile chart: the expanded plan (groups unrolled, *skip last recovery*
+/// applied, cut at [`MAX_STEPS`]), each bar weighted by its estimated seconds, placed at the sum
+/// of the weights before it, and pointing back at its editor row (see [`editor::rows`]: a group
+/// is a header row followed by the rows of what it holds). The first bar of each pass of a
+/// repeat group carries the round count and the weight of the pass's bars, for one "×N" bracket;
+/// the first bar of an outer group carries the same in `outer_rounds` / `outer_weight`, for a
+/// bracket one row up. The bars of a repeat group share `block` = its header's
+/// `EditorRow.block` plus one, the bars of an outer group `outer_block` likewise; 0 marks a bar
+/// outside such a group. The first bar says in `levels` how many bracket rows the chart needs.
 /// A step that keeps the incline (`keeps_incline`) carries the incline of the step before it
 /// as `incline`, 0 at the start of the plan (the belt's own incline is not known ahead).
 #[must_use]
 pub fn profile(workout: &Workout, increment: Speed) -> Vec<ProfileBar> {
-    let mut bars: Vec<ProfileBar> = Vec::new();
-    let mut start = 0_u64;
+    let mut chart = Chart {
+        bars: Vec::new(),
+        start: 0,
+        carried: 0,
+        carried_incline: 0,
+        increment,
+    };
     let mut row = 0_usize;
-    // Speed the belt runs into a step that keeps the speed (for distance estimates only).
-    let mut carried = 0_u16;
-    // Incline the belt is at when a step keeps the incline.
-    let mut carried_incline = 0_i16;
-    let mut push = |bars: &mut Vec<ProfileBar>, step: &Step, row: usize, block: i32| {
-        let speed = target_speed(step.target, TodayOffset::NONE, increment);
+    let mut levels = 0;
+    for (index, block) in workout.blocks.iter().enumerate() {
+        if chart.full() {
+            break;
+        }
+        let at = StepRef::top(index);
+        match block {
+            Block::Step(step) => {
+                chart.push(step, row, 0, 0);
+                row += 1;
+            }
+            Block::Repeat(repeat) => {
+                levels = levels.max(1);
+                chart.repeat(repeat, row, at, 0);
+                row += 1 + repeat.steps.len();
+            }
+            Block::Outer(outer) => {
+                levels = levels.max(2);
+                let group = editor::row_block(at).saturating_add(1);
+                let first = chart.bars.len();
+                let rounds = outer.count.get();
+                let drops = outer.skip_last_recovery
+                    && matches!(outer.blocks.last(), Some(Block::Step(s)) if s.kind == StepKind::Recover);
+                'rounds: for round in 1..=rounds {
+                    let mut inner_row = row + 1;
+                    for (i, inner) in outer.blocks.iter().enumerate() {
+                        if chart.full() {
+                            break 'rounds;
+                        }
+                        if round == rounds && drops && i + 1 == outer.blocks.len() {
+                            break;
+                        }
+                        match inner {
+                            Block::Step(step) => {
+                                chart.push(step, inner_row, 0, group);
+                                inner_row += 1;
+                            }
+                            Block::Repeat(repeat) => {
+                                chart.repeat(repeat, inner_row, at_inner(index, i), group);
+                                inner_row += 1 + repeat.steps.len();
+                            }
+                            // Too deep: one header row, never run.
+                            Block::Outer(_) => inner_row += 1,
+                        }
+                    }
+                }
+                let weight = chart.weight_from(first);
+                if let Some(bar) = chart.bars.get_mut(first) {
+                    bar.outer_rounds = i32::from(rounds);
+                    bar.outer_weight = weight;
+                }
+                row += 1 + outer
+                    .blocks
+                    .iter()
+                    .map(|inner| match inner {
+                        Block::Step(_) | Block::Outer(_) => 1,
+                        Block::Repeat(repeat) => 1 + repeat.steps.len(),
+                    })
+                    .sum::<usize>();
+            }
+        }
+    }
+    if let Some(first) = chart.bars.first_mut() {
+        first.levels = levels;
+    }
+    chart.bars
+}
+
+/// The header of block `inner` of the outer group at `outer`.
+const fn at_inner(outer: usize, inner: usize) -> StepRef {
+    StepRef::top(inner).within(outer)
+}
+
+/// The profile's bars while they are built.
+struct Chart {
+    bars: Vec<ProfileBar>,
+    /// Sum of the weights so far.
+    start: u64,
+    /// Speed the belt runs into a step that keeps the speed (for distance estimates only).
+    carried: u16,
+    /// Incline the belt is at when a step keeps the incline.
+    carried_incline: i16,
+    increment: Speed,
+}
+
+impl Chart {
+    fn full(&self) -> bool {
+        self.bars.len() >= MAX_STEPS
+    }
+
+    fn weight_from(&self, first: usize) -> i32 {
+        int(self
+            .bars
+            .get(first..)
+            .unwrap_or_default()
+            .iter()
+            .map(|b| i64::from(b.weight))
+            .sum::<i64>())
+    }
+
+    fn push(&mut self, step: &Step, row: usize, block: i32, outer_block: i32) {
+        let speed = target_speed(step.target, TodayOffset::NONE, self.increment);
         if speed > 0 {
-            carried = speed;
+            self.carried = speed;
         }
         if let Some(incline) = step.incline {
-            carried_incline = incline.deci_percent();
+            self.carried_incline = incline.deci_percent();
         }
-        let weight = estimated_secs(step.end, carried);
-        bars.push(ProfileBar {
+        let weight = estimated_secs(step.end, self.carried);
+        self.bars.push(ProfileBar {
             weight: int(weight),
-            start: int(start),
+            start: int(self.start),
             speed: int(speed),
-            incline: i32::from(carried_incline),
+            incline: i32::from(self.carried_incline),
             keeps_incline: step.incline.is_none(),
             kind: step_kind(step.kind),
             open: step.end == StepEnd::Open,
             row: int(row),
             block,
-            rounds: 0,
-            group_weight: 0,
+            outer_block,
+            ..ProfileBar::default()
         });
-        start = start.saturating_add(weight);
-    };
-    'blocks: for (index, block) in workout.blocks.iter().enumerate() {
-        match block {
-            Block::Step(step) => {
-                if bars.len() >= MAX_STEPS {
+        self.start = self.start.saturating_add(weight);
+    }
+
+    /// One pass of a repeat group whose header is editor row `header` at `at`.
+    fn repeat(&mut self, repeat: &Repeat, header: usize, at: StepRef, outer_block: i32) {
+        let group = editor::row_block(at).saturating_add(1);
+        let first = self.bars.len();
+        let rounds = repeat.count.get();
+        let drops = repeat.skip_last_recovery
+            && repeat
+                .steps
+                .last()
+                .is_some_and(|s| s.kind == StepKind::Recover);
+        'rounds: for round in 1..=rounds {
+            for (i, step) in repeat.steps.iter().enumerate() {
+                if round == rounds && drops && i + 1 == repeat.steps.len() {
                     break;
                 }
-                push(&mut bars, step, row, 0);
-                row += 1;
-            }
-            Block::Repeat(repeat) => {
-                // Workout block index plus one, as `EditorRow.block + 1`.
-                let group = int(index).saturating_add(1);
-                let header = row;
-                row += 1 + repeat.steps.len();
-                let first = bars.len();
-                let rounds = repeat.count.get();
-                let drops = repeat.skip_last_recovery
-                    && repeat
-                        .steps
-                        .last()
-                        .is_some_and(|s| s.kind == StepKind::Recover);
-                'rounds: for round in 1..=rounds {
-                    for (i, step) in repeat.steps.iter().enumerate() {
-                        if round == rounds && drops && i + 1 == repeat.steps.len() {
-                            break;
-                        }
-                        if bars.len() >= MAX_STEPS {
-                            break 'rounds;
-                        }
-                        push(&mut bars, step, header + 1 + i, group);
-                    }
+                if self.full() {
+                    break 'rounds;
                 }
-                let group_weight = bars[first..]
-                    .iter()
-                    .map(|b| i64::from(b.weight))
-                    .sum::<i64>();
-                if let Some(bar) = bars.get_mut(first) {
-                    bar.rounds = i32::from(rounds);
-                    bar.group_weight = int(group_weight);
-                }
-                if bars.len() >= MAX_STEPS {
-                    break 'blocks;
-                }
+                self.push(step, header + 1 + i, group, outer_block);
             }
         }
+        let weight = self.weight_from(first);
+        if let Some(bar) = self.bars.get_mut(first) {
+            bar.rounds = i32::from(rounds);
+            bar.group_weight = weight;
+        }
     }
-    bars
 }
 
 /// The core kind of a view step kind.
@@ -1296,7 +1363,6 @@ pub const fn core_step_kind(kind: view::StepKind) -> StepKind {
 #[cfg(test)]
 mod tests {
     use fennecpace_core::units::Distance;
-    use fennecpace_core::workout::model::Repeat;
 
     use super::*;
 
@@ -1361,6 +1427,118 @@ mod tests {
 
     fn bars(blocks: Vec<Block>) -> Vec<ProfileBar> {
         profile(&workout(blocks), PREVIEW_INCREMENT)
+    }
+
+    fn outer(count: u16, blocks: Vec<Block>, skip: bool) -> Block {
+        Block::Outer(fennecpace_core::workout::model::OuterRepeat {
+            count: NonZeroU16::new(count).unwrap_or(NonZeroU16::MIN),
+            blocks,
+            skip_last_recovery: skip,
+        })
+    }
+
+    #[test]
+    fn outer_group_expands_with_a_bracket_per_pass_and_one_over_all() {
+        // Rows: 0 warm-up, 1 outer header, 2 repeat header, 3 work, 4 recover, 5 rest,
+        // 6 cool-down.
+        let blocks = vec![
+            Block::Step(step(StepKind::Warmup, secs(600), 1000, None)),
+            outer(
+                2,
+                vec![
+                    repeat(
+                        2,
+                        vec![
+                            step(StepKind::Work, secs(40), 1600, None),
+                            step(StepKind::Recover, secs(180), 900, None),
+                        ],
+                        true,
+                    ),
+                    Block::Step(step(StepKind::Recover, secs(300), 900, None)),
+                ],
+                true,
+            ),
+            Block::Step(step(StepKind::Cooldown, secs(300), 900, None)),
+        ];
+        let b = bars(blocks.clone());
+        let rows: Vec<i32> = b.iter().map(|x| x.row).collect();
+        // The last round drops the rest, each pass of the repeat its last recovery.
+        assert_eq!(rows, [0, 3, 4, 3, 5, 3, 4, 3, 6]);
+        let inner = editor::row_block(StepRef::top(0).within(1)) + 1;
+        let group = editor::row_block(StepRef::top(1)) + 1;
+        let in_repeat: Vec<i32> = b.iter().map(|x| x.block).collect();
+        assert_eq!(
+            in_repeat,
+            [0, inner, inner, inner, 0, inner, inner, inner, 0]
+        );
+        let in_outer: Vec<i32> = b.iter().map(|x| x.outer_block).collect();
+        assert_eq!(
+            in_outer,
+            [0, group, group, group, group, group, group, group, 0]
+        );
+        let rounds: Vec<i32> = b.iter().map(|x| x.rounds).collect();
+        assert_eq!(rounds, [0, 2, 0, 0, 0, 2, 0, 0, 0]);
+        assert_eq!((b[1].group_weight, b[5].group_weight), (260, 260));
+        let outer_rounds: Vec<i32> = b.iter().map(|x| x.outer_rounds).collect();
+        assert_eq!(outer_rounds, [0, 2, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(b[1].outer_weight, 260 + 300 + 260);
+        assert_eq!(b[0].levels, 2);
+        assert_eq!(b[8].start, 600 + 820);
+        // Same steps as the plan a run follows, and the rows the editor shows.
+        let w = workout(blocks);
+        assert_eq!(b.len() as u64, Plan::new(&w).total_steps());
+        let zones = super::super::pace_zones::PaceZones::default();
+        let ctx = editor::RowContext {
+            zones: &zones,
+            units: Units::Metric,
+            increment: PREVIEW_INCREMENT,
+            caps: UserCaps::new(Speed::from_centi_kmh(2000), Incline::from_deci_percent(100)),
+        };
+        let (editor_rows, _) = editor::rows(&w, None, ctx);
+        assert_eq!(editor_rows.len(), 7);
+        for bar in &b {
+            let row = usize::try_from(bar.row)
+                .ok()
+                .and_then(|i| editor_rows.get(i));
+            assert_eq!(
+                row.map(|r| (r.kind, r.belt_speed)),
+                Some((view::EditorRowKind::Step, bar.speed)),
+                "bar row {}",
+                bar.row
+            );
+        }
+    }
+
+    #[test]
+    fn bracket_rows_follow_the_groups_of_the_workout() {
+        let single = || Block::Step(step(StepKind::Work, secs(60), 1000, None));
+        assert_eq!(bars(vec![single()])[0].levels, 0);
+        assert_eq!(
+            bars(vec![
+                single(),
+                repeat(2, vec![step(StepKind::Work, secs(60), 1000, None)], false)
+            ])[0]
+                .levels,
+            1
+        );
+        assert_eq!(bars(vec![outer(2, vec![single()], false)])[0].levels, 2);
+    }
+
+    #[test]
+    fn outer_groups_at_their_largest_stop_at_the_bar_limit() {
+        let b = bars(vec![
+            outer(
+                u16::MAX,
+                vec![repeat(
+                    u16::MAX,
+                    vec![step(StepKind::Work, secs(1), 1000, None)],
+                    false,
+                )],
+                false,
+            ),
+            Block::Step(step(StepKind::Cooldown, secs(60), 900, None)),
+        ]);
+        assert_eq!(b.len(), MAX_STEPS);
     }
 
     #[test]

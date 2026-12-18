@@ -5,12 +5,14 @@
 //
 // Mini (default): the bars only, for list cards. `detailed`: the editor chart, with
 //   - the speed scale fitted to the workout (its fastest block plus headroom for the labels), so
-//     the blocks use the height whatever the cap is,
+//     the blocks use the height whatever the cap is, and a label fits above the fastest one,
+//   - the target speed on every block wide enough for it, and above a narrow block that
+//     stands between slower ones that leave the room (a short run between recoveries),
 //   - the user's speed cap as its value in the axis row, and as a dashed amber line when it lies
 //     within the scale (a cap far above the workout is the value alone); a block above the cap
 //     keeps its fill and gets an amber band on its top edge,
 //   - a time axis (minute ticks) when every step is timed (`duration-s` > 0),
-//   - a bracket "×10" over each repeat group,
+//   - a bracket "×10" over each repeat group, and one row up over an outer group,
 //   - an incline lane under the speed blocks when some step has an incline other than 0
 //     (`peak-incline` > 0 or `low-incline` < 0): same time axis and step boundaries, captioned
 //     "Incline", one blue block per step from a zero baseline (up for a climb, down for a
@@ -62,12 +64,16 @@ export component WorkoutProfile inherits Rectangle {
 
     // Speed scale: the fastest block plus headroom for the labels, never the cap (a cap far
     // above the workout would squash every block into the bottom of the plot).
-    property <float> top: max(100, root.peak * (root.detailed ? 1.15 : 1.05));
+    // The headroom holds a speed label above the fastest block, also on a low chart.
+    property <float> headroom: clamp((root.label-h + Theme.space-xs) / max(1px, root.plot-h), 0.13, 0.5);
+    property <float> top: max(100, root.detailed ? root.peak / (1 - root.headroom) : root.peak * 1.05);
     // The cap's dashed line only where it lies on the plot.
     property <bool> cap-on-plot: root.cap-speed > 0 && root.cap-speed <= root.top;
     property <length> label-h: Theme.font-caption + Theme.space-sm;
     property <length> plot-x: root.detailed ? Theme.space-sm : 0;
-    property <length> plot-y: root.detailed ? root.label-h + Theme.space-xs : 0;
+    // An outer group's bracket takes a row of its own above the repeat groups' brackets.
+    property <length> outer-row: root.detailed && root.bars.length > 0 && root.bars[0].levels >= 2 ? root.label-h : 0;
+    property <length> plot-y: root.detailed ? root.label-h + Theme.space-xs + root.outer-row : 0;
     property <length> plot-w: max(0px, root.width - 2 * root.plot-x);
     // Speed blocks, incline lane and axis row share the height under the bracket row.
     property <length> inner-h: max(0px, root.height - root.plot-y - (root.detailed ? root.label-h : 0));
@@ -98,6 +104,22 @@ export component WorkoutProfile inherits Rectangle {
 
     pure function px(s: float) -> length {
         root.plot-x + root.plot-w * s / root.total
+    }
+
+    // Whether a bar of repeat group `block` in outer group `outer` is in the highlighted group.
+    pure function in-lit-group(block: int, outer: int) -> bool {
+        root.highlight-block > 0 && (block == root.highlight-block || outer == root.highlight-block)
+    }
+
+    // Width a speed label needs.
+    property <length> label-w: 4 * Theme.font-caption;
+
+    // Whether the block at `index` leaves room for a label above a neighbour running `speed`
+    // in a slot `own` wide: none there, or one that is no faster and, with the neighbour's
+    // slot, as wide as a label (so the labels of every second block stay apart).
+    pure function roomy(index: int, speed: int, own: length) -> bool {
+        index < 0 || index >= root.bars.length || (root.bars[index].speed <= speed
+            && root.plot-w * root.bars[index].weight / root.total + own >= root.label-w)
     }
 
     pure function y-of(speed: int) -> length {
@@ -138,10 +160,15 @@ export component WorkoutProfile inherits Rectangle {
         }
     }
 
-    for b in root.bars: bar := Rectangle {
+    for b[i] in root.bars: bar := Rectangle {
         property <length> slot: root.plot-w * b.weight / root.total;
+        // Too narrow to carry its speed: it goes above the block where both neighbours are
+        // no faster and leave the room, so it covers nothing.
+        property <bool> label-above: root.detailed && b.speed > 0 && self.width < root.label-w
+            && self.y - root.label-h >= root.plot-y
+            && root.roomy(i - 1, b.speed, self.slot) && root.roomy(i + 1, b.speed, self.slot);
         property <bool> lit: root.detailed && (b.row == root.highlight || b.row == root.hover-row
-            || (b.block > 0 && b.block == root.highlight-block));
+            || root.in-lit-group(b.block, b.outer-block));
         property <bool> over: root.cap-speed > 0 && b.speed > root.cap-speed;
 
         x: root.px(b.start);
@@ -181,8 +208,21 @@ export component WorkoutProfile inherits Rectangle {
             border-radius: Theme.radius-sm / 2;
         }
 
+        if bar.label-above: Caption {
+            x: (bar.width - self.width) / 2;
+            y: -root.label-h;
+            width: root.label-w;
+            height: root.label-h;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            text: Format.speed(b.speed);
+            strong: true;
+            color: Theme.text;
+            opacity: root.dimmed && !bar.lit ? 0.55 : 1;
+        }
+
         // Target speed on blocks wide and tall enough to carry it.
-        if root.detailed && b.speed > 0 && bar.width >= 4 * Theme.font-caption
+        if root.detailed && b.speed > 0 && bar.width >= root.label-w
             && bar.height >= root.label-h + Theme.space-xs: Caption {
             y: Theme.space-xs + (bar.over ? 2px : 0);
             width: bar.width;
@@ -220,7 +260,7 @@ export component WorkoutProfile inherits Rectangle {
         property <length> slot: root.plot-w * b.weight / root.total;
         property <length> dy: root.lane-dy(b.incline);
         property <bool> lit: b.row == root.highlight || b.row == root.hover-row
-            || (b.block > 0 && b.block == root.highlight-block);
+            || root.in-lit-group(b.block, b.outer-block);
 
         x: root.px(b.start);
         y: root.lane-y - root.label-h;
@@ -295,6 +335,43 @@ export component WorkoutProfile inherits Rectangle {
                 text: "×\{b.rounds}";
                 strong: true;
                 color: bracket.lit ? Theme.primary-text : Theme.text-secondary;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    // One bracket over each outer group (on its first bar), a row above the others.
+    for b in root.detailed ? root.bars : []: outer-bracket := Rectangle {
+        property <bool> lit: b.outer-block == root.highlight-block;
+
+        visible: b.outer-rounds > 0;
+        x: root.px(b.start);
+        y: root.plot-y - Theme.space-xs - root.label-h / 2 - root.outer-row;
+        width: max(2px, root.plot-w * b.outer-weight / root.total - 2px);
+        height: root.label-h / 2;
+        border-width: self.lit ? Theme.border-width-strong : Theme.border-width;
+        border-color: self.lit ? Theme.primary-text : Theme.text-muted;
+        border-radius: Theme.radius-sm / 2;
+
+        Rectangle {
+            y: parent.height - Theme.border-width-strong;
+            x: Theme.border-width-strong;
+            width: max(0px, parent.width - 2 * Theme.border-width-strong);
+            height: Theme.border-width-strong;
+            background: Theme.surface;
+        }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: -self.height / 2;
+            width: outer-tag.preferred-width + Theme.space-sm;
+            height: outer-tag.preferred-height;
+            background: Theme.surface;
+
+            outer-tag := Caption {
+                text: "×\{b.outer-rounds}";
+                strong: true;
+                color: outer-bracket.lit ? Theme.primary-text : Theme.text-secondary;
                 horizontal-alignment: center;
             }
         }

@@ -229,6 +229,10 @@ export component SearchField inherits Rectangle {
 //              or missing: none. The list is as wide as the widest name with its note.
 //   activated(index)
 //
+// Keyboard: Enter or Space opens the list; with the focus on the closed control Up and Down
+// pick the option before or after the selected one (held at the first and the last), Home and
+// End the first and the last.
+//
 // The open list shows every option. Where the window is too short for it, the list gets the
 // window's height and scrolls, with a thumb; it opens scrolled to the selected option.
 //
@@ -303,8 +307,22 @@ export component Choice {
 
     press := Pressable {
         enabled: root.enabled;
+        arrows: true;
         activated => {
             popup.show();
+        }
+        arrow(by) => {
+            root.pick(clamp(root.selected + by, 0, root.options.length - 1));
+        }
+        edge(last) => {
+            root.pick(last ? root.options.length - 1 : 0);
+        }
+    }
+
+    // Reports option `index` unless it is the selected one or there is none.
+    function pick(index: int) {
+        if (index >= 0 && index < root.options.length && index != root.selected) {
+            root.activated(index);
         }
     }
 

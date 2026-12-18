@@ -536,6 +536,9 @@ export global Workouts {
     callback add-step();
     callback add-repeat();
     callback add-step-to-repeat(/* block */ int);
+    // "Repeat in repeat" on a group's header: a repeat group goes into a new outer group, an
+    // outer group gets one more repeat group.
+    callback add-repeat-to-repeat(/* block */ int);
     callback remove(/* block */ int, /* step */ int);
     callback move(/* block */ int, /* step */ int, /* -1 up, +1 down */ int);
     callback set-kind(int, int, StepKind);

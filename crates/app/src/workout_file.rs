@@ -42,6 +42,13 @@
 //! misreading it. This app reads both; a zone in a file that calls itself version 1 is not
 //! accepted (that workout is listed as not importable).
 //!
+//! ## Version 3: groups in groups
+//!
+//! An outer group holds steps and repeat groups and runs them several times:
+//! `{"outer": {"count": 3, "skip-last-recovery": true, "blocks": [{"repeat": ...}, {"step": ...}]}}`.
+//! A file with one is written as version 3 and refused by an older app with "update the app
+//! first"; an outer group in a file that calls itself version 1 or 2 is not accepted.
+//!
 //! # Import: a file from another person is hostile input
 //!
 //! Read strictly, with fixed bounds; nothing in the file is trusted:
@@ -52,7 +59,7 @@
 //!   nothing and says why.
 //! - each workout: a name of at most [`MAX_NAME_CHARS`] characters and a note of at most
 //!   [`MAX_NOTE_CHARS`], without control characters; 1 to [`MAX_STEPS`] steps; repeat groups
-//!   one level deep (the types allow nothing else), each with steps and a count of 1 to
+//!   at most two levels deep (an outer group holds no outer group), each with steps and a count of 1 to
 //!   [`MAX_REPEAT_COUNT`]; a step ends after 1 ms to [`MAX_STEP_TIME_MS`] or 1 m to
 //!   [`MAX_STEP_DISTANCE_M`], or when skipped; a speed of at most [`MAX_SPEED_CENTI_KMH`] (a
 //!   pace zone's speed also at least 0.01 km/h, so a zone step is never without a speed); a pace
@@ -72,6 +79,8 @@ use std::path::{Path, PathBuf};
 
 use fennecpace_core::session::UnixMillis;
 use fennecpace_core::units::{Distance, Incline, Pace, Speed};
+use std::num::NonZeroU16;
+
 use fennecpace_core::workout::model::{Block, Step, StepEnd, Target, Workout};
 use fennecpace_core::workout::zones::ZoneRef;
 use serde::{Deserialize, Serialize};
@@ -79,13 +88,16 @@ use serde_json::value::RawValue;
 
 use crate::backup::Found;
 use crate::model::local_time::{self, UtcOffset};
-use crate::persist::workouts::{BlockDto, block, block_dto, uses_zones};
+use crate::persist::workouts::{BlockDto, block, block_dto, uses_outer, uses_zones, version_for};
 
 /// The `format` of a workout file.
 pub const FORMAT: &str = "fennecpace-workouts";
 
-/// The newest version this app writes and reads: with pace zone targets.
-pub const FORMAT_VERSION: u64 = 2;
+/// The newest version this app writes and reads: with outer groups.
+pub const FORMAT_VERSION: u64 = 3;
+
+/// The version with pace zone targets and no outer groups.
+pub const FORMAT_VERSION_ZONES: u64 = 2;
 
 /// The version without pace zone targets, written for a file in which no step asks for a
 /// zone.
@@ -182,11 +194,7 @@ pub fn export(workouts: &[&Workout]) -> Result<Vec<u8>, String> {
             .and_then(|()| check_blocks(&workout.blocks))
             .map_err(|why| format!("“{}” cannot be shared: {why}", workout.name))?;
     }
-    let version = if workouts.iter().any(|w| uses_zones(&w.blocks)) {
-        FORMAT_VERSION
-    } else {
-        FORMAT_VERSION_PLAIN
-    };
+    let version = u64::from(version_for(workouts.iter().map(|w| w.blocks.as_slice())));
     let file = FileOut {
         format: FORMAT,
         version,
@@ -320,11 +328,16 @@ fn incoming(index: usize, text: &str, version: u64) -> Incoming {
                 .map(block)
                 .collect::<Result<Vec<_>, _>>()?;
             check_blocks(&blocks)?;
-            if version < FORMAT_VERSION && uses_zones(&blocks) {
+            if version < FORMAT_VERSION_ZONES && uses_zones(&blocks) {
                 return Err(
                     "a step asks for a pace zone, which a version 1 workout file cannot hold"
                         .to_owned(),
                 );
+            }
+            if version < FORMAT_VERSION && uses_outer(&blocks) {
+                return Err(format!(
+                    "a repeat group holds a repeat group, which a version {version} workout file cannot hold"
+                ));
             }
             Ok(blocks)
         }),
@@ -424,6 +437,19 @@ pub fn check_blocks(blocks: &[Block]) -> Result<(), String> {
             "it has {steps} steps; at most {MAX_STEPS} are allowed"
         ));
     }
+    check_level(blocks, false)
+}
+
+/// The blocks of the workout (`inside` unset) or of an outer group.
+fn check_level(blocks: &[Block], inside: bool) -> Result<(), String> {
+    let count = |count: NonZeroU16| {
+        if count.get() > MAX_REPEAT_COUNT {
+            return Err(format!(
+                "a repeat group runs {count} times; at most {MAX_REPEAT_COUNT} are allowed"
+            ));
+        }
+        Ok(())
+    };
     for entry in blocks {
         match entry {
             Block::Step(step) => check_step(step)?,
@@ -431,15 +457,20 @@ pub fn check_blocks(blocks: &[Block]) -> Result<(), String> {
                 if repeat.steps.is_empty() {
                     return Err("a repeat group has no steps".to_owned());
                 }
-                if repeat.count.get() > MAX_REPEAT_COUNT {
-                    return Err(format!(
-                        "a repeat group runs {} times; at most {MAX_REPEAT_COUNT} are allowed",
-                        repeat.count
-                    ));
-                }
+                count(repeat.count)?;
                 for step in &repeat.steps {
                     check_step(step)?;
                 }
+            }
+            Block::Outer(_) if inside => {
+                return Err("its repeat groups are nested more than two levels".to_owned());
+            }
+            Block::Outer(outer) => {
+                if outer.blocks.is_empty() {
+                    return Err("a repeat group has no steps".to_owned());
+                }
+                count(outer.count)?;
+                check_level(&outer.blocks, true)?;
             }
         }
     }
@@ -524,11 +555,7 @@ pub struct ZoneUse {
 pub fn foreign_zones_fixed(blocks: &mut [Block]) -> ZoneUse {
     let mut zones = ZoneUse::default();
     for block in blocks {
-        let steps = match block {
-            Block::Step(step) => std::slice::from_mut(step),
-            Block::Repeat(repeat) => repeat.steps.as_mut_slice(),
-        };
-        for step in steps {
+        for step in block.steps_mut() {
             match step.target {
                 Target::Zone {
                     zone: ZoneRef::Builtin(_),

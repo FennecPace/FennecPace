@@ -3614,6 +3614,7 @@ impl App {
             | UiIntent::AddStep
             | UiIntent::AddRepeat
             | UiIntent::AddStepToRepeat(_)
+            | UiIntent::AddRepeatToRepeat(_)
             | UiIntent::RemoveRow { .. }
             | UiIntent::MoveRow { .. }
             | UiIntent::SetStepKind { .. }
@@ -4041,7 +4042,11 @@ impl App {
             UiIntent::AddStep => c.edit_structure(editor::add_step),
             UiIntent::AddRepeat => c.edit_structure(editor::add_repeat),
             UiIntent::AddStepToRepeat(block) => match row_ref(block, -1) {
-                Some(at) => c.edit_structure(|b| editor::add_step_to_repeat(b, at.block)),
+                Some(at) => c.edit_structure(|b| editor::add_step_to_repeat(b, at)),
+                None => false,
+            },
+            UiIntent::AddRepeatToRepeat(block) => match row_ref(block, -1) {
+                Some(at) => c.edit_structure(|b| editor::add_repeat_to_repeat(b, at)),
                 None => false,
             },
             UiIntent::RemoveRow { block, step } => match row_ref(block, step) {
@@ -4074,7 +4079,7 @@ impl App {
                 None => false,
             },
             UiIntent::SetSkipLastRecovery(block, on) => match row_ref(block, -1) {
-                Some(at) => c.set_skip_last_recovery(at.block, on),
+                Some(at) => c.set_skip_last_recovery(at, on),
                 None => false,
             },
             UiIntent::PasteEdited(text) => {
@@ -4469,15 +4474,9 @@ pub(super) fn command_note(command: &BeltCommand) -> (&'static str, Option<i32>)
     }
 }
 
-/// An editor row from the UI's integers: `step` -1 is a top-level row; other negatives are
-/// not a row.
+/// An editor row from the UI's integers.
 fn row_ref(block: i32, step: i32) -> Option<StepRef> {
-    let block = usize::try_from(block).ok()?;
-    let step = match step {
-        -1 => None,
-        step => Some(usize::try_from(step).ok()?),
-    };
-    Some(StepRef { block, step })
+    editor::row_ref(block, step)
 }
 
 /// A speed from the UI's integer, saturating into the FTMS range.

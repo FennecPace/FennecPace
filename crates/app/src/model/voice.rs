@@ -299,7 +299,7 @@ pub struct Voice {
     /// Sentences since the last [`Self::take`], in order, each with what it says.
     pending: Vec<(Message, String)>,
     /// The repeat round (block, round) of the current step, to say a new round once.
-    round: Option<(usize, u32)>,
+    round: Option<RoundKey>,
 }
 
 impl Voice {
@@ -398,8 +398,13 @@ pub const fn warning_sentence(warning: Warning) -> &'static str {
     }
 }
 
-fn round_of(info: &StepInfo) -> Option<(usize, u32)> {
-    info.repeat.map(|r| (r.block, r.round))
+/// What tells one round from the next: the group, its round, and the round of the outer group
+/// around it (round 1 of a repeat group comes again in each of those).
+type RoundKey = (usize, Option<usize>, u32, u32);
+
+fn round_of(info: &StepInfo) -> Option<RoundKey> {
+    info.repeat
+        .map(|r| (r.block, r.member, r.outer.map_or(0, |o| o.round), r.round))
 }
 
 /// "Repeat 3 of 10".

@@ -54,6 +54,10 @@
 //!       u8    bit 7 clear: a step whose header is this byte (below)
 //!             bit 7 set: a repeat; bit 0 skip the last recovery; bits 1-6 zero; then
 //!             var rounds (≥ 1), var n, then n × step (each with its own header byte)
+//!             bits 7 and 6 set: an outer group (since 0.3.2); bit 0 skip the last recovery;
+//!             bits 1-5 zero; then var rounds (≥ 1), var n, then n × block, none of them an
+//!             outer group. A release before 0.3.2 refuses a set with one as unreadable (a
+//!             repeat with unknown bits) and takes nothing from it.
 //! step:
 //!   u8    header: bits 0-2 kind (warm-up, work, recover, cool-down, other), bits 3-4 end
 //!         (0 time in whole seconds, 1 time in ms, 2 distance, 3 open), bit 5 incline,
@@ -101,7 +105,7 @@ use std::time::Duration;
 
 use fennecpace_core::units::{Distance, Incline, Pace, Speed};
 use fennecpace_core::workout::model::{
-    Block, PaceId, Repeat, Step, StepEnd, StepKind, Target, Workout, WorkoutId,
+    Block, OuterRepeat, PaceId, Repeat, Step, StepEnd, StepKind, Target, Workout, WorkoutId,
 };
 use fennecpace_core::workout::zones::{ZoneId, ZoneKey, ZoneRef};
 
@@ -263,18 +267,31 @@ fn write_workouts(out: &mut Out, workouts: &[Workout], ids: bool) {
             out.id(workout.id.as_u128());
         }
         out.str(&workout.name);
-        out.var(workout.blocks.len() as u128);
-        for block in &workout.blocks {
-            match block {
-                Block::Step(step) => write_step(out, step),
-                Block::Repeat(repeat) => {
-                    out.u8(0x80 | u8::from(repeat.skip_last_recovery));
-                    out.var(u128::from(repeat.count.get()));
-                    out.var(repeat.steps.len() as u128);
-                    for step in &repeat.steps {
-                        write_step(out, step);
-                    }
+        write_blocks(out, &workout.blocks);
+    }
+}
+
+/// Header bit of a group, and beside it the bit of an outer group.
+const GROUP: u8 = 0x80;
+const OUTER: u8 = 0x40;
+
+fn write_blocks(out: &mut Out, blocks: &[Block]) {
+    out.var(blocks.len() as u128);
+    for block in blocks {
+        match block {
+            Block::Step(step) => write_step(out, step),
+            Block::Repeat(repeat) => {
+                out.u8(GROUP | u8::from(repeat.skip_last_recovery));
+                out.var(u128::from(repeat.count.get()));
+                out.var(repeat.steps.len() as u128);
+                for step in &repeat.steps {
+                    write_step(out, step);
                 }
+            }
+            Block::Outer(outer) => {
+                out.u8(GROUP | OUTER | u8::from(outer.skip_last_recovery));
+                out.var(u128::from(outer.count.get()));
+                write_blocks(out, &outer.blocks);
             }
         }
     }
@@ -694,14 +711,32 @@ fn decode_workouts(bytes: &[u8]) -> Read<Vec<(String, Vec<Block>)>> {
     Ok(workouts)
 }
 
-/// The blocks of one workout: a count, then each step or repeat.
+/// The blocks of one workout: a count, then each step or group.
 fn read_blocks(r: &mut In<'_>) -> Read<Vec<Block>> {
+    read_level(r, false)
+}
+
+/// The blocks of a workout (`inside` unset) or of an outer group.
+fn read_level(r: &mut In<'_>, inside: bool) -> Read<Vec<Block>> {
     let blocks = r.count()?;
     let mut list = Vec::new();
     for _ in 0..blocks {
         let head = r.u8()?;
-        if head & 0x80 == 0 {
+        if head & GROUP == 0 {
             list.push(Block::Step(read_step(r, head)?));
+            continue;
+        }
+        if head & !1 == GROUP | OUTER {
+            if inside {
+                return Err(CodecError::Broken("an outer group in an outer group"));
+            }
+            let count =
+                NonZeroU16::new(r.u16()?).ok_or(CodecError::Broken("a repeat count of 0"))?;
+            list.push(Block::Outer(OuterRepeat {
+                count,
+                blocks: read_level(r, true)?,
+                skip_last_recovery: head & 1 == 1,
+            }));
             continue;
         }
         if head & 0x7e != 0 {

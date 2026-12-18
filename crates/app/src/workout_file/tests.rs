@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use fennecpace_core::units::{Distance, Incline, Pace, Speed};
 use fennecpace_core::workout::model::{
-    Block, PaceId, Repeat, Step, StepEnd, StepKind, Target, Workout, WorkoutId,
+    Block, OuterRepeat, PaceId, Repeat, Step, StepEnd, StepKind, Target, Workout, WorkoutId,
 };
 
 use fennecpace_core::workout::zones::{ZoneId, ZoneKey, ZoneRef};
@@ -166,8 +166,8 @@ fn whole_file_failures_say_what_is_wrong() {
         ),
         ("[1, 2]", "this is not a FennecPace workout file"),
         (
-            r#"{"format":"fennecpace-workouts","version":3,"workouts":[]}"#,
-            "the file comes from a newer FennecPace (workout file version 3); update the app first",
+            r#"{"format":"fennecpace-workouts","version":4,"workouts":[]}"#,
+            "the file comes from a newer FennecPace (workout file version 4); update the app first",
         ),
         (
             r#"{"format":"fennecpace-workouts","version":1,"workouts":[]}"#,
@@ -702,4 +702,114 @@ fn a_zone_target_is_bounded_and_must_be_a_zone() {
     ] {
         assert!(only(&file(zone)).is_err(), "{zone}");
     }
+}
+
+/// Warm-up, 3 × (4 × (work + recover) + recover).
+fn sets() -> Workout {
+    workout(
+        "Sets",
+        vec![
+            Block::Step(step(speed(800))),
+            Block::Outer(OuterRepeat {
+                count: NonZeroU16::new(3).expect("3"),
+                skip_last_recovery: true,
+                blocks: vec![
+                    Block::Repeat(Repeat {
+                        count: NonZeroU16::new(4).expect("4"),
+                        skip_last_recovery: true,
+                        steps: vec![step(speed(1600)), step(speed(900))],
+                    }),
+                    Block::Step(step(speed(700))),
+                ],
+            }),
+        ],
+    )
+}
+
+/// One workout whose only block is an outer group with `inside` (JSON) in a `version` file.
+fn outer_file(version: u32, count: u32, inside: &str) -> String {
+    format!(
+        r#"{{"format":"fennecpace-workouts","version":{version},"workouts":[{{"name":"W","blocks":[{{"outer":{{"count":{count},"skip-last-recovery":true,"blocks":{inside}}}}}]}}]}}"#
+    )
+}
+
+const ONE_STEP: &str = r#"[{"step":{"kind":"work","end":"open","target":"keep"}}]"#;
+
+#[test]
+fn an_outer_group_makes_a_version_3_file_that_an_older_app_refuses_by_its_version() {
+    let written = text(&[&sets()]);
+    assert!(written.contains("\"version\": 3,"), "{written}");
+    assert_eq!(
+        old_reader_refuses(&written).as_deref(),
+        Some(
+            "the file comes from a newer FennecPace (workout file version 3); update the app \
+             first"
+        )
+    );
+    let file = parse(&written).expect("parsed");
+    assert_eq!(file.workouts[0].blocks, Ok(sets().blocks));
+    // One workout with an outer group makes the whole file version 3, zones or not.
+    assert!(text(&[&hills(), &zone_workout(), &sets()]).contains("\"version\": 3,"));
+}
+
+#[test]
+fn an_outer_group_in_a_file_of_an_older_version_is_not_imported() {
+    for version in [1, 2] {
+        assert_eq!(
+            only(&outer_file(version, 2, ONE_STEP)),
+            Err(format!(
+                "a repeat group holds a repeat group, which a version {version} workout file \
+                 cannot hold"
+            ))
+        );
+    }
+    assert!(only(&outer_file(3, 2, ONE_STEP)).is_ok());
+}
+
+#[test]
+fn outer_groups_are_bounded_like_repeat_groups_and_go_no_deeper() {
+    assert!(only(&outer_file(3, u32::from(MAX_REPEAT_COUNT), ONE_STEP)).is_ok());
+    assert_eq!(
+        only(&outer_file(3, u32::from(MAX_REPEAT_COUNT) + 1, ONE_STEP)),
+        Err("a repeat group runs 1000 times; at most 999 are allowed".to_owned())
+    );
+    assert_eq!(
+        only(&outer_file(3, 0, ONE_STEP)),
+        Err("a repeat count of 0".to_owned())
+    );
+    assert_eq!(
+        only(&outer_file(3, 2, "[]")),
+        Err("a repeat group has no steps".to_owned())
+    );
+    let deeper = r#"[{"outer":{"count":2,"skip-last-recovery":true,"blocks":[]}}]"#;
+    assert_eq!(
+        only(&outer_file(3, 2, deeper)),
+        Err("repeat groups nested more than two levels".to_owned())
+    );
+    // The checks of a step and of a repeat group hold inside an outer group too.
+    let empty_repeat = r#"[{"repeat":{"count":2,"skip-last-recovery":false,"steps":[]}}]"#;
+    assert_eq!(
+        only(&outer_file(3, 2, empty_repeat)),
+        Err("a repeat group has no steps".to_owned())
+    );
+    let big_repeat = r#"[{"repeat":{"count":1000,"skip-last-recovery":false,"steps":[{"kind":"work","end":"open","target":"keep"}]}}]"#;
+    assert_eq!(
+        only(&outer_file(3, 2, big_repeat)),
+        Err("a repeat group runs 1000 times; at most 999 are allowed".to_owned())
+    );
+    assert!(
+        export(&[&workout(
+            "Deep",
+            vec![Block::Outer(OuterRepeat {
+                count: NonZeroU16::MIN,
+                skip_last_recovery: true,
+                blocks: vec![Block::Outer(OuterRepeat {
+                    count: NonZeroU16::MIN,
+                    skip_last_recovery: true,
+                    blocks: vec![Block::Step(step(speed(800)))],
+                })],
+            })],
+        )])
+        .is_err()
+    );
 }

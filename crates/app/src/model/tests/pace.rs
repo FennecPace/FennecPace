@@ -33,14 +33,7 @@ fn pace(rig: &mut Rig, action: PaceAction, index: i32, steps: i32, text: &str) {
 }
 
 fn steps(workout: &Workout) -> Vec<&Step> {
-    workout
-        .blocks
-        .iter()
-        .flat_map(|block| match block {
-            Block::Step(step) => std::slice::from_ref(step),
-            Block::Repeat(repeat) => repeat.steps.as_slice(),
-        })
-        .collect()
+    workout.steps()
 }
 
 /// The speeds the steps of template `key` have for `zone`, 0.01 km/h.

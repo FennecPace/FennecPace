@@ -1,6 +1,7 @@
 //! The user's saved workouts on disk: `workouts.json` next to the settings file.
 //!
-//! Format, version 1 (version 2 is the same with the `zone` target):
+//! Format, version 1 (version 2 is the same with the `zone` target, version 3 with the `outer`
+//! block as well):
 //!
 //! ```json
 //! {"version": 1, "workouts": [
@@ -20,9 +21,14 @@
 //! `{"zone": {"id": "<32 hex digits>", "speed-centi-kmh": 1150}}` for one of the user's own.
 //! Incline and note may be left out.
 //!
-//! The file is written as version 1 while no step asks for a zone, so that it stays readable
-//! by a FennecPace from before the zones, and as version 2 once one does: an older app then
-//! leaves it alone as a newer file instead of misreading it. Both versions are read.
+//! From version 3 a block may be an outer group, which holds steps and repeat groups (and
+//! nothing deeper):
+//! `{"outer": {"count": 3, "skip-last-recovery": true, "blocks": [{"repeat": ...}, {"step": ...}]}}`.
+//!
+//! The file is written as version 1 while no step asks for a zone and no group holds a group,
+//! so that it stays readable by a FennecPace from before these, as version 2 once a step asks
+//! for a zone, and as version 3 once there is an outer group: an older app then leaves it
+//! alone as a newer file instead of misreading it. All three versions are read.
 //!
 //! A file that is not this format, or holds an invalid value (a count of 0, an id that is not
 //! 32 hex digits, two workouts with one id) counts as corrupt as a whole: it is moved aside
@@ -38,7 +44,7 @@ use std::time::Duration;
 
 use fennecpace_core::units::{Distance, Incline, Pace, Speed};
 use fennecpace_core::workout::model::{
-    Block, PaceId, Repeat, Step, StepEnd, StepKind, Target, Workout, WorkoutId,
+    Block, OuterRepeat, PaceId, Repeat, Step, StepEnd, StepKind, Target, Workout, WorkoutId,
 };
 use fennecpace_core::workout::zones::{ZoneId, ZoneKey, ZoneRef};
 use serde::{Deserialize, Serialize};
@@ -48,8 +54,11 @@ use super::{Unread, read_text, write_atomic};
 /// File name inside the settings directory.
 pub const FILE_NAME: &str = "workouts.json";
 
-/// The newest format this version writes and reads: with pace zone targets.
-pub const FORMAT_VERSION: u32 = 2;
+/// The newest format this version writes and reads: with outer groups.
+pub const FORMAT_VERSION: u32 = 3;
+
+/// The format with pace zone targets and no outer groups.
+pub const FORMAT_VERSION_ZONES: u32 = 2;
 
 /// The format without pace zone targets, written while no step asks for a zone.
 pub const FORMAT_VERSION_PLAIN: u32 = 1;
@@ -106,6 +115,15 @@ struct WorkoutDto {
 pub(crate) enum BlockDto {
     Step(StepDto),
     Repeat(RepeatDto),
+    Outer(OuterDto),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) struct OuterDto {
+    count: u16,
+    skip_last_recovery: bool,
+    blocks: Vec<BlockDto>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -188,14 +206,27 @@ fn zone_target(dto: ZoneDto) -> Result<Target, String> {
 /// Whether a step of `blocks` asks for a pace zone.
 pub(crate) fn uses_zones(blocks: &[Block]) -> bool {
     blocks.iter().any(|block| {
-        let steps = match block {
-            Block::Step(step) => std::slice::from_ref(step),
-            Block::Repeat(repeat) => repeat.steps.as_slice(),
-        };
-        steps
+        block
+            .steps()
             .iter()
             .any(|step| matches!(step.target, Target::Zone { .. }))
     })
+}
+
+/// Whether one of `blocks` is an outer group.
+pub(crate) fn uses_outer(blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| matches!(block, Block::Outer(_)))
+}
+
+/// The lowest format version that can hold `blocks`.
+pub(crate) fn version_for<'a>(mut workouts: impl Iterator<Item = &'a [Block]> + Clone) -> u32 {
+    if workouts.clone().any(uses_outer) {
+        FORMAT_VERSION
+    } else if workouts.any(uses_zones) {
+        FORMAT_VERSION_ZONES
+    } else {
+        FORMAT_VERSION_PLAIN
+    }
 }
 
 fn hex(id: u128) -> String {
@@ -280,6 +311,11 @@ pub(crate) fn block_dto(block: &Block) -> BlockDto {
             skip_last_recovery: r.skip_last_recovery,
             steps: r.steps.iter().map(step_dto).collect(),
         }),
+        Block::Outer(o) => BlockDto::Outer(OuterDto {
+            count: o.count.get(),
+            skip_last_recovery: o.skip_last_recovery,
+            blocks: o.blocks.iter().map(block_dto).collect(),
+        }),
     }
 }
 
@@ -287,10 +323,25 @@ pub(crate) fn block_dto(block: &Block) -> BlockDto {
 ///
 /// # Errors
 ///
-/// A repeat count of 0, a named pace id that is not 32 hex digits, or a pace zone that is
-/// not one: an unknown key, a bad id, both or neither, or no speed.
+/// A repeat count of 0, an outer group inside an outer group, a named pace id that is not 32
+/// hex digits, or a pace zone that is not one: an unknown key, a bad id, both or neither, or
+/// no speed.
 pub(crate) fn block(dto: BlockDto) -> Result<Block, String> {
+    block_at(dto, false)
+}
+
+fn block_at(dto: BlockDto, inside: bool) -> Result<Block, String> {
     match dto {
+        BlockDto::Outer(_) if inside => Err("repeat groups nested more than two levels".to_owned()),
+        BlockDto::Outer(o) => Ok(Block::Outer(OuterRepeat {
+            count: NonZeroU16::new(o.count).ok_or_else(|| "a repeat count of 0".to_owned())?,
+            skip_last_recovery: o.skip_last_recovery,
+            blocks: o
+                .blocks
+                .into_iter()
+                .map(|b| block_at(b, true))
+                .collect::<Result<_, _>>()?,
+        })),
         BlockDto::Step(s) => step(s).map(Block::Step),
         BlockDto::Repeat(r) => Ok(Block::Repeat(Repeat {
             count: NonZeroU16::new(r.count).ok_or_else(|| "a repeat count of 0".to_owned())?,
@@ -301,11 +352,7 @@ pub(crate) fn block(dto: BlockDto) -> Result<Block, String> {
 }
 
 fn to_dto(workouts: &[Workout]) -> FileDto {
-    let version = if workouts.iter().any(|w| uses_zones(&w.blocks)) {
-        FORMAT_VERSION
-    } else {
-        FORMAT_VERSION_PLAIN
-    };
+    let version = version_for(workouts.iter().map(|w| w.blocks.as_slice()));
     FileDto {
         version,
         workouts: workouts
@@ -488,6 +535,61 @@ mod tests {
         }
     }
 
+    /// Warm-up, 3 × (4 × (work + recover) + recover).
+    fn with_outer() -> Vec<Workout> {
+        let timed =
+            |kind, secs| Step::new(kind, StepEnd::Time(Duration::from_secs(secs)), Target::Keep);
+        vec![Workout {
+            id: WorkoutId::from_u128(0x100),
+            name: "Sets".to_owned(),
+            blocks: vec![
+                Block::Step(timed(StepKind::Warmup, 600)),
+                Block::Outer(OuterRepeat {
+                    count: NonZeroU16::new(3).expect("3"),
+                    skip_last_recovery: false,
+                    blocks: vec![
+                        Block::Repeat(Repeat {
+                            count: NonZeroU16::new(4).expect("4"),
+                            skip_last_recovery: true,
+                            steps: vec![timed(StepKind::Work, 40), timed(StepKind::Recover, 180)],
+                        }),
+                        Block::Step(timed(StepKind::Recover, 300)),
+                    ],
+                }),
+            ],
+        }]
+    }
+
+    #[test]
+    fn an_outer_group_round_trips_in_a_version_3_file() {
+        let path = temp_dir().join(FILE_NAME);
+        let workouts = with_outer();
+        save(&path, &workouts).expect("saved");
+        let text = fs::read_to_string(&path).expect("text");
+        assert!(text.contains("\"version\": 3"), "{text}");
+        assert!(text.contains("\"outer\""), "{text}");
+        let Loaded::Read(loaded) = load(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(loaded, workouts);
+        // Without one the file stays what an older app reads.
+        assert!(
+            to_text(&every_variant())
+                .expect("text")
+                .contains("\"version\": 1")
+        );
+    }
+
+    #[test]
+    fn an_outer_group_in_an_outer_group_is_moved_aside() {
+        assert_corrupt(
+            br#"{"version":3,"workouts":[{"id":"00000000000000000000000000000100","name":"x","blocks":[{"outer":{"count":2,"skip-last-recovery":true,"blocks":[{"outer":{"count":2,"skip-last-recovery":true,"blocks":[]}}]}}]}]}"#,
+        );
+        assert_corrupt(
+            br#"{"version":3,"workouts":[{"id":"00000000000000000000000000000100","name":"x","blocks":[{"outer":{"count":0,"skip-last-recovery":true,"blocks":[]}}]}]}"#,
+        );
+    }
+
     #[test]
     fn missing_file_is_empty() {
         assert!(matches!(load(&temp_dir().join(FILE_NAME)), Loaded::Missing));
@@ -559,9 +661,9 @@ mod tests {
     #[test]
     fn a_newer_version_is_left_alone() {
         let path = temp_dir().join(FILE_NAME);
-        let text = r#"{"version":3,"workouts":[{"anything":"new"}]}"#;
+        let text = r#"{"version":4,"workouts":[{"anything":"new"}]}"#;
         fs::write(&path, text).expect("written");
-        assert!(matches!(load(&path), Loaded::Newer { version: 3 }));
+        assert!(matches!(load(&path), Loaded::Newer { version: 4 }));
         assert_eq!(fs::read_to_string(&path).expect("kept"), text);
     }
 

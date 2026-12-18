@@ -385,6 +385,77 @@ fn one_more_rep_adds_a_round_and_brings_back_the_last_recovery() {
 }
 
 #[test]
+fn groups_in_a_group_run_round_by_round_and_skip_their_last_recoveries() {
+    let mut e = started("1:00@6:00 + 2x(2x(0:10@4:00 + 0:20@7:00) + 0:30@8:00) + 1:00@6:30");
+    assert_eq!(e.snapshot().total_steps, 9);
+    let events = run(&mut e, SEC, 10_000);
+    let steps = started_steps(&events);
+    let secs: Vec<u64> = steps
+        .iter()
+        .map(|s| match s.end {
+            StepEnd::Time(t) => t.as_secs(),
+            StepEnd::Distance(_) | StepEnd::Open => 0,
+        })
+        .collect();
+    // The first step started with `start`, before the run.
+    assert_eq!(secs, [10, 20, 10, 30, 10, 20, 10, 60]);
+    let rounds: Vec<_> = steps
+        .iter()
+        .map(|s| {
+            s.repeat
+                .map(|r| (r.round, r.rounds, r.outer.map(|o| (o.round, o.rounds))))
+        })
+        .collect();
+    assert_eq!(
+        rounds,
+        [
+            Some((1, 2, Some((1, 2)))),
+            Some((1, 2, Some((1, 2)))),
+            Some((2, 2, Some((1, 2)))),
+            Some((1, 2, None)),
+            Some((1, 2, Some((2, 2)))),
+            Some((1, 2, Some((2, 2)))),
+            Some((2, 2, Some((2, 2)))),
+            None,
+        ]
+    );
+    assert_eq!(e.snapshot().active_time, Duration::from_secs(230));
+}
+
+#[test]
+fn one_more_rep_in_a_group_in_a_group_lengthens_this_pass_only() {
+    let mut e = started("2x(2x(0:10@4:00 + 0:20@7:00) + 0:30@8:00)");
+    assert_eq!(e.snapshot().total_steps, 7);
+    e.add_rep().expect("in repeat");
+    assert_eq!(e.snapshot().total_steps, 9);
+    let events = run(&mut e, SEC, 10_000);
+    let secs: Vec<u64> = started_steps(&events)
+        .iter()
+        .map(|s| match s.end {
+            StepEnd::Time(t) => t.as_secs(),
+            StepEnd::Distance(_) | StepEnd::Open => 0,
+        })
+        .collect();
+    // Three passes of the first round, two of the second as planned.
+    assert_eq!(secs, [20, 10, 20, 10, 30, 10, 20, 10]);
+}
+
+#[test]
+fn one_more_rep_on_the_rest_between_rounds_adds_a_round_of_the_outer_group() {
+    let mut e = started("2x(2x(0:10@4:00 + 0:20@7:00) + 0:30@8:00)");
+    tick(&mut e, Duration::from_secs(45));
+    assert_eq!(
+        e.snapshot()
+            .current
+            .and_then(|c| c.repeat)
+            .map(|r| (r.round, r.rounds, r.outer)),
+        Some((1, 2, None))
+    );
+    e.add_rep().expect("in the outer group");
+    assert_eq!(e.snapshot().total_steps, 3 + 1 + 3 + 1 + 3);
+}
+
+#[test]
 fn one_more_rep_outside_a_repeat_is_refused() {
     let mut e = started("1:00@5:00 + 2x(1:00@4:00 + 1:00@6:00)");
     assert_eq!(e.add_rep(), Err(CommandError::NotInRepeat));

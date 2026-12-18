@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use fennecpace_core::units::{Distance, Incline, Speed};
 use fennecpace_core::workout::model::{
-    Block, Repeat, Step, StepEnd, StepKind, Target, Workout, WorkoutId,
+    Block, OuterRepeat, Repeat, Step, StepEnd, StepKind, Target, Workout, WorkoutId,
 };
 
 use super::collect::{Collector, TIME_OUT, Taken};
@@ -445,6 +445,46 @@ fn settings_workouts_and_zones_round_trip_and_device_settings_stay_home() {
 }
 
 #[test]
+fn an_outer_group_round_trips_in_both_kinds_of_set() {
+    let workouts = vec![Workout {
+        id: WorkoutId::from_u128(0x200),
+        name: "Sets".to_owned(),
+        blocks: vec![
+            Block::Step(step(StepKind::Warmup, 600, 900, None)),
+            Block::Outer(OuterRepeat {
+                count: NonZeroU16::new(3).expect("3"),
+                skip_last_recovery: true,
+                blocks: vec![
+                    Block::Repeat(Repeat {
+                        count: NonZeroU16::new(4).expect("4"),
+                        skip_last_recovery: false,
+                        steps: vec![
+                            step(StepKind::Work, 40, 1600, Some(10)),
+                            step(StepKind::Recover, 180, 890, None),
+                        ],
+                    }),
+                    Block::Step(step(StepKind::Recover, 300, 890, None)),
+                ],
+            }),
+            Block::Outer(OuterRepeat {
+                count: NonZeroU16::MAX,
+                skip_last_recovery: false,
+                blocks: vec![],
+            }),
+        ],
+    }];
+    let bytes = codec::encode(&Settings::default(), &workouts);
+    let (_, read) = codec::decode_everything(&bytes).expect("readable");
+    assert_eq!(read, workouts);
+    let alone = codec::encode_workouts(&workouts);
+    let Ok(codec::DataSet::Workouts(read)) = codec::decode(&alone) else {
+        panic!("a set of workouts");
+    };
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].1, workouts[0].blocks);
+}
+
+#[test]
 fn packed_bytes_print_as_their_length() {
     assert_eq!(format!("{:?}", Packed(vec![1, 2, 3])), "Packed(3 bytes)");
 }
@@ -767,6 +807,18 @@ mod layout {
         assert_eq!(
             broken(&workout(&[1, 0x82, 1, 0])),
             "a repeat with unknown bits"
+        );
+        // An outer group: empty is read (the import's checks refuse it), 0 rounds, unknown
+        // bits and an outer group inside one are not.
+        assert!(codec::decode_everything(&workout(&[1, 0xc1, 2, 0])).is_ok());
+        assert_eq!(broken(&workout(&[1, 0xc0, 0, 0])), "a repeat count of 0");
+        assert_eq!(
+            broken(&workout(&[1, 0xc2, 1, 0])),
+            "a repeat with unknown bits"
+        );
+        assert_eq!(
+            broken(&workout(&[1, 0xc0, 2, 1, 0xc0, 2, 0])),
+            "an outer group in an outer group"
         );
         // Steps: an unknown kind, an unknown target, a zone without a speed, a built-in zone
         // past the table, a step with bit 7 inside a repeat.

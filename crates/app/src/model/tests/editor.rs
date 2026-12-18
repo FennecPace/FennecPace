@@ -673,3 +673,100 @@ fn deleting_the_running_workout_does_not_end_the_run() {
     assert_eq!(view.run.steps.len(), 1);
     assert_eq!(rig.sim_target(), 800);
 }
+
+#[test]
+fn the_users_sets_workout_pastes_as_a_group_in_a_group_and_comes_back_as_typed() {
+    let text = "10:00@5:35 + 3x(4x(0:40@3:45 + 3:00@6:45) + 5:00@6:45) + 10:00@5:35";
+    let mut rig = rig_with(vec![saved(0x100, "Sets")]);
+    rig.ui(UiIntent::PasteEdited(text.to_owned()));
+    assert_eq!(rig.view().workouts.paste_error, "");
+    rig.ui(UiIntent::PasteApply(text.to_owned()));
+    let view = rig.view().workouts;
+    assert_eq!(view.shorthand, text);
+    let shape: Vec<_> = view
+        .editor_rows
+        .iter()
+        .map(|r| (r.kind, r.outer, r.in_outer, r.in_repeat, r.repeat_count))
+        .collect();
+    use EditorRowKind::{Repeat, Step};
+    assert_eq!(
+        shape,
+        [
+            (Step, false, false, false, 0),
+            (Repeat, true, false, false, 3),
+            (Repeat, false, true, false, 4),
+            (Step, false, true, true, 0),
+            (Step, false, true, true, 0),
+            (Step, false, true, false, 0),
+            (Step, false, false, false, 0),
+        ]
+    );
+    // 10:00 + 3 × (4 × 0:40 + 3 × 3:00) + 2 × 5:00 + 10:00: the last recoveries are skipped.
+    assert_eq!(view.selected_duration_s, 600 + 3 * (160 + 540) + 600 + 600);
+    rig.ui(UiIntent::SaveWorkout);
+    let stored = last_save(&rig).unwrap();
+    assert_eq!(stored[0].blocks.len(), 3);
+    assert!(matches!(&stored[0].blocks[1], Block::Outer(o) if o.blocks.len() == 2));
+}
+
+#[test]
+fn a_third_level_of_groups_is_refused_in_a_paste() {
+    let mut rig = rig_with(vec![saved(0x100, "Mine")]);
+    rig.ui(UiIntent::PasteEdited("2x(2x(2x(1:00@5:00)))".to_owned()));
+    assert_eq!(
+        rig.view().workouts.paste_error,
+        "Repeat groups nest 2 levels only, at position 6."
+    );
+}
+
+#[test]
+fn repeat_in_repeat_builds_sets_from_the_headers() {
+    let mut rig = rig_with(vec![saved(0x100, "A")]);
+    rig.ui(UiIntent::AddRepeat);
+    // On the group: it goes into a new outer group of 2 rounds.
+    rig.ui(UiIntent::AddRepeatToRepeat(1));
+    let rows = rig.view().workouts.editor_rows;
+    assert!(rows[1].outer && rows[1].repeat_count == 2);
+    assert!(rows[2].in_outer && rows[2].kind == EditorRowKind::Repeat);
+    let (outer, inner) = (rows[1].block, rows[2].block);
+    assert_ne!(outer, inner);
+    // The rest between the rounds, the rounds, and a step for the group inside.
+    rig.ui(UiIntent::AddStepToRepeat(outer));
+    rig.ui(field(outer, -1, EditorField::RepeatCount, "3"));
+    rig.ui(UiIntent::SetSkipLastRecovery(outer, false));
+    rig.ui(field(inner, -1, EditorField::RepeatCount, "5"));
+    rig.ui(UiIntent::AddStepToRepeat(inner));
+    let rows = rig.view().workouts.editor_rows;
+    assert_eq!(rows.len(), 7, "step, outer, inner, three steps, rest");
+    assert_eq!(
+        (rows[1].repeat_count, rows[1].skip_last_recovery),
+        (3, false)
+    );
+    assert_eq!(
+        (rows[2].repeat_count, rows[2].skip_last_recovery),
+        (5, true)
+    );
+    assert_eq!(rows[6].step_kind, view::StepKind::Recover);
+    // A field of a step in the group inside.
+    rig.ui(field(rows[4].block, rows[4].step, EditorField::End, "2:00"));
+    assert_eq!(rig.view().workouts.editor_rows[4].end_text, "2:00");
+    // On a group that is in a group already: nothing.
+    let before = rig.view().workouts.editor_rows;
+    rig.ui(UiIntent::AddRepeatToRepeat(inner));
+    assert_eq!(rig.view().workouts.editor_rows, before);
+    // On the outer group: one more group inside it.
+    rig.ui(UiIntent::AddRepeatToRepeat(outer));
+    assert_eq!(rig.view().workouts.editor_rows.len(), 10);
+    rig.ui(UiIntent::SaveWorkout);
+    let stored = last_save(&rig).unwrap();
+    assert!(matches!(
+        &stored[0].blocks[1],
+        Block::Outer(o) if o.count.get() == 3 && !o.skip_last_recovery && o.blocks.len() == 3
+    ));
+    // Removing the outer header removes all of it.
+    rig.ui(UiIntent::RemoveRow {
+        block: outer,
+        step: -1,
+    });
+    assert_eq!(rig.view().workouts.editor_rows.len(), 1);
+}

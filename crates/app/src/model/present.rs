@@ -25,7 +25,7 @@ use super::saved::{self, LOOKING};
 use super::sensor::{SIM_SENSOR_KEY, SensorId, location_word};
 use super::settings::{GENTLE_STOP_SPEED_RANGE, RAMP_RATE_RANGE, RampPreset};
 use super::toasts::Axis;
-use super::types::FoundKind;
+use super::types::{Found, FoundKind};
 use super::view::{
     self, Capabilities, CloseAsk, CloseConfirm, ConnectionView, ConsoleOverride, ControlResult,
     Device, DeviceKind, DeviceStatus, FeatureFlag, FinishedView, LinkLost, LinkState, NoticesView,
@@ -215,7 +215,7 @@ impl App {
     }
 
     /// The Bluetooth cards of one kind: the saved devices first (most recently used first),
-    /// then what the scan found that is not saved. A saved device the scan found too is one
+    /// then what the scan found that is not saved, strongest signal first. A saved device the scan found too is one
     /// card, with the scan's live data.
     fn bluetooth_cards(&self, kind: FoundKind) -> Vec<Device> {
         let saved = self.saved.list().iter().filter_map(|d| {
@@ -224,13 +224,16 @@ impl App {
                 .map_or((d.id.as_str(), d.kind), |f| (f.id.as_str(), f.kind));
             (of_kind == kind).then_some(id)
         });
-        let scanned = self
+        let mut scanned: Vec<&Found> = self
             .found
             .iter()
             .filter(|f| f.kind == kind && self.saved_for(&f.id).is_none())
-            .map(|f| f.id.as_str());
+            .collect();
+        // The nearest first: in a room full of treadmills it is the one the user stands on.
+        // One without a signal strength goes last; equal ones keep the scan's order.
+        scanned.sort_by_key(|f| std::cmp::Reverse(f.rssi.unwrap_or(i16::MIN)));
         saved
-            .chain(scanned)
+            .chain(scanned.into_iter().map(|f| f.id.as_str()))
             .map(|id| self.bluetooth_card(id, kind))
             .collect()
     }

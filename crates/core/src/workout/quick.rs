@@ -15,7 +15,8 @@
 //! ```text
 //! entry    = item { "+" item }
 //! item     = repeat | step
-//! repeat   = count "x" "(" step { "+" step } ")"        one nesting level only
+//! repeat   = count "x" "(" member { "+" member } ")"
+//! member   = repeat | step                              a group in a group, no deeper
 //! step     = end "@" target [ "," incline ]
 //! end      = time | distance | "open"
 //! time     = minutes ":" ss | hours ":" mm ":" ss       ss, mm two digits, 00-59; a "." may
@@ -40,11 +41,18 @@
 //! are work. In a repeat group the last step is a recovery when the group has two or more steps,
 //! the others are work. Repeat groups get *skip last recovery* on (the builder default).
 //!
+//! # Groups inside groups
+//!
+//! A group that holds a group is an outer group: `3x(4x(a + b) + c)`. Its last member is a
+//! recovery when it is a single step and the group has two or more members, its other single
+//! steps are work, and it gets *skip last recovery* on like any group.
+//!
 //! # Formatting
 //!
 //! The [`Display`](std::fmt::Display) output uses this grammar in a canonical form: ` + ` between
 //! items, `m:ss` below an hour and `h:mm:ss` above, `km` only for whole kilometres, speeds and
 //! inclines without trailing zeros, named paces as 32 hex digits, a built-in pace zone as its key.
+//! An outer group that holds no repeat group prints like a repeat group and parses back as one.
 //! Not printed: step kinds, notes, *skip last recovery*, sub-second parts of times, and a pace
 //! zone of the user's own (its speed is printed instead, so the text runs anywhere). A parsed
 //! zone carries the speed of the default zone table until its owner prepares the workout. A workout whose kinds follow the convention
@@ -55,9 +63,12 @@ use std::num::NonZeroU16;
 use std::str::FromStr;
 use std::time::Duration;
 
-use super::model::{Block, PaceId, Repeat, Step, StepEnd, StepKind, Target};
+use super::model::{Block, OuterRepeat, PaceId, Repeat, Step, StepEnd, StepKind, Target};
 use super::zones::{ZoneKey, ZoneRef, default_range};
 use crate::units::{Distance, Incline, Pace, Speed};
+
+/// Most repeat groups inside each other.
+pub const MAX_DEPTH: usize = 2;
 
 /// The blocks of a workout in quick-entry form. Parse with [`str::parse`], print with
 /// [`ToString::to_string`].
@@ -95,8 +106,8 @@ pub enum ParseErrorKind {
     ZeroPace,
     /// A repeat count of zero.
     ZeroCount,
-    /// A repeat group inside a repeat group.
-    NestedRepeat,
+    /// More than [`MAX_DEPTH`] repeat groups inside each other.
+    TooDeep,
     /// A repeat group with nothing inside.
     EmptyRepeat,
 }
@@ -157,9 +168,10 @@ impl fmt::Display for ParseError {
             ParseErrorKind::ZeroLength => write!(f, "zero-length step at position {at}"),
             ParseErrorKind::ZeroPace => write!(f, "pace of zero at position {at}"),
             ParseErrorKind::ZeroCount => write!(f, "repeat count of zero at position {at}"),
-            ParseErrorKind::NestedRepeat => {
-                write!(f, "repeat groups nest one level only, at position {at}")
-            }
+            ParseErrorKind::TooDeep => write!(
+                f,
+                "repeat groups nest {MAX_DEPTH} levels only, at position {at}"
+            ),
             ParseErrorKind::EmptyRepeat => write!(f, "empty repeat group at position {at}"),
         }
     }
@@ -179,10 +191,10 @@ impl FromStr for QuickEntry {
     }
 }
 
-/// A top-level item before step kinds are assigned.
+/// A step or a repeat group before step kinds are assigned.
 enum Item {
     Step(Step),
-    Repeat(NonZeroU16, Vec<Step>),
+    Repeat(NonZeroU16, Vec<Item>),
 }
 
 struct Parser<'a> {
@@ -239,7 +251,7 @@ impl Parser<'_> {
         if self.peek().is_none() {
             return self.err(ParseErrorKind::Empty);
         }
-        let mut items = vec![self.item()?];
+        let mut items = vec![self.item(0)?];
         loop {
             self.skip_ws();
             if self.peek().is_none() {
@@ -248,7 +260,7 @@ impl Parser<'_> {
             if !self.eat(b'+') {
                 return self.err(ParseErrorKind::Expected(Expected::PlusOrEnd));
             }
-            items.push(self.item()?);
+            items.push(self.item(0)?);
         }
         Ok(assign_kinds(items))
     }
@@ -269,7 +281,8 @@ impl Parser<'_> {
         matches!(self.input.get(i), Some(b'x' | b'X'))
     }
 
-    fn item(&mut self) -> Result<Item> {
+    /// A step or a repeat group, `depth` groups down.
+    fn item(&mut self, depth: usize) -> Result<Item> {
         if !self.at_repeat() {
             return if self
                 .peek()
@@ -281,6 +294,9 @@ impl Parser<'_> {
             };
         }
         let count_at = self.pos;
+        if depth == MAX_DEPTH {
+            return self.err(ParseErrorKind::TooDeep);
+        }
         let count = self.integer()?;
         let count = match u16::try_from(count) {
             Ok(0) => return self.err_at(count_at, ParseErrorKind::ZeroCount),
@@ -296,15 +312,13 @@ impl Parser<'_> {
         if self.eat(b')') {
             return self.err_at(open_at, ParseErrorKind::EmptyRepeat);
         }
-        let mut steps = Vec::new();
+        let mut members = Vec::new();
         loop {
-            if self.at_repeat() {
-                return self.err(ParseErrorKind::NestedRepeat);
-            }
-            if self.eat(b'(') {
-                return self.err_at(self.pos - 1, ParseErrorKind::NestedRepeat);
-            }
-            steps.push(self.step()?);
+            members.push(if self.at_repeat() {
+                self.item(depth + 1)?
+            } else {
+                Item::Step(self.step()?)
+            });
             if self.eat(b')') {
                 break;
             }
@@ -312,7 +326,7 @@ impl Parser<'_> {
                 return self.err(ParseErrorKind::Expected(Expected::PlusOrClose));
             }
         }
-        Ok(Item::Repeat(count, steps))
+        Ok(Item::Repeat(count, members))
     }
 
     fn step(&mut self) -> Result<Step> {
@@ -576,45 +590,88 @@ fn assign_kinds(items: Vec<Item>) -> Vec<Block> {
                 };
                 Block::Step(step)
             }
-            Item::Repeat(rounds, mut steps) => {
-                let len = steps.len();
-                if len >= 2
-                    && let Some(last) = steps.last_mut()
-                {
-                    last.kind = StepKind::Recover;
-                }
-                Block::Repeat(Repeat {
-                    count: rounds,
-                    steps,
-                    skip_last_recovery: true,
-                })
-            }
+            Item::Repeat(rounds, members) => group(rounds, members),
         })
         .collect()
 }
 
+/// The block of one repeat group: a [`Repeat`] when it holds only steps, else an
+/// [`OuterRepeat`]. In both the last member is a recovery when it is a single step and the
+/// group has two or more members.
+fn group(rounds: NonZeroU16, members: Vec<Item>) -> Block {
+    let len = members.len();
+    let recover_last = |i: usize, step: &mut Step| {
+        if len >= 2 && i + 1 == len {
+            step.kind = StepKind::Recover;
+        }
+    };
+    if members.iter().any(|m| matches!(m, Item::Repeat(..))) {
+        let blocks = members
+            .into_iter()
+            .enumerate()
+            .map(|(i, member)| match member {
+                Item::Step(mut step) => {
+                    recover_last(i, &mut step);
+                    Block::Step(step)
+                }
+                Item::Repeat(count, inner) => group(count, inner),
+            })
+            .collect();
+        return Block::Outer(OuterRepeat {
+            count: rounds,
+            blocks,
+            skip_last_recovery: true,
+        });
+    }
+    let steps = members
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, member)| match member {
+            Item::Step(mut step) => {
+                recover_last(i, &mut step);
+                Some(step)
+            }
+            Item::Repeat(..) => None,
+        })
+        .collect();
+    Block::Repeat(Repeat {
+        count: rounds,
+        steps,
+        skip_last_recovery: true,
+    })
+}
+
 impl fmt::Display for QuickEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, block) in self.blocks.iter().enumerate() {
-            if i > 0 {
-                f.write_str(" + ")?;
-            }
-            match block {
-                Block::Step(step) => write_step(f, step)?,
-                Block::Repeat(repeat) => {
-                    write!(f, "{}x(", repeat.count)?;
-                    for (j, step) in repeat.steps.iter().enumerate() {
-                        if j > 0 {
-                            f.write_str(" + ")?;
-                        }
-                        write_step(f, step)?;
+        write_blocks(f, &self.blocks)
+    }
+}
+
+fn write_blocks(f: &mut fmt::Formatter<'_>, blocks: &[Block]) -> fmt::Result {
+    for (i, block) in blocks.iter().enumerate() {
+        if i > 0 {
+            f.write_str(" + ")?;
+        }
+        match block {
+            Block::Step(step) => write_step(f, step)?,
+            Block::Repeat(repeat) => {
+                write!(f, "{}x(", repeat.count)?;
+                for (j, step) in repeat.steps.iter().enumerate() {
+                    if j > 0 {
+                        f.write_str(" + ")?;
                     }
-                    f.write_str(")")?;
+                    write_step(f, step)?;
                 }
+                f.write_str(")")?;
+            }
+            Block::Outer(outer) => {
+                write!(f, "{}x(", outer.count)?;
+                write_blocks(f, &outer.blocks)?;
+                f.write_str(")")?;
             }
         }
-        Ok(())
     }
+    Ok(())
 }
 
 fn write_step(f: &mut fmt::Formatter<'_>, step: &Step) -> fmt::Result {

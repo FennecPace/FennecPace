@@ -69,6 +69,11 @@ component RowTools inherits HorizontalLayout {
 }
 
 export global EditorText {
+    // Name of a group's header row.
+    public pure function group(r: EditorRow) -> string {
+        r.outer ? "Repeat of repeats" : r.in-outer ? "Repeat in repeat" : "Repeat"
+    }
+
     // Belt speed and the pace it really gives.
     public pure function belt(r: EditorRow) -> string {
         r.belt-speed <= 0 ? "keeps speed"
@@ -105,6 +110,8 @@ export component EditorLine inherits VerticalLayout {
     callback set-field(EditorField, string);
     callback set-skip(bool);
     callback add-to-repeat();
+    // "Repeat in repeat": shown on a top-level group's header.
+    callback add-repeat-in();
     callback move(int);
     callback remove();
     // A field of this line got the keyboard focus.
@@ -373,7 +380,7 @@ export component EditorLine inherits VerticalLayout {
             }
 
             Body {
-                text: "Repeat";
+                text: EditorText.group(root.data);
                 strong: true;
                 color: Theme.primary-text;
                 vertical-alignment: center;
@@ -427,19 +434,36 @@ export component EditorLine inherits VerticalLayout {
             }
         }
 
-        // Phone card: the whole line, at its own width (one column would cut the label).
+        // Phone card: the whole line, at its own width (one column would cut the label). A
+        // top-level group has two buttons: on a two-line table they get the second line.
         if !root.read-only: HorizontalLayout {
-            row: root.narrow ? 2 : 0;
-            col: root.narrow ? 0 : 3;
-            colspan: root.stacked ? 2 : 1;
-            alignment: start;
+            property <bool> below: root.mode == RowMode.two-line && !root.data.in-outer;
 
+            row: root.narrow ? 2 : self.below ? 1 : 0;
+            col: root.narrow || self.below ? 0 : 3;
+            colspan: root.stacked ? 2 : self.below ? 5 : 1;
+            alignment: start;
+            spacing: Theme.space-sm;
+
+            // Two buttons do not fit a small phone's card with their whole names.
             Button {
                 size: ButtonSize.small;
                 icon: IconName.plus;
-                text: "Step in repeat";
+                text: root.stacked && !root.data.in-outer ? "Step" : "Step in repeat";
+                label: "Step in repeat";
                 clicked => {
                     root.add-to-repeat();
+                }
+            }
+
+            // A group in a group: only one level down, so not on a group that is in one.
+            if !root.data.in-outer: Button {
+                size: ButtonSize.small;
+                icon: IconName.repeat;
+                text: !root.data.outer ? "Repeat this" : root.stacked ? "Repeat" : "Repeat in repeat";
+                label: root.data.outer ? "Repeat in repeat" : "Repeat this repeat";
+                clicked => {
+                    root.add-repeat-in();
                 }
             }
         }
@@ -478,7 +502,7 @@ export component PasteBox inherits VerticalLayout {
     callback edited(string);
     callback apply(string);
 
-    spacing: Theme.space-xs;
+    spacing: Theme.space-sm;
 
     HorizontalLayout {
         spacing: Theme.space-sm;
@@ -526,6 +550,7 @@ export component StepRows inherits VerticalLayout {
     in property <int> active-row: -1;
     in property <int> hover-row: -1;
     callback add-step-to-repeat(int);
+    callback add-repeat-to-repeat(int);
     callback remove(int, int);
     callback move(int, int, int);
     callback set-kind(int, int, StepKind);
@@ -561,8 +586,14 @@ export component StepRows inherits VerticalLayout {
             background: Theme.border;
         }
 
+        // The rail of the row's group; in an outer group that group's rail runs to its left.
+        if r.in-outer && !root.compact: Rectangle {
+            x: Columns.indent / 4;
+            width: Theme.border-width-strong;
+            background: Theme.primary.with-alpha(0.35);
+        }
         if r.in-repeat && !root.compact: Rectangle {
-            x: Columns.indent / 2;
+            x: r.in-outer ? Columns.indent * 3 / 4 : Columns.indent / 2;
             width: Theme.border-width-strong;
             background: Theme.primary.with-alpha(0.6);
         }
@@ -571,15 +602,15 @@ export component StepRows inherits VerticalLayout {
         // from line to line; a repeat header starts further left, its steps hang off the rail.
         VerticalLayout {
             padding: root.compact ? 0 : Columns.line-pad;
-            padding-left: root.compact ? 0 : Theme.space-sm + (r.kind == EditorRowKind.step ? Columns.indent : 0);
+            padding-left: root.compact ? 0 : Theme.space-sm + (r.kind == EditorRowKind.step ? Columns.indent : r.in-outer ? Columns.indent / 2 : 0);
             padding-right: root.compact ? 0 : Theme.space-sm;
 
             if root.compact: ListRow {
                 style: ListRowStyle.card;
                 stacked: true;
                 selected: lit;
-                title: r.kind == EditorRowKind.repeat ? "Repeat"
-                    : (r.in-repeat ? "In repeat · " : "") + StepColors.name(r.step-kind) + (r.end-text != "" ? " · " + r.end-text : "");
+                title: r.kind == EditorRowKind.repeat ? EditorText.group(r)
+                    : (r.in-repeat || r.in-outer ? "In repeat · " : "") + StepColors.name(r.step-kind) + (r.end-text != "" ? " · " + r.end-text : "");
                 // A zone step says its zone's pace range before the speed the belt gets.
                 subtitle: r.kind == EditorRowKind.repeat ? ""
                     : r.target == TargetMode.zone && r.zone-index >= 0 && r.zone-index < root.zone-ranges.length
@@ -601,6 +632,7 @@ export component StepRows inherits VerticalLayout {
                     typing(f, t) => { root.typing(r.block, r.step, f, t); }
                     set-skip(on) => { root.set-skip-last-recovery(r.block, on); }
                     add-to-repeat => { root.add-step-to-repeat(r.block); }
+                    add-repeat-in => { root.add-repeat-to-repeat(r.block); }
                     move(d) => { root.move(r.block, r.step, d); }
                     remove => { root.remove(r.block, r.step); }
                     focused => { root.focused(i); }
@@ -620,6 +652,7 @@ export component StepRows inherits VerticalLayout {
                 typing(f, t) => { root.typing(r.block, r.step, f, t); }
                 set-skip(on) => { root.set-skip-last-recovery(r.block, on); }
                 add-to-repeat => { root.add-step-to-repeat(r.block); }
+                    add-repeat-in => { root.add-repeat-to-repeat(r.block); }
                 move(d) => { root.move(r.block, r.step, d); }
                 remove => { root.remove(r.block, r.step); }
                 focused => { root.focused(i); }

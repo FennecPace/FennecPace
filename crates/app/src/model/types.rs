@@ -241,8 +241,11 @@ pub enum UiIntent {
     AddStep,
     /// Editor: a repeat group at the end.
     AddRepeat,
-    /// Editor: a step at the end of the repeat group in this block.
+    /// Editor: a step at the end of the group in this block.
     AddStepToRepeat(i32),
+    /// Editor: "Repeat in repeat" on the group in this block: a repeat group goes into a new
+    /// outer group, an outer group gets one more repeat group.
+    AddRepeatToRepeat(i32),
     /// Editor: remove a row (a header row removes the whole group).
     RemoveRow {
         /// Block index.

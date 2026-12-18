@@ -80,6 +80,7 @@ export component WorkoutsPage inherits Rectangle {
     callback add-step();
     callback add-repeat();
     callback add-step-to-repeat(int);
+    callback add-repeat-to-repeat(int);
     callback remove(int, int);
     callback move(int, int, int);
     callback set-kind(int, int, StepKind);
@@ -793,6 +794,7 @@ export component WorkoutsPage inherits Rectangle {
                             typing(b, s, f, t) => { root.type-step(b, s, f, t); }
                             set-skip-last-recovery(b, on) => { root.flush(); root.set-skip-last-recovery(b, on); }
                             add-step-to-repeat(b) => { root.flush(); root.add-step-to-repeat(b); }
+                            add-repeat-to-repeat(b) => { root.flush(); root.add-repeat-to-repeat(b); }
                             move(b, s, d) => { root.flush(); root.move(b, s, d); }
                             remove(b, s) => { root.flush(); root.remove(b, s); }
                             focused(i) => { root.active-row = i; }
@@ -838,6 +840,11 @@ export component WorkoutsPage inherits Rectangle {
                         }
 
                         if !root.side && root.paste-open: PasteBox {
+                            // In line with the buttons above, clear of them and of the panel's edge.
+                            padding-top: Theme.gap;
+                            padding-left: Theme.space-sm + Columns.indent;
+                            padding-right: Theme.space-sm;
+                            padding-bottom: Theme.space-sm;
                             builtin: root.selected-builtin;
                             error: root.paste-error;
                             edited(t) => {
@@ -1068,6 +1075,7 @@ export component WorkoutsPage inherits Rectangle {
                         typing(b, s, f, t) => { root.type-step(b, s, f, t); }
                         set-skip-last-recovery(b, on) => { root.flush(); root.set-skip-last-recovery(b, on); }
                         add-step-to-repeat(b) => { root.flush(); root.add-step-to-repeat(b); }
+                            add-repeat-to-repeat(b) => { root.flush(); root.add-repeat-to-repeat(b); }
                         move(b, s, d) => { root.flush(); root.move(b, s, d); }
                         remove(b, s) => { root.flush(); root.remove(b, s); }
                         focused(i) => { root.active-row = i; }

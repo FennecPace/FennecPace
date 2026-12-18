@@ -334,8 +334,12 @@ export struct ProfileBar {
     open: bool,               // open step: no planned length, nominal width
     row: int,                 // index of the editor row the bar comes from (`EditorRow`)
     block: int,               // 0 = not in a repeat; else `EditorRow.block + 1` of its group
-    rounds: int,              // first bar of a repeat group: its round count ("×N"); else 0
-    group-weight: int,        // first bar of a repeat group: the weights of its bars together
+    rounds: int,              // first bar of each pass of a repeat group: its round count ("×N"); else 0
+    group-weight: int,        // first bar of each pass of a repeat group: the weights of its bars together
+    outer-block: int,         // 0 = not in an outer group; else `EditorRow.block + 1` of that group
+    outer-rounds: int,        // first bar of an outer group: its round count; else 0
+    outer-weight: int,        // first bar of an outer group: the weights of its bars together
+    levels: int,              // first bar of the profile: bracket rows it needs (0, 1 or 2)
 }
 
 export struct WorkoutSummary {
@@ -359,14 +363,18 @@ export enum TargetMode { pace, speed, keep, named, zone }
 export enum EditorRowKind { step, repeat }
 
 // One row of the workout editor. A repeat group is a header row (`kind == repeat`) followed by
-// its steps (`in-repeat`). `block` indexes the workout's blocks; `step` is the index inside a
-// repeat group, -1 for a top-level step and for a repeat header. The texts are preformatted by
+// its steps (`in-repeat`). An outer group (`outer`) is a header row followed by the rows of the
+// steps and repeat groups it holds (`in-outer`). `block` names the row's block for the host (the
+// screens only hand it back and compare it); `step` is the index inside a repeat group, -1 for
+// a single step and for a header. The texts are preformatted by
 // the host in the display units and are what the fields show; the host parses what comes back.
 export struct EditorRow {
     kind: EditorRowKind,
     block: int,
     step: int,
     in-repeat: bool,
+    in-outer: bool,           // inside an outer group
+    outer: bool,              // header of an outer group
     step-kind: StepKind,
     end: StepEnd,
     end-text: string,         // "10:00", "1 km", "400 m"; "" for open

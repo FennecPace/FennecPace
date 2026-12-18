@@ -76,12 +76,26 @@ Repeat these steps on every new treadmill, and after every update of the app.
 3. Press **Start** in the app or on the treadmill. Some treadmills can only be started on their own
    console; the app tells you.
 4. Change speed and incline with **+** and **−**, or jump with the quick buttons. The belt always moves
-   there step by step. On a treadmill that counts in miles, each press is 0.1 mph, also when the app
-   shows km/h.
+   there step by step.
 
 <img alt="A free run: speed, incline, quick buttons, Lap, Pause and Stop" src="images/free-run.png" width="200">
 
 If you change the speed on the treadmill itself, the app follows.
+
+### km/h or mph
+
+You choose what the app shows under **Settings, Run, Units**. How far one press on **+** or **−** goes depends on the
+treadmill. The app finds out by itself when it connects.
+
+| Treadmill counts in | App shows | One press | Example |
+|---|---|---|---|
+| km/h | km/h | 0.1 km/h | 10.0, then 10.1 km/h |
+| mph | mph | 0.1 mph | 8.2, then 8.3 mph |
+| mph | km/h | 0.1 mph | The app goes from 13.2 to 13.4 km/h, the treadmill from 8.2 to 8.3 mph |
+| km/h | mph | 0.1 km/h | The treadmill goes from 10.0 to 10.1 km/h; the number in the app may stay the same |
+
+On a treadmill that counts in miles, the quick buttons go to the nearest 0.1 mph. Workouts always send the
+exact speed, so the treadmill's display can differ a little from the plan.
 
 After the run you see the summary. The run is already saved in the **History**. **Export FIT** gives you
 a file for other running services.

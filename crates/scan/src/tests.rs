@@ -739,6 +739,46 @@ async fn empty_gatt_table_is_unknown_and_reads_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_bond_management_service_is_not_read() {
+    use fennecpace_ble::{GattCharacteristic, GattService, Properties};
+    let feature = expand(0x2AA5);
+    let mut gatt: GattTable = sim::gatt_table(&SimConfig::data_only());
+    gatt.services.push(GattService {
+        uuid: expand(0x181E),
+        primary: true,
+        characteristics: vec![GattCharacteristic {
+            uuid: feature,
+            properties: Properties::READ,
+            descriptors: Vec::new(),
+        }],
+    });
+    let mut fake = FakeTreadmill::new();
+    fake.set_value(expand(uuid::FITNESS_MACHINE_FEATURE), vec![0; 8]);
+    // It would answer: the report must still not hold its value.
+    fake.set_value(feature, vec![0x01]);
+    let i = inspect_read_only(
+        &mut fake,
+        &gatt,
+        &InspectOptions::default(),
+        &mut AbortSignal::never(),
+        &mut |_| {},
+    )
+    .await;
+    let entry = i
+        .reads
+        .iter()
+        .find(|r| r.characteristic.short.as_deref() == Some("0x2aa5"));
+    assert_eq!(
+        entry.map(|r| (r.raw_hex.as_deref(), r.error.as_deref())),
+        Some((None, Some(crate::inspect::NEEDS_PAIRING)))
+    );
+    // Left out on purpose: not one of the check's errors.
+    assert!(i.errors.iter().all(|e| !e.step.contains("2aa5")));
+    // The Fitness Machine values were read as before.
+    assert!(i.ftms.feature.is_some_and(|f| f.raw_hex.is_some()));
+}
+
+#[tokio::test(start_paused = true)]
 async fn table_without_the_fitness_machine_service_is_not_ftms() {
     use fennecpace_ble::{GattCharacteristic, GattService, Properties};
     let battery_level = expand(0x2A19);

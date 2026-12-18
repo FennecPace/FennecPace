@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::driver::Message;
@@ -442,6 +442,14 @@ fn toast(t: &view::Toast) -> ui::Toast {
 
 fn workouts(w: &ui::AppWindow, n: &view::WorkoutsView, p: Option<&view::WorkoutsView>) {
     let g = w.global::<ui::Workouts>();
+    if p.is_none_or(|p| p.editor_rows != n.editor_rows) {
+        let same_workout = p.is_some_and(|p| p.selected_index == n.selected_index);
+        set_editor_rows(
+            &g,
+            n.editor_rows.iter().map(editor_row).collect(),
+            same_workout,
+        );
+    }
     sync!(p, n, g {
         workouts => set_workouts via |v: &Vec<view::WorkoutSummary>| model(v, |w| {
             ui::WorkoutSummary {
@@ -462,7 +470,6 @@ fn workouts(w: &ui::AppWindow, n: &view::WorkoutsView, p: Option<&view::Workouts
         templates_shown => set_templates_shown,
         selected_index => set_selected_index,
         selected_builtin => set_selected_builtin,
-        editor_rows => set_editor_rows via |v: &Vec<view::EditorRow>| model(v, editor_row),
         selected_name => set_selected_name,
         wanted_name => set_wanted_name,
         selected_duration_s => set_selected_duration_s,
@@ -487,12 +494,32 @@ fn workouts(w: &ui::AppWindow, n: &view::WorkoutsView, p: Option<&view::Workouts
     });
 }
 
+/// Shows the editor's rows. While the same workout stays open with as many rows, the rows
+/// that differ are written into the model already shown: a new model would build every row
+/// again, and the control with the keyboard focus (a drop-down set with the arrow keys)
+/// would lose it with each change.
+fn set_editor_rows(g: &ui::Workouts<'_>, rows: Vec<ui::EditorRow>, same_workout: bool) {
+    let shown = g.get_editor_rows();
+    match shown.as_any().downcast_ref::<VecModel<ui::EditorRow>>() {
+        Some(model) if same_workout && model.row_count() == rows.len() => {
+            for (i, row) in rows.into_iter().enumerate() {
+                if model.row_data(i).as_ref() != Some(&row) {
+                    model.set_row_data(i, row);
+                }
+            }
+        }
+        _ => g.set_editor_rows(ModelRc::new(VecModel::from(rows))),
+    }
+}
+
 fn editor_row(r: &view::EditorRow) -> ui::EditorRow {
     ui::EditorRow {
         kind: r.kind.into(),
         block: r.block,
         step: r.step,
         in_repeat: r.in_repeat,
+        in_outer: r.in_outer,
+        outer: r.outer,
         step_kind: r.step_kind.into(),
         end: r.end.into(),
         end_text: s(&r.end_text),
@@ -575,6 +602,10 @@ fn profile_bar(b: &view::ProfileBar) -> ui::ProfileBar {
         block: b.block,
         rounds: b.rounds,
         group_weight: b.group_weight,
+        outer_block: b.outer_block,
+        outer_rounds: b.outer_rounds,
+        outer_weight: b.outer_weight,
+        levels: b.levels,
     }
 }
 
@@ -1068,6 +1099,9 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(Workouts, on_add_repeat, || UiIntent::AddRepeat);
     on!(Workouts, on_add_step_to_repeat, |block| {
         UiIntent::AddStepToRepeat(block)
+    });
+    on!(Workouts, on_add_repeat_to_repeat, |block| {
+        UiIntent::AddRepeatToRepeat(block)
     });
     on!(Workouts, on_remove, |block, step| UiIntent::RemoveRow {
         block,

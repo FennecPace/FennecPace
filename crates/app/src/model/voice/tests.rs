@@ -66,8 +66,10 @@ fn work(end: StepEnd, target: Target) -> StepInfo {
 fn in_round(mut info: StepInfo, round: u32, rounds: u32) -> StepInfo {
     info.repeat = Some(RepeatPosition {
         block: 1,
+        member: None,
         round,
         rounds,
+        outer: None,
     });
     info
 }
