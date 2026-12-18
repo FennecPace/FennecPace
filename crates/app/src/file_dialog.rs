@@ -45,6 +45,14 @@ pub fn open_workout_file() -> Picked {
     )
 }
 
+/// The import of a run: one run file, from anywhere on the computer.
+#[must_use]
+pub fn open_run_file() -> Picked {
+    open_file("Import run", RUN_FILES, crate::run_file::EXTENSION)
+}
+
+/// The filter name of a run file.
+const RUN_FILES: &str = "FennecPace run files";
 /// The filter name of the user's data file.
 const DATA_FILES: &str = "FennecPace data files";
 /// The filter name of a workout file.

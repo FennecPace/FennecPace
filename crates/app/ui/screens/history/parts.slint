@@ -6,7 +6,7 @@ import { Format } from "../../format.slint";
 import { HrZone, Lap, RunDetail, RunSummary, ZoneTime } from "../../types.slint";
 import {
     Theme, Icon, IconName, Caption, Overline, Small, Body, Title, Heading, Panel, ListRow, ListRowStyle, StatTile, ScrollColumn,
-    RunChart, HrZoneColors, Button, ButtonKind, ButtonSize, Tone,
+    RunChart, WorkoutProfile, HrZoneColors, Button, ButtonKind, ButtonSize, Tone,
 } from "../../components/kit.slint";
 
 // Shared formulas of the detail.
@@ -48,8 +48,9 @@ export component RunList inherits ScrollColumn {
         title: r.name;
         // A simulated run carries a chip; its link note, if any, moves into the subtitle.
         subtitle: r.date + " · " + Format.duration(r.duration-s) + (r.simulated && r.note != "" ? " · " + r.note : "");
-        tag: r.simulated ? "Simulated" : r.note;
-        tag-tone: r.simulated ? Tone.info : Tone.warning;
+        // An imported run says so, unless it has something to warn about.
+        tag: r.simulated ? "Simulated" : r.note != "" ? r.note : r.imported ? "Imported" : "";
+        tag-tone: r.simulated || (r.imported && r.note == "") ? Tone.info : Tone.warning;
         // The name keeps the width; the chip follows the date.
         tag-under: true;
         clickable: true;
@@ -370,6 +371,15 @@ export component DeleteRunButton inherits Button {
     min-width: 6 * Theme.font-small;
 }
 
+// "Replay" on the run detail: plays the recorded run back (`ReplayScreen`).
+export component ReplayRunButton inherits Button {
+    text: "Replay";
+    label: "Play this run back";
+    kind: ButtonKind.secondary;
+    size: ButtonSize.small;
+    min-width: 6 * Theme.font-small;
+}
+
 // The Export button of a run's detail: opens the sheet that offers FIT and TCX.
 export component ExportRunButton inherits Button {
     text: "Export";
@@ -387,6 +397,7 @@ export component DetailTitle {
     in property <bool> times;
     callback delete();
     callback export();
+    callback replay();
 
     HorizontalLayout {
         spacing: Theme.gap;
@@ -407,6 +418,12 @@ export component DetailTitle {
                 detail: root.detail;
                 overflow: elide;
                 wrap: no-wrap;
+            }
+        }
+
+        if root.detail.chart.length > 1: ReplayRunButton {
+            clicked => {
+                root.replay();
             }
         }
 
@@ -441,10 +458,25 @@ export component RunDetailChart inherits RunChart {
     empty-text: root.detail.loading ? "Loading the run…" : "No measurements were recorded in this run.";
 }
 
+// The workout the run followed, drawn as in the editor, and how far the run got in it.
+export component RunPlan inherits Panel {
+    in property <RunDetail> detail;
+
+    title: "Plan";
+    note: root.detail.plan-note;
+
+    WorkoutProfile {
+        height: 4 * Theme.space-lg;
+        bars: root.detail.plan;
+        peak: root.detail.plan-peak;
+    }
+}
+
 // Run detail stacked in one scrolling column: phone and narrow desktop windows. Laps and zones
 // sit side by side when `side-by-side` is set.
 export component DetailColumn inherits ScrollColumn {
     in property <RunDetail> detail;
+    callback replay-open();
     in property <[HrZone]> hr-zones;
     in property <bool> hr-zones-enabled;
     in property <int> columns: 4;
@@ -468,6 +500,9 @@ export component DetailColumn inherits ScrollColumn {
         export => {
             root.export();
         }
+        replay => {
+            root.replay-open();
+        }
     }
 
     RunStats {
@@ -485,6 +520,10 @@ export component DetailColumn inherits ScrollColumn {
         detail: root.detail;
         zone-bounds: root.hr-zones;
         zones-enabled: root.hr-zones-enabled;
+    }
+
+    if root.detail.plan.length > 0: RunPlan {
+        detail: root.detail;
     }
 
     if root.side-by-side: HorizontalLayout {
@@ -539,6 +578,7 @@ export component DetailColumn inherits ScrollColumn {
 // Run detail on a wide window: summary in one row, a large chart taking the free height, and
 // under it the laps next to the time in zones. The lap list scrolls beyond `lap-rows` rows.
 export component DetailWide {
+    callback replay-open();
     in property <RunDetail> detail;
     in property <[HrZone]> hr-zones;
     in property <bool> hr-zones-enabled;
@@ -561,6 +601,9 @@ export component DetailWide {
             export => {
                 root.export();
             }
+            replay => {
+                root.replay-open();
+            }
         }
 
         RunStats {
@@ -575,6 +618,11 @@ export component DetailWide {
             detail: root.detail;
             zone-bounds: root.hr-zones;
             zones-enabled: root.hr-zones-enabled;
+        }
+
+        if root.detail.plan.length > 0: RunPlan {
+            vertical-stretch: 0;
+            detail: root.detail;
         }
 
         HorizontalLayout {

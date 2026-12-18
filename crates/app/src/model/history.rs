@@ -16,12 +16,12 @@ use fennecpace_core::session::{
     Correction, Lap as RecordedLap, LapTrigger, RunId, RunRecord, Sample, UnixMillis,
 };
 use fennecpace_core::units::{Distance, Incline, Speed};
-use fennecpace_core::workout::model::WorkoutId;
+use fennecpace_core::workout::model::{Block, Workout, WorkoutId};
 
 use super::chart::Chart;
 use super::fields;
 use super::local_time::{self, UtcOffset};
-use super::view::{self, HistoryView, Lap, RunDetail, RunSummary, int};
+use super::view::{self, HistoryView, Lap, ReplayView, RunDetail, RunSummary, int};
 use super::zones::HrZones;
 
 /// The most runs kept; a new run beyond it drops the oldest.
@@ -77,6 +77,53 @@ pub struct RunInfo {
     /// The pauses in order; `None` for a run saved before pauses were kept (then only
     /// `paused_time` is known, not when).
     pub pauses: Option<Vec<Pause>>,
+    /// The workout as it was started; `None` for a free run and for a run saved before plans
+    /// were kept.
+    pub plan: Option<RunPlan>,
+    /// Read from a run file ([`crate::run_file`]), not recorded here.
+    pub imported: bool,
+}
+
+/// The plan of a run: the workout as it was started (pace zones already turned into the
+/// speeds of that day) and how far the run got in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunPlan {
+    /// The workout's blocks.
+    pub blocks: Vec<Block>,
+    /// Steps that ended; the step a Stop cut short counts as ended.
+    pub steps_done: u64,
+    /// Steps of the whole plan, repeats written out.
+    pub steps: u64,
+    /// The run reached the end of the plan.
+    pub completed: bool,
+}
+
+impl RunPlan {
+    /// How far the run got, for the plan's panel: "all 12 steps done".
+    #[must_use]
+    pub fn note(&self) -> String {
+        if self.completed {
+            format!("all {} steps done", self.steps)
+        } else {
+            // The step a Stop cut short counts as ended in the engine.
+            format!(
+                "stopped in step {} of {}",
+                self.steps_done.max(1),
+                self.steps
+            )
+        }
+    }
+
+    /// The plan's chart, as the workout editor draws it.
+    #[must_use]
+    pub fn bars(&self, name: &str) -> Vec<view::ProfileBar> {
+        let workout = Workout {
+            id: WorkoutId::from_u128(0),
+            name: name.to_owned(),
+            blocks: self.blocks.clone(),
+        };
+        super::workouts::profile(&workout, super::EXACT_SPEED)
+    }
 }
 
 /// A time the run's timers stood still (paused by the user, the belt standing, the link down,
@@ -138,6 +185,8 @@ pub struct RunFacts {
     pub link_lost: Duration,
     /// The pauses in order.
     pub pauses: Vec<Pause>,
+    /// The workout as it was started, after a workout.
+    pub plan: Option<RunPlan>,
 }
 
 impl StoredRun {
@@ -171,6 +220,8 @@ impl StoredRun {
                 .max(),
             laps: record.laps,
             pauses: Some(facts.pauses),
+            plan: facts.plan,
+            imported: false,
         };
         Self { info, samples }
     }
@@ -209,6 +260,65 @@ enum Export {
     Done(Result<String, String>),
 }
 
+/// Replay speed in hundredths: 100 is real time.
+pub const REPLAY_RATE_NORMAL: u32 = 100;
+/// Slowest replay, 0.25x.
+pub const REPLAY_RATE_MIN: u32 = 25;
+/// Fastest replay, 3.00x.
+pub const REPLAY_RATE_MAX: u32 = 300;
+
+/// This close after the start of a lap, the replay's jump back goes to the lap before.
+const REPLAY_JUMP_GRACE: Duration = Duration::from_secs(2);
+
+/// The plan's step the run was in at `at`, of a recording that ends at `end`. How long a step
+/// lasted is what was recorded (a skipped step was short), not what was planned. The default
+/// (no step) without a plan.
+fn replay_step(run: &RunInfo, at: Duration, end: Duration) -> view::ReplayStep {
+    let Some(plan) = run.plan.as_ref() else {
+        return view::ReplayStep::default();
+    };
+    let ends: Vec<Duration> = run
+        .laps
+        .iter()
+        .filter(|l| l.trigger == LapTrigger::Step)
+        .map(|l| l.start.saturating_add(l.time))
+        .collect();
+    let last = usize::try_from(plan.steps)
+        .unwrap_or(usize::MAX)
+        .saturating_sub(1);
+    let index = ends.partition_point(|e| *e <= at).min(last);
+    let from = index
+        .checked_sub(1)
+        .and_then(|i| ends.get(i))
+        .copied()
+        .unwrap_or(Duration::ZERO);
+    let to = ends.get(index).copied().unwrap_or(end).max(from);
+    let bars = plan.bars(&run.name);
+    let bar = bars.get(index);
+    let length = to.saturating_sub(from).as_millis();
+    let into = at.saturating_sub(from).as_millis().min(length);
+    view::ReplayStep {
+        number: int(index).saturating_add(1),
+        count: int(plan.steps),
+        kind: bar.map(|b| b.kind).unwrap_or_default(),
+        speed: bar.map_or(0, |b| b.speed),
+        left_s: view::secs(to.saturating_sub(at)),
+        done: int((into * 1000).checked_div(length).unwrap_or(1000)),
+    }
+}
+
+/// The replay of one run: a recorded run played back on its chart. It only reads the
+/// recording; nothing of it reaches a treadmill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Replay {
+    run: RunId,
+    /// The moment shown, in the run's active time.
+    at: Duration,
+    playing: bool,
+    /// Speed in hundredths, [`REPLAY_RATE_MIN`] to [`REPLAY_RATE_MAX`].
+    rate: u32,
+}
+
 /// The runs, newest first, the selection and the last delete.
 #[derive(Debug, Clone, Default)]
 pub struct History {
@@ -218,6 +328,8 @@ pub struct History {
     deleted: Option<(usize, Entry)>,
     /// The export of the selected run.
     export: Export,
+    /// The replay of a run, if one is open.
+    replay: Option<Replay>,
 }
 
 impl History {
@@ -234,6 +346,28 @@ impl History {
         );
         self.selected = 0;
         self.trim()
+    }
+
+    /// Adds a run read from a run file at its place by start time and selects it. `Err`: the
+    /// run is listed already, nothing changes. `Ok`: the run dropped to stay within
+    /// [`MAX_RUNS`], if any (the imported one itself, if it is older than all of them).
+    #[expect(clippy::result_unit_err, reason = "the one failure is: listed already")]
+    pub fn import(&mut self, run: StoredRun) -> Result<Option<RunId>, ()> {
+        let id = run.info.id;
+        if self.position(id).is_some() {
+            return Err(());
+        }
+        self.runs.push(Entry {
+            info: run.info,
+            series: Series::Loaded(run.samples),
+            keep: true,
+        });
+        self.sort();
+        let dropped = self.trim();
+        if let Some(at) = self.position(id) {
+            self.selected = at;
+        }
+        Ok(dropped)
     }
 
     /// The stored runs, loaded at start. Runs already listed (recorded before the list came)
@@ -300,6 +434,159 @@ impl History {
         match &self.runs.get(self.selected)?.series {
             Series::Loaded(samples) => Some(samples),
             Series::NotLoaded | Series::Loading | Series::Missing => None,
+        }
+    }
+
+    /// Where the selected run's recording ends, with its series in memory.
+    fn replay_end(&self) -> Option<Duration> {
+        self.selected_samples()?.last().map(|s| s.time)
+    }
+
+    /// The replay, if it is the selected run's.
+    fn replay_mut(&mut self) -> Option<&mut Replay> {
+        let selected = self.selected();
+        self.replay.as_mut().filter(|r| Some(r.run) == selected)
+    }
+
+    /// Starts the replay of the selected run from its beginning, playing. Nothing without a
+    /// recording in memory.
+    pub fn replay_open(&mut self) {
+        let (Some(run), Some(end)) = (self.selected(), self.replay_end()) else {
+            return;
+        };
+        if !end.is_zero() {
+            self.replay = Some(Replay {
+                run,
+                at: Duration::ZERO,
+                playing: true,
+                rate: REPLAY_RATE_NORMAL,
+            });
+        }
+    }
+
+    /// Ends the replay.
+    pub const fn replay_close(&mut self) {
+        self.replay = None;
+    }
+
+    /// Play or pause. Play at the end starts over.
+    pub fn replay_play(&mut self, on: bool) {
+        let Some(end) = self.replay_end() else {
+            return;
+        };
+        if let Some(replay) = self.replay_mut() {
+            if on && replay.at >= end {
+                replay.at = Duration::ZERO;
+            }
+            replay.playing = on;
+        }
+    }
+
+    /// Sets the speed (hundredths), held to its range.
+    pub fn replay_rate(&mut self, rate: i32) {
+        if let Some(replay) = self.replay_mut() {
+            replay.rate = u32::try_from(rate)
+                .unwrap_or(0)
+                .clamp(REPLAY_RATE_MIN, REPLAY_RATE_MAX);
+        }
+    }
+
+    /// Changes the speed to the next multiple of `step` (hundredths) up or down, held to its
+    /// range.
+    pub fn replay_rate_step(&mut self, step: i32) {
+        let Some(replay) = self.replay_mut() else {
+            return;
+        };
+        let size = step.unsigned_abs().max(1);
+        let rate = match step.signum() {
+            1 => (replay.rate / size).saturating_add(1).saturating_mul(size),
+            -1 => replay.rate.saturating_sub(1) / size * size,
+            _ => replay.rate,
+        };
+        replay.rate = rate.clamp(REPLAY_RATE_MIN, REPLAY_RATE_MAX);
+    }
+
+    /// Jumps to `second` of the run, held to its start and end; playing or paused as before,
+    /// paused at the end.
+    pub fn replay_seek(&mut self, second: i32) {
+        let Some(end) = self.replay_end() else {
+            return;
+        };
+        if let Some(replay) = self.replay_mut() {
+            replay.at = Duration::from_secs(u64::try_from(second).unwrap_or(0)).min(end);
+            if replay.at >= end {
+                replay.playing = false;
+            }
+        }
+    }
+
+    /// Time passed: a playing replay moves on by `elapsed` times its speed and pauses at the
+    /// end. A replay of a run that is no longer selected ends.
+    pub fn replay_tick(&mut self, elapsed: Duration) {
+        let Some(replay) = self.replay else {
+            return;
+        };
+        if Some(replay.run) != self.selected() {
+            self.replay = None;
+            return;
+        }
+        let Some(end) = self.replay_end() else {
+            return;
+        };
+        if let Some(replay) = self.replay.as_mut().filter(|r| r.playing) {
+            replay.at = replay
+                .at
+                .saturating_add(elapsed.saturating_mul(replay.rate) / REPLAY_RATE_NORMAL)
+                .min(end);
+            replay.playing = replay.at < end;
+        }
+    }
+
+    /// The replay as the History shows it: the recorded values at its moment.
+    fn replay_view(&self) -> ReplayView {
+        let Some(replay) = self.replay.filter(|r| Some(r.run) == self.selected()) else {
+            return ReplayView::default();
+        };
+        let (Some(entry), Some(samples)) = (self.runs.get(self.selected), self.selected_samples())
+        else {
+            return ReplayView::default();
+        };
+        // Samples are in time order: the last one at or before the moment.
+        let index = samples
+            .partition_point(|s| s.time <= replay.at)
+            .saturating_sub(1);
+        let Some(sample) = samples.get(index) else {
+            return ReplayView::default();
+        };
+        let end = samples.last().map_or(Duration::ZERO, |s| s.time);
+        let laps = &entry.info.laps;
+        // Where laps (a workout's steps are laps too) begin, for the jumps. A jump back within
+        // the first seconds of a lap goes to the lap before it.
+        let previous = laps
+            .iter()
+            .map(|l| l.start)
+            .filter(|start| start.saturating_add(REPLAY_JUMP_GRACE) < replay.at)
+            .max()
+            .unwrap_or(Duration::ZERO);
+        let next = laps
+            .iter()
+            .map(|l| l.start)
+            .filter(|start| *start > replay.at)
+            .min()
+            .unwrap_or(end);
+        ReplayView {
+            step: replay_step(&entry.info, replay.at, end),
+            previous_s: view::secs(previous),
+            next_s: view::secs(next),
+            open: true,
+            playing: replay.playing,
+            rate: int(replay.rate),
+            at_ms: view::millis(replay.at),
+            end_s: view::secs(end),
+            distance_m: int(sample.distance.metres()),
+            speed: int(sample.speed.centi_kmh()),
+            incline: sample.incline.map_or(0, |i| int(i.deci_percent())),
+            hr: sample.heart_rate.map_or(0, i32::from),
         }
     }
 
@@ -453,14 +740,16 @@ impl History {
     /// time in zones of the selected run.
     #[must_use]
     pub fn view(&self, zones: Option<&HrZones>) -> HistoryView {
+        let detail = self
+            .runs
+            .get(self.selected)
+            .map(|e| detail(e, zones))
+            .unwrap_or_default();
         HistoryView {
+            replay: self.replay_view(),
             runs: self.runs.iter().map(|e| summary(&e.info)).collect(),
             selected_index: int(self.selected),
-            detail: self
-                .runs
-                .get(self.selected)
-                .map(|e| detail(e, zones))
-                .unwrap_or_default(),
+            detail,
             undo_text: self.undo_text(),
             export_busy: self.export == Export::Busy,
             export_ok: matches!(self.export, Export::Done(Ok(_))),
@@ -486,6 +775,7 @@ fn summary(run: &RunInfo) -> RunSummary {
             format!("link lost {}", fields::time_text(run.link_lost))
         },
         simulated: run.simulated,
+        imported: run.imported,
     }
 }
 
@@ -511,7 +801,15 @@ fn detail(entry: &Entry, zones: Option<&HrZones>) -> RunDetail {
         );
     }
     let has_hr = samples.iter().any(|s| s.heart_rate.is_some_and(|b| b > 0));
+    let plan = run
+        .plan
+        .as_ref()
+        .map(|p| p.bars(&run.name))
+        .unwrap_or_default();
     RunDetail {
+        plan_peak: plan.iter().map(|b| b.speed).max().unwrap_or(0),
+        plan_note: run.plan.as_ref().map_or_else(String::new, RunPlan::note),
+        plan,
         title: format!(
             "{} · {}",
             local_time::date(run.start, run.utc_offset),
@@ -622,6 +920,8 @@ mod store_tests {
 
     fn info(n: u64) -> RunInfo {
         RunInfo {
+            plan: None,
+            imported: false,
             id: RunId::from_u128(u128::from(n)),
             start: UnixMillis(n * 1000),
             utc_offset: None,
@@ -703,6 +1003,7 @@ mod store_tests {
         let run = StoredRun::new(
             record,
             RunFacts {
+                plan: None,
                 // After the end (a clock step): the start is clamped to the end.
                 start: UnixMillis(20_000),
                 utc_offset: None,

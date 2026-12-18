@@ -449,6 +449,7 @@ export struct RunSummary {
     avg-hr: int,
     note: string,             // for example "link lost 0:40"
     simulated: bool,          // recorded on the simulated treadmill
+    imported: bool,           // read from a run file, not recorded here
 }
 
 // Time spent in one heart-rate zone during a run (history detail).
@@ -485,6 +486,37 @@ export struct RunDetail {
     zone-times: [ZoneTime],
     // The series is being read from the store: the chart is not there yet.
     loading: bool,
+    // The workout as it was started, as the editor's chart draws it; empty for a free run, a
+    // run saved before plans were kept, and while run files are switched off.
+    plan: [ProfileBar],
+    plan-peak: int,           // 0.01 km/h
+    plan-note: string,        // "stopped in step 7 of 12"
+}
+
+// The plan's step at the replay's moment.
+export struct ReplayStep {
+    number: int,              // from 1; 0 = no plan (free run)
+    count: int,
+    kind: StepKind,
+    speed: int,               // target, 0.01 km/h; 0 = keeps the speed
+    left-s: int,              // until the step ended in the recording
+    done: int,                // share of the step that is over, 0 to 1000
+}
+
+// The replay of the selected run: a recorded run played back on its chart.
+export struct ReplayView {
+    open: bool,
+    playing: bool,
+    rate: int,                // speed in hundredths, 25 to 300; 100 = real time
+    at-ms: int,               // the moment shown, active time
+    end-s: int,               // end of the recording
+    distance-m: int,          // the recorded values at that moment
+    speed: int,               // 0.01 km/h
+    incline: int,             // 0.1 %
+    hr: int,                  // bpm, 0 = none
+    step: ReplayStep,
+    previous-s: int,          // where "previous" and "next" jump to: seconds of the run
+    next-s: int,
 }
 
 // The summary of the run that just ended.

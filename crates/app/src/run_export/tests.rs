@@ -41,6 +41,8 @@ fn sample(secs: u64, heart_rate: Option<u16>, incline: Option<i16>) -> Sample {
 
 fn info(moving_s: u64) -> RunInfo {
     RunInfo {
+        plan: None,
+        imported: false,
         id: RunId::from_u128(7),
         start: UnixMillis(START),
         utc_offset: Some(UtcOffset::UTC),

@@ -982,6 +982,7 @@ impl App {
                     self.do_leave(leave);
                 }
             }
+            Input::RunFile(read) => self.run_file_read(read),
             Input::RunExported(result) => {
                 if self.finish_export {
                     // Asked for by Finish: there is no export sheet to show the result in.
@@ -1990,6 +1991,7 @@ impl App {
         self.now = now;
         self.toasts.tick(elapsed);
         self.transfer_tick(elapsed);
+        self.history.replay_tick(elapsed);
         self.feed(BeltInput::Session(Event::Elapsed(elapsed)));
         self.since_data = self.since_data.map(|age| age.saturating_add(elapsed));
         self.reconnect_due(elapsed);
@@ -3145,6 +3147,15 @@ impl App {
                 completed: w.engine.phase() == EnginePhase::Finished(FinishReason::Completed),
             }
         });
+        let stored_plan = run.workout.as_ref().map(|w| {
+            let snapshot = w.engine.snapshot();
+            history::RunPlan {
+                blocks: w.workout.blocks.clone(),
+                steps_done: snapshot.steps_done,
+                steps: snapshot.total_steps,
+                completed: w.engine.phase() == EnginePhase::Finished(FinishReason::Completed),
+            }
+        });
         let data = self.last_data.as_ref();
         let kcal = data.and_then(|d| d.energy).map(|e| u32::from(e.total));
         let ascent_m = data
@@ -3162,6 +3173,7 @@ impl App {
                 kcal,
                 link_lost: run.link_lost,
                 pauses: run.pauses,
+                plan: stored_plan,
             },
         );
         self.out.push(Command::SaveRun(Box::new(stored.clone())));
@@ -3179,6 +3191,73 @@ impl App {
             // The window is closing: nobody is there to read a summary.
             self.navigate(Page::History);
         }
+    }
+
+    /// A run file handed to the app from outside ("Open with", a double click): read as if
+    /// picked with "Import run", or refused with a notice and let go. Nothing is read during
+    /// a run.
+    pub(in crate::model) fn run_file_opened(&mut self, file: crate::backup::pick::PickedFile) {
+        let refused = self
+            .run
+            .is_some()
+            .then_some("Finish your run first, then open the file again.");
+        match refused {
+            Some(why) => {
+                if file.copy {
+                    self.out.push(Command::DiscardWorkoutFile(file.path));
+                }
+                self.toasts.push(
+                    ToastKey::RunFile,
+                    "Run not imported",
+                    why,
+                    ToastTone::Warning,
+                );
+            }
+            None => self.out.push(Command::OpenRunFile {
+                path: file.path,
+                name: file.name,
+                copy: file.copy,
+            }),
+        }
+    }
+
+    /// A picked run file was read: its run goes into the History and its store, selected; a
+    /// run that is listed already, or a file that is no run, is said and changes nothing.
+    fn run_file_read(&mut self, read: Result<Box<StoredRun>, String>) {
+        let (title, text, tone) = match read {
+            Err(why) => ("Run not imported".to_owned(), why, ToastTone::Warning),
+            Ok(run) => {
+                let name = run.info.name.clone();
+                let date = local_time::date(run.info.start, run.info.utc_offset);
+                let id = run.info.id;
+                match self.history.import((*run).clone()) {
+                    Err(()) => (
+                        "Run not imported".to_owned(),
+                        format!("{name} of {date} is in your History already."),
+                        ToastTone::Warning,
+                    ),
+                    // Older than everything a full History holds: it would be dropped at once.
+                    Ok(Some(dropped)) if dropped == id => (
+                        "Run not imported".to_owned(),
+                        format!(
+                            "{name} of {date} is older than the {} runs the History keeps.",
+                            history::MAX_RUNS
+                        ),
+                        ToastTone::Warning,
+                    ),
+                    Ok(_) => {
+                        self.out.push(Command::SaveRun(run));
+                        self.want_series();
+                        (
+                            "Run imported".to_owned(),
+                            format!("{name} of {date}."),
+                            ToastTone::Info,
+                        )
+                    }
+                }
+            }
+        };
+        self.toasts.push(ToastKey::RunFile, &title, &text, tone);
     }
 
     /// Selects the finished run in the history, where the export reads the selected run.
@@ -3329,6 +3408,9 @@ impl App {
                         .map_or(0, Speed::centi_kmh);
                     let next = if self.counts_in_miles() {
                         miles::stepped(base, delta)
+                    } else if self.settings.units == Units::Imperial {
+                        let step = self.speed_range().map_or(0, |range| range.increment());
+                        miles::stepped_on_display(base, delta, step)
                     } else {
                         i64::from(base).saturating_add(i64::from(delta))
                     };
@@ -3666,6 +3748,18 @@ impl App {
                 }
             }
             UiIntent::DismissRunExport => self.history.dismiss_export(),
+            UiIntent::ImportRun => {
+                // Nothing is read during a run: the History is not shown then either.
+                if self.run.is_none() {
+                    self.out.push(Command::FindRunFile);
+                }
+            }
+            UiIntent::ReplayOpen => self.history.replay_open(),
+            UiIntent::ReplayClose => self.history.replay_close(),
+            UiIntent::ReplayPlay(on) => self.history.replay_play(on),
+            UiIntent::ReplayRate(rate) => self.history.replay_rate(rate),
+            UiIntent::ReplayRateStep(step) => self.history.replay_rate_step(step),
+            UiIntent::ReplaySeek(second) => self.history.replay_seek(second),
             UiIntent::ExportData => {
                 if self.data.idle() {
                     self.data.export_started();

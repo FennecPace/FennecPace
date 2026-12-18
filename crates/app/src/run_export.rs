@@ -41,6 +41,9 @@ pub enum RunFormat {
     Fit,
     /// Training Center XML.
     Tcx,
+    /// The app's own run file ([`crate::run_file`]): everything the History shows, the plan
+    /// included, for another FennecPace to open.
+    Own,
 }
 
 impl RunFormat {
@@ -50,6 +53,7 @@ impl RunFormat {
         match self {
             Self::Fit => "fit",
             Self::Tcx => "tcx",
+            Self::Own => crate::run_file::EXTENSION,
         }
     }
 
@@ -60,6 +64,8 @@ impl RunFormat {
         match self {
             Self::Fit => "application/octet-stream",
             Self::Tcx => "application/xml",
+            // JSON, so that chat and mail apps pass it on as a file this app is offered for.
+            Self::Own => "application/json",
         }
     }
 
@@ -69,6 +75,7 @@ impl RunFormat {
         match self {
             Self::Fit => "FIT",
             Self::Tcx => "TCX",
+            Self::Own => "FennecPace run",
         }
     }
 }
@@ -234,8 +241,12 @@ pub fn activity(info: &RunInfo, samples: &[Sample]) -> fit::Activity {
 ///
 /// The run's time is outside what the format can hold, in plain words.
 pub fn encode(info: &RunInfo, samples: &[Sample], format: RunFormat) -> Result<Vec<u8>, String> {
+    if format == RunFormat::Own {
+        return crate::run_file::to_text(info, samples).map(String::into_bytes);
+    }
     let activity = activity(info, samples);
     match format {
+        RunFormat::Own => Err("not an activity file".to_owned()),
         RunFormat::Fit => fit::fit::encode(&activity).map_err(|e| e.to_string()),
         RunFormat::Tcx => fit::tcx::write(&activity)
             .map(String::into_bytes)

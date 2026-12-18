@@ -80,6 +80,8 @@ pub enum ToastKey {
     Transfer,
     /// A workout file was exported or imported, or could not be.
     WorkoutFile,
+    /// A run file was imported, or could not be.
+    RunFile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

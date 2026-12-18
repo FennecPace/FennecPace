@@ -5,6 +5,10 @@
 //! − would change nothing on its console. Every speed the user asks for therefore lands on a
 //! tenth of a mile per hour, whatever unit the app displays. The values here are only requests:
 //! the belt controller clamps them like any other.
+//!
+//! The other way round, an app that displays miles on a machine that counts in kilometres, a
+//! press goes to the next tenth on the app's display, as near as the machine's steps allow
+//! ([`stepped_on_display`]).
 
 use fennecpace_ftms::codec::range::SpeedRange;
 
@@ -21,7 +25,12 @@ const PRESS: i64 = 10;
 
 /// Whether the machine counts in miles per hour, by the step it reports.
 pub fn counts_in_miles(range: &SpeedRange) -> bool {
-    range.increment() == REPORTED_STEP
+    is_tenth_of_a_mile(range.increment())
+}
+
+/// Whether a reported speed step (0.01 km/h) is 0.1 mph.
+pub const fn is_tenth_of_a_mile(step: u16) -> bool {
+    step == REPORTED_STEP
 }
 
 /// `tenths` of a mile per hour as a speed to send. Rounded up: a console that cuts its figure
@@ -39,12 +48,37 @@ fn shown(centi_kmh: i64) -> i64 {
 /// The speed after a press on + or − (`delta`, 0.01 km/h, 10 per press): as many tenths of a
 /// mile per hour away from the one on the console.
 pub fn stepped(base: u16, delta: i32) -> i64 {
+    speed(shown(i64::from(base)).saturating_add(presses(delta)))
+}
+
+/// How many presses `delta` stands for: a part of one counts as one.
+fn presses(delta: i32) -> i64 {
     let delta = i64::from(delta);
-    let presses = match delta / PRESS {
+    match delta / PRESS {
         0 => delta.signum(),
         whole => whole,
-    };
-    speed(shown(i64::from(base)).saturating_add(presses))
+    }
+}
+
+/// The speed after a press on + or − (`delta` as for [`stepped`]) while the app displays miles and
+/// the machine counts in steps of `increment` (0.01 km/h): the step nearest to the next tenth of
+/// a mile per hour on the app's display, and at least one step away.
+pub fn stepped_on_display(base: u16, delta: i32, increment: u16) -> i64 {
+    let base = i64::from(base);
+    let presses = presses(delta);
+    if presses == 0 {
+        return base;
+    }
+    let step = i64::from(increment).max(PRESS);
+    // Rounded to the nearest, as the app's display is.
+    let displayed = (base * SCALE + TENTH / 2) / TENTH;
+    let wanted = displayed.saturating_add(presses).max(0) * TENTH / SCALE;
+    let near = (wanted + step / 2) / step * step;
+    if presses > 0 {
+        near.max(base + step)
+    } else {
+        near.min(base - step).max(0)
+    }
 }
 
 /// The tenth of a mile per hour nearest to a speed asked for, or the one below if only the
@@ -109,6 +143,32 @@ mod tests {
         assert_eq!(stepped(1336, 1), 1352);
         assert_eq!(stepped(1336, 50), speed(88));
         assert!(stepped(u16::MAX, i32::MAX) > i64::from(u16::MAX));
+    }
+
+    #[test]
+    fn every_press_moves_the_display_in_miles_by_one_tenth() {
+        let displayed = |centi: i64| (centi * SCALE + TENTH / 2) / TENTH;
+        for base in (50..2000).step_by(10) {
+            let from = i64::from(base);
+            for (delta, tenth) in [(10, 1), (-10, -1)] {
+                let to = stepped_on_display(base, delta, 10);
+                assert_eq!(displayed(to), displayed(from) + tenth, "{base} {delta}");
+                assert_eq!(to % 10, 0, "on the machine's grid");
+                assert!((10..=20).contains(&(to - from).abs()), "{base} {delta}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_on_a_coarse_machine_is_one_step_and_holds_at_zero() {
+        assert_eq!(stepped_on_display(1000, 10, 50), 1050);
+        assert_eq!(stepped_on_display(1000, -10, 50), 950);
+        assert_eq!(stepped_on_display(1000, 0, 10), 1000);
+        // No usable increment: 0.1 km/h.
+        assert_eq!(stepped_on_display(1000, 10, 0), 1010);
+        assert_eq!(stepped_on_display(0, -10, 10), 0);
+        assert_eq!(stepped_on_display(0, i32::MIN, 10), 0);
+        assert!(stepped_on_display(u16::MAX, i32::MAX, 10) > i64::from(u16::MAX));
     }
 
     #[test]

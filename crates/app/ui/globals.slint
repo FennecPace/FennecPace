@@ -28,6 +28,7 @@ import { LicenceRow } from "types.slint";
 import { ConsoleAsk, DespiteRefusal } from "types.slint";
 import { TransferSend, TransferReceive } from "types.slint";
 import { PaceZoneRow, HrSuggestion, PaceAction } from "types.slint";
+import { ReplayView } from "types.slint";
 
 // Navigation outside a run. Run screens replace the whole window while `Run.mode` is not
 // `none`; there is no navigation during a run.
@@ -720,6 +721,16 @@ export global History {
     in-out property <bool> export-open: false;
     callback export-run(/* format */ int);
     callback dismiss-export();
+    // "Import run": picks a run file (the export's format 2) and lists its run.
+    callback import-run();
+    // Replay: the selected run played back on its chart. It only reads the recording.
+    in property <ReplayView> replay;
+    callback replay-open();
+    callback replay-close();
+    callback replay-play(/* on */ bool);
+    callback replay-rate(/* hundredths, 100 = real time */ int);
+    callback replay-rate-step(/* up or down to the next multiple of this */ int);
+    callback replay-seek(/* second of the run */ int);
 }
 
 export global Settings {
@@ -1189,11 +1200,11 @@ export global Check {
         { key: "Says it takes speed targets", value: "Yes" },
         { key: "Says it takes incline targets", value: "Yes" },
         { key: "Control point", value: "Yes" },
-        { key: "Live data", value: "20 packets in 20 s" },
-        { key: "Live values seen", value: "instantaneous speed, total distance, inclination" },
+        { key: "Live data", value: "Yes, 20 updates in 20 s" },
+        { key: "It sends", value: "Speed, incline, distance" },
     ];
     // What the report file contains, in plain words.
-    in property <string> contents: "The file holds what the treadmill reports and the data packets it sent. The Bluetooth address is removed.";
+    in property <string> contents: "In the file:\n• the treadmill's name and what it says it can do\n\nNot in the file: the Bluetooth address and the serial number.";
     in property <bool> exporting: false;
     in property <bool> export-ok: false;
     // Where the report went, or why it could not be written; "" before an export.

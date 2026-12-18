@@ -92,6 +92,8 @@ enum Event {
     ImportPicked(Picked, u64),
     /// The picker answered a pick of a workout file.
     WorkoutFilePicked(Picked),
+    /// The picker answered a pick of a run file.
+    RunFilePicked(Picked),
     /// The platform's foot pod reached this state.
     FootPod(crate::foot_pod::PodState),
     /// A diagnostics note of the platform's foot pod, for the session log.
@@ -562,6 +564,11 @@ impl<P: FnMut(View)> Driver<P> {
             }
             Event::Saved(kind, saved) => self.queue.push_back(saved_input(kind, saved)),
             Event::ImportPicked(picked, max_bytes) => self.import_picked(picked, max_bytes),
+            Event::RunFilePicked(picked) => {
+                if let Some(read) = crate::run_file::read(picked) {
+                    self.queue.push_back(Input::RunFile(read.map(Box::new)));
+                }
+            }
             Event::WorkoutFilePicked(picked) => {
                 // Where the platform's picker could not be opened, the app's own chooser.
                 let answer = match &picked {
@@ -987,6 +994,24 @@ impl<P: FnMut(View)> Driver<P> {
                     Err(why) => self
                         .queue
                         .push_back(Input::WorkoutFile(FileAnswer::Exported(Err(why)))),
+                }
+            }
+            Command::FindRunFile => match &self.import {
+                Some(picker) => {
+                    let events = self.events.clone();
+                    picker.pick_runs(Box::new(move |picked| {
+                        // As elsewhere: only a driver that is shutting down stops listening.
+                        let _ = events.send(Event::RunFilePicked(picked));
+                    }));
+                }
+                None => self.queue.push_back(Input::RunFile(Err(
+                    "This device has no place to import from.".to_owned(),
+                ))),
+            },
+            Command::OpenRunFile { path, name, copy } => {
+                let picked = Picked::File(pick::PickedFile { path, name, copy });
+                if let Some(read) = crate::run_file::read(picked) {
+                    self.queue.push_back(Input::RunFile(read.map(Box::new)));
                 }
             }
             Command::FindWorkoutFile => {

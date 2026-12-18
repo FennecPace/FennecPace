@@ -636,28 +636,32 @@ class MainActivity : NativeActivity() {
      * gets its name only (empty path) and says so. The name is used for nothing else.
      */
     private fun copyOpenedFile(uri: Uri) {
-        val copy = File(
-            File(cacheDir, OPENED_FOLDER),
-            "${System.currentTimeMillis()}-${openedCount.incrementAndGet()}.$WORKOUT_EXTENSION",
-        )
         var name = ""
+        var copy: File? = null
         val failure: String? = try {
             val (shown, size) = describe(uri)
             name = shown
-            if (!isWorkoutFileName(name)) {
+            val extension = openedExtension(name)
+            if (extension == null) {
                 nativeWorkoutFileOpened("", name)
                 return
             }
-            copyInto(uri, size, copy)
+            val target = File(
+                File(cacheDir, OPENED_FOLDER),
+                "${System.currentTimeMillis()}-${openedCount.incrementAndGet()}.$extension",
+            )
+            copy = target
+            copyInto(uri, size, target)
         } catch (e: Exception) {
             // IOException, SecurityException (grant gone), IllegalArgumentException (bad uri).
             e.message ?: e.javaClass.simpleName
         }
-        if (failure == null) {
-            nativeWorkoutFileOpened(copy.path, name)
+        val made = copy
+        if (failure == null && made != null) {
+            nativeWorkoutFileOpened(made.path, name)
         } else {
-            copy.delete()
-            nativeWorkoutFileOpenFailed(name, failure)
+            made?.delete()
+            nativeWorkoutFileOpenFailed(name, failure ?: "the file could not be copied")
         }
     }
 
@@ -888,9 +892,24 @@ class MainActivity : NativeActivity() {
          * Whether [name] ends in `.fpworkouts` (any case) after a name of at least one
          * character: the rule of `is_workout_file_name` in `crates/app/src/workout_file.rs`.
          */
-        fun isWorkoutFileName(name: String): Boolean {
+        fun isWorkoutFileName(name: String): Boolean = openedExtension(name) == WORKOUT_EXTENSION
+
+        /** A run file's extension: `EXTENSION` in `crates/app/src/run_file.rs`. */
+        const val RUN_EXTENSION = "fprun"
+
+        /**
+         * The extension of a file the app takes from outside, if [name] ends in one (any case)
+         * after a name of at least one character: a workout file's or a run file's. `null`:
+         * neither, the document is not copied.
+         */
+        fun openedExtension(name: String): String? {
             val dot = name.lastIndexOf('.')
-            return dot > 0 && name.substring(dot + 1).equals(WORKOUT_EXTENSION, ignoreCase = true)
+            if (dot <= 0) {
+                return null
+            }
+            val extension = name.substring(dot + 1)
+            return listOf(WORKOUT_EXTENSION, RUN_EXTENSION)
+                .firstOrNull { it.equals(extension, ignoreCase = true) }
         }
 
         fun tooBig(): String = "the file is too big (more than ${MAX_IMPORT_BYTES / (1024 * 1024)} MB)"

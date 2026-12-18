@@ -36,6 +36,8 @@ const MIME_MARK: &str = "<!-- FennecPace workout files";
 const MIME_PATH: &str = "mime/packages/fennecpace.xml";
 /// The type the entry opens.
 pub const MIME_TYPE: &str = "application/x-fennecpace-workouts";
+/// The type of a run file ([`crate::run_file`]), in the same [`MIME`] file.
+pub const RUN_MIME_TYPE: &str = "application/x-fennecpace-run";
 
 /// Where the directories come from; the environment in the app, fixed values in tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,7 +115,7 @@ fn entry_text(program: &Path) -> Option<String> {
          Keywords=treadmill;running;walking;fitness;workout;Bluetooth;FTMS;\n\
          StartupNotify=true\n\
          StartupWMClass=fennecpace\n\
-         MimeType={MIME_TYPE};\n\
+         MimeType={MIME_TYPE};{RUN_MIME_TYPE};\n\
          {MARK}\n"
     ))
 }
@@ -236,7 +238,9 @@ mod tests {
         assert_eq!(ensure(&places), Outcome::Written);
         let text = std::fs::read_to_string(entry(&places)).expect("entry");
         assert!(text.contains(&format!("Exec=\"{}\" %f\n", places.program.display())));
-        assert!(text.contains("MimeType=application/x-fennecpace-workouts;\n"));
+        assert!(text.contains(
+            "MimeType=application/x-fennecpace-workouts;application/x-fennecpace-run;\n"
+        ));
         assert!(text.contains("Icon=fennecpace\n"));
         assert!(text.contains("StartupWMClass=fennecpace\n"));
         assert_eq!(
@@ -367,9 +371,11 @@ mod tests {
     fn the_file_type_names_the_glob_the_parent_and_the_type_of_the_entry() {
         assert!(MIME.contains(&format!("<mime-type type=\"{MIME_TYPE}\">")));
         assert!(MIME.contains("<glob pattern=\"*.fpworkouts\"/>"));
+        assert!(MIME.contains(&format!("<mime-type type=\"{RUN_MIME_TYPE}\">")));
+        assert!(MIME.contains("<glob pattern=\"*.fprun\"/>"));
         assert!(MIME.contains("<sub-class-of type=\"application/json\"/>"));
         let packaged = include_str!("../../../packaging/linux/fennecpace.desktop");
-        assert!(packaged.contains(&format!("MimeType={MIME_TYPE};\n")));
+        assert!(packaged.contains(&format!("MimeType={MIME_TYPE};{RUN_MIME_TYPE};\n")));
         assert!(packaged.contains("Exec=fennecpace %f\n"));
     }
 

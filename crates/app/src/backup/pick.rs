@@ -62,6 +62,12 @@ pub trait ImportPicker: Send + Sync + std::fmt::Debug {
         self.pick(done);
     }
 
+    /// Starts a pick of a run file ([`crate::run_file`]); as [`Self::pick`], which it is
+    /// unless the platform's picker filters by file type.
+    fn pick_runs(&self, done: PickDone) {
+        self.pick(done);
+    }
+
     /// Where the file comes from, in one sentence for the Import row of "Your data".
     fn hint(&self) -> String;
 
@@ -142,6 +148,7 @@ pub type OpenDialog = fn() -> Picked;
 pub struct SystemDialog {
     open: OpenDialog,
     open_workouts: OpenDialog,
+    open_runs: OpenDialog,
     chooser: DataFolders,
 }
 
@@ -153,6 +160,7 @@ impl SystemDialog {
     pub fn new(folders: Vec<PathBuf>) -> Option<Self> {
         let mut dialog = Self::with_dialog(folders, crate::file_dialog::open_data_file)?;
         dialog.open_workouts = crate::file_dialog::open_workout_file;
+        dialog.open_runs = crate::file_dialog::open_run_file;
         Some(dialog)
     }
 
@@ -162,6 +170,7 @@ impl SystemDialog {
         DataFolders::new(folders).map(|chooser| Self {
             open,
             open_workouts: open,
+            open_runs: open,
             chooser,
         })
     }
@@ -181,6 +190,15 @@ impl ImportPicker for SystemDialog {
         crate::export::on_own_thread(
             "fennecpace-open-dialog",
             self.open_workouts,
+            done,
+            Picked::Unavailable,
+        );
+    }
+
+    fn pick_runs(&self, done: PickDone) {
+        crate::export::on_own_thread(
+            "fennecpace-open-dialog",
+            self.open_runs,
             done,
             Picked::Unavailable,
         );

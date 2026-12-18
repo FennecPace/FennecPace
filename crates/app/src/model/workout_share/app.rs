@@ -181,6 +181,10 @@ impl App {
             }
             Picked::File(file) => file,
         };
+        if !file.path.as_os_str().is_empty() && crate::run_file::is_run_file_name(&file.name) {
+            self.run_file_opened(file);
+            return;
+        }
         let named = !file.path.as_os_str().is_empty() && is_workout_file_name(&file.name);
         let refused = if !self.sharing_on() {
             Some(SWITCHED_OFF.to_owned())

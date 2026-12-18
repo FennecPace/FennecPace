@@ -34,6 +34,8 @@ fn run(n: u128, offset_s: u64, secs: u64) -> StoredRun {
     let start = UnixMillis(START + offset_s * 1000);
     StoredRun {
         info: RunInfo {
+            plan: None,
+            imported: false,
             id: RunId::from_u128(n),
             start,
             utc_offset: Some(UtcOffset::UTC),

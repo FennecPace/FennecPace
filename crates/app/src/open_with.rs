@@ -10,6 +10,9 @@
 //! [`crate::model::workout_share`]): not during a run, not over another import, and only a
 //! file whose name says it is a workout file.
 //!
+//! A run file (`*.fprun`, [`crate::run_file`]) takes the same door; the model tells it apart
+//! by its name and reads it as "Import run" does.
+//!
 //! A file can arrive before the controller exists (the file started the app): the [`Door`]
 //! keeps it until [`Door::attach`] gives it somewhere to go. One file waits at most; a later
 //! one replaces it, and the copy of the one replaced is removed.

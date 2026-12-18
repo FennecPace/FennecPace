@@ -48,6 +48,10 @@ export component WorkoutProfile inherits Rectangle {
     in property <int> highlight: -1;
     in property <int> highlight-block;
     in property <bool> detailed;
+    // A moment in the plan, as a vertical line: the bar it is in (-1 = none) and the share of
+    // that bar that is over.
+    in property <int> marker-bar: -1;
+    in property <float> marker-done;
     out property <int> hover-row: -1;
     // The block under the pointer right now. `hover-row` follows only once the pointer has
     // rested on it: a pointer crossing the chart would otherwise light every block it passes
@@ -404,5 +408,13 @@ export component WorkoutProfile inherits Rectangle {
             strong: true;
             color: Theme.warning;
         }
+    }
+
+    if root.marker-bar >= 0 && root.marker-bar < root.bars.length: Rectangle {
+        x: root.px(root.bars[root.marker-bar].start + root.bars[root.marker-bar].weight * clamp(root.marker-done, 0, 1)) - self.width / 2;
+        y: 0;
+        width: Theme.border-width-strong;
+        height: root.height;
+        background: Theme.text;
     }
 }

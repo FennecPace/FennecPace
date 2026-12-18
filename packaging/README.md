@@ -52,6 +52,11 @@ or hands it to the app that is running, which offers the import.
   Explorer (`SHChangeNotify`); the uninstaller removes the ProgID, and the extension while it
   still names it. The `.zip` registers nothing.
 
+Run files (`*.fprun`, a run for another FennecPace to open) go the same way: type
+`application/x-fennecpace-run` in the same `linux/fennecpace.xml` and in the desktop entry's
+`MimeType`, ProgID `FennecPace.RunFile` on Windows. The app takes one only while "Run files"
+is switched on.
+
 ## Signature of a release
 
 The release job writes `SHA256SUMS` and signs it: `SHA256SUMS.asc`, a detached OpenPGP

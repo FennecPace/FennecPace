@@ -10,4 +10,4 @@ Categories=Utility;
 Keywords=treadmill;running;walking;fitness;workout;Bluetooth;FTMS;
 StartupNotify=true
 StartupWMClass=fennecpace
-MimeType=application/x-fennecpace-workouts;
+MimeType=application/x-fennecpace-workouts;application/x-fennecpace-run;

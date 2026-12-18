@@ -552,6 +552,7 @@ fn history(w: &ui::AppWindow, n: &view::HistoryView, p: Option<&view::HistoryVie
             avg_hr: r.avg_hr,
             note: s(&r.note),
             simulated: r.simulated,
+            imported: r.imported,
         }),
         selected_index => set_selected_index,
         undo_text => set_undo_text,
@@ -559,6 +560,27 @@ fn history(w: &ui::AppWindow, n: &view::HistoryView, p: Option<&view::HistoryVie
         export_ok => set_export_ok,
         export_message => set_export_message,
         detail => set_detail via run_detail,
+        replay => set_replay via |r: &view::ReplayView| ui::ReplayView {
+            open: r.open,
+            playing: r.playing,
+            rate: r.rate,
+            at_ms: r.at_ms,
+            end_s: r.end_s,
+            distance_m: r.distance_m,
+            speed: r.speed,
+            incline: r.incline,
+            hr: r.hr,
+            previous_s: r.previous_s,
+            next_s: r.next_s,
+            step: ui::ReplayStep {
+                number: r.step.number,
+                count: r.step.count,
+                kind: r.step.kind.into(),
+                speed: r.step.speed,
+                left_s: r.step.left_s,
+                done: r.step.done,
+            },
+        },
     });
 }
 
@@ -586,6 +608,9 @@ fn run_detail(d: &view::RunDetail) -> ui::RunDetail {
             share: z.share,
         }),
         loading: d.loading,
+        plan: model(&d.plan, profile_bar),
+        plan_peak: d.plan_peak,
+        plan_note: s(&d.plan_note),
     }
 }
 
@@ -1169,13 +1194,24 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(History, on_dismiss_undo, || UiIntent::DismissRunUndo);
     on!(History, on_delete_all, || UiIntent::DeleteAllRuns);
     on!(History, on_export_run, |format| {
-        UiIntent::ExportRun(if format == 1 {
-            RunFormat::Tcx
-        } else {
-            RunFormat::Fit
+        UiIntent::ExportRun(match format {
+            1 => RunFormat::Tcx,
+            2 => RunFormat::Own,
+            _ => RunFormat::Fit,
         })
     });
     on!(History, on_dismiss_export, || UiIntent::DismissRunExport);
+    on!(History, on_import_run, || UiIntent::ImportRun);
+    on!(History, on_replay_open, || UiIntent::ReplayOpen);
+    on!(History, on_replay_close, || UiIntent::ReplayClose);
+    on!(History, on_replay_play, |on| UiIntent::ReplayPlay(on));
+    on!(History, on_replay_rate, |rate| UiIntent::ReplayRate(rate));
+    on!(History, on_replay_rate_step, |step| {
+        UiIntent::ReplayRateStep(step)
+    });
+    on!(History, on_replay_seek, |second| UiIntent::ReplaySeek(
+        second
+    ));
 
     on!(YourData, on_export_data, || UiIntent::ExportData);
     on!(YourData, on_import_data, || UiIntent::ImportData);

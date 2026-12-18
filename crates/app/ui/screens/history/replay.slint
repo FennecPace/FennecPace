@@ -1,0 +1,281 @@
+// The replay: a recorded run played back as it looked on the run screen. It covers the History
+// page. It only reads the recording and sends nothing to a treadmill, so it has no Stop.
+
+import { Format } from "../../format.slint";
+import { HrZone, ReplayView, RunDetail } from "../../types.slint";
+import {
+    Theme, Body, Button, ButtonKind, ButtonSize, IconName, Panel, ProgressBar, Scrim, Sheet, Slider, StatTile, StepColors, Title, WorkoutProfile,
+} from "../../components/kit.slint";
+import { HistoryFormat, RunDetailChart } from "parts.slint";
+
+export component ReplayScreen inherits Rectangle {
+    in property <bool> compact;
+    in property <RunDetail> detail;
+    in property <ReplayView> replay;
+    in property <[HrZone]> hr-zones;
+    in property <bool> hr-zones-enabled;
+    // The speed sheet is open.
+    in-out property <bool> speed-open;
+    callback close();
+    callback play(bool);
+    callback rate(int);
+    callback rate-step(int);
+    callback seek(int);
+
+    // "1.25x"
+    property <string> rate-text: floor(root.replay.rate / 100) + "." + Format.two-digits(mod(root.replay.rate, 100)) + "x";
+    property <bool> has-step: root.replay.step.number > 0;
+
+    background: Theme.background;
+    accessible-role: main;
+    accessible-label: "Replay";
+
+    // Nothing under the replay takes a touch.
+    TouchArea { }
+
+    VerticalLayout {
+        padding: Theme.space-page;
+        padding-top: root.compact ? Theme.space-md : Theme.space-page;
+        spacing: Theme.gap;
+
+        HorizontalLayout {
+            spacing: Theme.gap;
+
+            Button {
+                text: "Back";
+                icon: IconName.back;
+                kind: ButtonKind.ghost;
+                size: ButtonSize.small;
+                label: "Close the replay";
+                clicked => {
+                    root.close();
+                }
+            }
+
+            Title {
+                horizontal-stretch: 1;
+                min-width: 0;
+                text: root.detail.title;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        // What the run screen leads with: speed and pace, large.
+        HorizontalLayout {
+            spacing: Theme.gap;
+
+            StatTile {
+                value: Format.speed(root.replay.speed);
+                unit: Format.speed-unit();
+                value-color: Theme.speed-text;
+                scale: 1.6;
+            }
+
+            StatTile {
+                value: Format.pace-of-speed(root.replay.speed);
+                unit: "pace " + Format.pace-unit();
+                scale: 1.6;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.gap;
+
+            StatTile {
+                value: Format.duration(floor(root.replay.at-ms / 1000));
+                unit: "time";
+            }
+
+            StatTile {
+                value: Format.distance(root.replay.distance-m);
+                unit: Format.distance-unit();
+            }
+
+            StatTile {
+                value: HistoryFormat.bpm(root.replay.hr);
+                unit: "bpm";
+                value-color: root.replay.hr > 0 ? Theme.heart-rate : Theme.text-muted;
+            }
+
+            StatTile {
+                value: Format.incline-short(root.replay.incline) + " %";
+                unit: "incline";
+                value-color: Theme.incline-text;
+            }
+        }
+
+        if root.has-step: Panel {
+            title: "Step \{root.replay.step.number} of \{root.replay.step.count}";
+            note: Format.duration(root.replay.step.left-s) + " left";
+
+            Body {
+                text: StepColors.name(root.replay.step.kind)
+                    + (root.replay.step.speed > 0 ? " · target " + Format.speed(root.replay.step.speed) + " " + Format.speed-unit() : "");
+                overflow: elide;
+            }
+
+            ProgressBar {
+                progress: root.replay.step.done / 1000;
+                bar-color: StepColors.of(root.replay.step.kind);
+            }
+
+            if root.detail.plan.length > 0: WorkoutProfile {
+                height: 3 * Theme.space-lg;
+                bars: root.detail.plan;
+                peak: root.detail.plan-peak;
+                marker-bar: root.replay.step.number - 1;
+                marker-done: root.replay.step.done / 1000;
+            }
+        }
+
+        // A press or a drag on the chart jumps there.
+        RunDetailChart {
+            vertical-stretch: 1;
+            min-height: 4 * Theme.row-height;
+            detail: root.detail;
+            zone-bounds: root.hr-zones;
+            zones-enabled: root.hr-zones-enabled;
+            cursor-ms: root.replay.at-ms;
+            seekable: true;
+            seek(second) => {
+                root.seek(second);
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.gap;
+
+            Button {
+                fill: true;
+                text: "Previous";
+                label: root.has-step ? "Previous step" : "Previous lap";
+                clicked => {
+                    root.seek(root.replay.previous-s);
+                }
+            }
+
+            Button {
+                fill: true;
+                text: root.replay.playing ? "Pause" : "Play";
+                kind: ButtonKind.primary;
+                label: root.replay.playing ? "Pause the replay" : "Play the replay";
+                clicked => {
+                    root.play(!root.replay.playing);
+                }
+            }
+
+            Button {
+                fill: true;
+                text: "Next";
+                label: root.has-step ? "Next step" : "Next lap";
+                clicked => {
+                    root.seek(root.replay.next-s);
+                }
+            }
+
+            Button {
+                fill: true;
+                text: root.rate-text;
+                label: "Replay speed, " + root.rate-text;
+                clicked => {
+                    root.speed-open = true;
+                }
+            }
+        }
+    }
+
+    // The speed, over the replay: it plays on behind the sheet.
+    if root.speed-open: Scrim {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if root.speed-open: VerticalLayout {
+        property <length> sheet-width: min(root.width - 2 * Theme.space-page, 480px * Theme.zoom);
+
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        alignment: root.compact ? end : center;
+        padding-left: (root.width - self.sheet-width) / 2;
+        padding-right: self.padding-left;
+        padding-bottom: root.compact ? Theme.space-page : 0;
+
+        Sheet {
+            title: "Replay speed";
+
+            // The value over a slider, minus and plus in steps of 0.05, and the usual ones.
+            VerticalLayout {
+                spacing: Theme.space-xs;
+
+                Body {
+                    text: root.rate-text;
+                    strong: true;
+                    horizontal-alignment: center;
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.gap;
+
+                    Button {
+                        round: true;
+                        icon: IconName.minus;
+                        size: ButtonSize.small;
+                        label: "Slower";
+                        enabled: root.replay.rate > 25;
+                        clicked => {
+                            root.rate-step(-5);
+                        }
+                    }
+
+                    Slider {
+                        minimum: 25;
+                        maximum: 300;
+                        value: root.replay.rate;
+                        label: "Replay speed";
+                        changed-to(rate) => {
+                            root.rate(round(rate / 5) * 5);
+                        }
+                    }
+
+                    Button {
+                        round: true;
+                        icon: IconName.plus;
+                        size: ButtonSize.small;
+                        label: "Faster";
+                        enabled: root.replay.rate < 300;
+                        clicked => {
+                            root.rate-step(5);
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+
+                for preset in [{ rate: 100, text: "1.0" }, { rate: 125, text: "1.25" }, { rate: 150, text: "1.5" }, { rate: 200, text: "2.0" }, { rate: 300, text: "3.0" }]: Button {
+                    fill: true;
+                    size: ButtonSize.small;
+                    text: preset.text;
+                    label: "Replay speed " + preset.text;
+                    selected: root.replay.rate == preset.rate;
+                    clicked => {
+                        root.rate(preset.rate);
+                    }
+                }
+            }
+
+            Button {
+                text: "Close";
+                clicked => {
+                    root.speed-open = false;
+                }
+            }
+        }
+    }
+}

@@ -171,7 +171,8 @@ pub enum UiIntent {
     /// Absolute speed, 0.01 km/h.
     RequestSpeed(i32),
     /// Relative speed, 0.01 km/h, 10 per press. On a machine that counts in miles per hour a
-    /// press is 0.1 mph.
+    /// press is 0.1 mph, and so it is, as near as the machine's steps allow, if the app
+    /// displays miles.
     RequestSpeedDelta(i32),
     /// Absolute incline, 0.1 %.
     RequestIncline(i32),
@@ -428,6 +429,20 @@ pub enum UiIntent {
     ExportRun(RunFormat),
     /// History: the export sheet was closed; its result is let go.
     DismissRunExport,
+    /// History: pick a run file and add its run to the list.
+    ImportRun,
+    /// History: play the selected run back on its chart, from its start.
+    ReplayOpen,
+    /// History: end the replay.
+    ReplayClose,
+    /// History: play (`true`) or pause the replay.
+    ReplayPlay(bool),
+    /// History: replay speed in hundredths (100: real time).
+    ReplayRate(i32),
+    /// History: replay speed up or down, to the next multiple of this step.
+    ReplayRateStep(i32),
+    /// History: jump to this second of the run.
+    ReplaySeek(i32),
     /// Run summary: close it. The run was saved when the belt stopped and stays in the History.
     FinishRun,
     /// Run summary: delete the run it shows, for good, and close it.
@@ -656,6 +671,8 @@ pub enum Input {
     /// The result of the last [`Command::ExportRun`]: where the file went in plain words, or
     /// why there is none.
     RunExported(Result<String, String>),
+    /// A picked run file was read: its run, or why there is none, in plain words.
+    RunFile(Result<Box<crate::model::history::StoredRun>, String>),
     /// The result of [`Command::ExportData`].
     DataExported(Result<String, String>),
     /// The user closed the "Save as" dialog of an export of this kind without choosing:
@@ -854,6 +871,19 @@ pub enum Command {
     /// Write these workouts into one workout file ([`crate::workout_file`]) where the user
     /// finds it and report [`Input::WorkoutFile`] with the result.
     ExportWorkouts(Vec<Workout>),
+    /// Have the platform pick a run file, read and check it and report [`Input::RunFile`].
+    /// Nothing is written.
+    FindRunFile,
+    /// Read and check this run file, handed to the app from outside, and report
+    /// [`Input::RunFile`]; a `copy` made for the app is removed.
+    OpenRunFile {
+        /// Where it is.
+        path: std::path::PathBuf,
+        /// How it is shown to the user.
+        name: String,
+        /// It is a copy made for the app.
+        copy: bool,
+    },
     /// Have the platform pick a workout file (Android: the system's picker), read and check it
     /// and report [`Input::WorkoutFile`]; or (the desktop) list the workout files found for
     /// the app's own chooser. Nothing is written.

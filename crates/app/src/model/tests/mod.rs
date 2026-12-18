@@ -37,6 +37,7 @@ mod profiles;
 mod quick;
 mod ramp_lead;
 mod replay;
+mod run_files;
 mod safety;
 mod safety_notice;
 mod saved;
@@ -170,6 +171,8 @@ pub struct Rig {
     pub workout_files: Vec<Vec<u8>>,
     /// What a pick of a workout file answers; `None`: no answer yet (the test sends it).
     pub workout_pick: Option<super::workout_share::FileAnswer>,
+    /// What the next pick of a run file is answered with; `None`: the pick is cancelled.
+    pub run_pick: Option<Result<Box<super::history::StoredRun>, String>>,
 }
 
 /// The exporter of [`Rig`]: keeps the files, or fails as told.
@@ -273,6 +276,7 @@ impl Rig {
             export_later: false,
             workout_files: Vec::new(),
             workout_pick: None,
+            run_pick: None,
         }
     }
 
@@ -492,6 +496,12 @@ impl Rig {
                 let _ = std::fs::remove_file(path);
                 Vec::new()
             }
+            Command::FindRunFile | Command::OpenRunFile { .. } => self
+                .run_pick
+                .take()
+                .map(Input::RunFile)
+                .into_iter()
+                .collect(),
             Command::FindWorkoutFile | Command::OpenWorkoutFile { .. } => self
                 .workout_pick
                 .take()

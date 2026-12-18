@@ -118,6 +118,7 @@ pub mod open_with;
 pub mod persist;
 pub mod pin;
 pub mod run_export;
+pub mod run_file;
 pub mod runlog;
 pub mod screen;
 mod search;

@@ -104,7 +104,7 @@
                     android:host="receive"
                     android:scheme="fennecpace" />
             </intent-filter>
-            <!-- Workout files (*.fpworkouts) that another app opens ("Open with") or shares
+            <!-- Workout files (*.fpworkouts) and run files (*.fprun) that another app opens ("Open with") or shares
                  with this one. Only content:// addresses: a file:// path needs a storage
                  permission the app does not have. Not BROWSABLE: no web page can start it.
                  The app copies the document with the import's size limit, decides by its
@@ -144,6 +144,11 @@
                 <data android:pathPattern=".*\\..*\\..*\\.fpworkouts" />
                 <data android:pathPattern=".*\\..*\\..*\\..*\\.fpworkouts" />
                 <data android:pathSuffix=".fpworkouts" />
+                <data android:pathPattern=".*\\.fprun" />
+                <data android:pathPattern=".*\\..*\\.fprun" />
+                <data android:pathPattern=".*\\..*\\..*\\.fprun" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.fprun" />
+                <data android:pathSuffix=".fprun" />
             </intent-filter>
             <!-- 3. No type at all: the same address rule. -->
             <intent-filter>
@@ -156,6 +161,11 @@
                 <data android:pathPattern=".*\\..*\\..*\\.fpworkouts" />
                 <data android:pathPattern=".*\\..*\\..*\\..*\\.fpworkouts" />
                 <data android:pathSuffix=".fpworkouts" />
+                <data android:pathPattern=".*\\.fprun" />
+                <data android:pathPattern=".*\\..*\\.fprun" />
+                <data android:pathPattern=".*\\..*\\..*\\.fprun" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.fprun" />
+                <data android:pathSuffix=".fprun" />
             </intent-filter>
         </activity>
 

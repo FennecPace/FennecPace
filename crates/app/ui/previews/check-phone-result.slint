@@ -20,7 +20,7 @@ export component Preview inherits Window {
         Check.verdict-title = "Should work with FennecPace";
         Check.verdict-text = "It says it takes speed and incline targets. This is what the treadmill says about itself; the control test shows whether it does it.";
         Check.can-test = true;
-        Check.contents = "The file holds what the treadmill reports (services, features, ranges), its advertised name, the data packets it sent while the check listened and during a control test (speed, incline, distance and, if the treadmill measures it, heart rate), the test's steps, this app's version and your operating system. The Bluetooth address and the serial number are removed.";
+        Check.contents = "In the file:\n• the treadmill's name and what it says it can do\n• what it sent during the test: speed, incline, distance, and heart rate if it measures it\n• each step of the test and its result\n• the app's version and your operating system\n\nNot in the file: the Bluetooth address and the serial number.";
     }
 
     AppRoot {

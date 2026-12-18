@@ -141,6 +141,11 @@ export component RunChart inherits Rectangle {
     // A marker with the value on the latest heart-rate reading (the live end of a run).
     in property <bool> show-current: !root.show-time-axis;
     in property <string> empty-text: "The chart fills in as you run.";
+    // A replay's moment in the run, milliseconds of active time: a vertical line. -1: none.
+    in property <int> cursor-ms: -1;
+    // A press or a drag on the plot asks for that second of the run (`seek`).
+    in property <bool> seekable: false;
+    callback seek(/* second */ int);
 
     property <bool> zones-on: root.show-hr && root.show-zones && root.hr-zones.length >= 5;
     property <int> last: root.points.length - 1;
@@ -568,5 +573,33 @@ export component RunChart inherits Rectangle {
     if root.points.length == 0: Caption {
         text: root.empty-text;
         font-size: root.font-size;
+    }
+
+    if root.cursor-ms >= 0 && root.points.length > 0: Rectangle {
+        x: root.snap(root.plot-x + root.plot-w * min(1, root.cursor-ms / 1000 / root.t-end)) - self.width / 2;
+        y: root.plot-y;
+        width: Theme.border-width-strong;
+        height: root.plot-h;
+        background: Theme.text;
+    }
+
+    if root.seekable && root.points.length > 0: TouchArea {
+        x: root.plot-x;
+        y: root.plot-y;
+        width: root.plot-w;
+        height: root.plot-h;
+
+        function ask() {
+            root.seek(round(root.t-end * max(0, min(1, self.mouse-x / max(1px, self.width)))));
+        }
+
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                self.ask();
+            }
+        }
+        moved => {
+            self.ask();
+        }
     }
 }

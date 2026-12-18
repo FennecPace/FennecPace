@@ -9,11 +9,12 @@
 // - wide (2560 px class): run list, detail with a large chart and the zones under it, laps in
 //   a column of their own.
 
-import { HrZone, RunDetail, RunSummary } from "../types.slint";
+import { HrZone, ReplayView, RunDetail, RunSummary } from "../types.slint";
 import {
     Theme, IconName, Banner, Button, ButtonKind, ButtonSize, PageHeader, Panel, Scrim, Sheet, Title, Tone,
 } from "../components/kit.slint";
-import { DeleteRunButton, DetailColumn, DetailWide, ExportRunButton, HistoryEmpty, RunList } from "history/parts.slint";
+import { DeleteRunButton, DetailColumn, DetailWide, ExportRunButton, HistoryEmpty, ReplayRunButton, RunList } from "history/parts.slint";
+import { ReplayScreen } from "history/replay.slint";
 
 // The undo notice after a run was deleted.
 component UndoBanner inherits Banner {
@@ -41,6 +42,13 @@ component UndoBanner inherits Banner {
             root.dismiss();
         }
     }
+}
+
+// "Import run" in the page header: a run file from a coach's athlete or another device.
+component ImportRunButton inherits Button {
+    text: "Import run";
+    label: "Import a run from a file";
+    size: ButtonSize.small;
 }
 
 // "Delete all" in the page header.
@@ -79,6 +87,17 @@ export component HistoryPage inherits Rectangle {
     in property <string> export-message;
     callback export-run(/* format */ int);
     callback dismiss-export();
+    // "Import run" in the header: picks a run file and lists its run.
+    callback import-run();
+    // Replay of the selected run, and its speed sheet.
+    in-out property <bool> replay-speed-open;
+    in property <ReplayView> replay;
+    callback replay-open();
+    callback replay-close();
+    callback replay-play(bool);
+    callback replay-rate(int);
+    callback replay-rate-step(int);
+    callback replay-seek(int);
 
     // Page width from the window (not from this element, which would loop through layout).
     property <length> page-width: Theme.window-width - (Theme.window-width < Theme.rail-breakpoint ? Theme.rail-width : Theme.sidebar-width);
@@ -115,6 +134,16 @@ export component HistoryPage inherits Rectangle {
         PageHeader {
             title: "History";
             subtitle: root.empty ? "" : root.note;
+
+            VerticalLayout {
+                alignment: center;
+
+                ImportRunButton {
+                    clicked => {
+                        root.import-run();
+                    }
+                }
+            }
 
             if !root.empty: VerticalLayout {
                 alignment: center;
@@ -184,6 +213,9 @@ export component HistoryPage inherits Rectangle {
                 export => {
                     root.export-open = true;
                 }
+                replay-open => {
+                    root.replay-open();
+                }
             }
 
             if !root.wide: DetailColumn {
@@ -199,6 +231,9 @@ export component HistoryPage inherits Rectangle {
                 export => {
                     root.export-open = true;
                 }
+                replay-open => {
+                    root.replay-open();
+                }
             }
         }
     }
@@ -213,6 +248,16 @@ export component HistoryPage inherits Rectangle {
         PageHeader {
             title: "History";
             subtitle: root.empty ? "" : root.note;
+
+            VerticalLayout {
+                alignment: center;
+
+                ImportRunButton {
+                    clicked => {
+                        root.import-run();
+                    }
+                }
+            }
 
             if !root.empty: VerticalLayout {
                 alignment: center;
@@ -259,10 +304,11 @@ export component HistoryPage inherits Rectangle {
         spacing: Theme.space-sm;
 
         HorizontalLayout {
-            spacing: Theme.gap;
+            spacing: Theme.space-sm;
 
+            // The arrow alone: with three buttons beside it there is no room for a word at 360 px.
             Button {
-                text: "History";
+                round: true;
                 icon: IconName.back;
                 kind: ButtonKind.ghost;
                 size: ButtonSize.small;
@@ -274,6 +320,12 @@ export component HistoryPage inherits Rectangle {
 
             Rectangle {
                 horizontal-stretch: 1;
+            }
+
+            if root.detail.chart.length > 1: ReplayRunButton {
+                clicked => {
+                    root.replay-open();
+                }
             }
 
             ExportRunButton {
@@ -350,6 +402,15 @@ export component HistoryPage inherits Rectangle {
                 }
             }
 
+            // For another FennecPace: the run as the History shows it, its plan included.
+            Button {
+                text: "FennecPace run file";
+                enabled: !root.export-busy;
+                clicked => {
+                    root.export-run(2);
+                }
+            }
+
             // One status in a fixed place: what happens, then where the file went or why
             // there is none (pick a format again to retry).
             Banner {
@@ -409,6 +470,37 @@ export component HistoryPage inherits Rectangle {
                     root.confirm-all = false;
                 }
             }
+        }
+    }
+
+    // ---------------------------------------------------------------- replay
+
+    if root.replay.open && !root.empty: ReplayScreen {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        compact: root.compact;
+        detail: root.detail;
+        replay: root.replay;
+        speed-open <=> root.replay-speed-open;
+        hr-zones: root.hr-zones;
+        hr-zones-enabled: root.hr-zones-enabled;
+        close => {
+            root.replay-speed-open = false;
+            root.replay-close();
+        }
+        play(on) => {
+            root.replay-play(on);
+        }
+        rate(rate) => {
+            root.replay-rate(rate);
+        }
+        rate-step(step) => {
+            root.replay-rate-step(step);
+        }
+        seek(second) => {
+            root.replay-seek(second);
         }
     }
 }

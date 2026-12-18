@@ -545,6 +545,28 @@ export component AppRoot inherits Rectangle {
                     dismiss-export => {
                         History.dismiss-export();
                     }
+                    import-run => {
+                        History.import-run();
+                    }
+                    replay: History.replay;
+                    replay-open => {
+                        History.replay-open();
+                    }
+                    replay-close => {
+                        History.replay-close();
+                    }
+                    replay-play(on) => {
+                        History.replay-play(on);
+                    }
+                    replay-rate(rate) => {
+                        History.replay-rate(rate);
+                    }
+                    replay-rate-step(step) => {
+                        History.replay-rate-step(step);
+                    }
+                    replay-seek(second) => {
+                        History.replay-seek(second);
+                    }
                 }
 
                 if Nav.page == Page.settings: SettingsPage {

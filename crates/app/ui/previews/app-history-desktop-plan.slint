@@ -1,0 +1,35 @@
+// Preview only: History with run files on: the plan of the opened run, "Import run", an
+// imported run in the list.
+
+import { History, Nav } from "../globals.slint";
+import { Page, StepKind } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.history;
+        History.runs = [
+            { id: "r5", date: "Wed 9 Dec", name: "Hill pyramid", distance-m: 5620, duration-s: 1920, avg-hr: 152 },
+            { id: "r4", date: "Mon 7 Dec", name: "Sets", distance-m: 9690, duration-s: 3900, avg-hr: 158, imported: true },
+            { id: "r3", date: "Sat 5 Dec", name: "Free run", distance-m: 4100, duration-s: 1507, avg-hr: 144 },
+        ];
+        History.detail.plan-note = "stopped in step 7 of 9";
+        History.detail.plan-peak = 1250;
+        History.detail.plan = [
+            { weight: 300, start: 0, speed: 600, keeps-incline: true, kind: StepKind.warmup, row: 0, block: 0, levels: 1 },
+            { weight: 120, start: 300, speed: 1250, keeps-incline: true, kind: StepKind.work, row: 2, block: 2, rounds: 3, group-weight: 900 },
+            { weight: 180, start: 420, speed: 800, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+            { weight: 120, start: 600, speed: 1250, keeps-incline: true, kind: StepKind.work, row: 2, block: 2 },
+            { weight: 180, start: 720, speed: 800, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+            { weight: 120, start: 900, speed: 1250, keeps-incline: true, kind: StepKind.work, row: 2, block: 2 },
+            { weight: 180, start: 1020, speed: 800, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+            { weight: 300, start: 1200, speed: 600, keeps-incline: true, kind: StepKind.cooldown, row: 4, block: 0 },
+        ];
+    }
+
+    AppRoot {
+    }
+}

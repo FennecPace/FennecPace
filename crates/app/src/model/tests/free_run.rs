@@ -356,6 +356,32 @@ fn plus_and_minus_step_a_tenth_of_a_mile_on_a_machine_that_counts_in_miles() {
 }
 
 #[test]
+fn each_press_changes_the_display_in_miles_on_a_machine_that_counts_in_kilometres() {
+    let settings = Settings {
+        units: Units::Imperial,
+        cap_speed: 1050,
+        ..super::rig_settings()
+    };
+    let mut rig = Rig::with(
+        settings,
+        Some("simulated-treadmill"),
+        SimConfig::full_control(),
+    );
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(1000)); // 6.2 mph
+    rig.advance(secs(40));
+    // 6.3, 6.4, 6.5, 6.4 mph, and the limit of 10.5 km/h holds.
+    for (delta, sent) in [(10, 1010), (10, 1030), (10, 1050), (-10, 1030), (20, 1050)] {
+        let from = rig.write_count();
+        rig.ui(UiIntent::RequestSpeedDelta(delta));
+        rig.advance(secs(5));
+        assert_eq!(last_speed_written(&rig, from), Some(sent), "{delta}");
+    }
+}
+
+#[test]
 fn a_quick_speed_goes_to_the_nearest_tenth_of_a_mile_and_its_button_is_marked() {
     use crate::model::view::QuickState;
     let mut rig = run_on_a_machine_in_miles(Units::Metric, 2000);

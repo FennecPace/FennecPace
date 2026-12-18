@@ -501,3 +501,85 @@ export component Stepper {
         }
     }
 }
+
+// A value picked along a line: a press or a drag anywhere on it. For a rough choice in a range;
+// a value that has to be exact is a `Stepper`.
+//   minimum, maximum, value   whole numbers
+//   label                     what it sets, for screen readers
+//   changed-to(int)           the value asked for, only when it differs from `value`
+//
+//     Slider { minimum: 1; maximum: 30; value: rate; label: "Speed"; changed-to(v) => { ... } }
+export component Slider inherits Rectangle {
+    in property <int> minimum: 0;
+    in property <int> maximum: 100;
+    in property <int> value;
+    in property <string> label;
+    callback changed-to(int);
+
+    property <length> knob: Theme.space-lg;
+    property <length> track-w: max(1px, root.width - root.knob);
+    property <float> share: clamp((root.value - root.minimum) / max(1, root.maximum - root.minimum), 0, 1);
+
+    function ask(value: int) {
+        if (value != root.value && value >= root.minimum && value <= root.maximum) {
+            root.changed-to(value);
+        }
+    }
+
+    min-height: ButtonMetrics.height(ButtonSize.small);
+    preferred-height: self.min-height;
+    min-width: 4 * root.knob;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: "\{root.value}";
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: 1;
+    accessible-action-increment => {
+        root.ask(root.value + 1);
+    }
+    accessible-action-decrement => {
+        root.ask(root.value - 1);
+    }
+
+    Rectangle {
+        x: root.knob / 2;
+        width: root.track-w;
+        height: Theme.space-xs;
+        border-radius: self.height / 2;
+        background: Theme.control-border;
+    }
+
+    Rectangle {
+        x: root.knob / 2;
+        width: root.track-w * root.share;
+        height: Theme.space-xs;
+        border-radius: self.height / 2;
+        background: Theme.primary;
+    }
+
+    Rectangle {
+        x: root.track-w * root.share;
+        width: root.knob;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.text;
+    }
+
+    touch := TouchArea {
+        function pick() {
+            root.ask(root.minimum + round((root.maximum - root.minimum) * clamp((self.mouse-x - root.knob / 2) / root.track-w, 0, 1)));
+        }
+
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                self.pick();
+            }
+        }
+        moved => {
+            self.pick();
+        }
+    }
+}

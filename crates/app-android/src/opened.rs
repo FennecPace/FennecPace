@@ -9,8 +9,11 @@
 //! be offered now, the driver reads and checks it and removes the copy, and the import sheet
 //! asks the user.
 //!
-//! A document whose name does not end in `.fpworkouts` is not copied: the activity hands over
-//! its name with an empty path, and the model says it is not a workout file. Nothing here
+//! A run file (`*.fprun`, `fennecpace::run_file`) comes the same way and is told apart by its
+//! name in the model.
+//!
+//! A document whose name ends in neither `.fpworkouts` nor `.fprun` is not copied: the
+//! activity hands over its name with an empty path, and the model says it is not a workout file. Nothing here
 //! reads the file or trusts its name. Nothing here reaches a treadmill.
 
 use std::sync::{Mutex, PoisonError};

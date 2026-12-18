@@ -92,7 +92,7 @@ treadmill. The app finds out by itself when it connects.
 | km/h | km/h | 0.1 km/h | 10.0, then 10.1 km/h |
 | mph | mph | 0.1 mph | 8.2, then 8.3 mph |
 | mph | km/h | 0.1 mph | The app goes from 13.2 to 13.4 km/h, the treadmill from 8.2 to 8.3 mph |
-| km/h | mph | 0.1 km/h | The treadmill goes from 10.0 to 10.1 km/h; the number in the app may stay the same |
+| km/h | mph | 0.1 mph | The app goes from 6.2 to 6.3 mph, the treadmill from 10.0 to 10.1 km/h (some presses are 0.2 km/h) |
 
 On a treadmill that counts in miles, the quick buttons go to the nearest 0.1 mph. Workouts always send the
 exact speed, so the treadmill's display can differ a little from the plan.

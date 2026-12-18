@@ -46,6 +46,7 @@ use fennecpace_scan::sim::Profile;
 use fennecpace_scan::verdict::{Assessment, Facts, Verdict, after_test, assess, ended_words};
 
 use super::fields::{incline_label, speed_label};
+use super::miles;
 use super::steering::{self, ControlFacts, Habits, StartWay};
 use super::types::{DeviceId, Units};
 use super::view::{CheckStage, CheckVerdict, CheckView, ConsoleAsk, Fact, StepMark, TestRow, int};
@@ -1466,13 +1467,7 @@ impl Check {
                 .position(|p| *p == self.profile)
                 .unwrap_or(0)),
             listen_s: int(LISTEN.as_secs()),
-            contents: "The file holds what the treadmill reports (services, features, ranges), \
-                       its advertised name, the data packets it sent while the check listened \
-                       and during a control test (speed, incline, distance and, if the \
-                       treadmill measures it, heart rate), the test's steps, this app's \
-                       version and your operating system. The Bluetooth address and the \
-                       serial number are removed."
-                .to_owned(),
+            contents: CONTENTS.to_owned(),
             ..CheckView::default()
         };
         match &self.phase {
@@ -1604,8 +1599,53 @@ fn fact(key: &str, value: impl Into<String>) -> Fact {
 }
 
 /// A Treadmill Data field name of the report in plain words.
-fn field_words(name: &str) -> String {
-    name.replace('_', " ")
+/// What the exported report holds, and what was taken out.
+const CONTENTS: &str = "In the file:\n\
+    • the treadmill's name and what it says it can do\n\
+    • what it sent during the test: speed, incline, distance, and heart rate if it measures it\n\
+    • each step of the test and its result\n\
+    • the app's version and your operating system\n\n\
+    Not in the file: the Bluetooth address and the serial number.";
+
+/// The live values in plain words, the ones a runner looks for first. Several fields that are one
+/// thing to the user share a word.
+fn live_words(fields: &[String]) -> String {
+    const WORDS: [(&str, &[&str]); 11] = [
+        ("Speed", &["instantaneous_speed"]),
+        ("incline", &["inclination", "ramp_angle_setting"]),
+        ("distance", &["total_distance"]),
+        ("time", &["elapsed_time"]),
+        ("heart rate", &["heart_rate"]),
+        (
+            "energy",
+            &["total_energy", "energy_per_hour", "energy_per_minute"],
+        ),
+        ("pace", &["instantaneous_pace", "average_pace"]),
+        ("average speed", &["average_speed"]),
+        (
+            "climb",
+            &["positive_elevation_gain", "negative_elevation_gain"],
+        ),
+        ("time left", &["remaining_time"]),
+        ("power", &["power_output", "force_on_belt"]),
+    ];
+    let known = |field: &str| WORDS.iter().any(|(_, names)| names.contains(&field));
+    let mut words: Vec<String> = WORDS
+        .iter()
+        .filter(|(_, names)| fields.iter().any(|f| names.contains(&f.as_str())))
+        .map(|(word, _)| (*word).to_owned())
+        .collect();
+    words.extend(
+        fields
+            .iter()
+            .filter(|f| !known(f))
+            .map(|f| f.replace('_', " ")),
+    );
+    if words.is_empty() {
+        "None".to_owned()
+    } else {
+        words.join(", ")
+    }
 }
 
 fn result_view(
@@ -1643,7 +1683,23 @@ fn result_view(
         return;
     }
     let range = |low: String, high: String, step: String| format!("{low} to {high}, step {step}");
+    // The treadmill's own unit, whatever the app displays: its step would be rounded otherwise.
+    let own_units = facts.speed_range.map(|(_, _, step)| {
+        if miles::is_tenth_of_a_mile(step) {
+            Units::Imperial
+        } else {
+            Units::Metric
+        }
+    });
     view.facts = vec![
+        fact(
+            "Treadmill counts in",
+            match own_units {
+                Some(Units::Imperial) => "mph",
+                Some(Units::Metric) => "km/h",
+                None => "Not reported",
+            },
+        ),
         fact(
             "Speed range",
             facts.speed_range.map_or_else(
@@ -1652,7 +1708,7 @@ fn result_view(
                     range(
                         speed_text(i32::from(low), units),
                         speed_text(i32::from(high), units),
-                        speed_text(i32::from(step), units),
+                        speed_text(i32::from(step), own_units.unwrap_or(units)),
                     )
                 },
             ),
@@ -1693,25 +1749,13 @@ fn result_view(
                 "None received".to_owned()
             } else {
                 format!(
-                    "{} packets in {} s",
+                    "Yes, {} updates in {} s",
                     facts.data_packets,
                     facts.listened_ms.div_ceil(1000)
                 )
             },
         ),
-        fact(
-            "Live values seen",
-            if facts.live_fields.is_empty() {
-                "None".to_owned()
-            } else {
-                facts
-                    .live_fields
-                    .iter()
-                    .map(|f| field_words(f))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            },
-        ),
+        fact("It sends", live_words(&facts.live_fields)),
     ];
 }
 
@@ -1966,6 +2010,29 @@ mod tests {
 
     fn bounds(low: i32, high: i32, step: i32) -> Bounds {
         Bounds { low, high, step }
+    }
+
+    #[test]
+    fn live_values_are_named_in_plain_words_once_each() {
+        let words = |fields: &[&str]| {
+            live_words(&fields.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>())
+        };
+        assert_eq!(words(&[]), "None");
+        assert_eq!(
+            words(&[
+                "elapsed_time",
+                "inclination",
+                "instantaneous_speed",
+                "ramp_angle_setting",
+                "total_distance",
+            ]),
+            "Speed, incline, distance, time"
+        );
+        // Anything without a word of its own is still named.
+        assert_eq!(
+            words(&["metabolic_equivalent", "heart_rate"]),
+            "heart rate, metabolic equivalent"
+        );
     }
 
     #[test]

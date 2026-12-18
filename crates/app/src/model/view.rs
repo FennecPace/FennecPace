@@ -808,6 +808,8 @@ pub struct RunSummary {
     pub avg_hr: i32,
     pub note: String,
     pub simulated: bool,
+    /// Read from a run file, not recorded here.
+    pub imported: bool,
 }
 
 /// `RunFinished`: the summary of the run that just ended.
@@ -850,6 +852,13 @@ pub struct RunDetail {
     pub max_incline: i32,
     pub zone_times: Vec<ZoneTime>,
     pub loading: bool,
+    /// The plan of the run as the editor's chart draws it; empty for a free run and for a run
+    /// saved before plans were kept.
+    pub plan: Vec<ProfileBar>,
+    /// Fastest planned belt speed, 0.01 km/h.
+    pub plan_peak: i32,
+    /// How far the run got in the plan, "" without one.
+    pub plan_note: String,
 }
 
 /// `ZoneTime`.
@@ -927,6 +936,47 @@ pub struct HistoryView {
     pub export_ok: bool,
     /// Where the exported file went, or why there is none; "" before an export.
     pub export_message: String,
+    pub replay: ReplayView,
+}
+
+/// `ReplayView`: the replay of the selected run, the recorded values at its moment.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `ReplayView` in ui/types.slint")]
+pub struct ReplayView {
+    pub open: bool,
+    pub playing: bool,
+    /// Speed in hundredths, 100 = real time.
+    pub rate: i32,
+    /// The moment shown, milliseconds of active time.
+    pub at_ms: i32,
+    /// End of the recording, seconds.
+    pub end_s: i32,
+    pub distance_m: i32,
+    /// 0.01 km/h.
+    pub speed: i32,
+    /// 0.1 %.
+    pub incline: i32,
+    /// bpm, 0 = none.
+    pub hr: i32,
+    pub step: ReplayStep,
+    /// Where "previous" and "next" jump to: seconds of the run.
+    pub previous_s: i32,
+    pub next_s: i32,
+}
+
+/// `ReplayStep`: the plan's step at the replay's moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `ReplayStep` in ui/types.slint")]
+pub struct ReplayStep {
+    /// From 1; 0 = no plan.
+    pub number: i32,
+    pub count: i32,
+    pub kind: StepKind,
+    /// Target, 0.01 km/h; 0 = keeps the speed.
+    pub speed: i32,
+    pub left_s: i32,
+    /// Share of the step that is over, 0 to 1000.
+    pub done: i32,
 }
 
 /// `FeatureFlag`.

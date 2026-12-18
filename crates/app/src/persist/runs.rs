@@ -26,7 +26,11 @@
 //! recorded, in seconds east (added later: files without it load, and the app takes the
 //! offset from the platform for them; a value beyond ±18 h is ignored the same way). `start-ms`
 //! stays the unambiguous instant. `kind` is `free-run` or `workout`; `workout-id`, `ascent-m`, `max-incline-deci-percent`,
-//! `avg-hr-bpm`, `max-hr-bpm` and `energy-kcal` are left out when unknown. `pauses` lists when
+//! `avg-hr-bpm`, `max-hr-bpm` and `energy-kcal` are left out when unknown. After a workout,
+//! `plan` holds it as it was started: `{"steps-done":7,"steps":12,"completed":false,
+//! "blocks":[...]}`, the blocks as `workouts.json` writes them, pace zones already turned into
+//! the speeds of that day (added later: files without it load and show no plan; a plan this
+//! version cannot read is dropped and the run still loads). `pauses` lists when
 //! the run's timers stood still, in order, as `[moving time when it began, length]` in ms; it
 //! was added after the first files were written, which have no `pauses` key (only the total
 //! `paused-ms` is known for them; they still load). `series` holds the
@@ -59,8 +63,9 @@ use fennecpace_core::workout::model::WorkoutId;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
+use super::workouts::{BlockDto, block, block_dto};
 use super::{Unread, read_text};
-use crate::model::history::{MAX_RUNS, Pause, RunInfo, StoredRun};
+use crate::model::history::{MAX_RUNS, Pause, RunInfo, RunPlan, StoredRun};
 use crate::model::local_time::{self, UtcOffset};
 
 /// Directory name inside the settings directory.
@@ -108,6 +113,9 @@ struct FileDto<S> {
     workout_id: Option<String>,
     #[serde(default)]
     simulated: bool,
+    /// Read from a run file, not recorded on this device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    imported: bool,
     totals: TotalsDto,
     correction: CorrectionDto,
     laps: Vec<LapDto>,
@@ -115,9 +123,24 @@ struct FileDto<S> {
     /// kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pauses: Option<Vec<(u64, u64)>>,
+    /// The workout as it was started; `None` for a free run and in files written before
+    /// plans were kept.
+    /// Kept as read: a plan this version cannot make sense of must not cost the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan: Option<serde_json::Value>,
     #[serde(default)]
     series_columns: Vec<String>,
     series: S,
+}
+
+/// The plan of a run: the blocks as `workouts.json` writes them.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct PlanDto {
+    steps_done: u64,
+    steps: u64,
+    completed: bool,
+    blocks: Vec<BlockDto>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -210,6 +233,7 @@ pub fn to_text(run: &StoredRun) -> Result<String, serde_json::Error> {
         name: info.name.clone(),
         workout_id: info.workout.map(|w| hex(w.as_u128())),
         simulated: info.simulated,
+        imported: info.imported,
         totals: TotalsDto {
             elapsed_ms: ms(info.elapsed()),
             moving_ms: ms(info.moving_time),
@@ -247,6 +271,18 @@ pub fn to_text(run: &StoredRun) -> Result<String, serde_json::Error> {
             .pauses
             .as_ref()
             .map(|list| list.iter().map(|p| (ms(p.at), ms(p.length))).collect()),
+        plan: info
+            .plan
+            .as_ref()
+            .map(|p| {
+                serde_json::to_value(PlanDto {
+                    steps_done: p.steps_done,
+                    steps: p.steps,
+                    completed: p.completed,
+                    blocks: p.blocks.iter().map(block_dto).collect(),
+                })
+            })
+            .transpose()?,
         series_columns: COLUMNS.iter().map(|&c| c.to_owned()).collect(),
         series: run
             .samples
@@ -302,6 +338,7 @@ fn info<S>(file: &FileDto<S>) -> Result<RunInfo, String> {
         name: file.name.clone(),
         workout,
         simulated: file.simulated,
+        imported: file.imported,
         moving_time: Duration::from_millis(t.moving_ms),
         paused_time: Duration::from_millis(t.paused_ms),
         distance: Distance::from_metres(t.distance_m),
@@ -321,6 +358,17 @@ fn info<S>(file: &FileDto<S>) -> Result<RunInfo, String> {
                     length: Duration::from_millis(length),
                 })
                 .collect()
+        }),
+        // A plan this version cannot read (a block of a later one) costs the plan, not the run.
+        plan: file.plan.as_ref().and_then(|value| {
+            let p: PlanDto = serde_json::from_value(value.clone()).ok()?;
+            let blocks: Result<Vec<_>, String> = p.blocks.into_iter().map(block).collect();
+            Some(RunPlan {
+                blocks: blocks.ok().filter(|b| !b.is_empty())?,
+                steps_done: p.steps_done,
+                steps: p.steps,
+                completed: p.completed,
+            })
         }),
     })
 }
@@ -742,6 +790,8 @@ mod tests {
         let start = UnixMillis(START + offset_s * 1000);
         StoredRun {
             info: RunInfo {
+                plan: None,
+                imported: false,
                 id: RunId::from_u128(n),
                 start,
                 utc_offset: Some(UtcOffset::UTC),
@@ -877,6 +927,73 @@ mod tests {
             list.first().map(|r| r.paused_time),
             Some(Duration::from_secs(5))
         );
+    }
+
+    fn with_plan() -> StoredRun {
+        let mut run = run(1, 0, 3);
+        run.info.plan = Some(RunPlan {
+            blocks: "5:00@6:00 + 2x(3x(1:00@4:00 + 1:00@6:00) + 2:00@6:30)"
+                .parse::<fennecpace_core::workout::quick::QuickEntry>()
+                .map(|q| q.blocks)
+                .unwrap_or_default(),
+            steps_done: 15,
+            steps: 15,
+            completed: true,
+        });
+        run
+    }
+
+    #[test]
+    fn the_plan_of_a_run_round_trips_and_is_in_the_list() {
+        let (dir, mut runs) = store();
+        let run = with_plan();
+        assert!(run.info.plan.as_ref().is_some_and(|p| p.blocks.len() == 2));
+        runs.save(&run).expect("saved");
+        let mut again = Runs::new(Some(dir));
+        let (list, report) = again.load_index();
+        assert!(report.problems.is_empty());
+        assert_eq!(list[0].plan, run.info.plan);
+        assert_eq!(again.load_run(run.info.id), Some(run));
+    }
+
+    #[test]
+    fn a_run_without_a_plan_writes_no_plan_key() {
+        let text = to_text(&run(1, 0, 3)).expect("text");
+        assert!(!text.contains("\"plan\""), "{text}");
+        assert!(!text.contains("\"imported\""), "{text}");
+    }
+
+    #[test]
+    fn a_plan_this_version_cannot_read_costs_the_plan_not_the_run() {
+        let text = to_text(&with_plan()).expect("text");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+        for plan in [
+            serde_json::json!({"steps-done": 1, "steps": 2, "completed": false,
+                               "blocks": [{"later-kind": {"x": 1}}]}),
+            serde_json::json!({"steps-done": 1, "steps": 2, "completed": false,
+                               "blocks": [{"repeat": {"count": 0, "skip-last-recovery": false, "steps": []}}]}),
+            serde_json::json!({"steps-done": 1, "steps": 2, "completed": false, "blocks": []}),
+            serde_json::json!("not a plan"),
+            serde_json::json!(null),
+        ] {
+            let mut file = value.clone();
+            file["plan"] = plan.clone();
+            let back = from_text(&file.to_string())
+                .expect("a file")
+                .expect("this version");
+            assert_eq!(back.info.plan, None, "{plan}");
+            assert_eq!(back.samples.len(), 3);
+        }
+    }
+
+    #[test]
+    fn an_imported_run_says_so_in_its_file() {
+        let mut run = run(1, 0, 3);
+        run.info.imported = true;
+        let text = to_text(&run).expect("text");
+        assert!(text.contains("\"imported\":true"), "{text}");
+        let back = from_text(&text).expect("a file").expect("this version");
+        assert!(back.info.imported);
     }
 
     #[test]

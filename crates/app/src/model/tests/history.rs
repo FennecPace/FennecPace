@@ -35,6 +35,8 @@ fn saved(rig: &Rig) -> Vec<&StoredRun> {
 fn listed(n: u128) -> RunInfo {
     let start = UnixMillis(1_796_000_000_000 + u64::try_from(n).unwrap() * 60_000);
     RunInfo {
+        plan: None,
+        imported: false,
         id: RunId::from_u128(n),
         start,
         // As the driver lists it: with the offset of its start (UTC here).

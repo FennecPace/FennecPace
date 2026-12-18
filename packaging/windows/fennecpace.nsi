@@ -44,6 +44,8 @@ SetCompressor /SOLID lzma
 !define ClassesKey "Software\Classes"
 !define WorkoutExt ".fpworkouts"
 !define WorkoutProgId "FennecPace.WorkoutFile"
+!define RunExt ".fprun"
+!define RunProgId "FennecPace.RunFile"
 ; SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST): Explorer reads the file types again.
 !define AssocChanged 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 ; The app's updater recognises an installed copy by this file name: keep it.
@@ -146,6 +148,12 @@ Section "${Product}" SectionApp
   WriteRegStr HKCU "${ClassesKey}\${WorkoutProgId}" "" "${Product} workouts"
   WriteRegStr HKCU "${ClassesKey}\${WorkoutProgId}\DefaultIcon" "" "$INSTDIR\fennecpace.ico"
   WriteRegStr HKCU "${ClassesKey}\${WorkoutProgId}\shell\open\command" "" '"$INSTDIR\fennecpace.exe" "%1"'
+  ; The same for a run file, which the app offers to add to the History.
+  WriteRegStr HKCU "${ClassesKey}\${RunExt}" "" "${RunProgId}"
+  WriteRegStr HKCU "${ClassesKey}\${RunExt}\OpenWithProgids" "${RunProgId}" ""
+  WriteRegStr HKCU "${ClassesKey}\${RunProgId}" "" "${Product} run"
+  WriteRegStr HKCU "${ClassesKey}\${RunProgId}\DefaultIcon" "" "$INSTDIR\fennecpace.ico"
+  WriteRegStr HKCU "${ClassesKey}\${RunProgId}\shell\open\command" "" '"$INSTDIR\fennecpace.exe" "%1"'
   System::Call '${AssocChanged}'
 
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
@@ -198,5 +206,13 @@ Section "Uninstall"
     DeleteRegValue HKCU "${ClassesKey}\${WorkoutExt}" ""
   ${EndIf}
   DeleteRegKey /ifempty HKCU "${ClassesKey}\${WorkoutExt}"
+  DeleteRegKey HKCU "${ClassesKey}\${RunProgId}"
+  DeleteRegValue HKCU "${ClassesKey}\${RunExt}\OpenWithProgids" "${RunProgId}"
+  DeleteRegKey /ifempty HKCU "${ClassesKey}\${RunExt}\OpenWithProgids"
+  ReadRegStr $0 HKCU "${ClassesKey}\${RunExt}" ""
+  ${If} $0 == "${RunProgId}"
+    DeleteRegValue HKCU "${ClassesKey}\${RunExt}" ""
+  ${EndIf}
+  DeleteRegKey /ifempty HKCU "${ClassesKey}\${RunExt}"
   System::Call '${AssocChanged}'
 SectionEnd

@@ -234,19 +234,20 @@ fn each_simulator_profile_gets_its_verdict_and_facts() {
             .unwrap_or_else(|| panic!("no fact {key}: {:?}", full.facts))
     };
     assert_eq!(fact("Speed range"), "1.0 km/h to 20.0 km/h, step 0.1 km/h");
+    assert_eq!(fact("Treadmill counts in"), "km/h");
     assert_eq!(fact("Incline range"), "0 % to 15 %, step 0.5 %");
     assert_eq!(fact("Says it takes speed targets"), "Yes");
     assert_eq!(fact("Says it takes incline targets"), "Yes");
     assert_eq!(fact("Control point"), "Yes");
     assert!(
-        fact("Live data").ends_with("packets in 20 s"),
+        fact("Live data").ends_with("updates in 20 s"),
         "{}",
         fact("Live data")
     );
     assert!(
-        fact("Live values seen").contains("speed"),
+        fact("It sends").starts_with("Speed"),
         "{}",
-        fact("Live values seen")
+        fact("It sends")
     );
     assert!(full.contents.contains("Bluetooth address"));
 
@@ -368,6 +369,20 @@ fn the_profile_changes_the_simulated_machine_everywhere() {
     rig.ui(UiIntent::SetCheckProfile(-1));
     assert_eq!(rig.view().check.sim_profile, 2);
     assert_eq!(rig.profile, Profile::DataOnly);
+}
+
+#[test]
+fn the_result_names_the_treadmills_own_unit_and_step() {
+    let mut rig = rig();
+    rig.ui(check_device());
+    let (mut done, _stages) = inspect_simulator(Profile::FullControl);
+    done.facts.speed_range = Some((80, 1932, 16));
+    rig.input(Input::CheckDone(Box::new(done)));
+    rig.ui(UiIntent::CancelControlTest);
+    let facts = rig.view().check.facts;
+    let fact = |key: &str| facts.iter().find(|f| f.key == key).unwrap().value.clone();
+    assert_eq!(fact("Treadmill counts in"), "mph");
+    assert_eq!(fact("Speed range"), "0.8 km/h to 19.3 km/h, step 0.1 mph");
 }
 
 // --- the report -------------------------------------------------------------------------------
