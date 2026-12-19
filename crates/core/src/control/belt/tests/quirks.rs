@@ -778,6 +778,180 @@ fn unanswered_start_does_not_undo_a_stop_on_the_console() {
     assert!(!script.effects.contains(&Effect::PlanTimer(PlanTimer::Run)));
 }
 
+// --- a pause that is carried out without an answer ------------------------------------------
+
+/// A running belt and a Pause the machine never answers.
+fn unanswered_pause() -> Script {
+    let mut script = Script::running();
+    script.answer = Answer::Silence;
+    script.intent(Intent::Pause);
+    script
+}
+
+/// Feeds one speed report a second, long enough for the Pause to be given up.
+fn report(script: &mut Script, speeds: &[u16]) {
+    for &speed in speeds {
+        script.data(speed);
+        script.elapse(1000);
+    }
+}
+
+fn start_again(script: &mut Script) -> usize {
+    script.answer = Answer::Result(0x01);
+    script.effects.clear();
+    let before = script.writes.len();
+    script.intent(Intent::Start);
+    wrote(script, before, START)
+}
+
+#[test]
+fn start_after_an_unanswered_pause_starts_the_belt_that_stands() {
+    let mut script = unanswered_pause();
+    report(&mut script, &[400, 200, 0, 0, 0, 0]);
+    assert!(!script.effects.contains(&Effect::PauseHoldsTimerOnly));
+    assert!(!script.effects.contains(&Effect::CommandFailed {
+        command: BeltCommand::Pause,
+        outcome: CommandOutcome::Timeout,
+    }));
+    assert_eq!(script.belt.machine().motion(), Motion::Paused);
+    assert_eq!(start_again(&mut script), 1);
+    assert!(script.effects.contains(&Effect::PlanTimer(PlanTimer::Run)));
+}
+
+#[test]
+fn start_after_an_unanswered_pause_starts_a_belt_that_came_to_stand_later() {
+    let mut script = unanswered_pause();
+    report(&mut script, &[480, 440, 400, 350, 300, 250]);
+    assert!(
+        script.effects.contains(&Effect::PauseHoldsTimerOnly),
+        "the belt still moved when the answer was due"
+    );
+    report(&mut script, &[100, 0]);
+    assert_eq!(start_again(&mut script), 1);
+    assert!(script.effects.contains(&Effect::PlanTimer(PlanTimer::Run)));
+}
+
+#[test]
+fn start_after_an_unanswered_pause_leaves_a_running_belt_alone() {
+    let mut script = unanswered_pause();
+    report(&mut script, &[500; 8]);
+    assert!(script.effects.contains(&Effect::PauseHoldsTimerOnly));
+    assert_eq!(start_again(&mut script), 0);
+    assert_eq!(script.effects, vec![Effect::PlanTimer(PlanTimer::Run)]);
+}
+
+#[test]
+fn pause_announced_instead_of_answered_is_a_pause() {
+    // Before the answer is due, and after it was given up.
+    for seconds in [1, 7] {
+        let mut script = unanswered_pause();
+        report(&mut script, &vec![450; seconds]);
+        script.notify(Characteristic::Status, &[0x02, 0x02]);
+        script.effects.clear();
+        report(&mut script, &[200; 6]);
+        assert!(!script.effects.contains(&Effect::PauseHoldsTimerOnly));
+        assert_eq!(start_again(&mut script), 1, "{seconds} s");
+    }
+}
+
+/// The last speed heard is the one from before the pause.
+#[test]
+fn belt_speed_that_is_no_longer_reported_does_not_count_as_running() {
+    let mut script = unanswered_pause();
+    script.data(500);
+    script.elapse(5000);
+    assert_eq!(start_again(&mut script), 1);
+
+    let mut script = unanswered_pause();
+    script.elapse(5000);
+    script.data(500);
+    script.elapse(2999);
+    assert_eq!(start_again(&mut script), 0, "reported a moment ago");
+    let mut script = unanswered_pause();
+    script.elapse(5000);
+    script.data(500);
+    script.elapse(3000);
+    assert_eq!(start_again(&mut script), 1);
+}
+
+/// The old target is as unknown as after a confirmed pause; one set on the console since is not.
+#[test]
+fn speed_set_on_the_console_during_an_unanswered_pause_is_kept() {
+    for console in [None, Some(780)] {
+        let mut script = unanswered_pause();
+        report(&mut script, &[480, 440, 400, 350, 300, 250]);
+        assert_eq!(script.belt.machine().speed_target(), None);
+        if let Some(speed) = console {
+            let [low, high] = u16::to_le_bytes(speed);
+            script.notify(Characteristic::Status, &[0x05, low, high]);
+        }
+        report(&mut script, &[0]);
+        assert_eq!(start_again(&mut script), 1);
+        assert_eq!(script.belt.machine().speed_target(), console.map(kmh));
+    }
+}
+
+#[test]
+fn pause_refused_by_a_belt_that_stands_does_not_claim_that_it_moves() {
+    let mut script = Script::running();
+    script.data(0);
+    script.answer = Answer::Result(0x04);
+    script.intent(Intent::Pause);
+    assert!(!script.effects.contains(&Effect::PauseHoldsTimerOnly));
+    assert_eq!(start_again(&mut script), 1);
+}
+
+/// The belt can only be started on the console: the timer must not stay held for good.
+#[test]
+fn refused_start_after_a_pause_releases_the_timer_and_points_at_the_console() {
+    let mut script = unanswered_pause();
+    report(&mut script, &[480, 440, 400, 350, 300, 250, 0]);
+    script.answer = Answer::Result(0x04);
+    script.effects.clear();
+    script.intent(Intent::Start);
+    assert!(script.effects.contains(&Effect::StartOnConsole));
+    assert!(script.effects.contains(&Effect::PlanTimer(PlanTimer::Run)));
+}
+
+/// Rule 3: a reconnect that is not confirmed holds this Start back like any other.
+#[test]
+fn start_after_a_pause_still_passes_the_reconnect_gate() {
+    let mut script = Script::running();
+    script.link_down();
+    script.intent(Intent::Pause);
+    script.link_up();
+    script.data(0);
+    assert_eq!(script.belt.gate(), GateState::AwaitingConfirmation);
+    assert_eq!(start_again(&mut script), 0);
+    assert!(!script.effects.contains(&Effect::PlanTimer(PlanTimer::Run)));
+}
+
+#[test]
+fn machine_that_never_answers_can_be_paused_and_started_again() {
+    for quiet_when_stopped in [false, true] {
+        let mut rig = with_habits(
+            Quirks {
+                silence: Silence::Always,
+                quiet_when_stopped,
+                ..Quirks::NONE
+            },
+            Habits::default(),
+        );
+        rig.intent(Intent::Start);
+        rig.run(10_000);
+        assert_eq!(rig.sim.state().belt, BeltState::Running);
+        rig.intent(Intent::Pause);
+        rig.run(20_000);
+        assert_eq!(rig.sim.state().belt, BeltState::Paused);
+        rig.clear();
+        rig.intent(Intent::Start);
+        rig.run(10_000);
+        assert_eq!(starts(&rig), 1);
+        assert!(rig.saw(&Effect::PlanTimer(PlanTimer::Run)));
+        assert_eq!(rig.sim.state().belt, BeltState::Running);
+    }
+}
+
 #[test]
 fn stop_does_not_wait_behind_an_unanswered_pause_or_start() {
     for blocker in [Intent::Pause, Intent::Start] {

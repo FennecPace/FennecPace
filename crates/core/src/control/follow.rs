@@ -297,6 +297,12 @@ impl Follower {
         self.motion = Motion::Paused;
     }
 
+    /// The belt stands after a Pause the machine did not confirm. What target it holds is a
+    /// question of its own: one set since the pause stays.
+    pub const fn paused_unconfirmed(&mut self) {
+        self.motion = Motion::Paused;
+    }
+
     /// The machine confirmed the app's Start or Resume command, or did not answer it: from here
     /// on the belt runs as soon as it reports a speed.
     pub const fn start_confirmed(&mut self) {

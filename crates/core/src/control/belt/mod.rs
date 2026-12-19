@@ -327,13 +327,14 @@ pub enum Intent {
     SetIncline(Incline),
     /// Start the belt, or resume after a pause.
     ///
-    /// After a pause that only held the plan timer this only releases the timer. Otherwise the
-    /// machine's Start or Resume is sent, through the write gate; if the machine does not
-    /// support it, [`Effect::StartOnConsole`] asks the user.
+    /// After a pause that only held the plan timer, with the belt still running, this only
+    /// releases the timer. Otherwise the machine's Start or Resume is sent, through the write
+    /// gate; if the machine does not support it, [`Effect::StartOnConsole`] asks the user.
     Start,
     /// Pause (safety rule 8). Always answers with [`Effect::PlanTimer`] `Hold`. If the machine
     /// supports Pause it is sent; if not, or if it fails, the pause holds the plan timer only
-    /// and [`Effect::PauseHoldsTimerOnly`] says that the belt keeps moving.
+    /// and [`Effect::PauseHoldsTimerOnly`] says that the belt keeps moving. A machine that
+    /// carries Pause out without answering is told by its belt.
     Pause,
     /// Stop (safety rule 8). Never refused and never held back by the write gate.
     ///
@@ -420,6 +421,11 @@ pub const LATCHED_STOP_REPORT_WAIT: Duration = Duration::from_secs(2);
 /// written, counted from the moment Start is handed over. Longer than a machine's countdown.
 // A choice. The one machine seen so far counts down for 3.4 s.
 pub const START_KICK_AFTER: Duration = Duration::from_secs(6);
+
+/// A belt speed older than this says nothing about the belt any more: a machine may send no data
+/// while its belt stands.
+// A choice. Machines report about once a second while the belt runs.
+const SPEED_STALE_AFTER: Duration = Duration::from_secs(3);
 
 /// The smallest step of [`BeltController::probe_spacing`], in 0.01 km/h: small for a person, and
 /// several of them show in the speed the machine reports.
@@ -832,6 +838,10 @@ pub struct BeltController {
     /// The last Stop asked for expired while latched; nothing was written for it.
     stop_expired: bool,
     pause: PauseState,
+    /// Taken when the machine's Pause was sent.
+    pause_ticket: Option<WriteTicket>,
+    /// Time since the machine last reported a belt speed.
+    since_speed: Duration,
     waiting_for_belt: bool,
     speed_echo: EchoWindow,
     incline_echo: EchoWindow,
@@ -933,6 +943,8 @@ impl BeltController {
             stop: StopPhase::None,
             stop_expired: false,
             pause: PauseState::None,
+            pause_ticket: None,
+            since_speed: Duration::ZERO,
             waiting_for_belt: false,
             speed_echo: EchoWindow::default(),
             incline_echo: EchoWindow::default(),
@@ -1428,9 +1440,12 @@ impl BeltController {
 
     fn start(&mut self, fx: &mut Vec<Effect>) {
         if self.pause == PauseState::TimerOnly {
-            self.pause = PauseState::None;
-            fx.push(Effect::PlanTimer(PlanTimer::Run));
-            return;
+            if !self.belt_halted() {
+                self.release_timer(fx);
+                return;
+            }
+            // The belt came to stand after all: it has to be started like any other.
+            self.follower.paused_unconfirmed();
         }
         if self.stop_state() != StopState::Idle {
             fx.push(Effect::NotWritten {
@@ -1452,7 +1467,7 @@ impl BeltController {
             return;
         }
         if !self.machine_start_usable {
-            fx.push(Effect::StartOnConsole);
+            self.start_on_console(fx);
             return;
         }
         // Starting moves the belt, so it passes the gate like a target (rule 3).
@@ -1464,13 +1479,34 @@ impl BeltController {
                     self.start_kick = self.kick_delay();
                     self.start_retry = StartRetry::Unused;
                 }
-                Err(_) => fx.push(Effect::StartOnConsole),
+                Err(_) => self.start_on_console(fx),
             },
             Err(closed) => fx.push(Effect::NotWritten {
                 intent: Intent::Start,
                 reason: Refusal::Gate(closed),
             }),
         }
+    }
+
+    /// The user has to start the belt. A pause that held the timer only is over with that: the
+    /// machine need not say when its belt runs again, so nothing else would release the timer.
+    fn start_on_console(&mut self, fx: &mut Vec<Effect>) {
+        if self.pause == PauseState::TimerOnly {
+            self.release_timer(fx);
+        }
+        fx.push(Effect::StartOnConsole);
+    }
+
+    fn release_timer(&mut self, fx: &mut Vec<Effect>) {
+        self.pause = PauseState::None;
+        fx.push(Effect::PlanTimer(PlanTimer::Run));
+    }
+
+    /// Whether the belt stands for all the app can tell: the machine says so, or it has stopped
+    /// reporting the speed of a belt it reported before.
+    fn belt_halted(&self) -> bool {
+        self.belt_stands()
+            || (self.follower.measured_speed().is_some() && self.since_speed >= SPEED_STALE_AFTER)
     }
 
     /// How long after a Start the lowest speed is due if the belt still stands.
@@ -1532,7 +1568,7 @@ impl BeltController {
                 command: BeltCommand::Speed(write.value.speed()),
                 outcome,
             });
-            fx.push(Effect::StartOnConsole);
+            self.start_on_console(fx);
             return;
         }
         if outcome.is_success()
@@ -1587,6 +1623,7 @@ impl BeltController {
             && let Ok(id) = self.submit_safe(SafeCommand::Pause)
         {
             self.pause_command = Some(id);
+            self.pause_ticket = Some(self.follower.speed_ticket());
             self.pause = PauseState::Requested;
             return;
         }
@@ -1774,6 +1811,7 @@ impl BeltController {
     // --- time and the next write ----------------------------------------------------------
 
     fn elapsed(&mut self, span: Duration) {
+        self.since_speed = self.since_speed.saturating_add(span);
         self.speed_plan.elapsed(span);
         self.incline_plan.elapsed(span);
         self.speed_echo.elapsed(span);
@@ -2312,6 +2350,7 @@ impl BeltController {
                     self.follower.data(&data);
                     fx.push(Effect::Data(data));
                     if data.instantaneous_speed.is_some() {
+                        self.since_speed = Duration::ZERO;
                         self.carry_on_if_unchanged(fx);
                     }
                 }
@@ -2579,6 +2618,12 @@ impl BeltController {
             MachineChange::Started if self.pause == PauseState::Machine => {
                 self.pause = PauseState::None;
                 fx.push(Effect::PlanTimer(PlanTimer::Run));
+            }
+            // Said instead of an answer, or after the app gave up waiting for one.
+            MachineChange::Paused
+                if matches!(self.pause, PauseState::Requested | PauseState::TimerOnly) =>
+            {
+                self.pause = PauseState::Machine;
             }
             MachineChange::Stopped(_) => self.pause = PauseState::None,
             _ => {}
@@ -3054,6 +3099,28 @@ impl BeltController {
             self.pause = PauseState::None;
             return;
         }
+        // Not answered, but the machine announced a halt meanwhile or its belt stands: that is
+        // the answer. A start or stop since then is the machine's word as well.
+        let announced = self.pause != PauseState::Requested;
+        let stands = self.belt_stands();
+        if outcome == CommandOutcome::Timeout
+            && let Some(ticket) = self.pause_ticket.take()
+        {
+            // Whether the machine took it is not known, so neither is the target it holds.
+            self.follower.speed_unanswered(ticket);
+        }
+        if outcome == CommandOutcome::Timeout && (announced || stands) {
+            fx.push(Effect::Adapted(Adaptation::Unanswered {
+                command: BeltCommand::Pause,
+                outcome,
+                measured: self.follower.measured_speed(),
+            }));
+            if !announced {
+                self.follower.paused_unconfirmed();
+                self.pause = PauseState::Machine;
+            }
+            return;
+        }
         fx.push(Effect::CommandFailed {
             command: BeltCommand::Pause,
             outcome,
@@ -3064,8 +3131,13 @@ impl BeltController {
         if outcome == CommandOutcome::OpCodeNotSupported {
             self.machine_stop_usable = false;
         }
+        if announced {
+            return;
+        }
         self.pause = PauseState::TimerOnly;
-        fx.push(Effect::PauseHoldsTimerOnly);
+        if !stands {
+            fx.push(Effect::PauseHoldsTimerOnly);
+        }
     }
 
     fn start_finished(&mut self, outcome: CommandOutcome, fx: &mut Vec<Effect>) {
@@ -3104,7 +3176,7 @@ impl BeltController {
         if outcome == CommandOutcome::OpCodeNotSupported {
             self.machine_start_usable = false;
         }
-        fx.push(Effect::StartOnConsole);
+        self.start_on_console(fx);
     }
 
     // --- derived state --------------------------------------------------------------------
