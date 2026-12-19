@@ -40,7 +40,7 @@ const HEIGHT: f32 = 5000.0;
 const SLACK: f32 = 0.5;
 /// Label of the editor's name field: present only while the editor page is open.
 const NAME_FIELD: &str = "Workout name";
-const BACK: &str = "‹ Workouts";
+const BACK: &str = "Back to the workouts";
 
 fn temp_dir() -> PathBuf {
     let nanos = SystemTime::now()

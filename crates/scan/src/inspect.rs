@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use fennecpace_ble::{GattTable, Properties};
+use fennecpace_ble::{GattTable, OPERATION_TIMEOUT, Properties};
 use fennecpace_ftms::codec::feature::{FitnessMachineFeature, TargetSettingFeatures};
 use fennecpace_ftms::codec::range::{InclinationRange, SpeedRange};
 use fennecpace_ftms::transport::{Notification, Transport, TransportError};
@@ -279,6 +279,50 @@ pub(crate) async fn pump<T: Transport>(
     }
 }
 
+/// Why a read or a subscription gave no result. The text goes into the report.
+#[derive(Debug)]
+enum Unanswered {
+    Failed(TransportError),
+    TimedOut,
+    Aborted,
+}
+
+impl Unanswered {
+    const fn link_lost(&self) -> bool {
+        matches!(self, Self::Failed(TransportError::Disconnected))
+    }
+
+    /// An interruption by the user is not one of the check's errors.
+    const fn is_error(&self) -> bool {
+        !matches!(self, Self::Aborted)
+    }
+}
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Failed(e) => e.fmt(f),
+            Self::TimedOut => write!(f, "no answer within {} s", OPERATION_TIMEOUT.as_secs()),
+            Self::Aborted => f.write_str("interrupted before an answer came"),
+        }
+    }
+}
+
+/// Waits for a read or a subscription, at most [`OPERATION_TIMEOUT`] and not past an abort.
+async fn answered<R>(
+    abort: &mut Abort,
+    operation: impl Future<Output = Result<R, TransportError>>,
+) -> Result<R, Unanswered> {
+    tokio::select! {
+        biased;
+        () = abort.wait() => Err(Unanswered::Aborted),
+        result = tokio::time::timeout(OPERATION_TIMEOUT, operation) => match result {
+            Ok(result) => result.map_err(Unanswered::Failed),
+            Err(_elapsed) => Err(Unanswered::TimedOut),
+        },
+    }
+}
+
 fn decoded_value<T>(
     gatt: &GattTable,
     reads: &[(u128, Result<Vec<u8>, String>)],
@@ -355,8 +399,8 @@ pub async fn inspect_read_only<T: Transport>(
 }
 
 /// The Bond Management service. Its values are for a paired link: on one that is not paired a
-/// treadmill left the read unanswered until the phone gave up and closed the link (seen on a
-/// real machine, 2026-12-18), which ended the check. Nothing in it tells what a treadmill does.
+/// treadmill can leave the read unanswered until the phone gives up and closes the link, which
+/// ends the check. Nothing in it tells what a treadmill does.
 const BOND_MANAGEMENT_SERVICE: u16 = 0x181E;
 
 /// What the report says for a value that was left out for that reason.
@@ -400,7 +444,7 @@ async fn run<T: Transport>(
             reads.push(entry);
             continue;
         }
-        let result = transport.read(c.uuid).await;
+        let result = answered(abort, transport.read(c.uuid)).await;
         match &result {
             Ok(bytes) => {
                 entry.raw_hex = Some(names::hex(bytes));
@@ -410,12 +454,14 @@ async fn run<T: Transport>(
                 }
             }
             Err(e) => {
-                link_up &= !matches!(e, TransportError::Disconnected);
+                link_up &= !e.link_lost();
                 entry.error = Some(e.to_string());
-                errors.push(StepError::new(
-                    format!("read {}", names::display(c.uuid)),
-                    e,
-                ));
+                if e.is_error() {
+                    errors.push(StepError::new(
+                        format!("read {}", names::display(c.uuid)),
+                        e,
+                    ));
+                }
             }
         }
         raw_reads.push((c.uuid, result.map_err(|e| e.to_string())));
@@ -484,22 +530,24 @@ async fn run<T: Transport>(
             if c.properties.contains(Properties::NOTIFY)
                 || c.properties.contains(Properties::INDICATE)
             {
-                match transport.subscribe(uuid).await {
+                match answered(abort, transport.subscribe(uuid)).await {
                     Ok(()) => sub.ok = true,
                     Err(e) => {
-                        link_up &= !matches!(e, TransportError::Disconnected);
+                        link_up &= !e.link_lost();
                         sub.error = Some(e.to_string());
-                        errors.push(StepError::new(
-                            format!("subscribe {}", names::display(uuid)),
-                            &e,
-                        ));
+                        if e.is_error() {
+                            errors.push(StepError::new(
+                                format!("subscribe {}", names::display(uuid)),
+                                &e,
+                            ));
+                        }
                     }
                 }
             } else {
                 sub.error = Some("characteristic has neither notify nor indicate".to_owned());
             }
             listen.subscriptions.push(sub);
-            if !link_up {
+            if !link_up || abort.is_set() {
                 break;
             }
         }

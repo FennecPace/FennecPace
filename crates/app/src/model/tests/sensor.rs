@@ -18,6 +18,7 @@ fn rig_without_treadmill_hr() -> Rig {
     rig.device = SimDevice {
         sim: SimulatedTreadmill::new(SimConfig::full_control()),
         link_blocked: false,
+        config: SimConfig::full_control(),
     };
     rig
 }

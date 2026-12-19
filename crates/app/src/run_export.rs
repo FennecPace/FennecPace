@@ -230,7 +230,7 @@ pub fn activity(info: &RunInfo, samples: &[Sample]) -> fit::Activity {
         pauses: fit_pauses,
         device: fit::Device {
             product_name: PRODUCT_NAME.to_owned(),
-            software_version: env!("CARGO_PKG_VERSION").to_owned(),
+            software_version: crate::update::build_version().to_owned(),
         },
     }
 }

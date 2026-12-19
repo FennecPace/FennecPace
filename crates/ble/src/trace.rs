@@ -1,7 +1,8 @@
 //! An always-on trace of what happens on the Bluetooth links, kept in memory.
 //!
-//! A tester far away sends one file; it has to say what was tried, in which order, how long
-//! each step took and what the platform answered. The session log does that for the FTMS
+//! A connection that fails on one machine often cannot be repeated on another, so the trace
+//! alone has to say what was tried, in which order, how long each step took and what the
+//! platform answered. The session log does that for the FTMS
 //! session, but only once a link is set up and only when recording is switched on. This trace
 //! starts earlier and is never off: scan, connect, MTU, service discovery, every read, write
 //! and subscription with its result, the first notification of each characteristic, and what

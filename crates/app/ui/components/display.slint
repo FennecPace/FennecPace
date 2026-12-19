@@ -6,7 +6,7 @@ import { StepKind, StepState } from "../types.slint";
 import { Icon, IconName } from "icon.slint";
 import { Pressable, FocusRing, InteractionStyle } from "pressable.slint";
 import { Caption, Small, Body, Numeral, SectionLabel } from "text.slint";
-import { Button, ButtonKind, ButtonSize } from "button.slint";
+import { Button, ButtonSize } from "button.slint";
 
 // Meaning of a status colour. `info` is blue (incline, the treadmill), `accent` the brand lime.
 export enum Tone { neutral, info, ok, warning, danger, accent }
@@ -205,6 +205,7 @@ export component Chip inherits Rectangle {
         Caption {
             text: root.text;
             strong: true;
+            horizontal-alignment: root.icon == IconName.none ? center : left;
             vertical-alignment: center;
             color: ToneStyle.ink(root.tone);
         }
@@ -267,11 +268,11 @@ export enum ListRowStyle {
 //   subtitle-reserve  a text whose height the subtitle box keeps at least (the longest
 //                     subtitle the row can show), so the row does not change height when its
 //                     subtitle changes.
-//   tag, tag-tone     optional `Chip` after the title ("NOT BUILT YET", "over cap").
+//   tag, tag-tone     optional `Chip` after the title ("NOT BUILT YET", "over limit").
 //   footer-chip, footer-tone, footer-action, footer-action-label, footer-enabled,
 //   footer-clicked()
 //                     optional line under the row: a status `Chip` at the start of the text
-//                     column and a small ghost button at the end (one line high whether or not
+//                     column and a small button at the end (one line high whether or not
 //                     either shows), for a row whose own control sits in the trailing slot.
 //   detail            optional muted lines under that (and under the whole row), so what is
 //                     above them stays put when they come and go; `\n` breaks lines.
@@ -284,7 +285,8 @@ export enum ListRowStyle {
 //                     for controls that need the room.
 //   trailing-width    minimum width of the trailing slot (0: its own width); keeps the
 //                     controls of a list in one aligned column.
-//   one-line-width    (out) the width the row needs to show its title uncut with the
+//   one-line-width    (out) the width the row needs to show its title uncut (and a one-line
+//                     subtitle of some twenty letters) with the
 //                     trailing slot (at `trailing-width`) beside it: compare it with the width
 //                     the row gets to decide `stacked` from what fits.
 //   clickable         the whole row is pressable (hover, press, focus, Enter/Space) and
@@ -326,10 +328,10 @@ export component ListRow {
 
     property <bool> card: root.style == ListRowStyle.card;
     property <length> pad: root.card ? Theme.space-lg : root.clickable ? Theme.space-md : 0;
-    property <length> icon-size: Theme.dense ? 32px * Theme.zoom : Theme.small ? 36px : 40px;
+    property <length> icon-size: (Theme.dense ? 32px : Theme.small ? 36px : 40px) * Theme.zoom;
     out property <length> one-line-width: 2 * root.pad
         + (root.icon != IconName.none ? root.icon-size + Theme.gap : 0)
-        + title-probe.preferred-width + Theme.gap + root.trailing-width;
+        + max(title-probe.preferred-width, root.subtitle-lines == 1 ? 9.5 * Theme.font-small : 0) + Theme.gap + root.trailing-width;
     property <bool> footer: root.footer-chip != "" || root.footer-action != "";
     property <int> text-col: root.icon != IconName.none ? 1 : 0;
     property <length> radius: Theme.radius-md;
@@ -390,10 +392,11 @@ export component ListRow {
         spacing-vertical: Theme.space-sm;
         opacity: root.enabled ? 1 : Theme.faded;
 
+        // Beside a running text the icon stands at its first line, else in the middle.
         if root.icon != IconName.none: VerticalLayout {
             row: 0;
             col: 0;
-            alignment: center;
+            alignment: root.subtitle-lines == 0 ? start : center;
 
             Rectangle {
                 width: root.icon-size;
@@ -418,6 +421,9 @@ export component ListRow {
             horizontal-stretch: 1;
 
             HorizontalLayout {
+                // Room for the tag, whether there is one or not: a status that comes and goes
+                // on a stacked card moves nothing.
+                min-height: root.card && root.stacked ? Theme.font-caption + 10px : 0;
                 spacing: Theme.space-sm;
 
                 Body {
@@ -436,6 +442,7 @@ export component ListRow {
                     Chip {
                         text: root.tag;
                         tone: root.tag-tone;
+                        outlined: root.selected;
                     }
                 }
             }
@@ -533,7 +540,6 @@ export component ListRow {
 
                 if root.footer-action != "": Button {
                     size: ButtonSize.small;
-                    kind: ButtonKind.ghost;
                     text: root.footer-action;
                     label: root.footer-action-label != "" ? root.footer-action-label : root.footer-action;
                     enabled: root.footer-enabled;
@@ -595,18 +601,28 @@ export component StatTile inherits Rectangle {
     accessible-value: root.value;
 
     VerticalLayout {
-        padding-top: Theme.small ? Theme.space-sm : Theme.dense ? Theme.space-sm * Theme.zoom : Theme.space-md;
+        padding-top: (Theme.small || Theme.dense ? Theme.space-sm : Theme.space-md) * Theme.zoom;
         padding-bottom: self.padding-top;
         padding-left: Theme.space-sm;
         padding-right: Theme.space-sm;
         spacing: Theme.space-xs;
         alignment: center;
 
-        Numeral {
-            text: root.value;
-            font-size: Theme.font-stat * root.scale;
-            horizontal-alignment: center;
-            color: root.value-color;
+        // A slot of one line: a long value ("1:38:38") shrinks to the tile instead of eliding.
+        Rectangle {
+            height: 1.2 * Theme.font-stat * root.scale;
+
+            Numeral {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                text: root.value;
+                font-size: min(Theme.font-stat * root.scale, parent.width / (0.58 * max(1, root.value.character-count)));
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                color: root.value-color;
+            }
         }
 
         // A slot of one caption line; the caption in it is placed, not laid out, so which text

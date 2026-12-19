@@ -21,8 +21,9 @@ pub struct Parts<'a> {
     pub path: &'a str,
 }
 
-/// Splits an absolute `http(s)` URL. `None` for anything else, user info (`user@host`)
-/// included.
+/// Splits an absolute `http(s)` URL. `None` for anything else, user info (`user@host`) and
+/// hosts with other characters than letters, digits, `.` and `-` included: programs disagree
+/// on where a host with a `\` in it ends, so the host checked here might not be the one opened.
 #[must_use]
 pub fn parts(url: &str) -> Option<Parts<'_>> {
     let (scheme, rest) = url.split_once("://")?;
@@ -35,12 +36,11 @@ pub fn parts(url: &str) -> Option<Parts<'_>> {
         return None;
     }
     let (host, port) = match authority.rsplit_once(':') {
-        Some((host, port)) if !host.contains(']') || host.ends_with(']') => {
-            (host, Some(port.parse::<u16>().ok()?))
-        }
-        _ => (authority, None),
+        Some((host, port)) => (host, Some(port.parse::<u16>().ok()?)),
+        None => (authority, None),
     };
-    if host.is_empty() {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-');
+    if host.is_empty() || !host.bytes().all(allowed) {
         return None;
     }
     Some(Parts {
@@ -182,16 +182,15 @@ impl Policy {
         Ok(())
     }
 
-    /// Whether `url` is a release page that may be opened in the browser: an allowed URL whose
-    /// path is inside the repository.
+    /// Whether `url` is a release page that may be opened in the browser: an allowed URL on
+    /// `github.com` whose path is inside the repository. Any page of the local test server is.
     #[must_use]
     pub fn page_ok(&self, url: &str) -> bool {
         self.check(url).is_ok()
             && parts(url).is_some_and(|p| {
-                p.path
-                    .to_ascii_lowercase()
-                    .starts_with(&format!("/{}/", crate::REPOSITORY.to_ascii_lowercase()))
-                    || self.loopback
+                let repository = format!("/{}/", crate::REPOSITORY.to_ascii_lowercase());
+                (p.host == "github.com" && p.path.to_ascii_lowercase().starts_with(&repository))
+                    || (self.loopback && p.host == "127.0.0.1")
             })
     }
 
@@ -251,6 +250,14 @@ mod tests {
             "https://github.com:port/x",
             "https://github.com/a b",
             "https://:443/x",
+            "https://example.com\\.githubusercontent.com/x",
+            "https://example.com\\.githubusercontent.com:443/x",
+            "https://github.com\\example.com/x",
+            "https://git_hub.com/x",
+            "https://github.com%2eexample.com/x",
+            "https://gith\u{fc}b.com/x",
+            "https://[::1]/x",
+            "https://[::1]:443/x",
         ] {
             assert_eq!(parts(bad), None, "{bad}");
         }
@@ -282,6 +289,11 @@ mod tests {
     #[test]
     fn foreign_hosts_are_refused() {
         let p = Policy::default();
+        // A browser takes the backslash for a slash and would open example.com.
+        assert_eq!(
+            p.check("https://example.com\\.githubusercontent.com/x"),
+            Err(Refused::NotAUrl)
+        );
         for bad in [
             "https://example.com/x",
             "https://github.com.example.com/x",
@@ -326,6 +338,17 @@ mod tests {
         assert!(p.page_ok("https://github.com/FennecPace/FennecPace/releases/tag/v0.7.2"));
         assert!(!p.page_ok("https://github.com/someone/else/releases/tag/v0.7.2"));
         assert!(!p.page_ok("https://example.com/FennecPace/FennecPace/"));
+        // A release host, but not the one with the pages.
+        for host in ["api.github.com", "objects.githubusercontent.com"] {
+            let url = format!("https://{host}/FennecPace/FennecPace/releases/tag/v0.7.2");
+            assert_eq!(p.check(&url), Ok(()), "{url}");
+            assert!(!p.page_ok(&url), "{url}");
+        }
+        assert!(!p.page_ok("https://example.com\\.githubusercontent.com/FennecPace/FennecPace/x"));
+        // The local test server may serve any page, other hosts get no further with it.
+        let local = Policy::from_env(Some("http://127.0.0.1:4567"));
+        assert!(local.page_ok("http://127.0.0.1:4567/page"));
+        assert!(!local.page_ok("https://github.com/someone/else/"));
     }
 
     #[test]

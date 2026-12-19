@@ -19,7 +19,7 @@ use fennecpace_scan::report::{AdapterEntry, Report, Settings, StepError, Tool};
 use fennecpace_scan::sim::{self, Profile, SimTransport};
 use fennecpace_scan::verdict::Facts;
 use fennecpace_scan::{RunInfo, apply_inspection, blank_report, record_device, time};
-use fennecpace_sim::SimulatedTreadmill;
+use fennecpace_sim::{SimConfig, SimulatedTreadmill};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::Event;
@@ -86,8 +86,10 @@ pub async fn inspect<T: Transport>(
 /// A fresh simulated machine of this profile, connected, with its GATT table and the report
 /// that names it. The machine is returned too, so a test can act on it.
 #[must_use]
-pub fn simulated(profile: Profile) -> (Arc<SimulatedTreadmill>, SimTransport, GattTable, Report) {
-    let config = profile.config();
+pub fn simulated(
+    profile: Profile,
+    config: SimConfig,
+) -> (Arc<SimulatedTreadmill>, SimTransport, GattTable, Report) {
     let machine = Arc::new(SimulatedTreadmill::new(config));
     let mut report = new_report(Some(profile));
     record_device(&mut report, &sim::advertisement(profile), None);
@@ -109,11 +111,12 @@ fn stage_sender(
 /// The task of a check of the simulator.
 pub(super) async fn run_simulated(
     profile: Profile,
+    config: SimConfig,
     generation: u64,
     mut abort: Abort,
     events: UnboundedSender<Event>,
 ) {
-    let (_machine, mut transport, gatt, report) = simulated(profile);
+    let (_machine, mut transport, gatt, report) = simulated(profile, config);
     let mut stage = stage_sender(generation, &events);
     let done = inspect(&mut transport, &gatt, report, &mut abort, &mut stage).await;
     // As above.
@@ -240,7 +243,7 @@ mod tests {
     use super::*;
 
     async fn check(profile: Profile) -> (CheckDone, Vec<Stage>) {
-        let (_machine, mut transport, gatt, report) = simulated(profile);
+        let (_machine, mut transport, gatt, report) = simulated(profile, profile.config());
         let stages = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&stages);
         let mut stage = move |s: Stage| seen.lock().expect("stages").push(s);
@@ -284,7 +287,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_read_only_check_writes_nothing_to_the_machine() {
-        let (machine, mut transport, gatt, report) = simulated(Profile::FullControl);
+        let (machine, mut transport, gatt, report) =
+            simulated(Profile::FullControl, Profile::FullControl.config());
         let before = machine.state();
         let _done = inspect(
             &mut transport,
@@ -303,7 +307,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_link_lost_while_listening_ends_the_check_with_what_it_has() {
-        let (machine, mut transport, gatt, report) = simulated(Profile::FullControl);
+        let (machine, mut transport, gatt, report) =
+            simulated(Profile::FullControl, Profile::FullControl.config());
         let dropper = Arc::clone(&machine);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -329,7 +334,13 @@ mod tests {
     async fn cancel_ends_the_task_without_a_result() {
         let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let (handle, abort) = Abort::new();
-        let task = tokio::spawn(run_simulated(Profile::FullControl, 7, abort, events));
+        let task = tokio::spawn(run_simulated(
+            Profile::FullControl,
+            Profile::FullControl.config(),
+            7,
+            abort,
+            events,
+        ));
         tokio::time::sleep(Duration::from_secs(3)).await;
         handle.abort();
         tokio::time::timeout(Duration::from_secs(2), task)

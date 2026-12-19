@@ -10,8 +10,7 @@
 //!
 //! Everything protocol-specific here comes from the FTMS 1.0 specification, the GATT
 //! Specification Supplement, Assigned Numbers and the Core Specification Supplement, cited per
-//! item, not from any third-party app. Facts not checked against a source carry an `Unverified`
-//! comment.
+//! item. Facts not checked against a source carry an `Unverified` comment.
 
 pub mod codec;
 pub mod session;

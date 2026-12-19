@@ -84,7 +84,10 @@ pub fn read(picked: Picked) -> Option<Result<StoredRun, String>> {
         Picked::Cancelled => return None,
         Picked::Failed(why) => return Some(Err(why)),
         Picked::Unavailable(why) => {
-            return Some(Err(format!("No file dialog could be opened: {why}")));
+            return Some(Err(format!(
+                "No file dialog could be opened ({why}). Open the file with FennecPace from your \
+                 file manager instead."
+            )));
         }
         Picked::File(file) => file,
     };

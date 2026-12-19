@@ -66,7 +66,7 @@ fn a_step_above_the_user_limit_starts_and_runs_held_at_the_limit() {
     assert!(!view.selected_within_limits, "still marked");
     assert_eq!(
         view.cap_message,
-        "Step 2 (Run) asks 24.0 km/h; it is held at your speed cap of 12.0 km/h."
+        "Step 2 (Run) asks 24.0 km/h; it is held at your speed limit of 12.0 km/h."
     );
     assert!(view.editor_rows[1].over_cap);
     rig.ui(UiIntent::SaveWorkout);

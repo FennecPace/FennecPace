@@ -109,9 +109,12 @@ pub enum Report {
     Applied(Result<(), Failure>),
     /// The restart was started, or why not.
     Restarted(Result<(), String>),
-    /// The release page could not be opened.
+    /// The release page or the Discord invitation could not be opened.
     PageFailed(String),
 }
+
+/// The invitation to the project's Discord server; the README and the help page link it too.
+const DISCORD: &str = "https://discord.gg/kYWrNeAkaa";
 
 /// The updater's side of the driver: the platform, the HTTP client and the keys a release
 /// must be signed with.
@@ -175,9 +178,17 @@ impl Updates {
 
     /// Opens a release page, on a thread of its own.
     pub fn open_page(&self, url: String, report: impl Fn(Report) + Send + 'static) {
-        if !self.policy().page_ok(&url) {
-            return;
+        if self.policy().page_ok(&url) {
+            self.browse(url, report);
         }
+    }
+
+    /// Opens the invitation to the project's Discord server, on a thread of its own.
+    pub fn open_discord(&self, report: impl Fn(Report) + Send + 'static) {
+        self.browse(DISCORD.to_owned(), report);
+    }
+
+    fn browse(&self, url: String, report: impl Fn(Report) + Send + 'static) {
         let installer = Arc::clone(&self.installer);
         let _ = std::thread::Builder::new()
             .name("fennecpace-update-page".to_owned())

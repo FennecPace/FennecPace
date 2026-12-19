@@ -298,21 +298,6 @@ fn writer_writes_every_type_and_finishes_with_its_counts() {
     assert!(u64::try_from(text.len()).unwrap() > bytes);
 }
 
-#[test]
-fn write_value_uses_the_envelope_and_the_bound() {
-    let mut w = RunLogWriter::new(Vec::new());
-    assert_eq!(
-        w.write_value(5, "custom", json!({ "a": 1 })),
-        WriteOutcome::Written
-    );
-    assert_eq!(
-        w.write_value(5, "log_end", json!({})),
-        WriteOutcome::Dropped
-    );
-    let text = String::from_utf8(w.into_inner()).unwrap();
-    assert_eq!(text, "{\"a\":1,\"t_ms\":5,\"type\":\"custom\"}\n");
-}
-
 /// The length of a note record's line with its newline.
 fn note_len(text: &str) -> u64 {
     let note = Record::Note(Note {
@@ -454,9 +439,7 @@ fn a_failing_writer_goes_inert_without_panicking() {
     });
     assert_eq!(w.write(0, &note), WriteOutcome::Inert);
     assert!(w.failed());
-    assert_eq!(w.error_kind(), Some(io::ErrorKind::Other));
     assert_eq!(w.write(1, &note), WriteOutcome::Inert);
-    assert_eq!(w.write_value(1, "x", Value::Null), WriteOutcome::Inert);
     w.flush();
     assert!(!w.finish(2, "closed"));
     assert_eq!(w.records(), 0);
@@ -808,7 +791,7 @@ fn retention_keeps_the_newest_and_other_files() {
     }
     dir.touch("notes.txt");
     dir.touch("fennecpace-log-old.json");
-    let out = retain_newest(&dir.0, 2, None).unwrap();
+    let out = purge(&dir.0, Limits::newest(2), 0, None).unwrap();
     assert_eq!(out.deleted.len(), 2);
     assert!(out.failed.is_empty());
     let mut expected = vec![
@@ -828,11 +811,11 @@ fn retention_never_deletes_the_current_file() {
         dir.touch(&file_name(secs));
     }
     let current = dir.0.join(file_name(100));
-    let out = retain_newest(&dir.0, 1, Some(&current)).unwrap();
+    let out = purge(&dir.0, Limits::newest(1), 0, Some(&current)).unwrap();
     assert_eq!(out.deleted, [dir.0.join(file_name(200))]);
     assert_eq!(dir.names(), [file_name(100), file_name(300)]);
     // Keeping none still keeps the current file.
-    retain_newest(&dir.0, 0, Some(&current)).unwrap();
+    purge(&dir.0, Limits::newest(0), 0, Some(&current)).unwrap();
     assert_eq!(dir.names(), [file_name(100)]);
 }
 
@@ -941,13 +924,18 @@ fn once_the_total_is_passed_every_older_log_goes_even_a_small_one() {
 
 #[test]
 fn retention_with_fewer_than_n_an_empty_or_a_missing_directory() {
+    let deleted = |dir: &std::path::Path, keep| {
+        purge(dir, Limits::newest(keep), 0, None)
+            .unwrap()
+            .deleted
+            .len()
+    };
     let dir = TempDir::new();
-    assert!(retain_newest(&dir.0, 3, None).unwrap().deleted.is_empty());
+    assert_eq!(deleted(&dir.0, 3), 0);
     dir.touch(&file_name(1));
     dir.touch(&file_name(2));
-    assert!(retain_newest(&dir.0, 3, None).unwrap().deleted.is_empty());
-    assert!(retain_newest(&dir.0, 2, None).unwrap().deleted.is_empty());
+    assert_eq!(deleted(&dir.0, 3), 0);
+    assert_eq!(deleted(&dir.0, 2), 0);
     assert_eq!(dir.names().len(), 2);
-    let missing = dir.0.join("missing");
-    assert!(retain_newest(&missing, 1, None).unwrap().deleted.is_empty());
+    assert_eq!(deleted(&dir.0.join("missing"), 1), 0);
 }

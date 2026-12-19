@@ -538,8 +538,8 @@ impl PaceZones {
                     suggested: suggested.map_or_else(String::new, |r| {
                         format!(
                             "{}–{}",
-                            fields::pace_text(r.slow(), units),
-                            fields::pace_text(r.fast(), units)
+                            fields::pace_text(r.fast(), units),
+                            fields::pace_text(r.slow(), units)
                         )
                     }),
                     suggested_speeds: suggested.map_or_else(String::new, |r| speeds_text(r, units)),
@@ -563,18 +563,18 @@ pub const fn pace_unit(units: Units) -> &'static str {
     }
 }
 
-/// "7:00–6:00 /km": slow end first.
+/// "6:00–7:00 /km": fast end first.
 #[must_use]
 pub fn range_text(range: PaceRange, units: Units) -> String {
     format!(
         "{}–{} {}",
-        fields::pace_text(range.slow(), units),
         fields::pace_text(range.fast(), units),
+        fields::pace_text(range.slow(), units),
         pace_unit(units)
     )
 }
 
-/// "8.6–10.0 km/h": the speeds of the two ends, slow end first.
+/// "10.0–8.6 km/h": the speeds of the two ends, fast end first as [`range_text`].
 #[must_use]
 pub fn speeds_text(range: PaceRange, units: Units) -> String {
     let label = fields::speed_label(range.fast_speed(), units);
@@ -582,7 +582,7 @@ pub fn speeds_text(range: PaceRange, units: Units) -> String {
     let slow = fields::speed_label(range.slow_speed(), units);
     let slow = slow.split_once(' ').map_or(slow.as_str(), |(n, _)| n);
     let fast = label.split_once(' ').map_or(label.as_str(), |(n, _)| n);
-    format!("{slow}–{fast} {unit}")
+    format!("{fast}–{slow} {unit}")
 }
 
 #[cfg(test)]
@@ -806,9 +806,9 @@ mod tests {
         );
         // Shown, not applied.
         let rows = zones.rows(Units::Metric);
-        assert_eq!(rows[5].range, "5:45–5:30 /km");
-        assert_eq!(rows[5].suggested, "4:10–3:50");
-        assert_eq!(rows[5].suggested_speeds, "14.4–15.7 km/h");
+        assert_eq!(rows[5].range, "5:30–5:45 /km");
+        assert_eq!(rows[5].suggested, "3:50–4:10");
+        assert_eq!(rows[5].suggested_speeds, "15.7–14.4 km/h");
         assert!(rows[5].changes);
         assert_eq!(rows[own].suggested, "", "an own zone has no suggestion");
         assert!(!rows[own].changes);
@@ -853,13 +853,13 @@ mod tests {
             (metric[3].slow.as_str(), metric[3].fast.as_str()),
             ("7:00", "6:00")
         );
-        assert_eq!(metric[3].range, "7:00–6:00 /km");
-        assert_eq!(metric[3].speeds, "8.6–10.0 km/h");
+        assert_eq!(metric[3].range, "6:00–7:00 /km");
+        assert_eq!(metric[3].speeds, "10.0–8.6 km/h");
         assert_eq!(metric[3].mid_speed, 929);
         assert!(metric[3].builtin && !metric[3].can_reset);
         let imperial = zones.rows(Units::Imperial);
-        assert_eq!(imperial[3].range, "11:16–9:39 /mi");
-        assert_eq!(imperial[3].speeds, "5.3–6.2 mph");
+        assert_eq!(imperial[3].range, "9:39–11:16 /mi");
+        assert_eq!(imperial[3].speeds, "6.2–5.3 mph");
     }
 
     #[test]

@@ -18,7 +18,7 @@ pub fn file_name(unix_secs: u64) -> String {
     format!("{FILE_PREFIX}{}{FILE_SUFFIX}", utc_secs(unix_secs).compact)
 }
 
-/// What [`retain_newest`] did.
+/// What [`purge`] did.
 #[derive(Debug, Default)]
 pub struct Retention {
     /// Files deleted.
@@ -41,7 +41,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// Only a number of logs, as [`retain_newest`] has it.
+    /// Only a number of logs: no bound on age or size.
     #[must_use]
     pub const fn newest(keep: usize) -> Self {
         Self {
@@ -161,14 +161,4 @@ pub fn purge(
         }
     }
     Ok(outcome)
-}
-
-/// Keeps the `keep` newest session logs in `dir` and deletes older ones: [`purge`] with a
-/// number only.
-///
-/// # Errors
-///
-/// As [`purge`].
-pub fn retain_newest(dir: &Path, keep: usize, current: Option<&Path>) -> io::Result<Retention> {
-    purge(dir, Limits::newest(keep), 0, current)
 }

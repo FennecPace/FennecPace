@@ -81,7 +81,7 @@ export component RunList inherits ScrollColumn {
 }
 
 // The eight summary figures, in one row (`columns` 8) or two rows of four.
-export component RunStats {
+export component RunStats inherits VerticalLayout {
     in property <RunDetail> detail;
     in property <int> columns: 4;
 

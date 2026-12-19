@@ -27,6 +27,8 @@ use jni::objects::{JObject, JString, JValue};
 use jni::{EnvUnowned, jni_sig, jni_str};
 use slint::android::AndroidApp;
 
+use crate::activity::call_activity;
+
 /// Where the states and notes of the running pod go.
 static REPORT: Mutex<Option<PodReport>> = Mutex::new(None);
 
@@ -115,27 +117,18 @@ enum Call<'a> {
 /// Calls `MainActivity.footPodStart()`, `footPodStop()` or `footPodSend(byte[])`. Runs on the
 /// controller thread.
 fn call(app: &AndroidApp, what: Call<'_>) -> jni::errors::Result<()> {
-    let activity = app.activity_as_ptr().cast::<jni::sys::_jobject>();
-    jni::JavaVM::singleton()?.attach_current_thread(|env| {
-        // SAFETY: as in `share_file`: the glue keeps a global reference to the activity until
-        // `onDestroy` has been handled, and the controller is shut down before the event
-        // loop's thread returns.
-        #[allow(
-            unsafe_code,
-            reason = "the activity is only available as a raw reference"
-        )]
-        let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
+    call_activity(app, |env, activity| {
         match what {
             Call::Start => {
-                env.call_method(&*activity, jni_str!("footPodStart"), jni_sig!("()V"), &[])?;
+                env.call_method(activity, jni_str!("footPodStart"), jni_sig!("()V"), &[])?;
             }
             Call::Stop => {
-                env.call_method(&*activity, jni_str!("footPodStop"), jni_sig!("()V"), &[])?;
+                env.call_method(activity, jni_str!("footPodStop"), jni_sig!("()V"), &[])?;
             }
             Call::Send(measurement) => {
                 let bytes = env.byte_array_from_slice(measurement)?;
                 env.call_method(
-                    &*activity,
+                    activity,
                     jni_str!("footPodSend"),
                     jni_sig!("([B)V"),
                     &[JValue::Object(&bytes)],

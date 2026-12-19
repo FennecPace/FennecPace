@@ -22,7 +22,7 @@ export component Preview inherits Window {
             start-stop: Support.no, status-events: Support.yes,
             speed-min: 100, speed-max: 2000, speed-step: 10, incline-min: 0, incline-max: 150, incline-step: 5,
         };
-        Connection.last-machine-note = "Home treadmill, from its last connection: control was granted. Not live: FennecPace reads the machine again when it connects.";
+        Connection.last-machine-note = "Home treadmill, from its last connection: control was granted. Not live: FennecPace reads the treadmill again when it connects.";
         Connection.devices = [
             { id: "tm-1", name: "Home treadmill", detail: "Saved · FTMS · -54 dBm", kind: DeviceKind.treadmill, status: DeviceStatus.available, saved: true },
             { id: "tm-2", name: "Gym treadmill with a long name", detail: "FTMS · -81 dBm", kind: DeviceKind.treadmill, status: DeviceStatus.available },

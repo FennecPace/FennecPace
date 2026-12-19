@@ -43,7 +43,11 @@
 //! On every other target this library is empty, so host builds and checks are not affected.
 
 #[cfg(target_os = "android")]
+mod activity;
+#[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "android")]
+mod back;
 #[cfg(target_os = "android")]
 mod foot_pod;
 #[cfg(target_os = "android")]

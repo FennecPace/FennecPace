@@ -2,9 +2,9 @@
 //!
 //! Three steps, each a type:
 //!
-//! 1. [`UserCaps`]: the highest speed and incline the user allows. **There is no default.** No
-//!    real machine has been measured yet, so any built-in number would be a guess about what is
-//!    safe for a person on a belt. The caller must supply caps, taken from the user's settings.
+//! 1. [`UserCaps`]: the highest speed and incline the user allows. **There is no default.** The
+//!    app has been tried on very few treadmills, so any built-in number would be a guess about
+//!    what is safe for a person on a belt. The caller must supply caps, taken from the user's settings.
 //! 2. [`SpeedLimits`] and [`InclineLimits`]: what the machine reports in its supported range
 //!    characteristics, made safe to compute with (a zero increment is replaced, an inverted
 //!    range is rejected).

@@ -348,7 +348,12 @@ impl Adapter {
         let peripheral = match self.reach(device, &label, cancel.as_mut()).await {
             Ok(peripheral) => peripheral,
             Err(error) => {
-                trace::note(format!("{label}: connect: {error}"));
+                // The error's own text names the device's id, which stays out of the trace.
+                let why = match &error {
+                    BleError::DeviceNotFound(_) => "device not found by the adapter".to_owned(),
+                    other => other.to_string(),
+                };
+                trace::note(format!("{label}: connect: {why}"));
                 return Err(error);
             }
         };
@@ -437,7 +442,13 @@ impl Adapter {
                 .collect::<Vec<_>>()
                 .join(" ")
         ));
-        let transport = BleTransport::new(peripheral, events, label).await?;
+        let transport = match BleTransport::new(peripheral.clone(), events, label).await {
+            Ok(transport) => transport,
+            Err(error) => {
+                abandon(&peripheral).await;
+                return Err(error);
+            }
+        };
         Ok(Connection {
             transport,
             gatt,

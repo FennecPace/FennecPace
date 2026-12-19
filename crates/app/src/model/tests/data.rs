@@ -634,3 +634,16 @@ fn without_an_open_dialog_the_apps_own_chooser_lists_the_files() {
     rig.ui(UiIntent::ChooseImport(0));
     assert_eq!(rig.opened.len(), 1);
 }
+
+#[test]
+fn an_import_ends_the_undo_of_a_deleted_run() {
+    let mut rig = idle_rig(Settings::default());
+    rig.input(Input::RunsLoaded(vec![super::history::listed(1)]));
+    rig.ui(UiIntent::DeleteRun(0));
+    assert_ne!(rig.view().history.undo_text, "");
+    rig.ui(UiIntent::ImportData);
+    rig.ui(UiIntent::ConfirmImport);
+    assert_eq!(rig.view().history.undo_text, "");
+    rig.ui(UiIntent::UndoDeleteRun);
+    assert!(rig.view().history.runs.is_empty());
+}

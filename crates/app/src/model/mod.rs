@@ -112,6 +112,7 @@
 pub mod chart;
 pub mod check;
 pub mod data;
+mod data_import;
 pub mod editor;
 pub mod fields;
 pub mod foot_pod;
@@ -123,10 +124,12 @@ mod pace_intent;
 pub mod pace_zones;
 mod present;
 pub mod quick;
+mod run_files;
 pub mod safety_notice;
 pub mod saved;
 pub mod sensor;
 pub mod settings;
+mod settings_intent;
 pub mod steering;
 pub mod text;
 pub mod toasts;
@@ -138,6 +141,7 @@ mod update;
 pub mod view;
 pub mod voice;
 pub mod voices;
+mod workout_intent;
 pub mod workout_share;
 pub mod workouts;
 pub mod zones;
@@ -180,11 +184,7 @@ use self::journal::Journal;
 use self::local_time::UtcOffset;
 use self::saved::{SavedDevice, SavedDevices};
 use self::sensor::{HrSensor, SensorId};
-use self::settings::{
-    CAP_INCLINE_RANGE, CAP_INCLINE_STEP, CAP_SPEED_RANGE, CAP_SPEED_STEP, GENTLE_STOP_SPEED_RANGE,
-    GENTLE_STOP_SPEED_STEP, RAMP_RATE_RANGE, RAMP_RATE_STEP, RampPreset, Settings, step_i16,
-    step_u16,
-};
+use self::settings::{RampPreset, Settings};
 use self::steering::ControlFacts;
 use self::text::Notice;
 use self::toasts::{Axis, ToastKey, Toasts};
@@ -195,7 +195,6 @@ pub use self::types::{
 };
 use self::view::{LapFlash, NavRequest, Page, ToastTone};
 use self::workouts::{Catalogue, Leave, PREVIEW_INCREMENT};
-use crate::run_export::RunFormat;
 
 /// Treadmill Data older than this counts as not live.
 pub const DATA_STALE_AFTER: Duration = Duration::from_secs(5);
@@ -970,6 +969,10 @@ impl App {
             }
             Input::CheckFailed(reason) => self.check.failed(reason),
             Input::Exported(result) => self.check.exported(result),
+            Input::RunStoreFailed { title, why } => {
+                self.toasts
+                    .push(ToastKey::RunFile, title, &why, ToastTone::Warning);
+            }
             Input::RunsLoaded(list) => {
                 self.history.loaded(list);
                 self.want_series();
@@ -1360,7 +1363,7 @@ impl App {
             self.toasts.push(
                 ToastKey::ConsoleChange,
                 &title,
-                "FennecPace follows the machine.",
+                "FennecPace follows the treadmill.",
                 ToastTone::Warning,
             );
             return;
@@ -3193,130 +3196,6 @@ impl App {
         }
     }
 
-    /// A run file handed to the app from outside ("Open with", a double click): read as if
-    /// picked with "Import run", or refused with a notice and let go. Nothing is read during
-    /// a run.
-    pub(in crate::model) fn run_file_opened(&mut self, file: crate::backup::pick::PickedFile) {
-        let refused = self
-            .run
-            .is_some()
-            .then_some("Finish your run first, then open the file again.");
-        match refused {
-            Some(why) => {
-                if file.copy {
-                    self.out.push(Command::DiscardWorkoutFile(file.path));
-                }
-                self.toasts.push(
-                    ToastKey::RunFile,
-                    "Run not imported",
-                    why,
-                    ToastTone::Warning,
-                );
-            }
-            None => self.out.push(Command::OpenRunFile {
-                path: file.path,
-                name: file.name,
-                copy: file.copy,
-            }),
-        }
-    }
-
-    /// A picked run file was read: its run goes into the History and its store, selected; a
-    /// run that is listed already, or a file that is no run, is said and changes nothing.
-    fn run_file_read(&mut self, read: Result<Box<StoredRun>, String>) {
-        let (title, text, tone) = match read {
-            Err(why) => ("Run not imported".to_owned(), why, ToastTone::Warning),
-            Ok(run) => {
-                let name = run.info.name.clone();
-                let date = local_time::date(run.info.start, run.info.utc_offset);
-                let id = run.info.id;
-                match self.history.import((*run).clone()) {
-                    Err(()) => (
-                        "Run not imported".to_owned(),
-                        format!("{name} of {date} is in your History already."),
-                        ToastTone::Warning,
-                    ),
-                    // Older than everything a full History holds: it would be dropped at once.
-                    Ok(Some(dropped)) if dropped == id => (
-                        "Run not imported".to_owned(),
-                        format!(
-                            "{name} of {date} is older than the {} runs the History keeps.",
-                            history::MAX_RUNS
-                        ),
-                        ToastTone::Warning,
-                    ),
-                    Ok(_) => {
-                        self.out.push(Command::SaveRun(run));
-                        self.want_series();
-                        (
-                            "Run imported".to_owned(),
-                            format!("{name} of {date}."),
-                            ToastTone::Info,
-                        )
-                    }
-                }
-            }
-        };
-        self.toasts.push(ToastKey::RunFile, &title, &text, tone);
-    }
-
-    /// Selects the finished run in the history, where the export reads the selected run.
-    fn select_finished(&mut self) -> bool {
-        let Some(index) = self
-            .finished
-            .as_ref()
-            .and_then(|f| self.history.index_of(f.id))
-        else {
-            return false;
-        };
-        self.history.select(view::int(index));
-        true
-    }
-
-    /// Finish on the summary: the run is saved already, so this only closes the summary, back
-    /// to the page the run was started from. With the setting on, the FIT file is exported
-    /// the way the History exports it.
-    fn finish_summary(&mut self) {
-        if self.finished.is_none() {
-            return;
-        }
-        let selected = self.select_finished();
-        self.finished = None;
-        self.history.dismiss_export();
-        if selected
-            && self.settings.export_fit_on_finish
-            && let Some((info, samples)) = self.history.start_export()
-        {
-            self.finish_export = true;
-            self.out.push(Command::ExportRun {
-                info: Box::new(info),
-                samples,
-                format: RunFormat::Fit,
-                ask: false,
-            });
-        }
-    }
-
-    /// Discard on the summary: the saved run is deleted for good, with no undo, and the
-    /// summary closes.
-    fn discard_summary(&mut self) {
-        let Some(finished) = self.finished.take() else {
-            return;
-        };
-        self.history.dismiss_export();
-        if let Some(index) = self.history.index_of(finished.id) {
-            // An undo left from the History goes first: the store keeps one deleted run.
-            if self.history.dismiss_undo() {
-                self.out.push(Command::ForgetDeletedRun);
-            }
-            if let Some(id) = self.history.delete(view::int(index)) {
-                self.out.push(Command::DeleteRun(id));
-                self.history.dismiss_undo();
-                self.out.push(Command::ForgetDeletedRun);
-            }
-        }
-    }
-
     // --- intents --------------------------------------------------------------------------
 
     #[expect(
@@ -3697,6 +3576,8 @@ impl App {
             | UiIntent::AddRepeat
             | UiIntent::AddStepToRepeat(_)
             | UiIntent::AddRepeatToRepeat(_)
+            | UiIntent::SplitRounds(_)
+            | UiIntent::SuggestInclines
             | UiIntent::RemoveRow { .. }
             | UiIntent::MoveRow { .. }
             | UiIntent::SetStepKind { .. }
@@ -3731,6 +3612,7 @@ impl App {
             UiIntent::CheckForUpdates => self.check_for_updates(),
             UiIntent::UpdateNow => self.update_now(),
             UiIntent::OpenReleasePage => self.open_release_page(),
+            UiIntent::OpenDiscord => self.out.push(Command::OpenDiscord),
             UiIntent::FinishRun => self.finish_summary(),
             UiIntent::DiscardRun => self.discard_summary(),
             UiIntent::ExportRun(format) => {
@@ -3838,403 +3720,6 @@ impl App {
             | UiIntent::QuickSelect(..)
             | UiIntent::QuickEdit(..) => self.quick_intent(intent),
         }
-    }
-
-    /// The quick buttons: a tap, and the editor in Settings.
-    fn quick_intent(&mut self, intent: UiIntent) {
-        match intent {
-            // A tap is the same request as any other: the belt controller clamps it. A locked
-            // button (above the cap or the machine maximum) or a value not in the list sends
-            // nothing.
-            UiIntent::QuickSpeed(value) => {
-                let listed = self
-                    .settings
-                    .quick_speeds
-                    .iter()
-                    .any(|&v| i32::from(v) == value);
-                if listed && value <= i32::from(self.speed_ceiling()) {
-                    self.intent(UiIntent::RequestSpeed(value));
-                }
-            }
-            UiIntent::QuickIncline(value) => {
-                let listed = self
-                    .settings
-                    .quick_inclines
-                    .iter()
-                    .any(|&v| i32::from(v) == value);
-                if listed && value <= i32::from(self.incline_ceiling()) {
-                    self.intent(UiIntent::RequestIncline(value));
-                }
-            }
-            UiIntent::QuickSelect(axis, index) => {
-                let len = self.quick_list(axis).len();
-                if let Ok(index) = usize::try_from(index)
-                    && index < len
-                {
-                    *self.quick_selected_mut(axis) = index;
-                }
-            }
-            UiIntent::QuickEdit(axis, edit) => {
-                let list = self.quick_list(axis);
-                let selected = self.quick_selected(axis);
-                let Some((next, chosen)) = quick::edit(axis, &list, selected, edit) else {
-                    return;
-                };
-                match axis {
-                    quick::QuickAxis::Speed => {
-                        self.settings.quick_speeds =
-                            next.iter().filter_map(|&v| u16::try_from(v).ok()).collect();
-                    }
-                    quick::QuickAxis::Incline => {
-                        self.settings.quick_inclines =
-                            next.iter().filter_map(|&v| i16::try_from(v).ok()).collect();
-                    }
-                }
-                *self.quick_selected_mut(axis) = chosen;
-                self.save();
-            }
-            _ => {}
-        }
-    }
-
-    /// One quick list as stored, in `i32`.
-    fn quick_list(&self, axis: quick::QuickAxis) -> Vec<i32> {
-        match axis {
-            quick::QuickAxis::Speed => self
-                .settings
-                .quick_speeds
-                .iter()
-                .copied()
-                .map(i32::from)
-                .collect(),
-            quick::QuickAxis::Incline => self
-                .settings
-                .quick_inclines
-                .iter()
-                .copied()
-                .map(i32::from)
-                .collect(),
-        }
-    }
-
-    /// The editor's selected place in one list, held inside it.
-    fn quick_selected(&self, axis: quick::QuickAxis) -> usize {
-        let selected = match axis {
-            quick::QuickAxis::Speed => self.quick_selected.0,
-            quick::QuickAxis::Incline => self.quick_selected.1,
-        };
-        selected.min(self.quick_list(axis).len().saturating_sub(1))
-    }
-
-    const fn quick_selected_mut(&mut self, axis: quick::QuickAxis) -> &mut usize {
-        match axis {
-            quick::QuickAxis::Speed => &mut self.quick_selected.0,
-            quick::QuickAxis::Incline => &mut self.quick_selected.1,
-        }
-    }
-
-    /// An import is refused while a treadmill is connected or connecting, or a run is open:
-    /// it replaces the caps and the ramp rate the belt controller of that link works with.
-    fn import_refused(&self) -> bool {
-        self.link != Link::Idle || self.device.is_some() || self.run.is_some()
-    }
-
-    /// The driver read and checked a data file (picked, chosen or fetched), or says why
-    /// there is none: the confirmation opens, unless an import is refused by now.
-    fn import_ready(&mut self, preview: Result<data::Preview, String>) {
-        self.data.ready(preview);
-        if self.import_refused() {
-            // Connected while the file was read: let it go.
-            if self.data.cancel() {
-                self.out.push(Command::ForgetImport);
-            }
-            self.data.refuse(data::REFUSED);
-        }
-    }
-
-    /// A confirmed import was applied by the driver: its runs are stored. The settings and
-    /// workouts are replaced, the saved devices merged, and all three stored.
-    fn imported(&mut self, result: Result<Box<crate::backup::Imported>, String>) {
-        if !self.data.applying() {
-            return;
-        }
-        let imported = match result {
-            Ok(imported) => *imported,
-            Err(why) => {
-                self.data.imported(Err(why));
-                return;
-            }
-        };
-        // Repaired again as every settings value that enters the model (see `App::new`); the
-        // belt controller is rebuilt from them, as after a settings change with no link.
-        // The agreement to the safety notice belongs to this device: the file's is ignored.
-        let agreed = self.settings.safety_notice;
-        let sensor = self.settings.hr_sensor.clone();
-        let pin_app = self.settings.pin_app;
-        let gentle_stop_speed = self.settings.gentle_stop_speed;
-        let partial = imported.scope == crate::backup::Scope::SettingsAndWorkouts;
-        self.settings = imported.settings.sanitized();
-        self.settings.safety_notice = agreed;
-        if partial {
-            // The phone transfer's codes: this device's heart-rate sensor, its choice to pin
-            // the app and its gentle stop speed stay, and its saved devices and runs are not
-            // touched at all.
-            self.settings.hr_sensor = sensor;
-            self.settings.pin_app = pin_app;
-            self.settings.gentle_stop_speed = gentle_stop_speed;
-        }
-        self.rebuild_belt_if_idle();
-        self.belt
-            .set_gentle_stop(self.settings.gentle_stop_config());
-        self.update_ramp_lead();
-        self.save();
-        self.catalogue = Catalogue::new().with_saved(imported.workouts);
-        self.sync_zones();
-        self.save_workouts();
-        if partial {
-            self.data.imported(Ok(format!(
-                "Imported the settings and {}. Runs and saved devices were not changed. Your \
-                 previous settings were kept as a backup file.",
-                match self.catalogue.saved().len() {
-                    1 => "1 workout".to_owned(),
-                    n => format!("{n} workouts"),
-                }
-            )));
-            return;
-        }
-        let merged = crate::backup::merge_devices(self.saved.list(), &imported.devices);
-        self.saved = merged;
-        self.save_devices();
-        let mut text = format!(
-            "Imported {}. {} new {} added.",
-            crate::backup::counts(
-                self.catalogue.saved().len(),
-                imported.devices.len(),
-                imported.runs_in_file
-            ),
-            imported.runs_added,
-            if imported.runs_added == 1 {
-                "run"
-            } else {
-                "runs"
-            }
-        );
-        if imported.runs_failed > 0 {
-            text.push_str(&format!(" {} could not be stored.", imported.runs_failed));
-        }
-        text.push_str(" Your previous settings were kept as a backup file.");
-        self.data.imported(Ok(text));
-    }
-
-    /// Something that leaves the workout being edited: done now without unsaved changes, else
-    /// held until the user answers the prompt (see [`workouts`]).
-    fn leave_workout(&mut self, leave: Leave) {
-        if let Some(leave) = self.catalogue.leave(leave) {
-            self.do_leave(leave);
-        }
-    }
-
-    /// Does a leave once the draft is resolved.
-    fn do_leave(&mut self, leave: Leave) {
-        let c = &mut self.catalogue;
-        match leave {
-            Leave::Select(index) => c.select(index),
-            Leave::NewWorkout => c.new_workout(),
-            Leave::Duplicate(index) => c.duplicate(index),
-            Leave::ShowTemplates => c.show_templates(true),
-            Leave::UndoDelete => {
-                if c.undo_delete() {
-                    self.save_workouts();
-                }
-            }
-            Leave::Back => self.editor_closed = self.editor_closed.wrapping_add(1),
-            Leave::Page(page) => self.navigate(page),
-            Leave::Start => self.start_selected(),
-        }
-    }
-
-    /// The Workouts page: list, names, editor, paste. Edits change the draft only; Save
-    /// stores it, delete and undo store at once. Edits of a template are ignored (the
-    /// catalogue refuses them).
-    fn workout_intent(&mut self, intent: UiIntent) {
-        let units = self.settings.units;
-        // Of these intents only a delete changes what is stored; the others return whether
-        // the draft changed.
-        let deletes = matches!(intent, UiIntent::DeleteWorkout(_));
-        // A step's zone is chosen from the zone list, which the catalogue does not know.
-        if let UiIntent::SetField {
-            block,
-            step,
-            field: view::EditorField::Zone,
-            text,
-        } = &intent
-        {
-            if let Some(at) = row_ref(*block, *step) {
-                self.set_step_zone(at, text);
-            }
-            return;
-        }
-        let c = &mut self.catalogue;
-        let changed = match intent {
-            UiIntent::SelectWorkout(index) => {
-                self.leave_workout(Leave::Select(index));
-                false
-            }
-            UiIntent::NewWorkout => {
-                self.leave_workout(Leave::NewWorkout);
-                false
-            }
-            UiIntent::ShowTemplates(true) => {
-                self.leave_workout(Leave::ShowTemplates);
-                false
-            }
-            UiIntent::ShowTemplates(false) => {
-                c.show_templates(false);
-                false
-            }
-            UiIntent::DuplicateWorkout(index) => {
-                self.leave_workout(Leave::Duplicate(index));
-                false
-            }
-            UiIntent::UndoDelete => {
-                self.leave_workout(Leave::UndoDelete);
-                false
-            }
-            UiIntent::LeaveEditor => {
-                self.leave_workout(Leave::Back);
-                false
-            }
-            UiIntent::LeaveToPage(page) => {
-                self.leave_workout(Leave::Page(page));
-                false
-            }
-            UiIntent::SaveWorkout => {
-                if let Some(list) = c.save() {
-                    self.out.push(Command::SaveWorkouts(list));
-                }
-                false
-            }
-            UiIntent::DiscardWorkout => {
-                if let Some(leave) = c.discard() {
-                    self.do_leave(leave);
-                }
-                false
-            }
-            UiIntent::KeepEditing => {
-                c.keep_editing();
-                false
-            }
-            UiIntent::RenameWorkout(index, name) => {
-                c.rename(index, &name);
-                false
-            }
-            UiIntent::DeleteWorkout(index) => c.delete(index),
-            UiIntent::DismissUndo => {
-                c.dismiss_undo();
-                false
-            }
-            UiIntent::AddStep => c.edit_structure(editor::add_step),
-            UiIntent::AddRepeat => c.edit_structure(editor::add_repeat),
-            UiIntent::AddStepToRepeat(block) => match row_ref(block, -1) {
-                Some(at) => c.edit_structure(|b| editor::add_step_to_repeat(b, at)),
-                None => false,
-            },
-            UiIntent::AddRepeatToRepeat(block) => match row_ref(block, -1) {
-                Some(at) => c.edit_structure(|b| editor::add_repeat_to_repeat(b, at)),
-                None => false,
-            },
-            UiIntent::RemoveRow { block, step } => match row_ref(block, step) {
-                Some(at) => c.edit_structure(|b| editor::remove(b, at)),
-                None => false,
-            },
-            UiIntent::MoveRow { block, step, delta } => match row_ref(block, step) {
-                Some(at) => c.edit_structure(|b| editor::move_row(b, at, delta)),
-                None => false,
-            },
-            UiIntent::SetStepKind { block, step, kind } => match row_ref(block, step) {
-                Some(at) => c.set_step(at, |s| s.kind = workouts::core_step_kind(kind)),
-                None => false,
-            },
-            UiIntent::SetStepEnd { block, step, end } => match row_ref(block, step) {
-                Some(at) => c.set_step(at, |s| editor::set_end(s, end)),
-                None => false,
-            },
-            UiIntent::SetTargetMode { block, step, mode } => match row_ref(block, step) {
-                Some(at) => c.set_step(at, |s| editor::set_target_mode(s, mode)),
-                None => false,
-            },
-            UiIntent::SetField {
-                block,
-                step,
-                field,
-                text,
-            } => match row_ref(block, step) {
-                Some(at) => c.set_field(at, field, &text, units),
-                None => false,
-            },
-            UiIntent::SetSkipLastRecovery(block, on) => match row_ref(block, -1) {
-                Some(at) => c.set_skip_last_recovery(at, on),
-                None => false,
-            },
-            UiIntent::PasteEdited(text) => {
-                c.paste_edited(&text);
-                false
-            }
-            UiIntent::PasteApply(text) => c.paste_apply(&text),
-            _ => false,
-        };
-        if changed && deletes {
-            self.save_workouts();
-        }
-    }
-
-    /// Applies a change to the heart-rate zones and stores them if they changed.
-    fn change_hr_zones(&mut self, change: impl FnOnce(&mut zones::HrZones)) {
-        let before = self.settings.hr_zones;
-        change(&mut self.settings.hr_zones);
-        if self.settings.hr_zones != before {
-            self.save();
-        }
-    }
-
-    /// Ramp rate: clamped to [`RAMP_RATE_RANGE`], stored, and applied to the live belt
-    /// controller at once (its next ramp step uses it; it never jumps).
-    /// Custom ramp rate: from the current rate snapped to its 0.1 km/h per second grid, by
-    /// `delta`, held in [`RAMP_RATE_RANGE`].
-    fn change_ramp_rate(&mut self, delta: i32) {
-        let step = RAMP_RATE_STEP;
-        let snapped = self.settings.ramp_rate.saturating_add(step / 2) / step * step;
-        self.set_ramp_rate(step_u16(
-            snapped,
-            delta,
-            RAMP_RATE_RANGE.0,
-            RAMP_RATE_RANGE.1,
-        ));
-    }
-
-    fn set_ramp_rate(&mut self, rate: u16) {
-        let next = rate.clamp(RAMP_RATE_RANGE.0, RAMP_RATE_RANGE.1);
-        if next == self.settings.ramp_rate {
-            return;
-        }
-        self.settings.ramp_rate = next;
-        self.intent_to_belt(Intent::SetRampRate(RampRate::from_centi_kmh_per_s(next)));
-        self.update_ramp_lead();
-        self.save();
-    }
-
-    /// The speed the gentle stop slows to: by `delta`, held in [`GENTLE_STOP_SPEED_RANGE`],
-    /// stored, and in force for the next Stop.
-    fn change_gentle_stop_speed(&mut self, delta: i32) {
-        let (low, high) = GENTLE_STOP_SPEED_RANGE;
-        let next = step_u16(self.settings.gentle_stop_speed, delta, low, high);
-        if next == self.settings.gentle_stop_speed {
-            return;
-        }
-        self.settings.gentle_stop_speed = next;
-        self.belt
-            .set_gentle_stop(self.settings.gentle_stop_config());
-        self.save();
     }
 
     /// The ramp lead for a workout, from the "Ramp lead" setting, the ramp rate and the highest
@@ -4408,105 +3893,6 @@ impl App {
             // Absent, invalid or malformed: nothing usable.
             _ => None,
         }
-    }
-
-    /// The whole of [`CAP_SPEED_RANGE`] can be set, with or without a machine and whatever
-    /// range it reports: the same person may run on a slower and on a faster treadmill.
-    fn change_cap_speed(&mut self, delta: i32) {
-        let (low, high) = CAP_SPEED_RANGE;
-        self.settings.cap_speed = step_u16(self.settings.cap_speed, delta, low, high);
-        self.apply_caps();
-    }
-
-    /// A value typed into a stepper. It is put on the stepper's step grid and into its range
-    /// ([`typed`]), then handed to the handler of the stepper's buttons as the change from the
-    /// value in force, so a typed value meets every limit a button press meets. Text without a
-    /// number changes nothing.
-    fn type_value(&mut self, target: typed::Target, text: &str) {
-        use typed::{Scale, Target, stepper_value};
-        let units = self.settings.units;
-        match target {
-            Target::CapSpeed => {
-                let (low, high) = CAP_SPEED_RANGE;
-                let step = i32::from(CAP_SPEED_STEP);
-                let scale = Scale::speed(units);
-                if let Some(v) = stepper_value(text, scale, step, low.into(), high.into()) {
-                    self.change_cap_speed(v - i32::from(self.settings.cap_speed));
-                }
-            }
-            Target::CapIncline => {
-                let (low, high) = CAP_INCLINE_RANGE;
-                let step = i32::from(CAP_INCLINE_STEP);
-                if let Some(v) = stepper_value(text, Scale::TENTHS, step, low.into(), high.into()) {
-                    self.change_cap_incline(v - i32::from(self.settings.cap_incline));
-                }
-            }
-            Target::RampRate => {
-                let (low, high) = RAMP_RATE_RANGE;
-                let step = i32::from(RAMP_RATE_STEP);
-                let scale = Scale::speed(units);
-                if let Some(rate) = stepper_value(text, scale, step, low.into(), high.into())
-                    .and_then(|v| u16::try_from(v).ok())
-                {
-                    self.set_ramp_rate(rate);
-                }
-            }
-            Target::GentleStopSpeed => {
-                let (low, high) = GENTLE_STOP_SPEED_RANGE;
-                let step = i32::from(GENTLE_STOP_SPEED_STEP);
-                let scale = Scale::speed(units);
-                if let Some(v) = stepper_value(text, scale, step, low.into(), high.into()) {
-                    self.change_gentle_stop_speed(v - i32::from(self.settings.gentle_stop_speed));
-                }
-            }
-            Target::HrMax => {
-                let (low, high) = zones::HR_MAX_RANGE;
-                if let Some(v) = stepper_value(text, Scale::ONE, 1, low.into(), high.into()) {
-                    self.change_hr_zones(|z| z.change_max(v - i32::from(z.max)));
-                }
-            }
-            Target::HrZoneUpper(number) => {
-                let bounds = self.settings.hr_zones.bounds();
-                let Some(&(_, upper)) = usize::try_from(number)
-                    .ok()
-                    .filter(|n| (1..=4).contains(n))
-                    .and_then(|n| bounds.get(n - 1))
-                else {
-                    return;
-                };
-                // The zone limits themselves are kept by `change_upper`, as for the buttons.
-                let high = zones::HR_MAX_RANGE.1.into();
-                if let Some(v) = stepper_value(text, Scale::ONE, 1, 0, high) {
-                    self.change_hr_zones(|z| z.change_upper(number, v - i32::from(upper)));
-                }
-            }
-            Target::Quick(axis) => {
-                let list = self.quick_list(axis);
-                let Some(&current) = list.get(self.quick_selected(axis)) else {
-                    return;
-                };
-                let scale = match axis {
-                    quick::QuickAxis::Speed => Scale::speed(units),
-                    quick::QuickAxis::Incline => Scale::TENTHS,
-                };
-                let (low, high) = axis.range();
-                // A value another button already has is refused: the buttons would step past
-                // it, but a typed value is taken as typed or not at all.
-                if let Some(v) = stepper_value(text, scale, axis.step(), low, high)
-                    .filter(|v| *v == current || !list.contains(v))
-                {
-                    let steps = (v - current) / axis.step();
-                    self.quick_intent(UiIntent::QuickEdit(axis, quick::Edit::Step(steps)));
-                }
-            }
-        }
-    }
-
-    /// As [`Self::change_cap_speed`], over [`CAP_INCLINE_RANGE`].
-    fn change_cap_incline(&mut self, delta: i32) {
-        let (low, high) = CAP_INCLINE_RANGE;
-        self.settings.cap_incline = step_i16(self.settings.cap_incline, delta, low, high);
-        self.apply_caps();
     }
 
     fn sim_op(&mut self, op: SimOp) {

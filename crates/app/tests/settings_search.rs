@@ -32,7 +32,7 @@ const SIZES: [(f32, f32); 2] = [(360.0, 9000.0), (1536.0, 9000.0)];
 const TAB: i32 = 3;
 
 /// Every row id of the page (see `SettingsPage`), and the page's other parts the search swaps.
-const IDS: [&str; 48] = [
+const IDS: [&str; 49] = [
     "units",
     "quick-speeds",
     "quick-inclines",
@@ -67,6 +67,7 @@ const IDS: [&str; 48] = [
     "receive-data",
     "version",
     "update-checks",
+    "discord",
     "licences",
     "safety",
     "developer",
@@ -89,7 +90,7 @@ struct Case {
     shows: &'static [(&'static str, usize)],
 }
 
-const CASES: [Case; 37] = [
+const CASES: [Case; 38] = [
     // A row that stands outside its tab's block of the table.
     Case {
         query: "easy walk",
@@ -207,6 +208,10 @@ const CASES: [Case; 37] = [
     Case {
         query: "open source",
         shows: &[("about-panel", 1), ("licences", 1)],
+    },
+    Case {
+        query: "discord",
+        shows: &[("about-panel", 1), ("discord", 1)],
     },
     // The safety notice, in About: by its title and by the words of the notice.
     Case {

@@ -1598,7 +1598,6 @@ fn fact(key: &str, value: impl Into<String>) -> Fact {
     }
 }
 
-/// A Treadmill Data field name of the report in plain words.
 /// What the exported report holds, and what was taken out.
 const CONTENTS: &str = "In the file:\n\
     • the treadmill's name and what it says it can do\n\

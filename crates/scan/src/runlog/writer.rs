@@ -85,16 +85,6 @@ impl<W: Write> RunLogWriter<W> {
         }
     }
 
-    /// Writes a record that is not a [`Record`], in the shared envelope ([`envelope`]), under
-    /// the same bound. For tools with their own record types.
-    pub fn write_value(&mut self, t_ms: i64, kind: &str, fields: Value) -> WriteOutcome {
-        if kind == "limit" || kind == "log_end" {
-            return self.drop_one();
-        }
-        let text = envelope(t_ms, kind, fields);
-        self.put(t_ms, &text)
-    }
-
     /// Writes `log_end` with the counts so far (if it fits the bound) and flushes. Later
     /// records are dropped. Returns whether `log_end` was written; a second call writes
     /// nothing.
@@ -127,12 +117,6 @@ impl<W: Write> RunLogWriter<W> {
     #[must_use]
     pub const fn failed(&self) -> bool {
         self.error.is_some()
-    }
-
-    /// Kind of the first I/O error.
-    #[must_use]
-    pub const fn error_kind(&self) -> Option<io::ErrorKind> {
-        self.error
     }
 
     /// Records written, `limit` included, `log_end` not.

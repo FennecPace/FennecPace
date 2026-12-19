@@ -24,7 +24,8 @@ Service (FTMS).
 
 **[Download](https://github.com/FennecPace/FennecPace/releases/latest)** ·
 **[Help with pictures](help/README.md)** ·
-**[Report a problem](help/README.md#something-doesnt-work)**
+**[Report a problem](help/README.md#something-doesnt-work)** ·
+**[Discord](https://discord.gg/kYWrNeAkaa)**
 
 ## What it does
 
@@ -45,13 +46,15 @@ Service (FTMS).
 
 A treadmill is a moving machine, so these rules come first:
 
-- Stop is always on screen and needs a hold, so a stray touch can't stop the belt.
+- Stop is always on screen and needs a hold, so a stray touch can't stop the belt. On Android, Stop in
+  the run notification and in the small window works with one tap, without a hold.
 - Speed and incline stay inside the machine's range and your own limits.
 - Speed changes ramp up and down, they never jump.
 - After a lost connection during a run, the run goes on by itself only if the belt still runs as it
   did. If it stopped or was changed on the treadmill, nothing is sent until you confirm. A Stop you
   held while the connection was down is carried out as soon as it is back.
-- Closing the app during a run asks first, then stops the belt before it closes.
+- Closing the app during a run asks first, then stops the belt before it closes. On Android, swiping the
+  app away stops the belt without asking first.
 - If you change the speed on the treadmill itself, the app follows.
 
 ## Installing
@@ -89,7 +92,7 @@ Building, code layout and the command line tools are in [DEVELOPMENT.md](DEVELOP
 
 ## Contributing
 
-Ideas, feedback and code are welcome. See
+Ideas, feedback and code are welcome, also on [Discord](https://discord.gg/kYWrNeAkaa). See
 [CONTRIBUTING.md](CONTRIBUTING.md) and the [AI guidelines](AI_GUIDELINES.md).
 
 ## License

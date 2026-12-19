@@ -109,7 +109,7 @@ export component HeroTile inherits Panel {
     property <string> value: root.incline ? Format.incline(root.telemetry.incline) : Format.speed(root.telemetry.speed);
     // Phone: the ramp hint goes on a line of its own, so the target never shares (or loses)
     // its line.
-    property <bool> stacked: root.flank && !root.incline;
+    property <bool> stacked: root.flank && !root.incline && root.ramp-rate > 0;
     // Room for the figure: the tile minus its padding and border, and the buttons with their
     // gaps (both on the phone, one column on the desktop).
     property <length> figure-width: root.tile-width - 2 * (root.inner-padding + Theme.border-width-strong)
@@ -152,7 +152,7 @@ export component HeroTile inherits Panel {
                     : root.speed-note == SpeedNote.speeding-up ? "Speeding up for the next step"
                     : root.speed-note == SpeedNote.at-speed ? "At speed"
                     : RunText.speed-target(root.targets, root.telemetry.speed);
-                detail-after: root.incline || !root.writable || root.stale || root.speed-note == SpeedNote.speeding-up ? ""
+                detail-after: root.incline || (root.ramp-rate <= 0 && root.speed-note == SpeedNote.none) || !root.writable || root.stale || root.speed-note == SpeedNote.speeding-up ? ""
                     : root.speed-note == SpeedNote.at-speed ? root.joint + RunText.speed-target(root.targets, root.telemetry.speed)
                     : root.joint + "ramp " + Format.speed(root.ramp-rate) + " " + root.unit + "/s";
                 strong-color: root.incline
@@ -200,7 +200,7 @@ export component HeroTile inherits Panel {
 
 // Quick speed or incline tiles in a grid. Each tile shows the state the host gives it: the
 // value the belt is heading for is outlined and says "requested" (narrow tiles: "target"),
-// and filled once it is reached. Every tile has a caption (its label, "over cap", the state,
+// and filled once it is reached. Every tile has a caption (its label, "over limit", the state,
 // or the unit), so the figures of a row line up.
 component QuickGrid {
     in property <[QuickButton]> buttons;
@@ -212,7 +212,7 @@ component QuickGrid {
 
     property <length> spacing: Theme.small ? Theme.space-sm : Theme.space-md;
     property <length> tile-w: (root.width - (root.columns - 1) * root.spacing) / max(1, root.columns);
-    // Narrow tiles say "cap" instead of "over cap"; tiles too narrow for "requested" say
+    // Narrow tiles say "limit" instead of "over limit"; tiles too narrow for "requested" say
     // "target".
     property <bool> narrow: root.tile-w < 6 * Theme.font-label * root.scale;
     property <bool> short-state: root.tile-w < 7 * Theme.font-label * root.scale;
@@ -230,7 +230,7 @@ component QuickGrid {
             text: root.incline ? Format.incline-short(b.value) : Format.speed-short(b.value);
             // Shrinks a long figure ("12.5") to its tile instead of eliding it.
             max-text-size: (root.tile-w - 2 * Theme.space-xs) / max(1, self.text.character-count) / 0.62;
-            caption: b.locked ? (root.narrow ? "cap" : "over cap")
+            caption: b.locked ? (root.narrow ? "limit" : "over limit")
                 : self.requested ? (root.short-state ? "target" : "requested")
                 : b.label != "" ? b.label : root.incline ? "%" : Format.speed-unit();
             tint: root.incline ? ButtonTint.incline : ButtonTint.speed;
@@ -238,7 +238,7 @@ component QuickGrid {
             selected: b.state != QuickState.none;
             current: b.state == QuickState.reached;
             label: (root.incline ? "Incline " + Format.incline-short(b.value) + " percent"
-                : "Speed " + Format.speed-short(b.value) + " " + Format.speed-unit()) + (b.locked ? ", over your cap" : "");
+                : "Speed " + Format.speed-short(b.value) + " " + Format.speed-unit()) + (b.locked ? ", over your limit" : "");
             description: b.state == QuickState.requested ? "requested, the belt is getting there"
                 : b.state == QuickState.reached ? "current target" : "";
             clicked => { root.activated(b.value); }
@@ -281,7 +281,7 @@ export component QuickPanel inherits VerticalLayout {
         SectionLabel {
             scale: root.scale;
             text: "Quick speed · " + Format.speed-unit();
-            note: "your cap " + Format.speed(root.cap-speed);
+            note: "your limit " + Format.speed(root.cap-speed);
         }
 
         QuickGrid {
@@ -299,7 +299,7 @@ export component QuickPanel inherits VerticalLayout {
         SectionLabel {
             scale: root.scale;
             text: "Quick incline · %";
-            note: "your cap " + Format.incline-short(root.cap-incline);
+            note: "your limit " + Format.incline-short(root.cap-incline);
         }
 
         QuickGrid {
@@ -525,7 +525,8 @@ export component WorkoutPane inherits VerticalLayout {
             height: floor(parent.height / root.row-height) * root.row-height;
             interactive: false;
             content-height: list.preferred-height;
-            content-y: -max(0, min(root.current-index - 1, root.steps.length - floor(self.height / root.row-height))) * root.row-height;
+            // The step before the current one stays in view where three rows or more fit.
+            content-y: -max(0, min(root.current-index - (self.height >= 3 * root.row-height ? 1 : 0), root.steps.length - floor(self.height / root.row-height))) * root.row-height;
             animate content-y { duration: 300ms; easing: ease-in-out; }
             accessible-role: AccessibleRole.list;
             accessible-label: "Workout steps";
@@ -646,11 +647,13 @@ export component LapTable {
 // The finished lap, large, for `Theme.lap-flash-time`. Lies over a band without controls.
 export component RunLapFlash inherits LapFlashCard {
     in property <LapFlash> lap;
+    // A low box: the time without the line under it.
+    in property <bool> short;
 
     title: "Lap \{root.lap.number} · " + Format.length(root.lap.distance-m);
     main: Format.lap-main(root.lap.time-ms);
     fraction: Format.lap-fraction(root.lap.time-ms);
-    note: "avg pace " + Format.avg-pace(root.lap.distance-m, floor(root.lap.time-ms / 1000)) + " " + Format.pace-unit()
+    note: root.short ? "" : "avg pace " + Format.avg-pace(root.lap.distance-m, floor(root.lap.time-ms / 1000)) + " " + Format.pace-unit()
         + (root.lap.avg-hr > 0 ? " · avg \{root.lap.avg-hr} bpm" : "");
 }
 
@@ -868,7 +871,7 @@ export component RunNotices {
         if root.show-override: Banner {
             scale: root.scale;
             title: (root.both ? "Changed" : root.override-speed ? "Speed changed" : "Incline changed") + " on the treadmill → " + root.override-value + root.more;
-            text: "FennecPace follows the machine and does not push it back.";
+            text: "FennecPace follows the treadmill and does not push it back.";
 
             if root.console-override.in-workout: Button {
                 scale: root.scale;
@@ -915,7 +918,8 @@ component StartConfirmSheet inherits Sheet {
     KeyValue {
         scale: root.scale;
         key: "First step";
-        value: RunText.belt(root.data.first-speed, root.data.first-incline) + " for " + Format.duration(root.data.first-duration-s);
+        value: RunText.belt(root.data.first-speed, root.data.first-incline) + " for " + (root.data.first-end == StepEnd.time ? Format.duration(root.data.first-duration-s)
+            : root.data.first-end == StepEnd.distance ? Format.length(root.data.first-distance-m) : "as long as you like");
         value-color: Theme.speed-text;
     }
 
@@ -926,7 +930,7 @@ component StartConfirmSheet inherits Sheet {
         value-color: root.data.over-cap ? Theme.warning : Theme.text;
     }
 
-    KeyValue { scale: root.scale; key: "Your caps"; value: RunText.belt(root.data.cap-speed, root.data.cap-incline); }
+    KeyValue { scale: root.scale; key: "Your limits"; value: RunText.belt(root.data.cap-speed, root.data.cap-incline); }
 
     if root.data.held-note != "": Small {
         font-size: Theme.font-small * max(1, root.scale);
@@ -974,7 +978,8 @@ component ReconnectSheet inherits Sheet {
     if root.data.step-number > 0: KeyValue {
         scale: root.scale;
         key: "Workout step \{root.data.step-number}";
-        value: RunText.belt(root.data.step-speed, root.data.step-incline) + " · " + Format.duration(root.data.step-remaining-s) + " left";
+        value: RunText.belt(root.data.step-speed, root.data.step-incline) + (root.data.step-end == StepEnd.time ? " · " + Format.duration(root.data.step-remaining-s) + " left"
+            : root.data.step-end == StepEnd.distance ? " · " + Format.length(root.data.step-remaining-m) + " left" : "");
         value-color: Theme.speed-text;
     }
 
@@ -1063,7 +1068,7 @@ export component RunSheets inherits Rectangle {
     callback confirm-close();
     callback cancel-close();
 
-    property <length> sheet-w: root.bottom ? root.width : min(root.width - 2 * Theme.space-page, 11 * Theme.height-md * max(1, root.scale));
+    property <length> sheet-w: root.bottom ? root.width - 2 * Theme.space-page : min(root.width - 2 * Theme.space-page, 11 * Theme.height-md * max(1, root.scale));
 
     if root.close.visible || root.reconnect.visible || root.start.visible: Scrim {
         border-radius: root.bottom ? 0 : Theme.radius-lg;
@@ -1074,6 +1079,7 @@ export component RunSheets inherits Rectangle {
         alignment: root.bottom ? end : center;
         padding-left: (root.width - root.sheet-w) / 2;
         padding-right: self.padding-left;
+        padding-bottom: root.bottom ? Theme.space-md : 0;
 
         if root.close.visible: CloseSheet {
             scale: root.scale;

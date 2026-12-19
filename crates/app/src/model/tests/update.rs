@@ -200,6 +200,14 @@ fn an_installed_update_offers_restart_and_restart_closes_the_window() {
 }
 
 #[test]
+fn discord_opens_on_a_press_only() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    assert!(!rig.commands.contains(&Command::OpenDiscord));
+    rig.ui(UiIntent::OpenDiscord);
+    assert!(rig.commands.contains(&Command::OpenDiscord));
+}
+
+#[test]
 fn the_release_page_opens_only_the_repository_page() {
     let mut rig = offered(Rig::new(SimConfig::full_control()));
     rig.ui(UiIntent::OpenReleasePage);

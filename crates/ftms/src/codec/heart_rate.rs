@@ -40,8 +40,8 @@ pub struct HeartRateMeasurement {
     /// Energy expended since the last reset, kJ.
     pub energy_kj: Option<u16>,
     /// RR-intervals, oldest first, in 1/1024 s.
-    // Unverified against Heart Rate Service 1.0 spec: the 1/1024 s resolution comes from the GATT
-    // Specification Supplement, which was not obtained; HRS 1.0 §3.1.1.4 does not state it.
+    // Unverified against the GATT Specification Supplement: the 1/1024 s resolution. HRS 1.0
+    // §3.1.1.4 does not state it.
     pub rr_intervals_1024: Vec<u16>,
 }
 
@@ -137,8 +137,8 @@ impl HeartRateMeasurement {
 }
 
 /// Body Sensor Location (`0x2A38`, read): where the sensor is worn.
-// Unverified against Heart Rate Service 1.0 spec: the values come from the GATT Specification
-// Supplement, which was not obtained; HRS 1.0 §3.2 only refers to it.
+// Unverified against the GATT Specification Supplement: the values. HRS 1.0 §3.2 only refers to
+// it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BodySensorLocation {
     /// 0: other.

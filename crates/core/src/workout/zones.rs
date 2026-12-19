@@ -18,10 +18,7 @@
 
 use std::fmt;
 
-use crate::units::{Pace, Speed};
-
-/// Speed in 0.01 km/h times pace in s/km.
-const CENTI_KMH_TIMES_SECS_PER_KM: u64 = 360_000;
+use crate::units::{CENTI_KMH_TIMES_SECS_PER_KM, Pace, Speed, div_round};
 
 /// The fastest and the slowest pace a zone end may have, in seconds per kilometre: 1:30 /km
 /// (40.0 km/h) and 30:00 /km (2.0 km/h).
@@ -217,15 +214,17 @@ impl PaceRange {
         let numerator = CENTI_KMH_TIMES_SECS_PER_KM / 2 * (slow + fast);
         let denominator = slow * fast;
         // At most 4000 by the bounds, so the cast keeps the value.
-        Speed::from_centi_kmh(((numerator + denominator / 2) / denominator) as u16)
+        Speed::from_centi_kmh(div_round(numerator, denominator) as u16)
     }
 }
 
 /// The speed of a pace inside [`PACE_BOUNDS`], rounded to 0.01 km/h.
 const fn speed_of(secs_per_km: u16) -> Speed {
-    let secs = secs_per_km as u64;
-    // At most 4000 by the bounds, so the cast keeps the value.
-    Speed::from_centi_kmh(((CENTI_KMH_TIMES_SECS_PER_KM + secs / 2) / secs) as u16)
+    match Pace::from_secs_per_km(secs_per_km).to_speed(Speed::ZERO) {
+        Some(speed) => speed,
+        // Only for a pace faster than any inside the bounds.
+        None => Speed::ZERO,
+    }
 }
 
 /// The range a built-in zone starts with, in seconds per kilometre (slow end, fast end).

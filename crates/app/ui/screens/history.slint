@@ -46,7 +46,7 @@ component UndoBanner inherits Banner {
 
 // "Import run" in the page header: a run file from a coach's athlete or another device.
 component ImportRunButton inherits Button {
-    text: "Import run";
+    text: Theme.small ? "Import" : "Import run";
     label: "Import a run from a file";
     size: ButtonSize.small;
 }
@@ -55,7 +55,6 @@ component ImportRunButton inherits Button {
 component DeleteAllButton inherits Button {
     text: "Delete all";
     label: "Delete all runs";
-    kind: ButtonKind.danger;
     size: ButtonSize.small;
 }
 
@@ -135,22 +134,22 @@ export component HistoryPage inherits Rectangle {
             title: "History";
             subtitle: root.empty ? "" : root.note;
 
-            VerticalLayout {
-                alignment: center;
-
-                ImportRunButton {
-                    clicked => {
-                        root.import-run();
-                    }
-                }
-            }
-
             if !root.empty: VerticalLayout {
                 alignment: center;
 
                 DeleteAllButton {
                     clicked => {
                         root.confirm-all = true;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+
+                ImportRunButton {
+                    clicked => {
+                        root.import-run();
                     }
                 }
             }
@@ -241,23 +240,12 @@ export component HistoryPage inherits Rectangle {
     if root.compact && (root.empty || !root.detail-open): VerticalLayout {
         padding-left: Theme.space-page;
         padding-right: Theme.space-page;
-        padding-top: Theme.space-lg;
+        padding-top: Theme.space-page-top;
         padding-bottom: Theme.space-md;
-        spacing: Theme.space-md;
+        spacing: Theme.gap;
 
         PageHeader {
             title: "History";
-            subtitle: root.empty ? "" : root.note;
-
-            VerticalLayout {
-                alignment: center;
-
-                ImportRunButton {
-                    clicked => {
-                        root.import-run();
-                    }
-                }
-            }
 
             if !root.empty: VerticalLayout {
                 alignment: center;
@@ -265,6 +253,16 @@ export component HistoryPage inherits Rectangle {
                 DeleteAllButton {
                     clicked => {
                         root.confirm-all = true;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+
+                ImportRunButton {
+                    clicked => {
+                        root.import-run();
                     }
                 }
             }
@@ -300,11 +298,16 @@ export component HistoryPage inherits Rectangle {
     if root.compact && !root.empty && root.detail-open: VerticalLayout {
         padding-left: Theme.space-page;
         padding-right: Theme.space-page;
-        padding-top: Theme.space-md;
+        padding-top: Theme.space-page-top;
+        padding-bottom: Theme.space-md;
         spacing: Theme.space-sm;
 
+        // The three actions share the width left of the arrow.
         HorizontalLayout {
+            min-height: Theme.header-height;
             spacing: Theme.space-sm;
+            padding-top: (Theme.header-height - Theme.height-sm) / 2;
+            padding-bottom: self.padding-top;
 
             // The arrow alone: with three buttons beside it there is no room for a word at 360 px.
             Button {
@@ -377,7 +380,7 @@ export component HistoryPage inherits Rectangle {
 
         Sheet {
             title: "Export this run";
-            text: "FIT suits most training apps; TCX is plain XML for those that take it. The file holds the run's times, distance, speed, incline and heart rate.";
+            text: "FIT suits most training apps, TCX is for those that want XML. The run file opens in FennecPace, with its plan.";
 
             HorizontalLayout {
                 spacing: Theme.gap;
@@ -411,16 +414,14 @@ export component HistoryPage inherits Rectangle {
                 }
             }
 
-            // One status in a fixed place: what happens, then where the file went or why
+            // Once a format is picked: what happens, then where the file went or why
             // there is none (pick a format again to retry).
-            Banner {
+            if root.export-busy || root.export-message != "": Banner {
                 tone: root.export-busy ? Tone.neutral
-                    : root.export-message == "" ? Tone.neutral
                     : root.export-ok ? Tone.ok : Tone.danger;
                 title: root.export-busy ? "Writing the file…"
-                    : root.export-message == "" ? "Pick a format"
                     : root.export-ok ? "Exported" : "Not exported";
-                text: root.export-busy || root.export-message == "" ? "The file is saved where you find it, or offered to share." : root.export-message;
+                text: root.export-busy ? "This takes a moment." : root.export-message;
             }
 
             Button {

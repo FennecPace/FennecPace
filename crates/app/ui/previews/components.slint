@@ -95,7 +95,7 @@ export component Gallery inherits Rectangle {
                 Button { size: ButtonSize.tile; fill: true; text: "6"; caption: "walk"; tint: ButtonTint.speed; }
                 Button { size: ButtonSize.tile; fill: true; text: "10.5"; caption: "steady"; tint: ButtonTint.speed; selected: true; }
                 Button { size: ButtonSize.tile; fill: true; text: "14"; caption: "tempo"; tint: ButtonTint.speed; }
-                Button { size: ButtonSize.tile; fill: true; text: "20"; caption: "over cap"; icon: IconName.lock; enabled: false; }
+                Button { size: ButtonSize.tile; fill: true; text: "20"; caption: "over limit"; icon: IconName.lock; enabled: false; }
             }
             HorizontalLayout {
                 spacing: Theme.space-sm;
@@ -247,7 +247,7 @@ export component Gallery inherits Rectangle {
                 }
                 ListRow {
                     title: "Max speed";
-                    subtitle: "machine max 24.0";
+                    subtitle: "treadmill max 24.0";
                     Stepper { label: "Max speed"; value: "12.0"; size: ButtonSize.small; value-width: 64px; }
                 }
             }
@@ -323,7 +323,7 @@ export component Gallery inherits Rectangle {
                 RecentNotices { recent: [{ id: 1, title: "Target limited", message: "", tone: ToastTone.info }]; }
             }
 
-            ToastCard { toast: { id: 1, title: "Target limited to your cap", message: "12.0 km/h is the most you allowed.", tone: ToastTone.info }; }
+            ToastCard { toast: { id: 1, title: "Target limited to your limit", message: "12.0 km/h is the most you allowed.", tone: ToastTone.info }; }
             ToastCard { toast: { id: 2, title: "Console changed the incline", message: "", tone: ToastTone.warning }; }
 
             HeroValue { label: "Speed"; value: "11.0"; value-size: Theme.font-hero * 0.45; detail: "km/h measured"; detail-strong: "target 11.0"; detail-after: " · ramp 0.5"; }
@@ -364,7 +364,7 @@ export component Gallery inherits Rectangle {
                 }
             }
 
-            SectionLabel { text: "Workout profile"; note: "mini · detailed with cap"; }
+            SectionLabel { text: "Workout profile"; note: "mini · detailed with limit"; }
             WorkoutProfile {
                 height: Theme.height-sm * 0.75;
                 bars: Workouts.workouts[3].profile;
@@ -409,7 +409,7 @@ export component Gallery inherits Rectangle {
                     width: parent.width;
                     height: parent.height;
                     toasts: [
-                        { id: 1, title: "Target limited to your cap", message: "", tone: ToastTone.info },
+                        { id: 1, title: "Target limited to your limit", message: "", tone: ToastTone.info },
                         { id: 2, title: "Console changed the incline", message: "", tone: ToastTone.warning },
                     ];
                 }

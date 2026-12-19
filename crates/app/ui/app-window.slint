@@ -68,6 +68,11 @@ export component AppWindow inherits Window {
     // Full screen during a desktop run (no sidebar), unless the user left it.
     full-screen: (Run.mode != RunMode.none || Run.finished.visible) && !Theme.phone-layout && !Theme.compact && Nav.run-full-screen;
 
+    // The system's Back; false: nothing to go back to (see `AppRoot.go-back`).
+    public function go-back() -> bool {
+        app.go-back()
+    }
+
     changed width => {
         Theme.phone-layout = self.width < Theme.phone-breakpoint;
     }
@@ -78,7 +83,7 @@ export component AppWindow inherits Window {
 
     // Kept inside the safe area: on a phone the status bar, the navigation bar and display
     // cut-outs must not cover Stop or any other control. The insets are 0 on desktops.
-    AppRoot {
+    app := AppRoot {
         x: root.safe-area-insets.left;
         y: root.safe-area-insets.top;
         width: max(0px, root.width - root.safe-area-insets.left - root.safe-area-insets.right);

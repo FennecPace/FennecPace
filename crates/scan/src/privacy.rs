@@ -96,6 +96,32 @@ pub fn redact(report: &mut Report) -> Vec<&'static str> {
             scrub(error);
         }
     }
+    for subscription in &mut report.listen.subscriptions {
+        if let Some(error) = &mut subscription.error {
+            scrub(error);
+        }
+    }
+    let ftms = &mut report.ftms;
+    for value in [
+        &mut ftms.feature,
+        &mut ftms.speed_range,
+        &mut ftms.inclination_range,
+    ] {
+        if let Some(error) = value.as_mut().and_then(|v| v.read_error.as_mut()) {
+            scrub(error);
+        }
+    }
+    if let Some(control) = &mut report.control {
+        for step in &mut control.steps {
+            if let Some(error) = &mut step.error {
+                scrub(error);
+            }
+        }
+        // It repeats the error of the step that ended the test.
+        if let Some(reason) = &mut control.stopped_early {
+            scrub(reason);
+        }
+    }
     for line in &mut report.classification.evidence {
         scrub(line);
     }
@@ -240,7 +266,10 @@ mod tests {
     use fennecpace_ftms::uuid::expand;
 
     use super::*;
-    use crate::report::{ReadEntry, Settings, StepError, Tool, UuidEntry};
+    use crate::report::{
+        ControlSection, ControlStep, DecodedValue, ReadEntry, Settings, StepError, Subscription,
+        Tool, UuidEntry,
+    };
     use crate::{RunInfo, blank_report, record_device};
 
     const ADDRESS: &str = "AA:BB:CC:DD:EE:FF";
@@ -335,6 +364,51 @@ mod tests {
         assert_eq!(report.errors[0].message, "device redacted went away");
         assert_eq!(report.errors[1].message, "redacted: not connected");
         assert_eq!(report.errors[2].message, "aa-unrelated");
+    }
+
+    #[test]
+    fn errors_of_subscriptions_values_and_control_steps_are_scrubbed() {
+        let mut report = report();
+        let error = format!("device {ADDRESS} went away");
+        let failed = || {
+            Some(DecodedValue {
+                raw_hex: None,
+                length: None,
+                decoded: None,
+                decode_error: None,
+                read_error: Some(error.clone()),
+            })
+        };
+        report.ftms.feature = failed();
+        report.ftms.speed_range = failed();
+        report.ftms.inclination_range = failed();
+        report.listen.subscriptions = vec![Subscription {
+            characteristic: UuidEntry::new(expand(0x2ACD)),
+            ok: false,
+            error: Some(error.clone()),
+        }];
+        report.control = Some(ControlSection {
+            consent: "typed_confirmation",
+            response_timeout_ms: 5000,
+            steps: vec![ControlStep {
+                action: "request_control",
+                sent: true,
+                skipped_reason: None,
+                request_hex: Some("00".to_owned()),
+                target: None,
+                t_sent_ms: Some(1),
+                t_write_done_ms: None,
+                error: Some(error.clone()),
+                response: None,
+                timed_out: false,
+                unmatched_indications: Vec::new(),
+            }],
+            stopped_early: Some(format!("write failed: {error}")),
+        });
+        redact(&mut report);
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains(ADDRESS), "{json}");
+        assert_eq!(json.matches("device redacted went away").count(), 6);
     }
 
     #[test]

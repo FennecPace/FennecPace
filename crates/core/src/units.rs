@@ -12,11 +12,11 @@
 use std::fmt;
 
 /// Speed in 0.01 km/h times pace in s/km: `3600 s/h * 100`. Speed = this / pace, pace = this / speed.
-const CENTI_KMH_TIMES_SECS_PER_KM: u64 = 360_000;
+pub(crate) const CENTI_KMH_TIMES_SECS_PER_KM: u64 = 360_000;
 
 /// Rounds `numerator / denominator` to the nearest integer, ties away from zero. `denominator`
 /// must not be zero; callers guarantee it.
-const fn div_round(numerator: u64, denominator: u64) -> u64 {
+pub(crate) const fn div_round(numerator: u64, denominator: u64) -> u64 {
     // Overflow-free form of (2n + d) / 2d.
     numerator / denominator + ((numerator % denominator) * 2 >= denominator) as u64
 }

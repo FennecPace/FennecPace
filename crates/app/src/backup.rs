@@ -128,7 +128,7 @@ pub fn export(
         format: FORMAT,
         version: FORMAT_VERSION,
         exported_ms: at.0,
-        app_version: env!("CARGO_PKG_VERSION"),
+        app_version: crate::update::build_version(),
     })
     .map_err(error)?;
     // The head without its closing brace; the parts follow.

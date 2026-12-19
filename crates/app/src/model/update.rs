@@ -123,7 +123,7 @@ impl App {
             ),
             Report::PageFailed(reason) => self.toasts.push(
                 ToastKey::Update,
-                "Could not open the release page",
+                "Could not open the page",
                 &reason,
                 ToastTone::Warning,
             ),

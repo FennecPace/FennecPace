@@ -31,6 +31,8 @@ use jni::objects::{JObject, JString, JValue};
 use jni::{EnvUnowned, jni_sig, jni_str};
 use slint::android::AndroidApp;
 
+use crate::activity::call_activity;
+
 /// The way to the controller while there is one. Codes and events that come without one are
 /// dropped: the scanner was opened by an earlier controller.
 static DOOR: Mutex<Option<ScanDoor>> = Mutex::new(None);
@@ -104,25 +106,6 @@ pub fn available(app: &AndroidApp) -> bool {
     .unwrap_or_else(|error| {
         eprintln!("fennecpace: whether there is a camera could not be asked: {error}");
         false
-    })
-}
-
-/// Runs `call` with the activity, on the calling thread (attached to the JVM).
-fn call_activity<T>(
-    app: &AndroidApp,
-    call: impl FnOnce(&mut jni::Env<'_>, &JObject<'_>) -> jni::errors::Result<T>,
-) -> jni::errors::Result<T> {
-    let activity = app.activity_as_ptr().cast::<jni::sys::_jobject>();
-    jni::JavaVM::singleton()?.attach_current_thread(|env| {
-        // SAFETY: as in `pick::open_picker`: the glue keeps a global reference to the
-        // activity until `onDestroy` has been handled, and the controller is shut down before
-        // the event loop's thread returns.
-        #[allow(
-            unsafe_code,
-            reason = "the activity is only available as a raw reference"
-        )]
-        let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
-        call(env, &activity)
     })
 }
 

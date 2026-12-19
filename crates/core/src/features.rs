@@ -1,9 +1,9 @@
-//! Runtime feature flags: new features ship switched off and are switched on per device.
+//! Runtime feature flags, switched per device.
 //!
-//! A new feature lands on `main` as [`Stage::Experimental`]. It stays off until the user switches it
-//! on in Settings ("Experimental" list) or the [`ENV_VAR`] override names it. A feature the owner
-//! wants everyone to see before it is proven can become [`Stage::Preview`]: on unless the user
-//! switches it off in Settings. Once it works it becomes [`Stage::Stable`]: always on, no longer
+//! A feature that is an experiment starts as [`Stage::Experimental`]. It stays off until the user
+//! switches it on in Settings ("Experimental" list) or the [`ENV_VAR`] override names it. One that
+//! is useful to everyone but not proven on enough machines can become [`Stage::Preview`]: on
+//! unless the user switches it off in Settings. Once it works it becomes [`Stage::Stable`]: always on, no longer
 //! switchable as a flag.
 //!
 //! A flag is not a setting. Where the user should still be able to switch a working feature on
@@ -71,7 +71,8 @@ pub enum Feature {
     MachineCheck,
     /// Session log: records what the treadmill reports and what the app sends, with the app's
     /// decisions in between, to a local file for troubleshooting. Observes only; it gates no
-    /// control of the belt. Experimental, listed under "Developer" in Settings.
+    /// control of the belt. Preview, listed under "Developer" in Settings; whether a log is
+    /// recorded is a setting of the app.
     RunLog,
     /// Keeps the display on during a run. Stable: the setting "Keep the screen on" is the one
     /// switch. It gates no control of the belt.

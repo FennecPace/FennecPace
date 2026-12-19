@@ -6,7 +6,7 @@
 //   `Body`, `Lead`, `Title`, `Heading`, `Numeral`). No `font-size` or `font-weight` literals.
 // - Spacing: the fixed scale `space-xs` .. `space-3xl` (4, 8, 12, 16, 20, 24, 32 px), or the
 //   density-aware `gap`, `inset` and `space-page`.
-// - Corners: `radius-sm`, `radius-md`, `radius-lg`, `radius-pill`. Nested surfaces step down
+// - Corners: `radius-sm`, `radius-md`, `radius-lg`. Nested surfaces step down
 //   one radius per level (panel `lg`, control `md`, chip `sm`), so corners stay concentric.
 // - Heights: `height-sm`, `height-md`, `height-lg`, `height-tile` (see "Control heights").
 
@@ -23,11 +23,14 @@ export global Theme {
     // Phone sizes apply when either is set.
     out property <bool> small: compact || phone-layout;
 
-    // Density. Two token sets: "touch" (the sizes as drawn for the 1536x864 touch screen and
-    // phones) and "compact" (mouse and keyboard on a monitor: 36 px controls, 14 px body text,
-    // rows with room between them: a comfortable desktop, still denser than touch). Slint cannot tell whether a touch screen is present, so Auto picks compact
-    // on a window at least `auto-compact-width` wide and touch otherwise; the user can force
-    // either in Settings. Phones are always touch.
+    // Display size, chosen in Settings as Small, Normal or Large (`Density.compact`, `.auto`,
+    // `.touch`: the stored names are older than the labels). At every window width Small is
+    // smaller than Normal and Normal is not larger than Large.
+    //   Small   the dense tokens as drawn, on any window: the most on one page.
+    //   Normal  the touch tokens on a window narrower than `auto-compact-width`, else the dense
+    //           ones, growing with the window so a page fills a large monitor.
+    //   Large   the touch tokens, growing with the window: touch screens, reading from afar.
+    // Phones always use the phone sizes.
     //
     // `window-width` is written by `AppRoot`; the host never writes it.
     in-out property <length> window-width: 1536px;
@@ -39,11 +42,14 @@ export global Theme {
     // The pages use compact sizes. Never during a run: the run screen keeps its large Stop,
     // Pause and speed controls in every density (safety: a runner hits them at arm's length).
     out property <bool> dense: dense-preferred && Run.mode == RunMode.none && !Run.finished.visible;
-    // Compact sizes are drawn for a ~1920 px wide window. On a wider one (a 1440p or 4K monitor)
-    // they grow with the window, so a page fills the display instead of sitting in a corner of
-    // it. 1 outside compact density. Width thresholds and width literals in screens are meant
-    // in unzoomed px: compare `width / Theme.zoom`, write `Npx * Theme.zoom`.
-    out property <float> zoom: !dense ? 1 : clamp(window-width / 1920px, 1, 1.4);
+    // How much the tokens above grow with the window: 1 on a phone, during a run (the run screen
+    // has a scale of its own) and at Small. Width thresholds and width literals in screens are
+    // meant in unzoomed px: compare `width / Theme.zoom`, write `Npx * Theme.zoom`. Large grows
+    // only as far as the page keeps the width it needs (never below `rail-breakpoint` unzoomed).
+    out property <float> zoom: small || Run.mode != RunMode.none || Run.finished.visible ? 1
+        : Settings.density == Density.compact ? 1
+        : Settings.density == Density.touch ? max(clamp(window-width / 1330px, 1, 1.2), clamp(window-width / 1780px, 1, 1.4))
+        : dense ? clamp(window-width / 1920px, 1, 1.4) : 1;
     // Kit controls take keyboard (Tab) focus only outside a run. During a run the run screen's
     // shortcut scope must keep the focus, or holding S would no longer stop the belt.
     out property <bool> keyboard-nav: Run.mode == RunMode.none;
@@ -94,7 +100,6 @@ export global Theme {
     // Connection (green)
     out property <color> connected: BasePalette.green-400;
     out property <color> connected-tint: BasePalette.green-tint;
-    out property <color> success: BasePalette.green-400;
 
     // Heart rate and Stop (red)
     out property <color> heart-rate: BasePalette.red-400;
@@ -139,13 +144,14 @@ export global Theme {
     out property <length> space-3xl: 32px;
     // Density-aware steps of the same scale. One rhythm on every page: section gap (`gap`
     // between panels) > label-to-content gap (`gap` inside a panel) > row padding (`row-pad`).
-    out property <length> gap: space-md * (dense ? zoom : 1);                             // between controls
-    out property <length> inset: small ? space-lg : dense ? space-lg * zoom : space-xl;  // inside a panel
-    out property <length> space-page: small ? space-lg : dense ? space-2xl * zoom : space-2xl;  // page sides
+    out property <length> gap: space-md * zoom;                             // between controls
+    out property <length> inset: (small || dense ? space-lg : space-xl) * zoom;  // inside a panel
+    out property <length> space-page: (small ? space-lg : space-2xl) * zoom;  // page sides
+    out property <length> space-page-top: small ? space-sm : space-page;  // above the heading row
     // Between the panels and columns of a page.
-    out property <length> space-section: space-lg * (dense ? zoom : 1);
+    out property <length> space-section: space-lg * zoom;
     // Above and below the text of a plain list row (a card row adds `space-xs`).
-    out property <length> row-pad: dense ? space-sm * zoom : space-sm;
+    out property <length> row-pad: space-sm * zoom;
 
     // ------------------------------------------------------------------------- corners
 
@@ -153,7 +159,6 @@ export global Theme {
     out property <length> radius-sm: dense ? 4px : 8px;    // chips, segments, inner bars
     out property <length> radius-md: dense ? 6px : 12px;   // buttons, fields, rows
     out property <length> radius-lg: dense ? 10px : 16px;  // panels, tiles, sheets
-    out property <length> radius-pill: 999px;
 
     out property <length> border-width: 1px;
     out property <length> border-width-strong: 2px;
@@ -165,22 +170,24 @@ export global Theme {
     // `sm`: tool buttons, inline fields, chip rows. `md`: the default button, stepper,
     // segmented choice. `lg`: run controls (Pause, Lap, fine +/-) and the main page action.
     // `tile`: quick speed and incline tiles. Touch density keeps 44 px or more everywhere.
-    out property <length> height-sm: dense ? 32px * zoom : 44px;
-    out property <length> height-md: dense ? 36px * zoom : small ? 48px : 60px;
-    out property <length> height-lg: dense ? 44px * zoom : small ? 64px : 78px;
-    out property <length> height-tile: dense ? 56px * zoom : small ? 52px : 86px;
+    out property <length> height-sm: (dense ? 32px : 44px) * zoom;
+    out property <length> height-md: (dense ? 36px : small ? 48px : 60px) * zoom;
+    out property <length> height-lg: (dense ? 44px : small ? 64px : 78px) * zoom;
+    out property <length> height-tile: (dense ? 56px : small ? 52px : 86px) * zoom;
     // List and editor rows.
-    out property <length> row-height: dense ? 44px * zoom : 56px;
+    out property <length> row-height: (dense ? 44px : 56px) * zoom;
+    // The heading row of every page: titles and the buttons beside them stand at one height,
+    // whichever page is open.
+    out property <length> header-height: (dense || small ? 48px : 60px) * zoom;
 
     // ------------------------------------------------------------------------- fixed layout
 
-    out property <length> sidebar-width: dense ? 196px * zoom : 232px;
-    out property <length> rail-width: dense ? 56px * zoom : 76px;
+    out property <length> sidebar-width: (dense ? 196px : 232px) * zoom;
+    out property <length> rail-width: (dense ? 56px : 76px) * zoom;
     out property <length> step-bar-height: small ? 22px : 28px;
-    out property <length> icon-size: dense ? 18px * zoom : 24px;
-    out property <length> icon-size-small: dense ? 14px * zoom : 18px;
-    out property <length> page-max-width: dense ? 1480px * zoom : 1400px;  // content never wider
-    out property <length> reading-width: dense ? 720px * zoom : 820px;     // a single readable column
+    out property <length> icon-size: (dense ? 18px : 24px) * zoom;
+    out property <length> icon-size-small: (dense ? 14px : 18px) * zoom;
+    out property <length> reading-width: (dense ? 720px : 820px) * zoom;     // a single readable column
 
     // ------------------------------------------------------------------------- motion
 
@@ -193,15 +200,15 @@ export global Theme {
 
     // Text scale, read by the text components (`components/text.slint`). Screens do not set
     // font sizes; the run screen may multiply one of these by its window scale.
-    out property <length> font-caption: dense ? 12px * zoom : 12px;  // units, hints, timestamps
-    out property <length> font-label: dense ? 12px * zoom : 13px;    // uppercase section labels
-    out property <length> font-small: dense ? 13px * zoom : 14px;    // secondary lines
-    out property <length> font-body: dense ? 14px * zoom : 16px;
-    out property <length> font-lead: dense ? 15px * zoom : small ? 16px : 18px;  // button text, row titles
-    out property <length> font-title: dense ? 17px * zoom : small ? 20px : 22px; // panel and sheet titles
-    out property <length> font-heading: dense ? 22px * zoom : small ? 24px : 30px; // page heading
-    out property <length> font-stat: dense ? 24px * zoom : small ? 22px : 32px;   // stat tiles
-    out property <length> font-tile: dense ? 22px * zoom : small ? 18px : 36px;   // quick tiles
+    out property <length> font-caption: 12px * zoom;  // units, hints, timestamps
+    out property <length> font-label: (dense ? 12px : 13px) * zoom;    // uppercase section labels
+    out property <length> font-small: (dense ? 13px : 14px) * zoom;    // secondary lines
+    out property <length> font-body: (dense ? 14px : 16px) * zoom;
+    out property <length> font-lead: (dense ? 15px : small ? 16px : 18px) * zoom;  // button text, row titles
+    out property <length> font-title: (dense ? 17px : small ? 20px : 22px) * zoom; // panel and sheet titles
+    out property <length> font-heading: (dense ? 22px : small ? 24px : 30px) * zoom; // page heading
+    out property <length> font-stat: (dense ? 24px : small ? 22px : 32px) * zoom;   // stat tiles
+    out property <length> font-tile: (dense ? 22px : small ? 18px : 36px) * zoom;   // quick tiles
     // Figures of the run screen (`Numeral`).
     out property <length> font-target: small ? 20px : 34px;          // current-step target
     out property <length> font-flash: small ? 40px : 44px;           // lap flash time

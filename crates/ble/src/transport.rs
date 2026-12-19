@@ -18,6 +18,7 @@ use btleplug::api::{CentralEvent, Characteristic, Peripheral as _, ValueNotifica
 use btleplug::platform::{Peripheral, PeripheralId};
 use fennecpace_ftms::transport::{Notification, Transport, TransportError};
 use futures_util::{FutureExt as _, Stream, StreamExt as _, stream};
+use tokio::time::Instant;
 
 use crate::error::BleError;
 use crate::scan::answer;
@@ -55,6 +56,7 @@ pub struct BleTransport {
     events: Events,
     notifications: Notifications,
     disconnected: bool,
+    watch: LinkWatch,
     link_end: Option<String>,
     stale_events: u32,
     /// This link's name in the trace.
@@ -63,6 +65,46 @@ pub struct BleTransport {
     /// Characteristics a notification was traced for (the first of each only).
     notified: Vec<u128>,
     notifications_seen: u64,
+}
+
+/// What is still to be asked of the platform about the link. Kept in the transport and not in
+/// the future of one call, so that a caller that drops [`Transport::next_notification`] again
+/// and again neither puts the check off nor loses a disconnect event.
+#[derive(Debug)]
+struct LinkWatch {
+    /// A disconnect event for this device was taken from the stream and the platform has not
+    /// been asked about it yet.
+    disconnect_seen: bool,
+    /// When to ask the platform without an event.
+    next_check: Instant,
+}
+
+impl LinkWatch {
+    fn new() -> Self {
+        Self {
+            disconnect_seen: false,
+            next_check: Instant::now() + LINK_CHECK_INTERVAL,
+        }
+    }
+
+    /// The link has just shown that it is up: the next check is a full interval away.
+    fn alive(&mut self) {
+        self.next_check = Instant::now() + LINK_CHECK_INTERVAL;
+    }
+
+    /// Completes when the next check is due.
+    async fn due(&self) {
+        tokio::time::sleep_until(self.next_check).await;
+    }
+
+    /// Waits for the platform's answer to "is it connected?". Only an answer settles the
+    /// pending event and the due check: dropped before it, both stay for the next call.
+    async fn ask<E>(&mut self, platform: impl Future<Output = Result<bool, E>>) -> Result<bool, E> {
+        let connected = platform.await;
+        self.disconnect_seen = false;
+        self.alive();
+        connected
+    }
 }
 
 /// Whether a `DeviceDisconnected` event for this device ends the link, given the platform's
@@ -100,6 +142,7 @@ impl BleTransport {
             events,
             notifications,
             disconnected: false,
+            watch: LinkWatch::new(),
             link_end: None,
             stale_events: 0,
             label,
@@ -158,9 +201,9 @@ impl BleTransport {
     }
 
     /// Handles a `DeviceDisconnected` event for this device: asks the platform, and ends the
-    /// link unless it is still connected.
+    /// link unless it is still connected. The event stays pending until the platform answered.
     async fn disconnect_event(&mut self) -> Result<(), TransportError> {
-        let connected = self.peripheral.is_connected().await;
+        let connected = self.watch.ask(self.peripheral.is_connected()).await;
         if event_ends_link(&connected) {
             return Err(self.end(match connected {
                 Ok(_) => "the adapter reported the device as disconnected".to_owned(),
@@ -177,13 +220,14 @@ impl BleTransport {
         Ok(())
     }
 
-    /// Takes every adapter event that is already queued, without waiting. Returns whether one
-    /// of them was a disconnect of this peripheral.
-    fn drain_events(&mut self) -> bool {
-        let mut seen = false;
+    /// Takes every adapter event that is already queued, without waiting. A disconnect of this
+    /// peripheral is noted as pending.
+    fn drain_events(&mut self) {
         while let Some(event) = self.events.next().now_or_never() {
             match event {
-                Some(CentralEvent::DeviceDisconnected(id)) if id == self.id => seen = true,
+                Some(CentralEvent::DeviceDisconnected(id)) if id == self.id => {
+                    self.watch.disconnect_seen = true;
+                }
                 Some(_) => {}
                 None => {
                     // The adapter event stream ended; rely on the other checks from here.
@@ -192,14 +236,14 @@ impl BleTransport {
                 }
             }
         }
-        seen
     }
 
     async fn check_link(&mut self) -> Result<(), TransportError> {
         if self.disconnected {
             return Err(TransportError::Disconnected);
         }
-        if self.drain_events() {
+        self.drain_events();
+        if self.watch.disconnect_seen {
             self.disconnect_event().await?;
         }
         Ok(())
@@ -306,6 +350,7 @@ impl Transport for BleTransport {
                 value = self.notifications.next() => {
                     return match value {
                         Some(n) => {
+                            self.watch.alive();
                             let characteristic = n.uuid.as_u128();
                             self.notifications_seen = self.notifications_seen.saturating_add(1);
                             if !self.notified.contains(&characteristic) {
@@ -328,13 +373,15 @@ impl Transport for BleTransport {
                 }
                 event = self.events.next() => match event {
                     Some(CentralEvent::DeviceDisconnected(id)) if id == self.id => {
+                        self.watch.disconnect_seen = true;
                         self.disconnect_event().await?;
                     }
                     Some(_) => {}
                     None => self.events = Box::pin(stream::pending()),
                 },
-                () = tokio::time::sleep(LINK_CHECK_INTERVAL) => {
-                    if matches!(self.peripheral.is_connected().await, Ok(false)) {
+                () = self.watch.due() => {
+                    let connected = self.watch.ask(self.peripheral.is_connected()).await;
+                    if matches!(connected, Ok(false)) {
                         return Err(self.end("the platform reported the link as down"));
                     }
                 }
@@ -408,6 +455,37 @@ mod tests {
         assert!(event_ends_link(&Ok::<bool, ()>(false)));
         // No answer: taken as disconnected, never as connected.
         assert!(event_ends_link(&Err::<bool, ()>(())));
+    }
+
+    /// How often the callers below give up, as a loop with a short tick does.
+    const TICK: Duration = Duration::from_millis(100);
+
+    #[tokio::test(start_paused = true)]
+    async fn the_check_comes_due_for_a_caller_that_keeps_cancelling() {
+        let watch = LinkWatch::new();
+        let started = Instant::now();
+        let mut cancelled = 0;
+        while tokio::time::timeout(TICK, watch.due()).await.is_err() {
+            cancelled += 1;
+            assert!(cancelled < 20, "the check never came due");
+        }
+        assert!(cancelled > 1);
+        assert!(started.elapsed() <= LINK_CHECK_INTERVAL + TICK);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_question_stays_open_until_it_is_answered() {
+        let mut watch = LinkWatch::new();
+        watch.disconnect_seen = true;
+        watch.due().await;
+        let unanswered = watch.ask(std::future::pending::<Result<bool, ()>>());
+        assert!(tokio::time::timeout(TICK, unanswered).await.is_err());
+        assert!(watch.disconnect_seen, "the event is not lost");
+        assert!(watch.next_check <= Instant::now(), "the check is still due");
+
+        assert_eq!(watch.ask(async { Ok::<_, ()>(true) }).await, Ok(true));
+        assert!(!watch.disconnect_seen);
+        assert_eq!(watch.next_check, Instant::now() + LINK_CHECK_INTERVAL);
     }
 
     #[test]

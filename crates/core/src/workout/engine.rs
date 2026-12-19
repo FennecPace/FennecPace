@@ -65,8 +65,8 @@
 //! - Once started, a lead holds until the boundary even if the rate changes: a faster rate brings
 //!   the belt to pace early, a slower one late. It does not slow down and speed up again.
 //!
-//! The lead time assumes the belt follows the commanded ramp. No belt has been timed yet,
-//! so on a real machine the belt may arrive early or late.
+//! The lead time assumes the belt follows the commanded ramp. The app has been tried on very few
+//! treadmills; on another one the belt may arrive early or late.
 
 use std::time::Duration;
 
@@ -589,7 +589,7 @@ impl Engine {
     /// # Errors
     ///
     /// [`CommandError::WrongPhase`] unless running or paused; [`CommandError::NotInRepeat`]
-    /// outside a repeat group or when its round count is at the limit.
+    /// outside a repeat group; [`CommandError::Overflow`] when its round count is at the limit.
     pub fn add_rep(&mut self) -> Result<(), CommandError> {
         self.expect_active()?;
         let cursor = self.current.ok_or(CommandError::NotInRepeat)?;

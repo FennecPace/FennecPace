@@ -1,6 +1,6 @@
 //! What the simulated treadmill supports and how its belt moves.
 //!
-//! No real machine has been probed yet, so **every number here is made up**. The profiles stand
+//! The app has been tried on very few treadmills, and **every number here is made up**. The profiles stand
 //! for what a probe can find, not for any product: **A** speed and incline targets accepted,
 //! **B** incline accepted and speed refused, **C** data only.
 

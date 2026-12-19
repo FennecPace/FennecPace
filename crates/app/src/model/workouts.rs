@@ -1218,6 +1218,7 @@ pub fn profile(workout: &Workout, increment: Speed) -> Vec<ProfileBar> {
                 let drops = outer.skip_last_recovery
                     && matches!(outer.blocks.last(), Some(Block::Step(s)) if s.kind == StepKind::Recover);
                 'rounds: for round in 1..=rounds {
+                    let before = chart.bars.len();
                     let mut inner_row = row + 1;
                     for (i, inner) in outer.blocks.iter().enumerate() {
                         if chart.full() {
@@ -1238,6 +1239,10 @@ pub fn profile(workout: &Workout, increment: Speed) -> Vec<ProfileBar> {
                             // Too deep: one header row, never run.
                             Block::Outer(_) => inner_row += 1,
                         }
+                    }
+                    // A round without steps: nor will the others have any.
+                    if chart.bars.len() == before {
+                        break;
                     }
                 }
                 let weight = chart.weight_from(first);
@@ -1322,6 +1327,9 @@ impl Chart {
     /// One pass of a repeat group whose header is editor row `header` at `at`.
     fn repeat(&mut self, repeat: &Repeat, header: usize, at: StepRef, outer_block: i32) {
         let group = editor::row_block(at).saturating_add(1);
+        if repeat.steps.is_empty() {
+            return;
+        }
         let first = self.bars.len();
         let rounds = repeat.count.get();
         let drops = repeat.skip_last_recovery
@@ -1363,6 +1371,7 @@ pub const fn core_step_kind(kind: view::StepKind) -> StepKind {
 #[cfg(test)]
 mod tests {
     use fennecpace_core::units::Distance;
+    use fennecpace_core::workout::model::OuterRepeat;
 
     use super::*;
 
@@ -1816,6 +1825,25 @@ mod tests {
         let weights: Vec<i32> = b.iter().map(|x| x.weight).collect();
         assert_eq!(weights, [0, 0, 30]);
         assert_eq!(b[2].start, 0);
+    }
+
+    #[test]
+    fn groups_without_steps_end_at_once_and_draw_nothing() {
+        let most = NonZeroU16::MAX;
+        let empty = || {
+            Block::Repeat(Repeat {
+                count: most,
+                steps: Vec::new(),
+                skip_last_recovery: false,
+            })
+        };
+        // Round by round this would take billions of passes.
+        let outer = Block::Outer(OuterRepeat {
+            count: most,
+            blocks: vec![empty(), empty()],
+            skip_last_recovery: false,
+        });
+        assert!(bars(vec![empty(), outer]).is_empty());
     }
 
     #[test]

@@ -12,10 +12,11 @@
 //!   ([`workout::engine`]).
 //! - [`session`]: recording of a run: samples and laps.
 //! - [`cues`]: countdown, step and speed cues for sound and screen, from engine events.
-//! - [`features`]: runtime feature flags; new features ship switched off until they are stable.
+//! - [`features`]: runtime feature flags.
 //!
-//! The `fennecpace-ftms` dependency is added back when `control` or `safety` first calls the FTMS
-//! session; nothing in this crate uses it yet.
+//! [`control`] and [`safety`] use the codec and session types of `fennecpace-ftms`: what the
+//! machine reports comes in as its events, and what the app sends goes out as its requests. No
+//! transport is used here.
 
 pub mod control;
 pub mod cues;

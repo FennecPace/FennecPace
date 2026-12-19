@@ -247,6 +247,11 @@ pub enum UiIntent {
     /// Editor: "Repeat in repeat" on the group in this block: a repeat group goes into a new
     /// outer group, an outer group gets one more repeat group.
     AddRepeatToRepeat(i32),
+    /// Editor: "Split rounds" on the group in this block: each round becomes blocks of its own.
+    SplitRounds(i32),
+    /// Editor: writes the incline that stands in for running outdoors into every step that has
+    /// a speed.
+    SuggestInclines,
     /// Editor: remove a row (a header row removes the whole group).
     RemoveRow {
         /// Block index.
@@ -425,6 +430,8 @@ pub enum UiIntent {
     UpdateNow,
     /// About: "Release page".
     OpenReleasePage,
+    /// "Join" beside Discord, in About.
+    OpenDiscord,
     /// History: export the selected run as a file of this format.
     ExportRun(RunFormat),
     /// History: the export sheet was closed; its result is let go.
@@ -655,6 +662,13 @@ pub enum Input {
     /// The result of the last [`Command::ExportReport`]: where the report went in plain words,
     /// or why it could not be written.
     Exported(Result<String, String>),
+    /// The store could not save, delete or restore a run: what did not happen, and why.
+    RunStoreFailed {
+        /// The toast's title, such as "Run not saved".
+        title: &'static str,
+        /// The system's reason.
+        why: String,
+    },
     /// The stored runs, read at start: totals and laps, without their series.
     RunsLoaded(Vec<RunInfo>),
     /// The offset of local time from UTC now, as the platform tells it; `None`: it cannot.
@@ -723,6 +737,8 @@ pub enum Command {
     Update(fennecpace_update::Effect),
     /// Open this release page in the system's browser.
     OpenReleasePage(String),
+    /// Open the invitation to the project's Discord server in the system's browser.
+    OpenDiscord,
     /// Perform this GATT operation on the current link and report [`Input::Gatt`]. Comes only
     /// from the belt controller.
     Gatt(Action),

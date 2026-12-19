@@ -10,6 +10,7 @@ import { Theme } from "../theme/tokens.slint";
 import { Body, Small } from "text.slint";
 
 export component ListView {
+    // Read by the compiler, not by us: without the two a `for` makes every row at once.
     out property <length> visible-width <=> flick.width;
     out property <length> visible-height <=> flick.height;
     in-out property <length> content-width <=> flick.content-width;

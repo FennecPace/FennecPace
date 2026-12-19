@@ -1,6 +1,6 @@
 //! `fennecpace-dev`: a developer console for development sessions at a real treadmill. Drive it
-//! by hand, watch what it reports, run small measured experiments, and leave a JSON Lines log an
-//! AI agent can read afterwards. **Safety-critical: it moves a real belt.**
+//! by hand, watch what it reports, run small measured experiments, and leave a JSON Lines log
+//! that programs can evaluate afterwards. **Safety-critical: it moves a real belt.**
 //!
 //! ```text
 //! fennecpace-dev                              # scan, connect to the only FTMS device, prompt

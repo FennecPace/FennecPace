@@ -9,15 +9,18 @@ export component PageHeader {
     in property <string> title;
     in property <string> subtitle;
 
+    min-height: Theme.header-height;
+    vertical-stretch: 0;
     accessible-role: banner;
     accessible-label: root.title;
 
     HorizontalLayout {
-        spacing: Theme.space-lg;
+        spacing: Theme.gap;
 
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
+            min-width: 0;
 
             Heading {
                 text: root.title;
@@ -31,7 +34,16 @@ export component PageHeader {
             }
         }
 
-        @children
+        // The actions keep their own height, centred on the title.
+        VerticalLayout {
+            alignment: center;
+
+            HorizontalLayout {
+                spacing: Theme.small ? Theme.space-sm : Theme.gap;
+
+                @children
+            }
+        }
     }
 }
 
@@ -60,32 +72,47 @@ export component ScrollThumb inherits Rectangle {
 }
 
 // Vertical scroll area for the phone layouts and long desktop panels. Children are stacked.
-// When the content is taller than the area, a thin thumb on the right edge shows that it scrolls
-// and where the view is (also on touch, where there is no hover).
-export component ScrollColumn inherits Flickable {
+// When the content is taller than the area, a thin thumb beside its right edge shows that it
+// scrolls and where the view is (also on touch, where there is no hover). The thumb lies in the
+// padding of what is around the column (a page, a panel: always `space-sm` or more), so the
+// content is as wide as the heading above and the buttons below it.
+export component ScrollColumn {
     in property <length> inner-spacing: Theme.space-md;
     in property <length> inner-padding: 0;
-    // Room on the right for the scroll thumb, kept whether or not it shows (no shift).
-    in property <length> thumb-gutter: Theme.space-sm;
+    in-out property <length> content-y <=> flick.content-y;
+    out property <length> content-height: column.preferred-height;
 
-    content-height: column.preferred-height;
-    content-width: root.width;
+    min-width: 0;
+    min-height: 0;
+    preferred-width: 0;
+    // As tall as its content where it does not take the spare height (a sheet).
+    preferred-height: column.preferred-height;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
     accessible-role: AccessibleRole.none;
 
-    column := VerticalLayout {
+    flick := Flickable {
         x: 0;
-        width: root.width;
-        padding: root.inner-padding;
-        padding-right: root.inner-padding + root.thumb-gutter;
-        spacing: root.inner-spacing;
-        @children
-    }
+        y: 0;
+        width: root.width + Theme.space-sm;
+        height: root.height;
+        content-height: column.preferred-height;
+        content-width: self.width;
 
-    ScrollThumb {
-        view-width: root.width;
-        view-height: root.height;
-        content-height: root.content-height;
-        content-y: root.content-y;
+        column := VerticalLayout {
+            x: 0;
+            width: root.width;
+            padding: root.inner-padding;
+            spacing: root.inner-spacing;
+            @children
+        }
+
+        ScrollThumb {
+            view-width: flick.width;
+            view-height: flick.height;
+            content-height: flick.content-height;
+            content-y: flick.content-y;
+        }
     }
 }
 

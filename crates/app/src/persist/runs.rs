@@ -67,6 +67,7 @@ use super::workouts::{BlockDto, block, block_dto};
 use super::{Unread, read_text};
 use crate::model::history::{MAX_RUNS, Pause, RunInfo, RunPlan, StoredRun};
 use crate::model::local_time::{self, UtcOffset};
+use crate::workout_file::check_blocks;
 
 /// Directory name inside the settings directory.
 pub const DIR_NAME: &str = "runs";
@@ -359,12 +360,13 @@ fn info<S>(file: &FileDto<S>) -> Result<RunInfo, String> {
                 })
                 .collect()
         }),
-        // A plan this version cannot read (a block of a later one) costs the plan, not the run.
+        // A plan this version cannot read (a block of a later one), or one no editor could have
+        // made (an empty or endless group), costs the plan, not the run.
         plan: file.plan.as_ref().and_then(|value| {
             let p: PlanDto = serde_json::from_value(value.clone()).ok()?;
             let blocks: Result<Vec<_>, String> = p.blocks.into_iter().map(block).collect();
             Some(RunPlan {
-                blocks: blocks.ok().filter(|b| !b.is_empty())?,
+                blocks: blocks.ok().filter(|b| check_blocks(b).is_ok())?,
                 steps_done: p.steps_done,
                 steps: p.steps,
                 completed: p.completed,
@@ -972,6 +974,9 @@ mod tests {
                                "blocks": [{"later-kind": {"x": 1}}]}),
             serde_json::json!({"steps-done": 1, "steps": 2, "completed": false,
                                "blocks": [{"repeat": {"count": 0, "skip-last-recovery": false, "steps": []}}]}),
+            // No group may run without steps, however often.
+            serde_json::json!({"steps-done": 1, "steps": 2, "completed": false,
+                               "blocks": [{"repeat": {"count": 65535, "skip-last-recovery": false, "steps": []}}]}),
             serde_json::json!({"steps-done": 1, "steps": 2, "completed": false, "blocks": []}),
             serde_json::json!("not a plan"),
             serde_json::json!(null),

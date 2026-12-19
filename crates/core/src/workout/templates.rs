@@ -45,8 +45,7 @@ fn repeat(count: NonZeroU16, steps: Vec<Step>) -> Block {
 /// @ 9:00), cool-down 10:00 @ 7:30. *Skip last recovery* is on, so it plans 58:40.
 ///
 /// Paces suit an average recreational runner; the fastest step (5:30 /km, about 10.9 km/h)
-/// stays well below the app's default speed cap. Before 2026-12-11 it ran warm-up and
-/// cool-down at 5:30, work at 3:35 (16.7 km/h) and recovery at 6:35.
+/// stays well below the app's default speed cap.
 #[must_use]
 pub fn reference(id: WorkoutId) -> Workout {
     let ten = NonZeroU16::new(10).unwrap_or(NonZeroU16::MIN);

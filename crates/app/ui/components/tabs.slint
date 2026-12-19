@@ -117,7 +117,10 @@ export component Tabs {
                             flick.reveal(self.x, self.width);
                         }
                     }
-                    changed chosen => {
+                    // Where the chosen tab has to be brought to. It changes with the choice and
+                    // when the widths settle after the page was opened, or the window's does.
+                    property <length> target: !self.chosen ? -1px : self.x + self.width / 2 + flick.width + flick.content-width;
+                    changed target => {
                         if self.chosen {
                             flick.reveal(self.x, self.width);
                         }

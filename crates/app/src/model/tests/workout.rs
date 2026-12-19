@@ -8,7 +8,7 @@ use fennecpace_ftms::codec::control_point::Request;
 use fennecpace_ftms::codec::range::SpeedRange;
 
 use super::{Rig, secs};
-use crate::model::view::{RunMode, StepState, TargetKind};
+use crate::model::view::{self, RunMode, StepState, TargetKind};
 use crate::model::{App, Settings, SimOp, UiIntent};
 use fennecpace_sim::SimConfig;
 
@@ -385,4 +385,28 @@ fn the_steps_of_a_workout_are_written_exactly_on_a_machine_that_counts_in_miles(
         rig.advance(secs(5));
     }
     assert_eq!(held, [1000, 1005, 1091]);
+}
+
+#[test]
+fn the_start_sheet_says_how_long_the_first_step_is() {
+    for (text, end, seconds, metres) in [
+        ("2:00@9kmh", view::StepEnd::Time, 120, 0),
+        ("1km@9kmh", view::StepEnd::Distance, 0, 1000),
+    ] {
+        let mut rig = Rig::connected();
+        rig.ui(UiIntent::PasteApply(text.to_owned()));
+        rig.ui(UiIntent::SaveWorkout);
+        rig.ui(UiIntent::StartSelected);
+        let sheet = rig.view().notices.start_confirm;
+        assert!(sheet.visible, "{text}");
+        assert_eq!(
+            (
+                sheet.first_end,
+                sheet.first_duration_s,
+                sheet.first_distance_m
+            ),
+            (end, seconds, metres),
+            "{text}"
+        );
+    }
 }

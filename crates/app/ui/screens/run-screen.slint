@@ -118,6 +118,8 @@ export component RunScreen inherits Rectangle {
     in property <CommandFailure> command-failure;
     in property <CloseConfirm> close;
     in property <bool> stop-latched;
+    // The setting "Gentle stop": Stop ramps down to a walk before it stops the belt.
+    in property <bool> gentle-stop;
     in property <bool> can-start;
     in property <bool> starting;
     // A Stop is being carried out (see `Run.stopping`): Stop says so until the run ends.
@@ -618,7 +620,9 @@ export component RunScreen inherits Rectangle {
                             vertical-stretch: 1;
 
                             ScrollColumn {
+                                x: 0;
                                 y: 0;
+                                width: parent.width;
                                 height: floor(parent.height / lap-table.row-height) * lap-table.row-height;
                                 inner-spacing: 0;
 
@@ -693,7 +697,7 @@ export component RunScreen inherits Rectangle {
                     hint: root.stop-latched ? "for 1 min · use the console now"
                         : root.stopping ? "slowing down · hold again to stop at once"
                         : root.link-lost.visible ? "hold 1 s · held ready for 1 min"
-                        : "hold 1 s · ramps down to a walk first";
+                        : root.gentle-stop ? "hold 1 s · ramps down to a walk first" : "hold 1 s";
                     busy: root.stopping;
                     enabled: root.stop-enabled;
                     key-held: root.stop-key-held;
@@ -705,6 +709,22 @@ export component RunScreen inherits Rectangle {
 
     // ---------------------------------------------------------------- phone
 
+    // What a phone's window has room for. A long one shows everything at full size. On a shorter
+    // one the quick tiles and the speed figure give way first (the tiles never under 44 px),
+    // then the stats go into one row with a page for each half. The thresholds follow the
+    // number of quick rows, so the control row with Stop never has to lie over anything.
+    property <int> quick-rows: root.workout-mode ? 0
+        : ceil(root.quick-speeds.length / 4) + ceil(root.quick-inclines.length / 4);
+    property <length> phone-full: root.workout-mode ? 760px : 650px + root.quick-rows * (Theme.height-tile + Theme.space-sm);
+    property <bool> phone-tight: root.height < root.phone-full;
+    property <float> phone-tile-scale: root.phone-tight ? Theme.height-sm / Theme.height-tile : 1;
+    property <bool> phone-one-row: root.height < root.phone-full - root.quick-rows * (Theme.height-tile - Theme.height-sm) - (root.workout-mode ? 0 : 24px);
+    // A very short window (an old 640 px phone, split screen): the stats go, the controls stay.
+    property <bool> phone-no-stats: root.height < (root.workout-mode ? 670px : root.phone-full - 160px);
+    property <length> phone-figure: root.phone-no-stats ? 0.5 * Theme.font-hero : root.height < root.phone-full - 110px ? 0.65 * Theme.font-hero
+        : root.phone-tight && !root.workout-mode ? 0.75 * Theme.font-hero : Theme.font-hero;
+    property <length> phone-tile-w: root.width - 2 * Theme.space-page;
+
     if root.compact: VerticalLayout {
         // Header and content; notices, toasts and sheets lie over this part only.
         VerticalLayout {
@@ -713,9 +733,9 @@ export component RunScreen inherits Rectangle {
             // what overflows.
             min-height: 0;
             vertical-stretch: 1;
-            padding-left: Theme.space-md;
-            padding-right: Theme.space-md;
-            padding-top: Theme.space-sm;
+            padding-left: Theme.space-page;
+            padding-right: Theme.space-page;
+            padding-top: Theme.space-page-top;
             spacing: Theme.space-sm;
 
             HorizontalLayout {
@@ -792,11 +812,12 @@ export component RunScreen inherits Rectangle {
             if !root.waiting: HeroTile {
                 vertical-stretch: root.workout-mode ? 0 : 1;
                 flank: true;
-                tile-width: root.width - 2 * Theme.space-md;
+                tile-width: root.phone-tile-w;
+                value-size: root.phone-figure;
                 inner-padding: Theme.space-md;
                 telemetry: root.telemetry;
                 targets: root.targets;
-                ramp-rate: root.ramp-rate;
+                ramp-rate: root.phone-no-stats ? 0 : root.ramp-rate;
                 speed-note: root.speed-note;
                 writable: root.speed-writable;
                 enabled: root.controls-enabled;
@@ -806,7 +827,7 @@ export component RunScreen inherits Rectangle {
             if !root.waiting: HeroTile {
                 incline: true;
                 flank: true;
-                tile-width: root.width - 2 * Theme.space-md;
+                tile-width: root.phone-tile-w;
                 inner-padding: Theme.space-sm;
                 telemetry: root.telemetry;
                 targets: root.targets;
@@ -837,6 +858,7 @@ export component RunScreen inherits Rectangle {
 
                     if !root.waiting && !root.workout-mode: QuickPanel {
                         columns: 4;
+                        tile-scale: root.phone-tile-scale;
                         speeds: root.quick-speeds;
                         inclines: root.quick-inclines;
                         cap-speed: root.cap-speed;
@@ -852,7 +874,8 @@ export component RunScreen inherits Rectangle {
                     // flash lies over it.
                     stats-box := Rectangle {
                         vertical-stretch: 0;
-                        height: 2 * phone-stats-row.min-height + Theme.space-sm + phone-pager.dots-height + Theme.space-xs;
+                        visible: !root.phone-no-stats;
+                        height: root.phone-no-stats ? 0 : (root.phone-one-row ? phone-stats-row.min-height : 2 * phone-stats-row.min-height + Theme.space-sm) + phone-pager.dots-height + Theme.space-xs;
 
                         // Not shown: measures the height of one stat row for the box.
                         phone-stats-row := StatGrid {
@@ -866,18 +889,22 @@ export component RunScreen inherits Rectangle {
                             width: parent.width;
                             height: parent.height;
                             label: "Stats or chart";
+                            // One row: the first three stats, the other three, the chart (its curves alone).
+                            count: root.phone-one-row ? 3 : 2;
                             current <=> root.phone-page;
 
-                            if phone-pager.current == 0: StatGrid {
+                            if phone-pager.current < phone-pager.count - 1: StatGrid {
                                 x: 0;
                                 y: 0;
                                 width: parent.width;
                                 height: phone-pager.content-height;
                                 stale: root.stale;
-                                stats: root.stats;
+                                stats: !root.phone-one-row ? root.stats
+                                    : phone-pager.current == 0 ? [root.stats[0], root.stats[1], root.stats[2]]
+                                    : [root.stats[3], root.stats[4], root.stats[5]];
                             }
 
-                            if phone-pager.current == 1: RunChart {
+                            if phone-pager.current >= phone-pager.count - 1: RunChart {
                                 x: 0;
                                 y: 0;
                                 width: parent.width;
@@ -894,6 +921,7 @@ export component RunScreen inherits Rectangle {
                         }
 
                         if root.flash-visible: RunLapFlash {
+                            short: root.phone-one-row;
                             x: 0;
                             y: 0;
                             width: parent.width;
@@ -903,13 +931,13 @@ export component RunScreen inherits Rectangle {
                     }
                 }
 
-                // As wide as the run's other notices (window less a small margin). Where the
+                // As wide as everything else on the screen. Where the
                 // banner is taller than the plan (a workout on a short phone) it takes the whole
                 // band: the stats give way until the notice is gone, never half covered.
                 if root.any-notice && !root.waiting: Rectangle {
-                    x: Theme.space-sm - Theme.space-md;
+                    x: 0;
                     y: 0;
-                    width: parent.width + 2 * (Theme.space-md - Theme.space-sm);
+                    width: parent.width;
                     height: phone-notices.preferred-height > plan-band.height - stats-box.height - Theme.space-sm
                         ? max(plan-band.height, phone-notices.preferred-height) : phone-notices.preferred-height;
                     background: Theme.background;
@@ -952,6 +980,8 @@ export component RunScreen inherits Rectangle {
         // their labels whatever Stop says.
         RunButtons {
             padding: Theme.space-md;
+            padding-left: Theme.space-page;
+            padding-right: Theme.space-page;
             workout: root.workout-mode;
             paused: root.paused;
             enabled: root.run-enabled;
@@ -962,7 +992,7 @@ export component RunScreen inherits Rectangle {
             skip => { root.skip-step(); }
 
             HoldStopButton {
-                width: (root.width - 2 * Theme.space-md) * 0.36;
+                width: root.phone-tile-w * 0.36;
                 text: root.stop-latched ? "Stop held" : root.stopping ? "Stopping" : "Stop";
                 hint: root.stop-latched ? "ready for 1 min" : root.stopping ? "hold: stop now" : "hold 1 s";
                 busy: root.stopping;
@@ -976,9 +1006,9 @@ export component RunScreen inherits Rectangle {
 
     // Phone: informational toasts, the newest one at the top, over the header only.
     if root.compact && !root.any-notice: ToastStack {
-        x: Theme.space-sm;
+        x: Theme.space-page;
         y: Theme.space-xs;
-        width: root.width - 2 * Theme.space-sm;
+        width: root.phone-tile-w;
         height: 2 * Theme.height-md;
         from-bottom: false;
         touch: true;
@@ -992,9 +1022,9 @@ export component RunScreen inherits Rectangle {
     // above the control row). The phone run lays them over its plan band (see above).
     if root.any-notice && (!root.compact || root.waiting): RunNotices {
         scale: root.compact ? 1 : root.kc;
-        x: root.compact ? Theme.space-sm : root.pad;
+        x: root.compact ? Theme.space-page : root.pad;
         y: Theme.space-sm;
-        width: root.width - 2 * (root.compact ? Theme.space-sm : root.pad);
+        width: root.width - 2 * (root.compact ? Theme.space-page : root.pad);
         height: self.preferred-height;
         link-lost: root.link-lost;
         console-override: root.console-override;

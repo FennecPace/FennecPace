@@ -102,10 +102,26 @@ a file for other running services.
 
 <img alt="The summary after a run with heart rate, speed and incline" src="images/run-summary.png" width="200">
 
+### Look at a run again
+
+Open the run in the **History** and press **Replay**. It plays the run back with speed, pace, heart rate
+and the workout step of every moment; tap the chart to jump. The button at the bottom right changes the
+replay speed. A replay sends nothing to the treadmill.
+
+**Export** also writes a **FennecPace run file**: somebody else opens it with **Import** in their History,
+sees the whole run with its plan and can replay it.
+
 ## Workouts
 
 The **Workouts** page has ready-made templates. Pick one and press **Start**, or use it as the base for
 your own. **New** builds one from scratch.
+
+- **Repeat** repeats a group of steps, also a group of repeats: 3 times 4 fast runs with a longer break.
+- **Split rounds** turns the rounds of a repeat into separate blocks, so you can change one of them. For
+  example the first round at 0 %, the second at 1 % and the last at 2 %.
+- **Suggest incline** fills in an incline for each step from its speed, as a stand-in for the air
+  resistance outside: about 0.5 % at 9 km/h, 1 % at 13 km/h and 2 % at 18 km/h. It replaces the inclines
+  that are there.
 
 <img alt="The workout templates" src="images/workouts.png" width="200">
 
@@ -120,6 +136,9 @@ the next step, **+30 s** makes the current step longer, **Easier** and **Harder*
 to a walk, then stops. You choose that speed under **Settings, Treadmill, Gentle stop speed** (1.0 to
 6.0 km/h), or switch **Gentle stop** off to stop without slowing down first.
 
+On Android, Stop in the run notification and in the small window works with one tap, without a hold.
+Swiping the app away during a run stops the belt without asking first.
+
 In an emergency don't use the app: **pull the safety key.**
 
 ## Something doesn't work
@@ -131,9 +150,9 @@ Please tell us, even if it is only "it doesn't connect". A log helps us most.
    <img alt="Settings, About with Developer open and Session log switched on" src="images/settings-session-log.png" width="200">
 
 2. Do again what went wrong, but only if it is safe. If the belt did something unexpected, stay off it.
-3. Open **Settings, Data** and press **Export debug info**. You get one zip file.
+3. Open **Settings, Data** and press **Export** beside **Export debug info**. You get one zip file.
 
-   <img alt="Settings, Data with the button Export debug info" src="images/settings-data.png" width="200">
+   <img alt="Settings, Data with the row Export debug info" src="images/settings-data.png" width="200">
 
 4. [Open an issue](https://github.com/FennecPace/FennecPace/issues), attach the zip, and tell us:
    - the brand and model of your treadmill
@@ -146,3 +165,5 @@ rate if you use a sensor. Bluetooth addresses are left out. Anything attached to
 look inside first if you are unsure.
 
 You can switch the session log off again afterwards.
+
+For questions and ideas there is also a [Discord server](https://discord.gg/kYWrNeAkaa).

@@ -118,9 +118,9 @@ fn unavailable(axis: Axis, reason: Unavailable) -> Notice {
             format!("The treadmill's range cannot be used ({error}), so nothing is sent."),
         ),
         Unavailable::CapBelowMachineMinimum => Notice::new(
-            "Cap below the treadmill minimum",
+            "Limit below the treadmill minimum",
             format!(
-                "Your {} cap is below what the treadmill can do. Raise it in Settings.",
+                "Your {} limit is below what the treadmill can do. Raise it in Settings.",
                 axis.to_lowercase()
             ),
         ),
@@ -149,7 +149,7 @@ pub fn refused(axis: Axis, reason: Refusal) -> Option<Notice> {
 #[must_use]
 pub fn adjusted(asked: &str, sent: &str, adjustment: Option<Adjustment>) -> Option<Notice> {
     let why = match adjustment? {
-        Adjustment::UserCap => "your cap",
+        Adjustment::UserCap => "your limit",
         Adjustment::MachineMaximum => "the treadmill maximum",
         Adjustment::MachineMinimum => "the treadmill minimum",
         Adjustment::Increment => return None,

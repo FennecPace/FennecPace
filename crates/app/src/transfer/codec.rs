@@ -54,9 +54,9 @@
 //!       u8    bit 7 clear: a step whose header is this byte (below)
 //!             bit 7 set: a repeat; bit 0 skip the last recovery; bits 1-6 zero; then
 //!             var rounds (≥ 1), var n, then n × step (each with its own header byte)
-//!             bits 7 and 6 set: an outer group (since 0.3.2); bit 0 skip the last recovery;
+//!             bits 7 and 6 set: an outer group (since 0.4.0); bit 0 skip the last recovery;
 //!             bits 1-5 zero; then var rounds (≥ 1), var n, then n × block, none of them an
-//!             outer group. A release before 0.3.2 refuses a set with one as unreadable (a
+//!             outer group. A release before 0.4.0 refuses a set with one as unreadable (a
 //!             repeat with unknown bits) and takes nothing from it.
 //! step:
 //!   u8    header: bits 0-2 kind (warm-up, work, recover, cool-down, other), bits 3-4 end

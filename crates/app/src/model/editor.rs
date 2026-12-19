@@ -19,7 +19,7 @@ use std::num::NonZeroU16;
 use std::time::Duration;
 
 use fennecpace_core::safety::caps::UserCaps;
-use fennecpace_core::units::{Pace, Speed};
+use fennecpace_core::units::{Incline, Pace, Speed};
 use fennecpace_core::workout::model::{
     Block, OuterRepeat, Repeat, Step, StepEnd, StepKind, StepRef, Target, Workout, WorkoutError,
 };
@@ -193,6 +193,75 @@ pub fn add_repeat_to_repeat(blocks: &mut [Block], at: StepRef) -> bool {
         }
         Some(Block::Step(_) | Block::Outer(_)) | None => false,
     }
+}
+
+/// "Split rounds" on the top-level group whose header is `at`: every round becomes blocks of its
+/// own, in order, so each round can get its own speed and incline. The run stays the same: the
+/// last round goes without its trailing recovery when the group skips it. `false` for any other
+/// row, a group of one round, and when the rounds do not fit the workout.
+pub fn split_rounds(blocks: &mut Vec<Block>, at: StepRef) -> bool {
+    if at.outer.is_some() || at.step.is_some() {
+        return false;
+    }
+    let (round, count, skip) = match blocks.get(at.block) {
+        Some(Block::Repeat(r)) => (
+            r.steps.iter().cloned().map(Block::Step).collect::<Vec<_>>(),
+            usize::from(r.count.get()),
+            r.skip_last_recovery,
+        ),
+        Some(Block::Outer(g)) => (
+            g.blocks.clone(),
+            usize::from(g.count.get()),
+            g.skip_last_recovery,
+        ),
+        Some(Block::Step(_)) | None => return false,
+    };
+    let more = step_count(&round).saturating_mul(count - 1);
+    if count < 2 || round.is_empty() || !room(blocks, more) {
+        return false;
+    }
+    let mut rounds: Vec<Block> = round
+        .iter()
+        .cycle()
+        .take(round.len() * count)
+        .cloned()
+        .collect();
+    if skip && matches!(rounds.last(), Some(Block::Step(s)) if s.kind == StepKind::Recover) {
+        rounds.pop();
+    }
+    blocks.splice(at.block..=at.block, rounds);
+    true
+}
+
+/// Steepest suggested incline, 0.1 %.
+const MAX_SUGGESTED_INCLINE: i16 = 30;
+
+/// The incline that stands in for the air resistance of running outdoors at `speed`, in steps
+/// of 0.5 %. The resistance grows with the square of the speed; the scale is set to 2 % at
+/// 18 km/h (chosen, not measured; a common rule of thumb is a flat 1 %). At most 3 %.
+#[must_use]
+pub fn suggested_incline(speed: Speed) -> Incline {
+    let centi = u64::from(speed.centi_kmh());
+    // 0.5 % per (9 km/h)^2, to the nearest.
+    let halves = (centi * centi + 405_000) / 810_000;
+    let deci = i16::try_from(halves.saturating_mul(5)).unwrap_or(i16::MAX);
+    Incline::from_deci_percent(deci.min(MAX_SUGGESTED_INCLINE))
+}
+
+/// Writes the suggested incline into every step that has a speed of its own, never above
+/// `max`. Steps that keep the speed stay as they are. Returns whether a step changed.
+pub fn suggest_inclines(blocks: &mut [Block], max: Incline) -> bool {
+    let mut changed = false;
+    for step in blocks.iter_mut().flat_map(Block::steps_mut) {
+        let speed = target_speed(step.target, TodayOffset::NONE, Speed::from_centi_kmh(1));
+        if speed == 0 {
+            continue;
+        }
+        let incline = Some(suggested_incline(Speed::from_centi_kmh(speed)).min(max));
+        changed |= step.incline != incline;
+        step.incline = incline;
+    }
+    changed
 }
 
 /// Whether `at` names a row: a block, or a step of a repeat group.
@@ -610,7 +679,7 @@ fn step_row(
     }
 }
 
-/// "Step 2 (Run) asks 16.7 km/h; it is held at your speed cap of 12.0 km/h."
+/// "Step 2 (Run) asks 16.7 km/h; it is held at your speed limit of 12.0 km/h."
 fn cap_text(number: usize, step: &Step, ctx: RowContext<'_>) -> String {
     let kind = match step.kind {
         StepKind::Warmup => "Warm-up",
@@ -622,7 +691,7 @@ fn cap_text(number: usize, step: &Step, ctx: RowContext<'_>) -> String {
     let (speed_over, _) = over_cap(step, ctx);
     if speed_over {
         format!(
-            "Step {number} ({kind}) asks {}; it is held at your speed cap of {}.",
+            "Step {number} ({kind}) asks {}; it is held at your speed limit of {}.",
             fields::speed_label(
                 Speed::from_centi_kmh(belt_speed(step, ctx.increment)),
                 ctx.units
@@ -631,7 +700,7 @@ fn cap_text(number: usize, step: &Step, ctx: RowContext<'_>) -> String {
         )
     } else {
         format!(
-            "Step {number} ({kind}) asks {}; it is held at your incline cap of {}.",
+            "Step {number} ({kind}) asks {}; it is held at your incline limit of {}.",
             step.incline.map_or_else(String::new, fields::incline_label),
             fields::incline_label(ctx.caps.max_incline()),
         )
@@ -854,6 +923,113 @@ mod tests {
         assert_eq!(kinds(&blocks), ["Warmup", "{}", "Cooldown"]);
         assert!(remove(&mut blocks, top(1)));
         assert_eq!(kinds(&blocks), ["Warmup", "Cooldown"]);
+    }
+
+    /// The steps as they run, one by one.
+    fn run(blocks: &[Block]) -> Vec<Step> {
+        let plan = fennecpace_core::workout::plan::Plan::new(&Workout {
+            id: WorkoutId::from_u128(1),
+            name: "x".to_owned(),
+            blocks: blocks.to_vec(),
+        });
+        let mut steps = Vec::new();
+        let mut at = plan.first();
+        while let Some(cursor) = at {
+            steps.extend(plan.step(cursor).cloned());
+            at = plan.next(cursor);
+        }
+        steps
+    }
+
+    #[test]
+    fn split_rounds_unfolds_a_group_and_runs_the_same() {
+        let mut blocks = nested();
+        let before = run(&blocks);
+        assert!(split_rounds(&mut blocks, top(1)));
+        assert_eq!(
+            kinds(&blocks),
+            [
+                "Warmup",
+                "[Work,Recover]",
+                "Recover",
+                "[Work,Recover]",
+                "Cooldown"
+            ],
+            "the last round goes without its recovery"
+        );
+        assert_eq!(run(&blocks), before);
+        // A repeat group of steps, and one that keeps its last recovery.
+        let mut blocks = sample();
+        if let Some(group) = group_mut(&mut blocks, top(1)) {
+            *group.skip_last_recovery = false;
+        }
+        let before = run(&blocks);
+        assert!(split_rounds(&mut blocks, top(1)));
+        assert_eq!(blocks.len(), 10);
+        assert_eq!(run(&blocks), before);
+    }
+
+    #[test]
+    fn split_rounds_refuses_one_round_other_rows_and_a_full_workout() {
+        let mut blocks = nested();
+        assert!(!split_rounds(&mut blocks, top(0)), "a single step");
+        assert!(!split_rounds(&mut blocks, within(1, top(0))), "in a group");
+        assert!(!split_rounds(&mut blocks, inner(1, 0)), "a step");
+        assert!(!split_rounds(&mut blocks, top(9)), "no such row");
+        if let Some(group) = group_mut(&mut blocks, top(1)) {
+            *group.count = NonZeroU16::MIN;
+        }
+        assert!(!split_rounds(&mut blocks, top(1)), "one round");
+
+        // Two steps of one group: 250 rounds fill the workout, one more does not fit.
+        let mut blocks = Vec::new();
+        assert!(add_repeat(&mut blocks));
+        if let Some(group) = group_mut(&mut blocks, top(0)) {
+            *group.count = NonZeroU16::new(251).unwrap_or(NonZeroU16::MIN);
+        }
+        assert!(!split_rounds(&mut blocks, top(0)));
+        assert_eq!(blocks.len(), 1, "unchanged");
+        if let Some(group) = group_mut(&mut blocks, top(0)) {
+            *group.count = NonZeroU16::new(250).unwrap_or(NonZeroU16::MIN);
+        }
+        assert!(split_rounds(&mut blocks, top(0)));
+        assert_eq!(step_count(&blocks), MAX_EDITOR_STEPS - 1);
+    }
+
+    #[test]
+    fn the_suggested_incline_grows_with_the_speed_up_to_three_percent() {
+        let at = |centi| suggested_incline(Speed::from_centi_kmh(centi)).deci_percent();
+        assert_eq!(at(0), 0);
+        assert_eq!(at(600), 0);
+        assert_eq!(at(1000), 5);
+        assert_eq!(at(1400), 10);
+        assert_eq!(at(1600), 15);
+        assert_eq!(at(1800), 20);
+        assert_eq!(at(2200), 30);
+        assert_eq!(at(u16::MAX), 30);
+    }
+
+    #[test]
+    fn suggested_inclines_go_to_every_step_with_a_speed_within_the_limit() {
+        let mut blocks = nested();
+        if let Some(step) = step_mut(&mut blocks, within(1, inner(0, 0))) {
+            step.target = Target::Speed(Speed::from_centi_kmh(1800));
+        }
+        if let Some(step) = step_mut(&mut blocks, within(1, inner(0, 1))) {
+            step.target = Target::Pace(Pace::from_secs_per_km(360));
+        }
+        let max = Incline::from_deci_percent(15);
+        assert!(suggest_inclines(&mut blocks, max));
+        let inclines: Vec<_> = blocks
+            .iter()
+            .flat_map(Block::steps)
+            .map(|s| s.incline.map(Incline::deci_percent))
+            .collect();
+        assert_eq!(inclines, [None, Some(15), Some(5), None, None]);
+        assert!(
+            !suggest_inclines(&mut blocks, max),
+            "nothing left to change"
+        );
     }
 
     #[test]
@@ -1103,7 +1279,7 @@ mod tests {
         assert!(rows[4].can_move_up && !rows[4].can_move_down);
         assert_eq!(
             cap,
-            "Step 2 (Run) asks 16.7 km/h; it is held at your speed cap of 12.0 km/h."
+            "Step 2 (Run) asks 16.7 km/h; it is held at your speed limit of 12.0 km/h."
         );
     }
 
@@ -1129,7 +1305,7 @@ mod tests {
         assert!(rows[1].over_cap);
         assert_eq!(
             cap,
-            "Step 2 (Cool-down) asks 12 %; it is held at your incline cap of 10 %."
+            "Step 2 (Cool-down) asks 12 %; it is held at your incline limit of 10 %."
         );
     }
 

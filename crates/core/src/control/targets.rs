@@ -33,7 +33,8 @@ use crate::units::{Incline, Speed};
 /// Always within [`RampRate::MIN`] and [`RampRate::MAX`]: a value outside is clamped when the
 /// rate is made, here in the core and not in the UI, so no settings file and no caller can
 /// produce a faster ramp than the fastest allowed one.
-// The limits and the default are choices, not measurements: no belt has been timed yet.
+// The limits and the default are choices, not measurements: the app has been tried on very few
+// treadmills.
 // The machine's own acceleration limit applies on top.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RampRate(u16);
@@ -45,7 +46,7 @@ impl RampRate {
     pub const MIN: Self = Self(10);
     /// The fastest rate: 3.00 km/h per second.
     pub const MAX: Self = Self(300);
-    /// The rate of a fresh installation: 1.00 km/h per second (the owner's choice).
+    /// The rate of a fresh installation: 1.00 km/h per second.
     ///
     /// This is the default of the user setting. [`RampConfig::default`], which a controller
     /// built without a setting uses, is slower.
@@ -102,8 +103,9 @@ impl Default for RampConfig {
     /// 0.50 km/h per second.
     ///
     /// Chosen to be gentle, not measured: going from a 6:35 /km recovery to a 3:35 /km repeat
-    /// (9.1 to 16.7 km/h) takes 16 s. No real belt has been timed yet,
-    /// so this errs on the slow side; the machine's own acceleration limit applies on top.
+    /// (9.1 to 16.7 km/h) takes 16 s. The app has been tried on very
+    /// few treadmills, so this errs on the slow side; the machine's own acceleration limit
+    /// applies on top.
     fn default() -> Self {
         Self {
             step: DEFAULT_STEP,

@@ -42,7 +42,7 @@ The Android app, for maintainers. The UI and the whole app logic are the Rust cr
 
 | | |
 |---|---|
-| Application id | `io.fennecpace.app` (development builds: `.dev` suffix) |
+| Application id | `io.fennecpace.app`, for every build |
 | minSdk / targetSdk / compileSdk | 26 (the UI toolkit's minimum) / 36 / 36 |
 | ABIs | `arm64-v8a` only |
 | Android Gradle Plugin / Gradle | 9.5.3 / 9.9.4 (wrapper committed, checksum pinned) |
@@ -71,7 +71,7 @@ build is the same app (`io.fennecpace.app`): a phone holds one FennecPace, whate
 ## Versions
 
 `packaging/version.sh` prints `android_name` (the versionName, as the Windows installer version:
-`0.1.0`, `0.1.0-rc.1`, `0.1.0-dev.<sha8>`) and `android_code` (the versionCode):
+`0.1.0`, `0.1.0-rc.1`, `0.1.0-pre.<N>.g<sha7>`) and `android_code` (the versionCode):
 
     versionCode = X * 1000000 + Y * 1000 + Z
 
@@ -83,9 +83,9 @@ replaces its release candidates.
 
 ## Signing
 
-Every CI build, branch or tag, is signed with the release key from these repository secrets, so any
-build installs over the one before, development build or release. Secrets (Settings, Secrets and
-variables, Actions):
+CI builds the APK only for a tag and for a run started by hand. Each is signed with the release key
+from these repository secrets, so any build installs over the one before, development build or
+release. Secrets (Settings, Secrets and variables, Actions):
 
 | Secret | Content |
 |---|---|

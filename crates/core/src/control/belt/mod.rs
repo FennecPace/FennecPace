@@ -412,8 +412,8 @@ pub enum StopState {
 /// Longest wait, after a reconnect, for the machine to report its belt speed before a latched
 /// Stop is sent without knowing it. Only the machine's own Stop is ever sent that way: a speed
 /// target is never written while the belt speed is unknown.
-// A choice, not a measurement: it assumes Treadmill Data about once a second, which no real
-// machine has been timed for yet.
+// A choice, not a measurement: it assumes Treadmill Data about once a second, and the app has
+// been tried on very few treadmills.
 pub const LATCHED_STOP_REPORT_WAIT: Duration = Duration::from_secs(2);
 
 /// How long the belt may stand after the app's Start before the machine's lowest speed is

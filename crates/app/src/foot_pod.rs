@@ -123,7 +123,7 @@ impl ComputerPod {
         Self {
             peripheral: fennecpace_ble::peripheral::FootPodPeripheral::new(
                 fennecpace_ble::peripheral::Config {
-                    software_revision: env!("CARGO_PKG_VERSION").to_owned(),
+                    software_revision: crate::update::build_version().to_owned(),
                 },
             ),
         }

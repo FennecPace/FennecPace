@@ -277,12 +277,20 @@ fn replay_step(run: &RunInfo, at: Duration, end: Duration) -> view::ReplayStep {
     let Some(plan) = run.plan.as_ref() else {
         return view::ReplayStep::default();
     };
+    let bars = plan.bars(&run.name);
     let ends: Vec<Duration> = run
         .laps
         .iter()
         .filter(|l| l.trigger == LapTrigger::Step)
         .map(|l| l.start.saturating_add(l.time))
         .collect();
+    // A round added on the way is not in the kept plan, and a step skipped before it began left
+    // no lap: then nobody knows which step a lap was, and no step is better than a wrong one.
+    if u64::try_from(bars.len()) != Ok(plan.steps)
+        || u64::try_from(ends.len()) != Ok(plan.steps_done)
+    {
+        return view::ReplayStep::default();
+    }
     let last = usize::try_from(plan.steps)
         .unwrap_or(usize::MAX)
         .saturating_sub(1);
@@ -293,7 +301,6 @@ fn replay_step(run: &RunInfo, at: Duration, end: Duration) -> view::ReplayStep {
         .copied()
         .unwrap_or(Duration::ZERO);
     let to = ends.get(index).copied().unwrap_or(end).max(from);
-    let bars = plan.bars(&run.name);
     let bar = bars.get(index);
     let length = to.saturating_sub(from).as_millis();
     let into = at.saturating_sub(from).as_millis().min(length);
@@ -305,6 +312,21 @@ fn replay_step(run: &RunInfo, at: Duration, end: Duration) -> view::ReplayStep {
         left_s: view::secs(to.saturating_sub(at)),
         done: int((into * 1000).checked_div(length).unwrap_or(1000)),
     }
+}
+
+/// The whole second at or after `at`. The replay is sought by whole seconds: a jump to a lap
+/// that starts within one has to land in that lap, not before it.
+fn up_to_second(at: Duration) -> i32 {
+    view::secs(at.saturating_add(Duration::from_millis(999)))
+}
+
+/// Why a run file's run did not go into the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportRefused {
+    /// The same run is listed.
+    Listed,
+    /// The list holds [`MAX_RUNS`]: another run would push out the oldest.
+    Full,
 }
 
 /// The replay of one run: a recorded run played back on its chart. It only reads the
@@ -348,26 +370,34 @@ impl History {
         self.trim()
     }
 
-    /// Adds a run read from a run file at its place by start time and selects it. `Err`: the
-    /// run is listed already, nothing changes. `Ok`: the run dropped to stay within
-    /// [`MAX_RUNS`], if any (the imported one itself, if it is older than all of them).
-    #[expect(clippy::result_unit_err, reason = "the one failure is: listed already")]
-    pub fn import(&mut self, run: StoredRun) -> Result<Option<RunId>, ()> {
+    /// Adds a run read from a run file at its place by start time and selects it. An undo of
+    /// the same run's delete is let go: the run is back already.
+    ///
+    /// # Errors
+    ///
+    /// The run is listed already, or the list is full; nothing changes.
+    pub fn import(&mut self, run: StoredRun) -> Result<(), ImportRefused> {
         let id = run.info.id;
         if self.position(id).is_some() {
-            return Err(());
+            return Err(ImportRefused::Listed);
         }
+        if self.runs.len() >= MAX_RUNS {
+            return Err(ImportRefused::Full);
+        }
+        if self.deleted.as_ref().is_some_and(|(_, e)| e.info.id == id) {
+            self.deleted = None;
+        }
+        self.dismiss_export();
         self.runs.push(Entry {
             info: run.info,
             series: Series::Loaded(run.samples),
             keep: true,
         });
         self.sort();
-        let dropped = self.trim();
         if let Some(at) = self.position(id) {
             self.selected = at;
         }
-        Ok(dropped)
+        Ok(())
     }
 
     /// The stored runs, loaded at start. Runs already listed (recorded before the list came)
@@ -576,8 +606,8 @@ impl History {
             .unwrap_or(end);
         ReplayView {
             step: replay_step(&entry.info, replay.at, end),
-            previous_s: view::secs(previous),
-            next_s: view::secs(next),
+            previous_s: up_to_second(previous),
+            next_s: up_to_second(next),
             open: true,
             playing: replay.playing,
             rate: int(replay.rate),
@@ -697,6 +727,7 @@ impl History {
         let id = entry.info.id;
         self.deleted = Some((index, entry));
         if self.selected == index {
+            self.dismiss_export();
             self.selected = index.min(self.runs.len().saturating_sub(1));
         } else if self.selected > index {
             self.selected -= 1;
@@ -712,6 +743,12 @@ impl History {
         self.runs.insert(index, entry);
         self.selected = index;
         Some(id)
+    }
+
+    /// Whether a deleted run can still be brought back.
+    #[must_use]
+    pub const fn can_undo(&self) -> bool {
+        self.deleted.is_some()
     }
 
     /// Hides the undo notice; the delete stays. Whether there was one.

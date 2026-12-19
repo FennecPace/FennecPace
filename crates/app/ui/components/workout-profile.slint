@@ -115,8 +115,8 @@ export component WorkoutProfile inherits Rectangle {
         root.highlight-block > 0 && (block == root.highlight-block || outer == root.highlight-block)
     }
 
-    // Width a speed label needs.
-    property <length> label-w: 4 * Theme.font-caption;
+    // Width a speed label needs ("16.0", strong).
+    property <length> label-w: 2.75 * Theme.font-caption;
 
     // Whether the block at `index` leaves room for a label above a neighbour running `speed`
     // in a slot `own` wide: none there, or one that is no faster and, with the neighbour's
@@ -166,11 +166,12 @@ export component WorkoutProfile inherits Rectangle {
 
     for b[i] in root.bars: bar := Rectangle {
         property <length> slot: root.plot-w * b.weight / root.total;
-        // Too narrow to carry its speed: it goes above the block where both neighbours are
-        // no faster and leave the room, so it covers nothing.
-        property <bool> label-above: root.detailed && b.speed > 0 && self.width < root.label-w
-            && self.y - root.label-h >= root.plot-y
-            && root.roomy(i - 1, b.speed, self.slot) && root.roomy(i + 1, b.speed, self.slot);
+        // Too low to carry its speed: it goes above the block. Too narrow: the same, where
+        // both neighbours are no faster and leave the room, so it covers nothing.
+        property <bool> label-above: root.detailed && b.speed > 0 && self.y - root.label-h >= root.plot-y
+            && !(root.cap-on-plot && root.y-of(root.cap-speed) <= self.y && root.y-of(root.cap-speed) > self.y - root.label-h)
+            && (self.width >= root.label-w ? self.height < root.label-h
+                : root.roomy(i - 1, b.speed, self.slot) && root.roomy(i + 1, b.speed, self.slot));
         property <bool> lit: root.detailed && (b.row == root.highlight || b.row == root.hover-row
             || root.in-lit-group(b.block, b.outer-block));
         property <bool> over: root.cap-speed > 0 && b.speed > root.cap-speed;
@@ -227,8 +228,8 @@ export component WorkoutProfile inherits Rectangle {
 
         // Target speed on blocks wide and tall enough to carry it.
         if root.detailed && b.speed > 0 && bar.width >= root.label-w
-            && bar.height >= root.label-h + Theme.space-xs: Caption {
-            y: Theme.space-xs + (bar.over ? 2px : 0);
+            && bar.height >= root.label-h: Caption {
+            y: min(Theme.space-xs + (bar.over ? 2px : 0), (bar.height - self.height) / 2);
             width: bar.width;
             horizontal-alignment: center;
             text: Format.speed(b.speed);
@@ -285,9 +286,9 @@ export component WorkoutProfile inherits Rectangle {
             }
         }
 
-        // The value where the step is as wide as for a speed label, clear of the caption.
-        if !b.keeps-incline && b.incline != 0 && step.width >= 4 * Theme.font-caption: Caption {
-            visible: step.x + (step.width - self.preferred-width) / 2
+        // The value where the step is as wide as the text, clear of the caption.
+        if !b.keeps-incline && b.incline != 0 && step.width >= root.label-w: Caption {
+            visible: self.preferred-width <= step.width && step.x + (step.width - self.preferred-width) / 2
                 >= lane-caption.x + lane-caption.preferred-width + Theme.space-sm;
             y: 0;
             width: step.width;
@@ -404,7 +405,7 @@ export component WorkoutProfile inherits Rectangle {
 
         cap-label := Caption {
             x: Theme.space-sm;
-            text: "cap " + Format.speed(root.cap-speed) + " " + Format.speed-unit();
+            text: "limit " + Format.speed(root.cap-speed) + " " + Format.speed-unit();
             strong: true;
             color: Theme.warning;
         }

@@ -199,7 +199,7 @@ export component SendToPhoneSheet {
         title: "Send to another device";
 
         GridLayout {
-            spacing: Theme.space-xl;
+            spacing: root.beside ? Theme.space-xl : Theme.gap;
 
             HorizontalLayout {
                 row: 0;
@@ -235,19 +235,21 @@ export component SendToPhoneSheet {
                 alignment: start;
 
                 Body {
-                    text: "On the other device open Settings, Data, Receive from another device, tap Scan codes and point its camera at the code. With several codes, scan each one; the order does not matter.";
+                    text: root.beside ? "On the other device open Settings, Data, Receive from another device, tap Scan codes and point its camera at the code. With several codes, scan each one; the order does not matter."
+                        : "On the other device: Settings, Data, Receive from another device, Scan codes. Scan every code, in any order.";
                     wrap: word-wrap;
                 }
 
                 Small {
-                    text: "FennecPace must be installed on the other device. A phone's camera app can scan the codes too: open each code's link in FennecPace.";
+                    text: root.beside ? "FennecPace must be installed on the other device. A phone's camera app can scan the codes too: open each code's link in FennecPace."
+                        : "The other device needs FennecPace. Its camera app can scan too.";
                     color: Theme.text-secondary;
                     wrap: word-wrap;
                 }
 
                 // What is included, or why there are no codes: one slot, whatever it says.
                 Rectangle {
-                    height: Theme.font-small * 9;
+                    height: Theme.font-small * (root.beside ? 9 : 5);
                     vertical-stretch: 0;
 
                     VerticalLayout {

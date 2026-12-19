@@ -50,8 +50,6 @@ pub const FEATURE: u16 = 0x2A54;
 pub const CONTROL_POINT: u16 = 0x2A55;
 /// Sensor Location characteristic (read).
 pub const SENSOR_LOCATION: u16 = 0x2A5D;
-/// Client Characteristic Configuration descriptor.
-pub const CLIENT_CONFIGURATION: u16 = 0x2902;
 
 /// Full UUID of [`SERVICE`].
 pub const SERVICE_UUID: u128 = expand(SERVICE);

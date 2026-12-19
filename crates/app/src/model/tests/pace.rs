@@ -93,7 +93,7 @@ fn a_fresh_install_shows_the_slow_default_zones_and_no_threshold() {
     );
     assert_eq!(view.pace_zones.len(), 8);
     assert_eq!(view.pace_zones[3].name, "Tempo");
-    assert_eq!(view.pace_zones[3].range, "7:00–6:00 /km");
+    assert_eq!(view.pace_zones[3].range, "6:00–7:00 /km");
     assert!(view.pace_zones.iter().all(|z| z.builtin && !z.can_reset));
     assert!(view.pace_zones.iter().all(|z| z.suggested.is_empty()));
     assert!(view.pace_can_add);
@@ -106,7 +106,7 @@ fn a_fresh_install_shows_the_slow_default_zones_and_no_threshold() {
     let workouts = rig.view().workouts;
     assert_eq!(workouts.zone_ranges.len(), workouts.zone_names.len());
     assert_eq!(workouts.zone_names[3], "Tempo");
-    assert_eq!(workouts.zone_ranges[3], "7:00–6:00 /km");
+    assert_eq!(workouts.zone_ranges[3], "6:00–7:00 /km");
     let rows: Vec<String> = view.pace_zones.iter().map(|z| z.range.clone()).collect();
     assert_eq!(workouts.zone_ranges, rows);
 }
@@ -119,12 +119,12 @@ fn editing_a_zone_stores_it_and_changes_the_templates_that_use_it() {
         template_speeds(&rig, "tempo-run", ZoneKey::Tempo),
         [mid(ZoneKey::Tempo)]
     );
-    // Tempo 7:00–6:00 becomes 6:00–5:00: four presses of minus on the fast end... twelve of
+    // Tempo 6:00–7:00 becomes 5:00–6:00: four presses of minus on the fast end... twelve of
     // 5 s each, then the slow end typed.
     pace(&mut rig, PaceAction::FastStep, TEMPO, -12, "");
     pace(&mut rig, PaceAction::SlowTyped, TEMPO, 0, "6:00");
     let view = rig.view().settings;
-    assert_eq!(view.pace_zones[3].range, "6:00–5:00 /km");
+    assert_eq!(view.pace_zones[3].range, "5:00–6:00 /km");
     assert!(view.pace_zones[3].can_reset);
     assert_eq!(view.pace_error, "");
     let stored = stored_settings(&rig).expect("stored");
@@ -141,7 +141,7 @@ fn editing_a_zone_stores_it_and_changes_the_templates_that_use_it() {
     pace(&mut rig, PaceAction::Reset, TEMPO, 0, "");
     let view = rig.view().settings;
     assert_eq!(view.pace_zones[3].name, "Tempo");
-    assert_eq!(view.pace_zones[3].range, "7:00–6:00 /km");
+    assert_eq!(view.pace_zones[3].range, "6:00–7:00 /km");
     assert_eq!(
         template_speeds(&rig, "tempo-run", ZoneKey::Tempo),
         [mid(ZoneKey::Tempo)]
@@ -202,29 +202,29 @@ fn a_threshold_pace_suggests_zones_that_are_taken_only_when_confirmed() {
     let view = rig.view().settings;
     assert_eq!(view.threshold_pace, "4:25");
     // The suggestion sits beside the values in force; nothing is changed yet.
-    assert_eq!(view.pace_zones[5].range, "5:45–5:30 /km");
-    assert_eq!(view.pace_zones[5].suggested, "4:10–3:50");
+    assert_eq!(view.pace_zones[5].range, "5:30–5:45 /km");
+    assert_eq!(view.pace_zones[5].suggested, "3:50–4:10");
     assert!(view.pace_zones[5].changes);
-    assert_eq!(view.pace_zones[6].suggested, "3:50–3:30");
-    assert_eq!(view.pace_zones[4].suggested, "4:30–4:20");
+    assert_eq!(view.pace_zones[6].suggested, "3:30–3:50");
+    assert_eq!(view.pace_zones[4].suggested, "4:20–4:30");
     assert_eq!(
         view.pace_zones[8].suggested, "",
         "an own zone gets no suggestion"
     );
     pace(&mut rig, PaceAction::ApplySuggestion, 0, 0, "");
     let view = rig.view().settings;
-    assert_eq!(view.pace_zones[5].range, "4:10–3:50 /km");
+    assert_eq!(view.pace_zones[5].range, "3:50–4:10 /km");
     assert!(!view.pace_zones[5].changes, "taken");
     assert_eq!(view.pace_zones[8], own, "the own zone is left alone");
     // Still the user's to change afterwards.
     pace(&mut rig, PaceAction::SlowStep, INTERVAL, 1, "");
-    assert_eq!(rig.view().settings.pace_zones[5].range, "4:15–3:50 /km");
+    assert_eq!(rig.view().settings.pace_zones[5].range, "3:50–4:15 /km");
     // Emptied again: no threshold, no suggestion, the zones stay.
     pace(&mut rig, PaceAction::ThresholdPaceTyped, 0, 0, " ");
     let view = rig.view().settings;
     assert_eq!(view.threshold_pace, "");
     assert_eq!(view.pace_zones[5].suggested, "");
-    assert_eq!(view.pace_zones[5].range, "4:15–3:50 /km");
+    assert_eq!(view.pace_zones[5].range, "3:50–4:15 /km");
 }
 
 #[test]
@@ -408,11 +408,11 @@ fn a_changed_zone_changes_the_next_run_and_never_the_one_under_way() {
     assert_eq!(rig.view().run.workout.step_index, 1);
     // 9.29 is sent; the simulator rounds down to its own 0.1 steps.
     assert_eq!(rig.sim_target(), 920);
-    // Tempo becomes 6:00–5:00 while the run is in its tempo step.
+    // Tempo becomes 5:00–6:00 while the run is in its tempo step.
     let before = rig.write_count();
     pace(&mut rig, PaceAction::FastStep, TEMPO, -12, "");
     pace(&mut rig, PaceAction::SlowStep, TEMPO, -12, "");
-    assert_eq!(rig.view().settings.pace_zones[3].range, "6:00–5:00 /km");
+    assert_eq!(rig.view().settings.pace_zones[3].range, "5:00–6:00 /km");
     // The library shows the new speed at once ...
     assert_eq!(rig.view().workouts.selected_peak_speed, 1100);
     // ... and the run goes on as it was started: no new target, the same step list.
@@ -435,7 +435,7 @@ fn a_changed_zone_changes_the_next_run_and_never_the_one_under_way() {
 
 #[test]
 fn a_zone_above_the_limit_is_held_like_any_other_step() {
-    // Tempo at 3:00–2:50 per km is about 20.6 km/h; the limit is 12.0.
+    // Tempo at 2:50–3:00 per km is about 20.6 km/h; the limit is 12.0.
     let mut rig = rig_with(super::rig_settings());
     pace(&mut rig, PaceAction::FastTyped, TEMPO, 0, "2:50");
     pace(&mut rig, PaceAction::SlowTyped, TEMPO, 0, "3:00");

@@ -32,7 +32,7 @@ fn saved(rig: &Rig) -> Vec<&StoredRun> {
 }
 
 /// A stored run as the driver would list it, `n` minutes after the test clock's day.
-fn listed(n: u128) -> RunInfo {
+pub(super) fn listed(n: u128) -> RunInfo {
     let start = UnixMillis(1_796_000_000_000 + u64::try_from(n).unwrap() * 60_000);
     RunInfo {
         plan: None,

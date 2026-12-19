@@ -5,7 +5,7 @@
 
 import { Theme } from "theme/tokens.slint";
 import { Check, Connection, History, Nav, Notices, Run, Settings, SimConsole, Troubleshooting, Workouts } from "globals.slint";
-import { CheckStage, Page, RunMode } from "types.slint";
+import { CheckStage, LeavePrompt, Page, RunMode } from "types.slint";
 import { DevicesPage } from "screens/devices.slint";
 import { CheckScreen } from "screens/check.slint";
 import { WorkoutsPage } from "screens/workouts.slint";
@@ -62,7 +62,156 @@ export component AppRoot inherits Rectangle {
     changed settings-shown => {
         if (!root.settings-shown) {
             Settings.search = "";
+            Nav.quick-buttons = false;
         }
+    }
+
+    property <bool> history-shown: Nav.page == Page.history && !root.in-run && !root.finished;
+    changed history-shown => {
+        if (!root.history-shown) {
+            Nav.history-detail = false;
+            Nav.replay-speed = false;
+            History.replay-close();
+        }
+    }
+    property <bool> workouts-shown: Nav.page == Page.workouts && !root.in-run && !root.finished;
+    changed workouts-shown => {
+        if (!root.workouts-shown) {
+            Nav.workout-editor = false;
+        }
+    }
+
+    // The system's Back (Android: the swipe from the edge or the button): closes what is on
+    // top, one thing at a time, as its own Cancel, Close or Back would; on a page with nothing
+    // open it goes to the first page. False: nothing to go back to, the caller leaves the app.
+    // A run and its summary are never left or answered this way, except for a start that was
+    // not confirmed yet (nothing was sent).
+    public function go-back() -> bool {
+        if (SafetyNotice.shown) {
+            return false;
+        }
+        if (root.in-run) {
+            if (Notices.start-confirm.visible && !Notices.close.visible && !Notices.reconnect.visible) {
+                Notices.cancel-start();
+                return true;
+            }
+            return false;
+        }
+        if (root.finished || Notices.reconnect.visible) {
+            return false;
+        }
+        if (Check.open) {
+            if (Check.stage == CheckStage.testing) {
+                return false;
+            }
+            if (Check.stage == CheckStage.test-connecting || Check.stage == CheckStage.test-confirm) {
+                Check.cancel-control-test();
+            } else if (Check.stage == CheckStage.failed || Check.stage == CheckStage.result) {
+                Check.close();
+            } else {
+                Check.cancel();
+            }
+            return true;
+        }
+        if (root.sim-open && SimConsole.visible) {
+            root.sim-open = false;
+            return true;
+        }
+        if (WorkoutShare.busy) {
+            return true;
+        }
+        if (WorkoutShare.review-open) {
+            WorkoutShare.cancel();
+            return true;
+        }
+        if (WorkoutShare.choose-open) {
+            WorkoutShare.cancel-choice();
+            return true;
+        }
+        if (CameraScan.open) {
+            CameraScan.cancel();
+            return true;
+        }
+        if (root.transfer-receiving) {
+            PhoneTransfer.close-receive();
+            return true;
+        }
+        if (root.transfer-sending) {
+            PhoneTransfer.close-send();
+            return true;
+        }
+        if (Nav.page == Page.history) {
+            return root.history-back();
+        }
+        if (Nav.page == Page.workouts) {
+            return root.workouts-back();
+        }
+        if (Nav.page == Page.settings) {
+            return root.settings-back();
+        }
+        false
+    }
+
+    function history-back() -> bool {
+        if (History.confirm-all) {
+            History.confirm-all = false;
+        } else if (History.export-open) {
+            History.export-open = false;
+            History.dismiss-export();
+        } else if (History.replay.open && Nav.replay-speed) {
+            Nav.replay-speed = false;
+        } else if (History.replay.open) {
+            History.replay-close();
+        } else if (root.phone && Nav.history-detail) {
+            Nav.history-detail = false;
+        } else {
+            Nav.page = Page.devices;
+        }
+        true
+    }
+
+    function workouts-back() -> bool {
+        if (Workouts.leave-prompt != LeavePrompt.none) {
+            Workouts.keep-editing();
+        } else if (WorkoutShare.selecting) {
+            WorkoutShare.cancel-selecting();
+        } else if (root.phone && Nav.workout-editor) {
+            Workouts.flush-draft();
+            Workouts.leave-editor();
+        } else {
+            Workouts.flush-draft();
+            Workouts.leave-to-page(Page.devices);
+        }
+        true
+    }
+
+    function settings-back() -> bool {
+        if (Settings.mute-confirm.visible) {
+            Settings.keep-cue();
+        } else if (YourData.confirm-open) {
+            YourData.cancel-import();
+        } else if (YourData.choose-open) {
+            YourData.cancel-import-choice();
+        } else if (YourData.export-open) {
+            YourData.export-open = false;
+        } else if (Settings.licences-open) {
+            Settings.licences-open = false;
+        } else if (SafetyNotice.reading) {
+            SafetyNotice.reading = false;
+        } else if (Settings.pace-suggest-open) {
+            Settings.pace-suggest-open = false;
+        } else if (Settings.hr-suggest-open) {
+            Settings.hr-suggest-open = false;
+        } else if (Settings.pace-edit >= 0) {
+            Settings.pace-edit = -1;
+        } else if (Nav.quick-buttons) {
+            Nav.quick-buttons = false;
+        } else if (Settings.search != "") {
+            Settings.search = "";
+        } else {
+            Nav.page = Page.devices;
+        }
+        true
     }
 
     // ------------------------------------------------ simulated console placement (session)
@@ -121,6 +270,7 @@ export component AppRoot inherits Rectangle {
     }
 
     if root.in-run && !root.test-run: RunScreen {
+        gentle-stop: Settings.gentle-stop;
         compact: root.phone;
         mode: Run.mode;
         phase: Run.phase;
@@ -310,8 +460,6 @@ export component AppRoot inherits Rectangle {
                     withdraw-despite-refusal => {
                         Check.allow-despite-refusal(false);
                     }
-                    cap-speed: Settings.cap-speed;
-                    cap-incline: Settings.cap-incline;
                     treadmill-name: Connection.treadmill-name;
                     start-scan => {
                         Connection.start-scan();
@@ -346,15 +494,6 @@ export component AppRoot inherits Rectangle {
                     }
                     open-workouts => {
                         Nav.page = Page.workouts;
-                    }
-                    change-cap-speed(d) => {
-                        Settings.change-cap-speed(d);
-                    }
-                    change-cap-incline(d) => {
-                        Settings.change-cap-incline(d);
-                    }
-                    type-value(k, n, t) => {
-                        Settings.type-value(k, n, t);
                     }
                     check-enabled: Check.enabled;
                     check(id) => {
@@ -392,6 +531,7 @@ export component AppRoot inherits Rectangle {
                     cap-speed: Settings.cap-speed;
                     profile-collapsed: Workouts.profile-collapsed;
                     draft <=> Workouts.draft;
+                    phone-editor <=> Nav.workout-editor;
                     set-profile-collapsed(on) => {
                         Workouts.set-profile-collapsed(on);
                     }
@@ -479,6 +619,12 @@ export component AppRoot inherits Rectangle {
                     add-repeat-to-repeat(b) => {
                         Workouts.add-repeat-to-repeat(b);
                     }
+                    split-rounds(b) => {
+                        Workouts.split-rounds(b);
+                    }
+                    suggest-inclines => {
+                        Workouts.suggest-inclines();
+                    }
                     remove(b, s) => {
                         Workouts.remove(b, s);
                     }
@@ -548,6 +694,8 @@ export component AppRoot inherits Rectangle {
                     import-run => {
                         History.import-run();
                     }
+                    detail-open <=> Nav.history-detail;
+                    replay-speed-open <=> Nav.replay-speed;
                     replay: History.replay;
                     replay-open => {
                         History.replay-open();
@@ -596,6 +744,7 @@ export component AppRoot inherits Rectangle {
                     voice-names: Settings.voice-names;
                     licences: Settings.licences;
                     licences-open <=> Settings.licences-open;
+                    quick-sheet-open <=> Nav.quick-buttons;
                     safety-title: SafetyNotice.title;
                     safety-lead: SafetyNotice.lead;
                     safety-points: SafetyNotice.points;
@@ -808,6 +957,9 @@ export component AppRoot inherits Rectangle {
                     open-release-page => {
                         Updates.open-page();
                     }
+                    open-discord => {
+                        Updates.open-discord();
+                    }
                     update-now => {
                         Updates.update-now();
                     }
@@ -929,7 +1081,7 @@ export component AppRoot inherits Rectangle {
             turning: PhoneTransfer.send-turning;
             // As large as a camera likes it, as the window allows: beside the text it may
             // take the height but title and margins; above the text it leaves the text room.
-            code-size: max(160px, min(420px * Theme.zoom, Theme.small ? root.width - 2 * Theme.space-page - 2 * Theme.space-lg : root.height - 200px * Theme.zoom));
+            code-size: max(160px, min(420px * Theme.zoom, Theme.small ? min(root.width - 2 * Theme.space-page - 2 * Theme.space-lg, root.height - 456px) : root.height - 200px * Theme.zoom));
             previous => {
                 PhoneTransfer.previous-code();
             }

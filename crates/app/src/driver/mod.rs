@@ -36,7 +36,7 @@ use fennecpace_core::session::UnixMillis;
 use fennecpace_ftms::session::{Action, GattFailure};
 use fennecpace_scan::abort::{Abort, AbortHandle};
 use fennecpace_scan::sim::Profile;
-use fennecpace_sim::{Effort, SimulatedHeartRateSensor};
+use fennecpace_sim::{Effort, SimConfig, SimulatedHeartRateSensor};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -44,6 +44,7 @@ use tokio::task::JoinHandle;
 use crate::backup::pick::{self, ImportPicker, Picked};
 use crate::export::{Contents, FileKind, ReportExporter, SaveDone};
 use crate::local_time::Zone;
+use crate::model::history::StoredRun;
 use crate::model::local_time::UtcOffset;
 use crate::model::sensor::SensorId;
 use crate::model::view::View;
@@ -53,7 +54,7 @@ use crate::model::{
 };
 use crate::persist::Store;
 use crate::runlog::{self, Tap};
-use crate::simulator::{SimDevice, apply_sensor};
+use crate::simulator::{SimDevice, apply_sensor, reaching};
 use crate::sound::CuePlayer;
 
 /// How often time moves for the model and the simulator.
@@ -92,8 +93,8 @@ enum Event {
     ImportPicked(Picked, u64),
     /// The picker answered a pick of a workout file.
     WorkoutFilePicked(Picked),
-    /// The picker answered a pick of a run file.
-    RunFilePicked(Picked),
+    /// The picked run file was read (what it holds, or why not).
+    RunFileRead(Result<Box<StoredRun>, String>),
     /// The platform's foot pod reached this state.
     FootPod(crate::foot_pod::PodState),
     /// A diagnostics note of the platform's foot pod, for the session log.
@@ -455,6 +456,7 @@ impl<P: FnMut(View)> Driver<P> {
             DeviceId::Simulator => {
                 tokio::spawn(check::run_simulated(
                     self.sim_profile,
+                    self.sim_config(),
                     generation,
                     abort,
                     events,
@@ -564,11 +566,7 @@ impl<P: FnMut(View)> Driver<P> {
             }
             Event::Saved(kind, saved) => self.queue.push_back(saved_input(kind, saved)),
             Event::ImportPicked(picked, max_bytes) => self.import_picked(picked, max_bytes),
-            Event::RunFilePicked(picked) => {
-                if let Some(read) = crate::run_file::read(picked) {
-                    self.queue.push_back(Input::RunFile(read.map(Box::new)));
-                }
-            }
+            Event::RunFileRead(read) => self.queue.push_back(Input::RunFile(read)),
             Event::WorkoutFilePicked(picked) => {
                 // Where the platform's picker could not be opened, the app's own chooser.
                 let answer = match &picked {
@@ -628,6 +626,16 @@ impl<P: FnMut(View)> Driver<P> {
         }
     }
 
+    /// The simulated treadmill the next connect or check gets: the chosen profile, able to
+    /// reach the user's limits.
+    fn sim_config(&self) -> SimConfig {
+        let settings = self.app.settings();
+        reaching(
+            self.sim_profile.config(),
+            (settings.cap_speed, settings.cap_incline),
+        )
+    }
+
     fn perform(&mut self, command: Command) {
         match command {
             Command::Gatt(action) => self.gatt(action),
@@ -638,10 +646,14 @@ impl<P: FnMut(View)> Driver<P> {
             Command::StopSpeech => self.voice.stop(),
             Command::Connect(DeviceId::Simulator) => {
                 self.end_link();
-                let profile = self.sim_profile;
-                let device = self
-                    .sim
-                    .get_or_insert_with(|| SimDevice::new(profile.config()));
+                let config = self.sim_config();
+                // Built again for changed limits, unless its belt runs or its link is held down.
+                if self.sim.as_ref().is_some_and(|device| {
+                    device.config != config && !device.link_blocked && device.at_rest()
+                }) {
+                    self.sim = None;
+                }
+                let device = self.sim.get_or_insert_with(|| SimDevice::new(config));
                 if device.link_blocked {
                     self.queue.push_back(Input::ConnectFailed(
                         "the simulator's link is dropped (restore it on the panel)".to_owned(),
@@ -736,7 +748,7 @@ impl<P: FnMut(View)> Driver<P> {
             }
             Command::SaveRun(run) => {
                 if let Err(error) = self.store.runs().save(&run) {
-                    eprintln!("fennecpace: run not saved: {error}");
+                    self.run_store_failed("Run not saved", &error);
                 }
             }
             Command::LoadRunSeries(id) => {
@@ -745,18 +757,18 @@ impl<P: FnMut(View)> Driver<P> {
             }
             Command::DeleteRun(id) => {
                 if let Err(error) = self.store.runs().delete(id) {
-                    eprintln!("fennecpace: run not deleted: {error}");
+                    self.run_store_failed("Run not deleted", &error);
                 }
             }
             Command::RestoreRun(id) => {
                 if let Err(error) = self.store.runs().restore(id) {
-                    eprintln!("fennecpace: run not restored: {error}");
+                    self.run_store_failed("Run not restored", &error);
                 }
             }
             Command::ForgetDeletedRun => self.store.runs().forget_deleted(),
             Command::DeleteAllRuns => {
                 if let Err(error) = self.store.runs().delete_all() {
-                    eprintln!("fennecpace: not every run was deleted: {error}");
+                    self.run_store_failed("Not every run was deleted", &error);
                 }
             }
             Command::StartCheck(device) => self.start_check(device),
@@ -802,6 +814,14 @@ impl<P: FnMut(View)> Driver<P> {
                 if let Some(updates) = &self.updates {
                     let events = self.events.clone();
                     updates.open_page(url, move |report| {
+                        let _ = events.send(Event::Update(report));
+                    });
+                }
+            }
+            Command::OpenDiscord => {
+                if let Some(updates) = &self.updates {
+                    let events = self.events.clone();
+                    updates.open_discord(move |report| {
                         let _ = events.send(Event::Update(report));
                     });
                 }
@@ -1000,8 +1020,11 @@ impl<P: FnMut(View)> Driver<P> {
                 Some(picker) => {
                     let events = self.events.clone();
                     picker.pick_runs(Box::new(move |picked| {
-                        // As elsewhere: only a driver that is shutting down stops listening.
-                        let _ = events.send(Event::RunFilePicked(picked));
+                        // Read here, on the picker's thread: a big file never holds this loop.
+                        if let Some(read) = crate::run_file::read(picked) {
+                            // As elsewhere: only a driver that is shutting down stops listening.
+                            let _ = events.send(Event::RunFileRead(read.map(Box::new)));
+                        }
                     }));
                 }
                 None => self.queue.push_back(Input::RunFile(Err(
@@ -1062,6 +1085,16 @@ impl<P: FnMut(View)> Driver<P> {
             Command::FootPodStop => self.pod.stop(),
             Command::FootPodSend(measurement) => self.pod.send(&measurement),
         }
+    }
+
+    /// The run store could not do what was asked: said to the user, who sees the list as if
+    /// it had.
+    fn run_store_failed(&mut self, title: &'static str, error: &dyn std::fmt::Display) {
+        eprintln!("fennecpace: {title}: {error}");
+        self.queue.push_back(Input::RunStoreFailed {
+            title,
+            why: error.to_string(),
+        });
     }
 
     /// Hands a file to the exporter, which may ask the user where first (the desktop's "Save

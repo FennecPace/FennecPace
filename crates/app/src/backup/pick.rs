@@ -125,6 +125,12 @@ impl ImportPicker for DataFolders {
         done(Picked::Cancelled);
     }
 
+    fn pick_runs(&self, done: PickDone) {
+        done(Picked::Unavailable(
+            "this picker lists data files only".to_owned(),
+        ));
+    }
+
     fn hint(&self) -> String {
         DESKTOP_HINT.to_owned()
     }

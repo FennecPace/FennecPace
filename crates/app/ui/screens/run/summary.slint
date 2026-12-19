@@ -15,7 +15,7 @@
 
 import { HrZone, RunFinished } from "../../types.slint";
 import {
-    Theme, Banner, Tone, Button, ButtonKind, ButtonSize, Panel, Scrim, Sheet, Small, Title, WorkoutProfile,
+    Theme, Banner, Tone, Button, ButtonKind, ButtonSize, PageHeader, Panel, Scrim, Sheet, Small, WorkoutProfile,
 } from "../../components/kit.slint";
 import { DetailColumn } from "../history/parts.slint";
 
@@ -49,20 +49,13 @@ export component RunSummaryScreen inherits Rectangle {
     VerticalLayout {
         padding-left: Theme.space-page;
         padding-right: Theme.space-page;
-        padding-top: Theme.space-md;
-        padding-bottom: Theme.space-md;
+        padding-top: Theme.space-page-top;
+        padding-bottom: root.compact ? Theme.space-md : Theme.space-page;
         spacing: Theme.gap;
 
-        VerticalLayout {
-            Title {
-                text: root.workout ? "Workout finished" : "Run finished";
-            }
-
-            Small {
-                text: root.finished.detail.title;
-                color: Theme.text-muted;
-                overflow: elide;
-            }
+        PageHeader {
+            title: root.workout ? "Workout finished" : "Run finished";
+            subtitle: root.finished.detail.title;
         }
 
         if root.finished.belt-may-move: Banner {
@@ -72,6 +65,9 @@ export component RunSummaryScreen inherits Rectangle {
         }
 
         if root.finished.plan.length > 0: Panel {
+            // The detail below takes the spare height, and scrolls.
+            vertical-stretch: 0;
+            max-height: self.preferred-height;
             title: "Plan";
             note: root.finished.plan-note;
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the Arch Linux package fennecpace-<pkgver>-1-x86_64.pkg.tar.zst from already built
-# release binaries, with makepkg. Run as a normal user (makepkg refuses root) on Arch Linux or in
-# an archlinux:base-devel container (CI does the latter, see .github/workflows/ci.yml).
+# release binaries, with makepkg. Run as a normal user (makepkg refuses root) on Arch Linux or any
+# host with makepkg (CI runs it on its Debian runner, see .github/workflows/ci.yml).
 #
 #   packaging/arch/build-package.sh [BINDIR] [OUTDIR]
 #

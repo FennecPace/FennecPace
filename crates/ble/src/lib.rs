@@ -20,9 +20,9 @@
 //! Targets Linux (BlueZ over D-Bus), Windows (WinRT) and Android (btleplug's Java side, started
 //! through [`android::init`]). Needs a tokio runtime.
 //!
-//! **Not tested against hardware.** Everything that talks to btleplug is a thin translation
-//! layer and has no tests: there is no adapter, no machine and no heart-rate sensor on the build
-//! host. Two links on one adapter at the same time have not been tried either. The pure parts
+//! **Hardly tested against hardware.** Everything that talks to btleplug is a thin translation
+//! layer without automatic tests, which would need an adapter and a peripheral, and the app has
+//! been tried on very few treadmills. The pure parts
 //! ([`gatt`], [`att_error_code`], [`DeviceKind`]) are tested.
 
 #[cfg(target_os = "android")]

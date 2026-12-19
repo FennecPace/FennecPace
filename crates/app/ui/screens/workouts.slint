@@ -23,7 +23,7 @@ import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
 import { EditorDraft, EditorField, LeavePrompt, EditorRow, EditorRowKind, StepEnd, StepKind, TargetMode, WorkoutSummary } from "../types.slint";
 import {
-    Banner, Body, Button, ButtonKind, ButtonSize, CheckBox, Chip, IconName, ListRow, ListRowStyle, Mono, Overline, PageHeader,
+    Banner, Body, Button, ButtonKind, ButtonSize, CheckBox, Chip, Heading, Icon, IconName, ListRow, ListRowStyle, Mono, Overline, PageHeader,
     Panel, Scrim, ScrollColumn, SectionLabel, Sheet, Small, StatTile, TextField, Tone, WorkoutProfile,
 } from "../components/kit.slint";
 import { Columns, EditorStatus, EditorText, PasteBox, RowMode, StepRows } from "workouts/editor-line.slint";
@@ -39,7 +39,7 @@ export component WorkoutsPage inherits Rectangle {
     in property <[EditorRow]> rows;
     // The pace zones a step can ask for, in the order of Settings, Pace.
     in property <[string]> zone-names;
-    // Each zone's pace range ("7:00–6:00 /km"), same order.
+    // Each zone's pace range ("6:00–7:00 /km"), same order.
     in property <[string]> zone-ranges;
     in property <int> selected-duration-s;
     in property <int> selected-distance-m;
@@ -81,6 +81,8 @@ export component WorkoutsPage inherits Rectangle {
     callback add-repeat();
     callback add-step-to-repeat(int);
     callback add-repeat-to-repeat(int);
+    callback split-rounds(int);
+    callback suggest-inclines();
     callback remove(int, int);
     callback move(int, int, int);
     callback set-kind(int, int, StepKind);
@@ -132,7 +134,7 @@ export component WorkoutsPage inherits Rectangle {
     // Size class from the window (this element's laid-out width would loop).
     property <length> page-width: Theme.window-width - (Theme.window-width < Theme.rail-breakpoint ? Theme.rail-width : Theme.sidebar-width);
     property <bool> wide: !root.compact && root.page-width / Theme.zoom >= 1500px;
-    property <length> list-width: root.wide ? min(400px * Theme.zoom, max(300px * Theme.zoom, root.page-width * 0.16)) : Theme.dense ? 250px * Theme.zoom : 280px;
+    property <length> list-width: root.wide ? min(400px * Theme.zoom, max(300px * Theme.zoom, root.page-width * 0.16)) : (Theme.dense ? 250px : 280px) * Theme.zoom;
     property <length> table-width: root.page-width - 2 * Theme.space-page - root.list-width - Theme.space-section - 2 * Theme.inset;
     property <RowMode> row-mode: root.compact ? RowMode.stacked : root.table-width < Columns.two-line-min ? RowMode.three-line
         : root.wide && root.table-width >= Columns.wide-min ? RowMode.wide : RowMode.two-line;
@@ -141,10 +143,22 @@ export component WorkoutsPage inherits Rectangle {
     // Totals as tiles when there is room, else as the note of the chart.
     property <bool> tiles: !root.compact && root.table-width / Theme.zoom >= 700px && root.height / Theme.zoom >= 960px;
     // Desktop editor head: name field and actions share one height; Save, Duplicate and Delete
-    // one width (Start half as wide again).
-    property <ButtonSize> head-size: root.height / Theme.zoom >= 760px ? ButtonSize.large : ButtonSize.regular;
+    // one width (Start half as wide again). A narrow editor keeps the name, Save and Start in
+    // the head; Duplicate and Delete go under the steps, so the name keeps its room.
+    property <ButtonSize> head-size: Theme.dense ? ButtonSize.large : ButtonSize.regular;
+    property <bool> head-folded: root.table-width / Theme.zoom < 780px;
+    // Save is on from the first typed character: what is still in a field is taken over first.
+    property <bool> save-on: root.can-save || (root.draft.pending && root.rows.length > 0);
     property <length> head-button-width: (Theme.dense ? 7.5 : 7.25) * Theme.font-lead;
-    property <length> chart-height: max(Theme.height-tile, root.height * (root.compact ? 0.16 : root.wide ? 0.36 : 0.2));
+    // The chart of the profile stays low on the desktop: the height goes to the steps. The
+    // incline lane and the bracket of a repeat of repeats get their own room, so the speed blocks
+    // do not shrink for them.
+    property <bool> has-incline: root.has-selection && (root.current.peak-incline > 0 || root.current.low-incline < 0);
+    property <bool> has-levels: root.has-selection && root.current.profile.length > 0 && root.current.profile[0].levels >= 2;
+    property <length> chart-height: root.compact ? max(Theme.height-tile, root.height * 0.16)
+            + (root.has-incline ? Theme.space-2xl : 0) + (root.has-levels ? Theme.space-xl : 0)
+        : min(max(112px * Theme.zoom, root.height * 0.2), min(160px * Theme.zoom, max(112px * Theme.zoom, root.height * 0.13))
+            + (root.has-incline ? 2 * Theme.space-xl : 0) + (root.has-levels ? Theme.space-xl : 0));
 
     // Status line: what blocks Start, that steps above the cap are held there, or that all is
     // fine.
@@ -155,9 +169,9 @@ export component WorkoutsPage inherits Rectangle {
         : root.name-error != "" ? root.name-error
         : root.over-cap ? root.cap-message
         : !root.can-start ? (root.rows.length == 0 ? "Add a step to start." : "Fix the marked steps to start.")
-        : root.cap-speed > 0 ? "Every step stays within your cap of " + Format.speed(root.cap-speed) + " " + Format.speed-unit() + "."
-        : "Every step stays within your caps.";
-    property <string> status-chip: root.save-error != "" ? "Not saved" : root.name-error != "" ? "Name" : root.over-cap ? "Over cap" : root.can-start ? "Ready" : "Not ready";
+        : root.cap-speed > 0 ? "Every step stays within your limit of " + Format.speed(root.cap-speed) + " " + Format.speed-unit() + "."
+        : "Every step stays within your limits.";
+    property <string> status-chip: root.save-error != "" ? "Not saved" : root.name-error != "" ? "Name" : root.over-cap ? "Over limit" : root.can-start ? "Ready" : "Not ready";
     // A repeat header lights its whole group on the chart.
     property <int> lit-block: root.lit-row >= 0 && root.lit-row < root.rows.length
         && root.rows[root.lit-row].kind == EditorRowKind.repeat ? root.rows[root.lit-row].block + 1 : 0;
@@ -261,7 +275,10 @@ export component WorkoutsPage inherits Rectangle {
         y: 0;
         width: root.width;
         height: root.height;
-        padding: root.compact ? Theme.space-md : Theme.space-page;
+        padding-left: Theme.space-page;
+        padding-right: Theme.space-page;
+        padding-top: Theme.space-page-top;
+        padding-bottom: root.compact ? Theme.space-md : Theme.space-page;
         spacing: Theme.space-section;
 
         // ---------------------------------------------------------------- list
@@ -277,6 +294,7 @@ export component WorkoutsPage inherits Rectangle {
                     text: "New";
                     icon: IconName.plus;
                     kind: ButtonKind.primary;
+                    size: ButtonSize.small;
                     clicked => {
                         root.flush();
                         root.new-workout();
@@ -286,6 +304,7 @@ export component WorkoutsPage inherits Rectangle {
 
                 if root.selecting: Button {
                     text: "Cancel";
+                    size: ButtonSize.small;
                     clicked => {
                         root.cancel-selecting();
                     }
@@ -294,6 +313,7 @@ export component WorkoutsPage inherits Rectangle {
                 if root.selecting: Button {
                     text: root.export-label;
                     kind: ButtonKind.primary;
+                    size: ButtonSize.small;
                     enabled: root.can-export-selected;
                     clicked => {
                         root.export-selected();
@@ -390,8 +410,8 @@ export component WorkoutsPage inherits Rectangle {
                                 subtitle: EditorText.totals(w.duration-s, w.distance-m, w.peak-speed);
                                 // A template says what the session is, in one line.
                                 detail: w.description;
-                                tag: !root.selecting && i == root.selected-index && root.dirty ? (root.selected-new ? "new · unsaved" : "unsaved")
-                                    : w.over-cap ? "over cap" : "";
+                                tag: !root.selecting && i == root.selected-index && (root.dirty || root.draft.pending) ? (root.selected-new ? "New, unsaved" : "Unsaved")
+                                    : w.over-cap ? "Over limit" : "";
                                 clicked => {
                                     if (root.selecting) {
                                         root.toggle(i);
@@ -511,23 +531,36 @@ export component WorkoutsPage inherits Rectangle {
             horizontal-stretch: 1;
             min-width: 0;
 
-            Panel {
-                sunken: true;
-                inner-spacing: Theme.space-sm;
+            alignment: center;
+            spacing: Theme.space-md;
 
-                Body {
-                    text: "No workout selected";
-                    strong: true;
-                }
+            HorizontalLayout {
+                alignment: center;
 
-                Small {
-                    text: "Make a new workout, or start from a template.";
-                    wrap: word-wrap;
+                Rectangle {
+                    width: (Theme.dense ? 2.5 : 2) * Theme.height-md;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    background: Theme.primary-tint;
+
+                    Icon {
+                        name: IconName.workouts;
+                        size: parent.width / 2;
+                        color: Theme.primary-text;
+                    }
                 }
             }
 
-            Rectangle {
-                vertical-stretch: 1;
+            Heading {
+                text: "No workout selected";
+                horizontal-alignment: center;
+            }
+
+            Body {
+                text: "Make a new workout, or start from a template.";
+                color: Theme.text-secondary;
+                horizontal-alignment: center;
+                wrap: word-wrap;
             }
         }
 
@@ -541,6 +574,7 @@ export component WorkoutsPage inherits Rectangle {
             // Name and the actions on one height; Start is the main one (accent, wider). Save,
             // Duplicate and Delete share one width. The name field gives way.
             HorizontalLayout {
+                min-height: Theme.header-height;
                 spacing: Theme.gap;
 
                 VerticalLayout {
@@ -570,7 +604,7 @@ export component WorkoutsPage inherits Rectangle {
                         size: root.head-size;
                         text: "Save";
                         kind: ButtonKind.primary;
-                        enabled: root.can-save;
+                        enabled: root.save-on;
                         clicked => {
                             root.flush();
                             root.save();
@@ -578,7 +612,7 @@ export component WorkoutsPage inherits Rectangle {
                     }
                 }
 
-                for b[i] in ["Duplicate", "Delete"]: VerticalLayout {
+                for b[i] in root.head-folded ? [] : ["Duplicate", "Delete"]: VerticalLayout {
                     alignment: center;
 
                     Button {
@@ -598,17 +632,21 @@ export component WorkoutsPage inherits Rectangle {
                     }
                 }
 
-                Button {
-                    width: 1.5 * root.head-button-width;
-                    size: root.head-size;
-                    text: "Start";
-                    caption: !root.can-start ? "not ready" : root.over-cap ? "held at your cap" : "";
-                    icon: IconName.play;
-                    kind: ButtonKind.primary;
-                    enabled: root.can-start;
-                    clicked => {
-                        root.flush();
-                        root.start-selected();
+                VerticalLayout {
+                    alignment: center;
+
+                    Button {
+                        width: 1.5 * root.head-button-width;
+                        size: root.head-size;
+                        text: "Start";
+                        caption: !root.can-start ? "Not ready" : root.over-cap ? "Held at your limit" : "";
+                        icon: IconName.play;
+                        kind: ButtonKind.primary;
+                        enabled: root.can-start;
+                        clicked => {
+                            root.flush();
+                            root.start-selected();
+                        }
                     }
                 }
             }
@@ -624,16 +662,14 @@ export component WorkoutsPage inherits Rectangle {
             }
 
             Panel {
-                vertical-stretch: root.wide ? 1 : 0;
-                max-height: root.wide ? root.height * 0.5 : 100000px;
+                vertical-stretch: 0;
                 title: "Profile";
-                note: root.tiles ? "height: target speed" + (root.cap-speed > 0 && root.cap-speed <= root.current.peak-speed * 1.15 ? " · dashed: your cap" : "")
+                note: root.tiles ? "height: target speed" + (root.cap-speed > 0 && root.cap-speed <= root.current.peak-speed * 1.15 ? " · dashed: your limit" : "")
                     : EditorText.totals(root.selected-duration-s, root.selected-distance-m, root.selected-peak-speed);
                 inner-spacing: Theme.space-sm;
 
                 WorkoutProfile {
-                    min-height: root.chart-height;
-                    vertical-stretch: 1;
+                    height: root.chart-height;
                     detailed: true;
                     bars: root.current.profile;
                     peak: root.current.peak-speed;
@@ -717,6 +753,17 @@ export component WorkoutsPage inherits Rectangle {
                             }
                         }
 
+                        // The incline that stands in for the air outdoors, by each step's speed.
+                        if !root.selected-builtin: Button {
+                            text: "Suggest incline";
+                            label: "Suggest an incline for every step, as if running outdoors";
+                            size: ButtonSize.small;
+                            clicked => {
+                                root.flush();
+                                root.suggest-inclines();
+                            }
+                        }
+
                         for b[i] in root.selected-builtin ? [] : ["Step", "Repeat"]: Button {
                             text: b;
                             icon: i == 0 ? IconName.plus : IconName.repeat;
@@ -795,6 +842,7 @@ export component WorkoutsPage inherits Rectangle {
                             set-skip-last-recovery(b, on) => { root.flush(); root.set-skip-last-recovery(b, on); }
                             add-step-to-repeat(b) => { root.flush(); root.add-step-to-repeat(b); }
                             add-repeat-to-repeat(b) => { root.flush(); root.add-repeat-to-repeat(b); }
+                            split-rounds(b) => { root.flush(); root.split-rounds(b); }
                             move(b, s, d) => { root.flush(); root.move(b, s, d); }
                             remove(b, s) => { root.flush(); root.remove(b, s); }
                             focused(i) => { root.active-row = i; }
@@ -835,6 +883,29 @@ export component WorkoutsPage inherits Rectangle {
                                 clicked => {
                                     root.flush();
                                     root.export-one(root.selected-index);
+                                }
+                            }
+                        }
+
+                        if root.head-folded: HorizontalLayout {
+                            padding-top: Theme.gap;
+                            padding-left: Theme.space-sm + Columns.indent;
+                            spacing: Theme.gap;
+                            alignment: start;
+
+                            for b[i] in ["Duplicate", "Delete"]: Button {
+                                width: 12 * Theme.font-small;
+                                size: ButtonSize.small;
+                                text: b;
+                                kind: i == 1 ? ButtonKind.danger : ButtonKind.secondary;
+                                enabled: i == 0 || !root.selected-builtin;
+                                clicked => {
+                                    root.flush();
+                                    if (i == 0) {
+                                        root.duplicate(root.selected-index);
+                                    } else {
+                                        root.delete(root.selected-index);
+                                    }
                                 }
                             }
                         }
@@ -928,53 +999,67 @@ export component WorkoutsPage inherits Rectangle {
             min-width: 0;
             spacing: Theme.gap;
 
-            ScrollColumn {
-                vertical-stretch: 1;
-                min-height: 0;
-                inner-spacing: Theme.gap;
-                content-y <=> root.editor-scroll;
+            // Back, the name and Save stay in reach while the steps scroll.
+            HorizontalLayout {
+                min-height: Theme.header-height;
+                spacing: Theme.space-sm;
 
-                HorizontalLayout {
-                    spacing: Theme.space-sm;
+                VerticalLayout {
+                    alignment: center;
 
                     Button {
-                        text: "‹ Workouts";
+                        round: true;
+                        icon: IconName.back;
                         kind: ButtonKind.ghost;
+                        size: ButtonSize.small;
+                        label: "Back to the workouts";
                         clicked => {
                             root.flush();
                             root.leave-editor();
                         }
                     }
+                }
 
-                    VerticalLayout {
-                        alignment: center;
+                VerticalLayout {
+                    alignment: center;
 
-                        TextField {
-                            label: "Workout name";
-                            value: root.selected-name;
-                            placeholder: "Name";
-                            enabled: !root.selected-builtin;
-                            invalid: root.name-error != "";
-                            size: ButtonSize.regular;
-                            edited(t) => {
-                                root.type-name(t);
-                            }
-                            committed(t) => {
-                                root.commit-name(t);
-                            }
+                    TextField {
+                        label: "Workout name";
+                        value: root.selected-name;
+                        placeholder: "Name";
+                        enabled: !root.selected-builtin;
+                        invalid: root.name-error != "";
+                        size: ButtonSize.small;
+                        edited(t) => {
+                            root.type-name(t);
+                        }
+                        committed(t) => {
+                            root.commit-name(t);
                         }
                     }
+                }
 
-                    if !root.selected-builtin: Button {
+                if !root.selected-builtin: VerticalLayout {
+                    alignment: center;
+
+                    Button {
                         text: "Save";
                         kind: ButtonKind.primary;
-                        enabled: root.can-save;
+                        size: ButtonSize.small;
+                        enabled: root.save-on;
                         clicked => {
                             root.flush();
                             root.save();
                         }
                     }
                 }
+            }
+
+            ScrollColumn {
+                vertical-stretch: 1;
+                min-height: 0;
+                inner-spacing: Theme.gap;
+                content-y <=> root.editor-scroll;
 
                 EditorStatus {
                     compact: true;
@@ -1076,9 +1161,20 @@ export component WorkoutsPage inherits Rectangle {
                         set-skip-last-recovery(b, on) => { root.flush(); root.set-skip-last-recovery(b, on); }
                         add-step-to-repeat(b) => { root.flush(); root.add-step-to-repeat(b); }
                             add-repeat-to-repeat(b) => { root.flush(); root.add-repeat-to-repeat(b); }
+                            split-rounds(b) => { root.flush(); root.split-rounds(b); }
                         move(b, s, d) => { root.flush(); root.move(b, s, d); }
                         remove(b, s) => { root.flush(); root.remove(b, s); }
                         focused(i) => { root.active-row = i; }
+                    }
+                }
+
+                // The incline that stands in for the air outdoors, by each step's speed.
+                if !root.selected-builtin: Button {
+                    text: "Suggest incline";
+                    label: "Suggest an incline for every step, as if running outdoors";
+                    clicked => {
+                        root.flush();
+                        root.suggest-inclines();
                     }
                 }
 
@@ -1157,7 +1253,7 @@ export component WorkoutsPage inherits Rectangle {
                 fill: true;
                 size: ButtonSize.large;
                 text: "Start";
-                caption: !root.can-start ? "not ready" : root.over-cap ? "held at your cap" : root.selected-name;
+                caption: !root.can-start ? "Not ready" : root.over-cap ? "Held at your limit" : root.selected-name;
                 icon: IconName.play;
                 kind: ButtonKind.primary;
                 enabled: root.can-start;

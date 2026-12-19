@@ -24,6 +24,10 @@ export component ReplayScreen inherits Rectangle {
 
     // "1.25x"
     property <string> rate-text: floor(root.replay.rate / 100) + "." + Format.two-digits(mod(root.replay.rate, 100)) + "x";
+    // A low window: speed and pace stand in one row with the rest (desktop), and the plan's
+    // profile gives its room to the chart (phone).
+    property <bool> short: root.height / Theme.zoom < (root.compact ? 690px : 820px);
+    property <bool> one-row: root.short && !root.compact;
     property <bool> has-step: root.replay.step.number > 0;
 
     background: Theme.background;
@@ -34,21 +38,28 @@ export component ReplayScreen inherits Rectangle {
     TouchArea { }
 
     VerticalLayout {
-        padding: Theme.space-page;
-        padding-top: root.compact ? Theme.space-md : Theme.space-page;
+        padding-left: Theme.space-page;
+        padding-right: Theme.space-page;
+        padding-top: Theme.space-page-top;
+        padding-bottom: root.compact ? Theme.space-md : Theme.space-page;
         spacing: Theme.gap;
 
         HorizontalLayout {
-            spacing: Theme.gap;
+            min-height: Theme.header-height;
+            spacing: Theme.space-sm;
 
-            Button {
-                text: "Back";
-                icon: IconName.back;
-                kind: ButtonKind.ghost;
-                size: ButtonSize.small;
-                label: "Close the replay";
-                clicked => {
-                    root.close();
+            VerticalLayout {
+                alignment: center;
+
+                Button {
+                    round: true;
+                    icon: IconName.back;
+                    kind: ButtonKind.ghost;
+                    size: ButtonSize.small;
+                    label: "Close the replay";
+                    clicked => {
+                        root.close();
+                    }
                 }
             }
 
@@ -62,7 +73,7 @@ export component ReplayScreen inherits Rectangle {
         }
 
         // What the run screen leads with: speed and pace, large.
-        HorizontalLayout {
+        if !root.one-row: HorizontalLayout {
             spacing: Theme.gap;
 
             StatTile {
@@ -81,6 +92,17 @@ export component ReplayScreen inherits Rectangle {
 
         HorizontalLayout {
             spacing: Theme.gap;
+
+            if root.one-row: StatTile {
+                value: Format.speed(root.replay.speed);
+                unit: Format.speed-unit();
+                value-color: Theme.speed-text;
+            }
+
+            if root.one-row: StatTile {
+                value: Format.pace-of-speed(root.replay.speed);
+                unit: "pace " + Format.pace-unit();
+            }
 
             StatTile {
                 value: Format.duration(floor(root.replay.at-ms / 1000));
@@ -106,6 +128,9 @@ export component ReplayScreen inherits Rectangle {
         }
 
         if root.has-step: Panel {
+            // The chart takes the spare height.
+            vertical-stretch: 0;
+            max-height: self.preferred-height;
             title: "Step \{root.replay.step.number} of \{root.replay.step.count}";
             note: Format.duration(root.replay.step.left-s) + " left";
 
@@ -120,7 +145,7 @@ export component ReplayScreen inherits Rectangle {
                 bar-color: StepColors.of(root.replay.step.kind);
             }
 
-            if root.detail.plan.length > 0: WorkoutProfile {
+            if root.detail.plan.length > 0 && !(root.short && root.compact): WorkoutProfile {
                 height: 3 * Theme.space-lg;
                 bars: root.detail.plan;
                 peak: root.detail.plan-peak;
@@ -132,7 +157,7 @@ export component ReplayScreen inherits Rectangle {
         // A press or a drag on the chart jumps there.
         RunDetailChart {
             vertical-stretch: 1;
-            min-height: 4 * Theme.row-height;
+            min-height: 3 * Theme.row-height;
             detail: root.detail;
             zone-bounds: root.hr-zones;
             zones-enabled: root.hr-zones-enabled;
@@ -148,7 +173,8 @@ export component ReplayScreen inherits Rectangle {
 
             Button {
                 fill: true;
-                text: "Previous";
+                max-text-size: root.compact ? Theme.font-small : 1000px;
+                text: root.compact ? "Prev" : "Previous";
                 label: root.has-step ? "Previous step" : "Previous lap";
                 clicked => {
                     root.seek(root.replay.previous-s);
@@ -157,6 +183,7 @@ export component ReplayScreen inherits Rectangle {
 
             Button {
                 fill: true;
+                max-text-size: root.compact ? Theme.font-small : 1000px;
                 text: root.replay.playing ? "Pause" : "Play";
                 kind: ButtonKind.primary;
                 label: root.replay.playing ? "Pause the replay" : "Play the replay";
@@ -167,6 +194,7 @@ export component ReplayScreen inherits Rectangle {
 
             Button {
                 fill: true;
+                max-text-size: root.compact ? Theme.font-small : 1000px;
                 text: "Next";
                 label: root.has-step ? "Next step" : "Next lap";
                 clicked => {
@@ -176,6 +204,7 @@ export component ReplayScreen inherits Rectangle {
 
             Button {
                 fill: true;
+                max-text-size: root.compact ? Theme.font-small : 1000px;
                 text: root.rate-text;
                 label: "Replay speed, " + root.rate-text;
                 clicked => {

@@ -5,10 +5,10 @@
 // Properties
 //   text         label. Required unless `round`.
 //   icon         optional `IconName` before the text (or alone when `round`).
-//   caption      optional small second line under the text ("walk", "hold 1 s", "over cap").
+//   caption      optional small second line under the text ("walk", "hold 1 s", "over limit").
 //   kind         primary (accent fill: the one main action of a screen) | secondary (default,
-//                neutral control) | ghost (no fill until hovered: navigation, actions inside
-//                cards and banners) | danger (red outline: destructive, never Stop).
+//                neutral control) | ghost (no fill until hovered: navigation and icon-only
+//                tools; a button with a text is never ghost, so all of them look alike) | danger (red outline: destructive, never Stop).
 //   tint         neutral | speed | incline: accent colour of `primary` and of `selected`.
 //   size         small | regular | large | tile; heights `Theme.height-sm/-md/-lg/-tile`.
 //                `tile`: big centred figure over the caption (quick speed and incline tiles).
@@ -68,12 +68,12 @@ export global ButtonMetrics {
     }
 
     public pure function padding(size: ButtonSize) -> length {
-        size == ButtonSize.small ? Theme.space-md * (Theme.dense ? Theme.zoom : 1)
+        size == ButtonSize.small ? Theme.space-md * Theme.zoom
             : size == ButtonSize.large ? (Theme.small ? Theme.space-sm : Theme.space-xl)
             // Tiles centre their text; a narrow edge lets "Workouts" fit a tile of a 360 px
             // phone's bottom bar.
             : size == ButtonSize.tile ? Theme.space-xs
-            : Theme.space-lg * (Theme.dense ? Theme.zoom : 1)
+            : Theme.space-lg * Theme.zoom
     }
 }
 

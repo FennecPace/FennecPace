@@ -16,6 +16,9 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["time", "macros"] }
 uuid.workspace = true
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "time", "test-util"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # The foot pod (`peripheral`): a GATT application and an advertisement registered with BlueZ.
 dbus.workspace = true

@@ -107,7 +107,7 @@ impl Bench {
             speed_writes: Vec::new(),
         };
         bench.feed(Input::Session(Event::LinkUp));
-        // The owner's rate, set on the live controller.
+        // The rate of a fresh installation, set on the live controller.
         let rate = RampRate::DEFAULT;
         bench.feed(Input::Intent(Intent::SetRampRate(rate)));
         bench.sim.console_start();

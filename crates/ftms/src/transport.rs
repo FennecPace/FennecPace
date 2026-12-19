@@ -1,10 +1,10 @@
 //! The transport interface between the FTMS session and a GATT connection.
 //!
-//! Two implementations are planned: the btleplug transport in `fennecpace-ble` and the in-memory
-//! fake treadmill in `fennecpace-sim`. The session and everything above it only see [`Transport`].
+//! Implemented by the btleplug transport in `fennecpace-ble` and by the in-memory simulators and
+//! fakes in `fennecpace-sim` and `fennecpace-replay`. The session itself does no I/O: a driver
+//! carries out its actions on a [`Transport`] and feeds the results back.
 //!
-//! **The shape of [`Transport`] is provisional** until both implementations and the session exist.
-//! Open points:
+//! The shape of the trait:
 //!
 //! - Every method takes `&mut self`, so a caller cannot wait for a notification and write at the
 //!   same time. The app's link task serves both from one loop instead: it races
@@ -136,8 +136,6 @@ pub mod error_code {
     /// Procedure Already in Progress. FTMS §4.16.3: a control point write while the previous
     /// procedure has not been answered yet.
     pub const PROCEDURE_ALREADY_IN_PROGRESS: u8 = 0xFE;
-    /// Out of Range.
-    pub const OUT_OF_RANGE: u8 = 0xFF;
 }
 
 impl fmt::Display for TransportError {

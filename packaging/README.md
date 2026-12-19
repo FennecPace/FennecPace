@@ -4,7 +4,7 @@ How FennecPace is packaged, for maintainers. CI (`.github/workflows/ci.yml`) run
 on tags: a push to `main` is checked, with no packages; a tag `vX.Y.Z` is checked, packaged and
 published as a GitHub release with `SHA256SUMS`. A run started by hand on any branch builds
 every package and leaves them in a directory on the runner. Every package can also be built
-on a Linux machine, see "Building a package locally".
+on a Linux machine, see "Building locally".
 
 Every job runs on the project's own runner, a Debian 13 machine (label `agent-box`), which
 costs no runner minutes. All Linux packages are made from **one** release build there; the
@@ -54,8 +54,7 @@ or hands it to the app that is running, which offers the import.
 
 Run files (`*.fprun`, a run for another FennecPace to open) go the same way: type
 `application/x-fennecpace-run` in the same `linux/fennecpace.xml` and in the desktop entry's
-`MimeType`, ProgID `FennecPace.RunFile` on Windows. The app takes one only while "Run files"
-is switched on.
+`MimeType`, ProgID `FennecPace.RunFile` on Windows.
 
 ## Signature of a release
 
@@ -192,7 +191,7 @@ speech-dispatcher or espeak-ng. They are weak dependencies:
 
 | Program | Debian / Ubuntu | Fedora / EL | Arch | Declared as |
 |---|---|---|---|---|
-| `spd-say` | speech-dispatcher | speech-dispatcher-utils | speech-dispatcher | deb `Recommends: speech-dispatcher \| espeak-ng`, rpm `Recommends: (speech-dispatcher-utils or espeak-ng)`, Arch optdepends |
+| `spd-say` | speech-dispatcher | speech-dispatcher-utils | speech-dispatcher | deb `Suggests: speech-dispatcher \| espeak-ng`, rpm `Suggests: (speech-dispatcher-utils or espeak-ng)`, Arch optdepends |
 | `espeak-ng` | espeak-ng | espeak-ng | espeak-ng | the alternative in the same lines, Arch optdepends |
 
 Checked: Debian 13 package contents (`dpkg -c`), Fedora rawhide (mdapi file lists),
@@ -262,6 +261,6 @@ distributions again would need the binaries built against an older glibc. Not do
   with the tool name as first argument (`./fennecpace-*.AppImage fennecpace-scan --help`) or
   through a link named `fennecpace-scan` / `fennecpace-dev`.
 - **The desktop app's window** was never opened from a package (no display on the build host).
-  For docks and task bars to match the window to the desktop entry, the app should call
-  `slint::set_xdg_app_id("fennecpace")` before creating its window (Wayland app id and X11
-  window class; the desktop entry says `StartupWMClass=fennecpace`). It does not yet.
+  For docks and task bars to match the window to the desktop entry, the app calls
+  `slint::set_xdg_app_id("fennecpace")` before it shows its window (`crates/app/src/lib.rs`;
+  Wayland app id and X11 window class; the desktop entry says `StartupWMClass=fennecpace`).

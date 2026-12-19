@@ -174,6 +174,8 @@ fn every_edit_of_a_template_is_ignored() {
         UiIntent::AddStep,
         UiIntent::AddRepeat,
         UiIntent::AddStepToRepeat(1),
+        UiIntent::SplitRounds(1),
+        UiIntent::SuggestInclines,
         UiIntent::RemoveRow { block: 0, step: -1 },
         UiIntent::MoveRow {
             block: 1,

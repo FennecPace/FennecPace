@@ -54,14 +54,13 @@ const SIZES: [(f32, f32); 4] = [
     (2000.0, 9000.0),
 ];
 /// Panels of the wide layout, by id in `DevicesPage`.
-const WIDE: [&str; 6] = ["list", "treadmill", "check", "machine", "limits", "heart"];
+const WIDE: [&str; 5] = ["list", "treadmill", "check", "machine", "heart"];
 /// Panels of the phone layout.
-const PHONE: [&str; 5] = [
+const PHONE: [&str; 4] = [
     "phone-check",
     "phone-treadmill",
     "phone-machine",
     "phone-heart",
-    "phone-limits",
 ];
 /// Rounding of the layout.
 const SLACK: f32 = 0.5;
@@ -122,7 +121,8 @@ fn measure(window: &AppWindow, phone: bool) -> Option<Layout> {
     };
     layout.push(("simulated treadmill card".to_owned(), x, y, h));
     let mut slots = element(window, "DeviceCard::status-slot");
-    if slots.len() != 2 {
+    // A stacked card has its status beside the name, in no slot of its own.
+    if !slots.is_empty() && slots.len() != 2 {
         return None;
     }
     slots.sort_by(|a, b| a.1.total_cmp(&b.1));

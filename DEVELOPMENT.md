@@ -34,6 +34,10 @@ cargo run -p fennecpace-sim --example belt   # the simulator on its own
 | `crates/scan` | `fennecpace-scan`, reports what a treadmill supports |
 | `crates/devtool` | `fennecpace-dev`, drives a treadmill by hand for development |
 | `crates/app` | The app and its UI |
+| `crates/app-android` | The Android app's native library, a thin shell around `crates/app` |
+| `crates/fit` | Export of a run as a FIT or TCX file |
+| `crates/replay` | Plays back the treadmill's side of a recorded session log, for tests |
+| `crates/update` | Update checker: release versions, file checks and signatures |
 
 ## Scanning your treadmill
 

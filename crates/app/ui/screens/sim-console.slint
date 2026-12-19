@@ -198,7 +198,6 @@ export component SimConsolePanel inherits Rectangle {
 
             Button {
                 text: "Reset";
-                kind: ButtonKind.ghost;
                 size: ButtonSize.small;
                 clicked => {
                     root.reset-position();
@@ -207,7 +206,6 @@ export component SimConsolePanel inherits Rectangle {
 
             Button {
                 text: "Hide";
-                kind: ButtonKind.ghost;
                 size: ButtonSize.small;
                 clicked => {
                     root.hide();
@@ -257,7 +255,6 @@ export component SimConsolePanel inherits Rectangle {
             if !root.touch: Button {
                 width: hide-w.preferred-width;
                 text: row == 0 ? "Hide" : "Reset";
-                kind: ButtonKind.ghost;
                 size: ButtonSize.small;
                 clicked => {
                     if (row == 0) {
@@ -274,7 +271,6 @@ export component SimConsolePanel inherits Rectangle {
     hide-w := Button {
         visible: false;
         text: "Reset";
-        kind: ButtonKind.ghost;
         size: ButtonSize.small;
     }
 }

@@ -41,11 +41,13 @@ use fennecpace::speech::Speaker;
 use fennecpace::stop_touch::{Phase, StopArea, StopTouchFilter, Touch};
 use fennecpace::{Options, persist, ui};
 use i_slint_backend_android_activity::{TouchPhase, TouchPoint, set_touch_filter};
-use jni::objects::{JObject, JValue};
+use jni::objects::JValue;
 use jni::{jni_sig, jni_str};
 use slint::ComponentHandle as _;
 use slint::android::AndroidApp;
 use slint::android::android_activity::{MainEvent, PollEvent};
+
+use crate::activity::call_activity;
 
 /// How often the UI thread looks whether a run is open, for the foreground service.
 const RUN_POLL: Duration = Duration::from_millis(500);
@@ -190,12 +192,14 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
     );
     // Pause and Stop in the run notification and the small window (see `run_buttons`).
     crate::run_buttons::attach(controller.run_buttons(), window.as_weak());
+    crate::back::attach(window.as_weak(), app.clone());
     let _run_watch = watch_run(&window, app);
     let result = window.run();
     crate::link::detach();
     crate::scan::detach();
     crate::opened::detach();
     crate::run_buttons::detach();
+    crate::back::detach();
     // The activity is being destroyed, for example swiped out of the list of recent apps. Its
     // `onDestroy` waits for this thread, so an open run is stopped first, as Stop would.
     controller.stop_belt_and_shut_down();
@@ -351,17 +355,9 @@ fn watch_run(window: &ui::AppWindow, app: AndroidApp) -> slint::Timer {
 
 /// Calls `MainActivity.setRunState(int)`.
 fn set_run_state(app: &AndroidApp, state: i32) -> jni::errors::Result<()> {
-    let activity = app.activity_as_ptr().cast::<jni::sys::_jobject>();
-    jni::JavaVM::singleton()?.attach_current_thread(|env| {
-        // SAFETY: the glue keeps a global reference to the activity until `onDestroy` has been
-        // handled, and the event loop (where this timer runs) has ended by then.
-        #[allow(
-            unsafe_code,
-            reason = "the activity is only available as a raw reference"
-        )]
-        let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
+    call_activity(app, |env, activity| {
         env.call_method(
-            &*activity,
+            activity,
             jni_str!("setRunState"),
             jni_sig!("(I)V"),
             &[JValue::Int(state)],
@@ -372,16 +368,9 @@ fn set_run_state(app: &AndroidApp, state: i32) -> jni::errors::Result<()> {
 
 /// Calls `MainActivity.setPinned(boolean)`.
 fn set_pinned(app: &AndroidApp, on: bool) -> jni::errors::Result<()> {
-    let activity = app.activity_as_ptr().cast::<jni::sys::_jobject>();
-    jni::JavaVM::singleton()?.attach_current_thread(|env| {
-        // SAFETY: as in `set_run_state`, called from the same timer.
-        #[allow(
-            unsafe_code,
-            reason = "the activity is only available as a raw reference"
-        )]
-        let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
+    call_activity(app, |env, activity| {
         env.call_method(
-            &*activity,
+            activity,
             jni_str!("setPinned"),
             jni_sig!("(Z)V"),
             &[JValue::Bool(on)],
@@ -468,23 +457,14 @@ fn prune(folder: &Path, keep: usize) {
 /// controller thread (a report of the check, a run file), on the debug export's own thread, or
 /// on the UI thread (the licence texts).
 fn share_file(app: &AndroidApp, path: &Path, mime: &str, kind: &str) -> jni::errors::Result<()> {
-    let activity = app.activity_as_ptr().cast::<jni::sys::_jobject>();
     let path = path.to_string_lossy().into_owned();
     let mime = mime.to_owned();
-    jni::JavaVM::singleton()?.attach_current_thread(|env| {
-        // SAFETY: as in `set_run_state`: the glue keeps a global reference to the activity
-        // until `onDestroy` has been handled, and the controller is shut down before the
-        // event loop's thread returns.
-        #[allow(
-            unsafe_code,
-            reason = "the activity is only available as a raw reference"
-        )]
-        let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
+    call_activity(app, |env, activity| {
         let path = env.new_string(&path)?;
         let mime = env.new_string(&mime)?;
         let kind = env.new_string(kind)?;
         env.call_method(
-            &*activity,
+            activity,
             jni_str!("shareFile"),
             jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
             &[
@@ -512,29 +492,16 @@ impl std::fmt::Debug for WindowKeeper {
 
 impl fennecpace::screen::ScreenKeeper for WindowKeeper {
     fn keep_on(&self, on: bool) -> Result<(), String> {
-        let activity = self.app.activity_as_ptr().cast::<jni::sys::_jobject>();
-        jni::JavaVM::singleton()
-            .and_then(|vm| {
-                vm.attach_current_thread(|env| {
-                    // SAFETY: as in `set_run_state`: the glue keeps a global reference to the
-                    // activity until `onDestroy` has been handled, and the controller (whose
-                    // views drive this keeper) is shut down before the event loop's thread
-                    // returns.
-                    #[allow(
-                        unsafe_code,
-                        reason = "the activity is only available as a raw reference"
-                    )]
-                    let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
-                    env.call_method(
-                        &*activity,
-                        jni_str!("setKeepScreenOn"),
-                        jni_sig!("(Z)V"),
-                        &[JValue::Bool(on)],
-                    )?;
-                    Ok(())
-                })
-            })
-            .map_err(|e| e.to_string())
+        call_activity(&self.app, |env, activity| {
+            env.call_method(
+                activity,
+                jni_str!("setKeepScreenOn"),
+                jni_sig!("(Z)V"),
+                &[JValue::Bool(on)],
+            )?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
     }
 }
 /// Says voice cues with the system's text to speech, through `MainActivity.speak(String)` and
@@ -567,18 +534,10 @@ impl Speaker for TtsSpeaker {
 
 /// Calls `MainActivity.speak(String)`. Runs on the controller thread.
 fn speak(app: &AndroidApp, text: &str) -> jni::errors::Result<()> {
-    let activity = app.activity_as_ptr().cast::<jni::sys::_jobject>();
-    jni::JavaVM::singleton()?.attach_current_thread(|env| {
-        // SAFETY: as in `share_file`: the glue keeps a global reference to the activity until
-        // `onDestroy` has been handled, and the controller is shut down before then.
-        #[allow(
-            unsafe_code,
-            reason = "the activity is only available as a raw reference"
-        )]
-        let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
+    call_activity(app, |env, activity| {
         let text = env.new_string(text)?;
         env.call_method(
-            &*activity,
+            activity,
             jni_str!("speak"),
             jni_sig!("(Ljava/lang/String;)V"),
             &[JValue::Object(&text)],
@@ -589,15 +548,8 @@ fn speak(app: &AndroidApp, text: &str) -> jni::errors::Result<()> {
 
 /// Calls `MainActivity.stopSpeaking()`. Runs on the controller thread.
 fn stop_speaking(app: &AndroidApp) -> jni::errors::Result<()> {
-    let activity = app.activity_as_ptr().cast::<jni::sys::_jobject>();
-    jni::JavaVM::singleton()?.attach_current_thread(|env| {
-        // SAFETY: as in `speak`.
-        #[allow(
-            unsafe_code,
-            reason = "the activity is only available as a raw reference"
-        )]
-        let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
-        env.call_method(&*activity, jni_str!("stopSpeaking"), jni_sig!("()V"), &[])?;
+    call_activity(app, |env, activity| {
+        env.call_method(activity, jni_str!("stopSpeaking"), jni_sig!("()V"), &[])?;
         Ok(())
     })
 }

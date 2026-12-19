@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use super::model::{PaceId, Target};
-use crate::units::{Pace, Speed};
+use crate::units::{CENTI_KMH_TIMES_SECS_PER_KM, Pace, Speed, div_round};
 
 /// The user's named paces (Easy, Steady, Tempo, ...), looked up by id.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -140,16 +140,16 @@ pub fn resolve(
 /// offset)`, as one division, then snapped to the grid. Without an offset, and at zero speed
 /// (which has no pace), the speed itself.
 fn zone_speed(speed: Speed, offset: TodayOffset, increment: Speed) -> TargetSpeed {
-    const UNIT: i64 = 360_000;
-    let centi = i64::from(speed.centi_kmh());
+    let centi = speed.centi_kmh();
     if offset == TodayOffset::NONE || centi == 0 {
         return on_grid(speed.snap(increment));
     }
-    let denominator = UNIT + i64::from(offset.secs_per_km()) * centi;
-    if denominator <= 0 {
-        return TargetSpeed::Unresolved(ResolveError::PaceOutOfRange);
-    }
-    let shifted = (UNIT * centi + denominator / 2) / denominator;
+    let shift = i64::from(offset.secs_per_km()) * i64::from(centi);
+    let denominator = match CENTI_KMH_TIMES_SECS_PER_KM.checked_add_signed(shift) {
+        Some(denominator) if denominator > 0 => denominator,
+        _ => return TargetSpeed::Unresolved(ResolveError::PaceOutOfRange),
+    };
+    let shifted = div_round(CENTI_KMH_TIMES_SECS_PER_KM * u64::from(centi), denominator);
     match u16::try_from(shifted) {
         Ok(shifted) => on_grid(Speed::from_centi_kmh(shifted).snap(increment)),
         Err(_) => TargetSpeed::Unresolved(ResolveError::PaceOutOfRange),

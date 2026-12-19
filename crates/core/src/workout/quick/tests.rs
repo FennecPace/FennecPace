@@ -530,6 +530,11 @@ fn a_built_in_zone_is_written_and_read_by_its_key() {
         err("1:00@marathon"),
         Some((5, ParseErrorKind::Expected(Expected::Target)))
     );
+    // The message names every word that is one.
+    let message = Expected::Target.to_string();
+    for zone in ZoneKey::ALL {
+        assert!(message.contains(zone.key()), "{message}");
+    }
 }
 
 #[test]

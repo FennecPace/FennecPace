@@ -514,7 +514,7 @@ impl Rig {
             // The platform's answers are the tests' to send (`Input::FootPod`).
             Command::FootPodStart | Command::FootPodStop | Command::FootPodSend(_) => Vec::new(),
             // The updater's answers are the tests' to send (`Input::Update`).
-            Command::Update(_) | Command::OpenReleasePage(_) => Vec::new(),
+            Command::Update(_) | Command::OpenReleasePage(_) | Command::OpenDiscord => Vec::new(),
             // The voice downloads' answers are the tests' to send (`Input::Voice`).
             Command::UseVoice(_)
             | Command::DownloadVoice(_)
@@ -834,7 +834,8 @@ pub fn inspect_simulator(
         .build()
         .unwrap();
     runtime.block_on(async {
-        let (_machine, mut transport, gatt, report) = check_task::simulated(profile);
+        let (_machine, mut transport, gatt, report) =
+            check_task::simulated(profile, profile.config());
         let stages = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = std::sync::Arc::clone(&stages);
         let mut stage = move |s| seen.lock().unwrap().push(s);

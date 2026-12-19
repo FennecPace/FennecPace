@@ -547,7 +547,11 @@ pub struct StartConfirm {
     pub belt_incline: i32,
     pub first_speed: i32,
     pub first_incline: i32,
+    /// The first step's length, as [`RunStep`] says it: `first_distance_m` for a distance
+    /// step, neither for an open one.
+    pub first_end: StepEnd,
     pub first_duration_s: i32,
+    pub first_distance_m: i32,
     pub peak_speed: i32,
     pub peak_incline: i32,
     pub cap_speed: i32,
@@ -615,7 +619,10 @@ pub struct ReconnectConfirm {
     pub step_number: i32,
     pub step_speed: i32,
     pub step_incline: i32,
+    /// What is left of the step: `step_remaining_m` in a distance step, neither in an open one.
+    pub step_end: StepEnd,
     pub step_remaining_s: i32,
+    pub step_remaining_m: i32,
     pub writes: Vec<PendingWrite>,
     /// The "belt stopped" form, shown outside a run: a Stop held during the link loss was
     /// carried out, and the sheet only offers to set the deck level.
@@ -779,7 +786,7 @@ pub struct WorkoutsView {
     /// The names of the pace zones a step can ask for, in list order.
     pub zone_names: Vec<String>,
     /// The pace range of each zone in [`Self::zone_names`], in the user's units
-    /// ("7:00–6:00 /km"), as on the Pace tab.
+    /// ("6:00–7:00 /km"), as on the Pace tab.
     pub zone_ranges: Vec<String>,
     pub name_error: String,
     pub shorthand: String,
@@ -885,15 +892,15 @@ pub struct PaceZoneRow {
     pub slow: String,
     /// The fast end likewise.
     pub fast: String,
-    /// "7:00–6:00 /km".
+    /// "6:00–7:00 /km".
     pub range: String,
-    /// "8.6–10.0 km/h".
+    /// "10.0–8.6 km/h".
     pub speeds: String,
     /// What a step in this zone runs at, 0.01 km/h.
     pub mid_speed: i32,
     /// A built-in zone that differs from the default table.
     pub can_reset: bool,
-    /// The range the threshold pace suggests, without the unit: "4:10–3:50"; "" without a
+    /// The range the threshold pace suggests, without the unit: "3:50–4:10"; "" without a
     /// suggestion.
     pub suggested: String,
     /// The suggested range's speeds, as `speeds`; "" without a suggestion.

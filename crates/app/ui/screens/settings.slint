@@ -58,6 +58,7 @@ component QuickListRow inherits ListRow {
     in property <bool> incline;
     in property <[QuickButton]> buttons;
     in property <int> chips-per-row;
+    in property <length> chip-width;
     callback edit();
 
     stacked: true;
@@ -77,6 +78,8 @@ component QuickListRow inherits ListRow {
                     spacing: Theme.space-xs;
 
                     for b[i] in root.buttons: Chip {
+                        // One width for every value, with or without its lock.
+                        width: root.chip-width;
                         row: floor(i / root.chips-per-row);
                         col: mod(i, root.chips-per-row);
                         text: root.incline ? Format.incline-short(b.value) : Format.speed-short(b.value);
@@ -198,7 +201,9 @@ export component SettingsPage inherits Rectangle {
     callback quick-remove(QuickAxis);
     callback quick-reset(QuickAxis);
     // Chips of a quick list per row: two rows of four in a narrow column.
-    property <int> chips-per-row: root.stack ? 4 : 8;
+    // As many as fit beside Edit, up to all eight.
+    property <length> chip-width: 4.6 * Theme.font-caption;
+    property <int> chips-per-row: clamp(floor((root.col-w - 2 * Theme.inset - 5.5 * Theme.font-small) / (root.chip-width + Theme.space-xs)), 3, 8);
     // The list the editor sheet is open for.
     in-out property <bool> quick-sheet-open;
     in-out property <QuickAxis> quick-sheet-axis;
@@ -303,6 +308,7 @@ export component SettingsPage inherits Rectangle {
     callback set-update-checks(bool);
     callback check-updates();
     callback open-release-page();
+    callback open-discord();
     callback update-now();
     // About, "Licences": the notice text, and its sheet open.
     in property <string> licences;
@@ -331,7 +337,7 @@ export component SettingsPage inherits Rectangle {
     property <length> col-w: min(Theme.reading-width, root.page-width - 2 * Theme.space-page);
     property <length> margin: (root.page-width - root.col-w) / 2;
     // Trailing control slot: fits a small stepper and a four-option segmented control.
-    property <length> control-width: Theme.dense ? 260px * Theme.zoom : 300px;
+    property <length> control-width: (Theme.dense ? 260px : 300px) * Theme.zoom;
     // Narrow column (phone): wide controls go under their text.
     property <bool> stack: root.col-w - 2 * Theme.inset < 1.8 * root.control-width;
     property <length> slot: root.stack ? 0 : root.control-width;
@@ -379,7 +385,7 @@ export component SettingsPage inherits Rectangle {
     // are the ones the rows show.
     //   Run        0 Units, 1 Quick speed buttons, 2 Quick incline buttons, 3 Auto lap,
     //              4 Auto lap in workouts, 5 Keep the screen on, 6 Export FIT on Finish,
-    //              7 Density (desktop only)
+    //              7 Display size (desktop only)
     //   Sound      8 Sounds, 9 Volume, 10 Countdown beeps, 11 Sound on lap, 12 Voice cues,
     //              13 Voice (where the built-in voice is installed; its search text adds the
     //              voices' names and the download: the row itself shows `voice-status`),
@@ -396,8 +402,8 @@ export component SettingsPage inherits Rectangle {
     //              `developer-features`)
     property <[SettingText]> rows: [
         { tab: 0, title: "Units", sub: "Display only. The treadmill always gets km/h." },
-        { tab: 0, title: "Quick speed buttons", sub: "Speed in " + Format.speed-unit() + ". A lock marks a value above your cap." },
-        { tab: 0, title: "Quick incline buttons", sub: "Incline in %. A lock marks a value above your cap." },
+        { tab: 0, title: "Quick speed buttons", sub: "Speed in " + Format.speed-unit() + ". A lock marks a value above your limit." },
+        { tab: 0, title: "Quick incline buttons", sub: "Incline in %. A lock marks a value above your limit." },
         {
             tab: 0,
             title: "Auto lap",
@@ -410,7 +416,7 @@ export component SettingsPage inherits Rectangle {
             sub: root.keep-screen-on-supported ? "While a run is open, also when paused or reconnecting." : "Not supported on this system: the screen follows the system settings.",
         },
         { tab: 0, title: "Export FIT on Finish", sub: "Finish also exports the run as a FIT file." },
-        { tab: 0, title: "Density", sub: "Auto: compact on wide windows. Runs keep large controls." },
+        { tab: 0, title: "Display size", sub: "Text and buttons on every page. The run screen stays large." },
         {
             tab: 1,
             title: "Sounds",
@@ -441,14 +447,14 @@ export component SettingsPage inherits Rectangle {
         {
             tab: 3,
             title: "Max speed",
-            sub: root.speed-cap-above-machine ? "This treadmill goes up to " + Format.speed(root.machine-max-speed) + " " + Format.speed-unit() + "; your cap of " + Format.speed(root.cap-speed) + " " + Format.speed-unit() + " applies on faster ones."
-                : "Never sent above this." + (root.machine-max-speed > 0 ? (root.machine-max-last ? " Last known machine max " : " Machine max ") + Format.speed(root.machine-max-speed) + " " + Format.speed-unit() + "." : ""),
+            sub: root.speed-cap-above-machine ? "This treadmill goes up to " + Format.speed(root.machine-max-speed) + " " + Format.speed-unit() + "; your limit of " + Format.speed(root.cap-speed) + " " + Format.speed-unit() + " applies on faster ones."
+                : "Never sent above this." + (root.machine-max-speed > 0 ? (root.machine-max-last ? " Last known treadmill max " : " Treadmill max ") + Format.speed(root.machine-max-speed) + " " + Format.speed-unit() + "." : ""),
         },
         {
             tab: 3,
             title: "Max incline",
-            sub: root.incline-cap-above-machine ? "This treadmill goes up to " + Format.incline-short(root.machine-max-incline) + " %; your cap of " + Format.incline-short(root.cap-incline) + " % applies on steeper ones."
-                : "Never sent above this." + (root.machine-max-incline > 0 ? (root.machine-max-last ? " Last known machine max " : " Machine max ") + Format.incline-short(root.machine-max-incline) + " %." : ""),
+            sub: root.incline-cap-above-machine ? "This treadmill goes up to " + Format.incline-short(root.machine-max-incline) + " %; your limit of " + Format.incline-short(root.cap-incline) + " % applies on steeper ones."
+                : "Never sent above this." + (root.machine-max-incline > 0 ? (root.machine-max-last ? " Last known treadmill max " : " Treadmill max ") + Format.incline-short(root.machine-max-incline) + " %." : ""),
         },
         { tab: 3, title: "Ramp rate", sub: (root.ramp-custom ? "Custom: " : "") + root.ramp-rate-text + ". How fast the belt changes speed." },
         { tab: 3, title: "Ramp lead", sub: "Reaches the pace as a faster step starts." },
@@ -481,6 +487,8 @@ export component SettingsPage inherits Rectangle {
         { tab: 0, title: "Pin the app during a run", sub: root.pin-sub + " lock screen pinning home" },
         // 38 Gentle stop speed, shown under "Gentle stop".
         { tab: 3, title: "Gentle stop speed", sub: "Stop slows the belt to this first. Choose an easy walk." },
+        // 39 Discord, shown in About under "Check for updates".
+        { tab: 5, title: "Discord", sub: "Questions, ideas and news. Opens in your browser." },
     ];
     property <string> pin-sub: "Blocks Home and the recent apps. Android asks each time, and may lock the screen after the run (its settings: App pinning).";
     property <string> safety-sub: "What you agreed to before your first run.";
@@ -501,7 +509,7 @@ export component SettingsPage inherits Rectangle {
     }
     // Whether row `i` exists on this platform and in this state.
     pure function present(i: int) -> bool {
-        i == 38 ? true : i == 37 ? root.pin-app-supported : i >= 34 ? root.pace-zones-on : i == 7 ? !root.compact : i == 13 ? root.voices-shown : i == 17 || i == 18 ? root.hr : i == 26 ? root.data-import-available : i == 32 ? root.transfer-send : i == 33 ? root.transfer-receive : true
+        i == 38 || i == 39 ? true : i == 37 ? root.pin-app-supported : i >= 34 ? root.pace-zones-on : i == 7 ? !root.compact : i == 13 ? root.voices-shown : i == 17 || i == 18 ? root.hr : i == 26 ? root.data-import-available : i == 32 ? root.transfer-send : i == 33 ? root.transfer-receive : true
     }
     // Row `i` is on screen: in its open tab, or found by the search.
     pure function shown(i: int) -> bool {
@@ -544,7 +552,7 @@ export component SettingsPage inherits Rectangle {
     // A tab's panel: the open tab, or a group of results.
     pure function group(t: int) -> bool {
         t == 6 ? root.pace-zones-on && (root.searching ? root.found-between(34, 37) : root.tab == 6)
-            : root.searching ? root.found-in(t) || (t == 0 && root.shown(37)) || (t == 1 && root.voice-found) || (t == 3 && root.shown(38)) || (t == 4 && (root.shown(32) || root.shown(33))) : root.tab == t
+            : root.searching ? root.found-in(t) || (t == 0 && root.shown(37)) || (t == 1 && root.voice-found) || (t == 3 && root.shown(38)) || (t == 4 && (root.shown(32) || root.shown(33))) || (t == 5 && root.shown(39)) : root.tab == t
     }
     property <bool> experimental-group: root.has-experimental && (root.searching ? root.experimental-found : root.tab == 5);
     property <bool> developer-group: root.searching ? root.developer-found : root.tab == 5;
@@ -562,7 +570,7 @@ export component SettingsPage inherits Rectangle {
     accessible-label: "Settings";
 
     VerticalLayout {
-        padding-top: root.compact ? Theme.space-md : Theme.space-xl;
+        padding-top: Theme.space-page-top;
 
         HorizontalLayout {
             padding-left: root.margin;
@@ -639,7 +647,7 @@ export component SettingsPage inherits Rectangle {
                 // ---------------------------------------------------- Run
                 if root.group(0): run-panel := Panel {
                     title: root.searching ? root.tab-names[0] : "";
-                    inner-spacing: Theme.space-xs;
+                    inner-spacing: Theme.space-sm * Theme.zoom;
 
                     if root.shown(0): units := ListRow {
                         title: root.rows[0].title;
@@ -667,6 +675,7 @@ export component SettingsPage inherits Rectangle {
                         incline: false;
                         buttons: root.quick-speeds;
                         chips-per-row: root.chips-per-row;
+                        chip-width: root.chip-width;
                         edit => {
                             root.quick-sheet-axis = QuickAxis.speed;
                             root.quick-sheet-open = true;
@@ -679,6 +688,7 @@ export component SettingsPage inherits Rectangle {
                         incline: true;
                         buttons: root.quick-inclines;
                         chips-per-row: root.chips-per-row;
+                        chip-width: root.chip-width;
                         edit => {
                             root.quick-sheet-axis = QuickAxis.incline;
                             root.quick-sheet-open = true;
@@ -771,11 +781,11 @@ export component SettingsPage inherits Rectangle {
                         Segmented {
                             width: root.wide;
                             size: ButtonSize.small;
-                            label: "Density";
-                            options: ["Auto", "Touch", "Compact"];
-                            selected: root.density == Density.touch ? 1 : root.density == Density.compact ? 2 : 0;
+                            label: "Display size";
+                            options: ["Small", "Normal", "Large"];
+                            selected: root.density == Density.compact ? 0 : root.density == Density.touch ? 2 : 1;
                             activated(i) => {
-                                root.set-density(i == 1 ? Density.touch : i == 2 ? Density.compact : Density.auto);
+                                root.set-density(i == 0 ? Density.compact : i == 2 ? Density.touch : Density.auto);
                             }
                         }
                     }
@@ -785,7 +795,7 @@ export component SettingsPage inherits Rectangle {
                 if root.group(1): sound-panel := Panel {
                     title: root.searching ? root.tab-names[1] : "";
                     note: root.sound-available ? "" : "On screen only";
-                    inner-spacing: Theme.space-xs;
+                    inner-spacing: Theme.space-sm * Theme.zoom;
 
                     if root.shown(8): sounds := ListRow {
                         title: root.rows[8].title;
@@ -966,7 +976,7 @@ export component SettingsPage inherits Rectangle {
                 // ---------------------------------------------------- Heart rate
                 if root.group(2): heart-panel := Panel {
                     title: root.searching ? root.tab-names[2] : "";
-                    inner-spacing: Theme.space-xs;
+                    inner-spacing: Theme.space-sm * Theme.zoom;
 
                     if root.shown(15): heart-rate-sensors := ListRow {
                         title: root.rows[15].title;
@@ -1077,7 +1087,7 @@ export component SettingsPage inherits Rectangle {
                         }
 
                         for z in root.hr-zones: ListRow {
-                            icon: IconName.heart;
+                            icon: root.stack ? IconName.none : IconName.heart;
                             icon-tone: root.zone-tone(z.number);
                             title: "Z\{z.number} \{z.name}";
                             subtitle: "\{z.low}–\{z.high} bpm";
@@ -1115,7 +1125,6 @@ export component SettingsPage inherits Rectangle {
 
                             Button {
                                 text: "Reset zones";
-                                kind: ButtonKind.ghost;
                                 size: ButtonSize.small;
                                 clicked => {
                                     root.reset-hr-zones();
@@ -1130,7 +1139,7 @@ export component SettingsPage inherits Rectangle {
                 // so a changed range moves nothing; a zone is changed in its sheet.
                 if root.group(6): pace-panel := Panel {
                     title: root.searching ? "Pace" : "";
-                    inner-spacing: Theme.space-xs;
+                    inner-spacing: Theme.space-sm * Theme.zoom;
 
                     if root.shown(34): pace-zones-row := ListRow {
                         title: root.rows[34].title;
@@ -1165,7 +1174,6 @@ export component SettingsPage inherits Rectangle {
                             Button {
                                 text: "Edit";
                                 label: "Edit zone " + z.name;
-                                kind: ButtonKind.ghost;
                                 size: ButtonSize.small;
                                 clicked => {
                                     root.pace-edit = i;
@@ -1263,7 +1271,8 @@ export component SettingsPage inherits Rectangle {
                         stacked: root.stack;
                         slot: root.control-width;
                         what: "threshold heart rate";
-                        suggest-text: "Suggest heart-rate zones";
+                        suggest-text: "Suggest zones";
+                        suggest-label: "Suggest heart-rate zones";
                         available: root.threshold-hr > 0;
                         clear => {
                             root.pace-zone(PaceAction.threshold-hr-clear, 0, 0, "");
@@ -1277,7 +1286,7 @@ export component SettingsPage inherits Rectangle {
                 // ---------------------------------------------------- Treadmill
                 if root.group(3): treadmill-panel := Panel {
                     title: root.searching ? root.tab-names[3] : "";
-                    inner-spacing: Theme.space-xs;
+                    inner-spacing: Theme.space-sm * Theme.zoom;
 
                     if root.shown(19): max-speed := ListRow {
                         title: root.rows[19].title;
@@ -1343,7 +1352,7 @@ export component SettingsPage inherits Rectangle {
                         stacked: root.stack;
 
                         VerticalLayout {
-                            spacing: Theme.space-xs;
+                            spacing: Theme.gap;
 
                             Segmented {
                                 width: root.wide;
@@ -1362,10 +1371,8 @@ export component SettingsPage inherits Rectangle {
                                 }
                             }
 
-                            // Its slot is always there, so nothing moves when Custom is picked.
+                            // Always there, with the rate in force: changing it picks Custom.
                             Stepper {
-                                visible: root.ramp-custom;
-                                enabled: root.ramp-custom;
                                 size: ButtonSize.small;
                                 label: "Custom ramp rate";
                                 editable: true;
@@ -1377,12 +1384,15 @@ export component SettingsPage inherits Rectangle {
                                 can-decrease: root.ramp-can-lower;
                                 can-increase: root.ramp-can-raise;
                                 decrement => {
+                                    root.ramp-custom = true;
                                     root.change-ramp-rate(-10);
                                 }
                                 increment => {
+                                    root.ramp-custom = true;
                                     root.change-ramp-rate(10);
                                 }
                                 typed(t) => {
+                                    root.ramp-custom = true;
                                     root.type-value(SteppedValue.ramp-rate, 0, t);
                                 }
                             }
@@ -1467,7 +1477,7 @@ export component SettingsPage inherits Rectangle {
                 // ---------------------------------------------------- Data
                 if root.group(4): data-panel := Panel {
                     title: root.searching ? root.tab-names[4] : "";
-                    inner-spacing: Theme.space-xs;
+                    inner-spacing: Theme.space-sm * Theme.zoom;
 
                     if root.shown(25): export-data := ListRow {
                         title: root.rows[25].title;
@@ -1556,15 +1566,14 @@ export component SettingsPage inherits Rectangle {
                         // One text whatever is switched.
                         subtitle: root.rows[27].sub;
                         subtitle-lines: 0;
-                        stacked: root.stack;
 
                         Button {
-                            // The other buttons' width, whichever text it shows; the row's
-                            // when it stands under its text.
-                            width: root.stack ? root.wide : root.action;
+                            // The other buttons' width, whichever text it shows.
+                            width: root.action;
                             size: ButtonSize.small;
                             fill: true;
-                            text: root.log-exporting ? "Exporting…" : "Export debug info";
+                            text: root.log-exporting ? "Exporting…" : "Export";
+                            label: "Export debug info";
                             enabled: !root.log-exporting;
                             clicked => {
                                 root.export-debug();
@@ -1591,7 +1600,7 @@ export component SettingsPage inherits Rectangle {
                 // texts are one line each, buttons are disabled rather than hidden.
                 if root.group(5): about-panel := Panel {
                     title: root.searching ? root.tab-names[5] : "";
-                    inner-spacing: Theme.space-xs;
+                    inner-spacing: Theme.space-sm * Theme.zoom;
 
                     if root.shown(28): VerticalLayout {
                         spacing: Theme.space-xs;
@@ -1667,6 +1676,22 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
+                    if root.shown(39): discord := ListRow {
+                        title: root.rows[39].title;
+                        subtitle: root.rows[39].sub;
+                        subtitle-lines: 0;
+
+                        Button {
+                            width: root.action;
+                            text: "Join";
+                            label: "Join the Discord server";
+                            size: ButtonSize.small;
+                            clicked => {
+                                root.open-discord();
+                            }
+                        }
+                    }
+
                     if root.shown(30): licences := ListRow {
                         title: root.rows[30].title;
                         subtitle: root.licences-sub;
@@ -1706,7 +1731,7 @@ export component SettingsPage inherits Rectangle {
                     title: root.searching ? root.tab-names[5] + " · Experimental" : "Experimental";
                     collapsible: !root.searching;
                     collapsed: !root.searching && !root.experimental-open;
-                    inner-spacing: Theme.space-xs;
+                    inner-spacing: Theme.space-sm * Theme.zoom;
                     toggled => {
                         root.experimental-open = !root.experimental-open;
                     }
@@ -1742,7 +1767,7 @@ export component SettingsPage inherits Rectangle {
                     title: root.searching ? root.tab-names[5] + " · Developer" : "Developer";
                     collapsible: !root.searching;
                     collapsed: !root.searching && !root.developer-open;
-                    inner-spacing: Theme.space-xs;
+                    inner-spacing: Theme.space-sm * Theme.zoom;
                     toggled => {
                         root.developer-open = !root.developer-open;
                     }
@@ -1797,7 +1822,8 @@ export component SettingsPage inherits Rectangle {
 
             // In the right margin, clear of the column.
             ScrollThumb {
-                view-width: flick.width - (root.margin - Theme.space-xs) / 2;
+                // Beside the column, as on every other page.
+                view-width: root.margin + root.col-w + Theme.space-sm;
                 view-height: flick.height;
                 content-height: flick.content-height;
                 content-y: flick.content-y;
@@ -2126,6 +2152,13 @@ export component SettingsPage inherits Rectangle {
     property <QuickEdit> quick-edit: root.quick-incline ? root.quick-incline-edit : root.quick-speed-edit;
     property <int> quick-value: root.quick-list.length > root.quick-edit.selected ? root.quick-list[root.quick-edit.selected].value : 0;
 
+    // Steps in "1" of the shown unit: 0.1 km/h or mph, 0.5 %.
+    property <int> quick-coarse: root.quick-incline ? 2 : 10;
+    property <length> quick-coarse-w: (Theme.small ? 1 : 1.3) * Theme.height-sm;
+    // Left out on a phone, where the two pairs of buttons leave room for the number only (the
+    // sheet's text names the unit).
+    property <string> quick-unit: Theme.small ? "" : root.quick-incline ? " %" : " " + Format.speed-unit();
+
     if root.quick-sheet-open: VerticalLayout {
         x: 0;
         y: 0;
@@ -2138,11 +2171,12 @@ export component SettingsPage inherits Rectangle {
 
         Sheet {
             title: root.quick-incline ? "Quick incline buttons" : "Quick speed buttons";
-            text: "3 to 8 buttons, always in order. Pick one to change it. A lock marks a value above your cap: it stays on screen and does nothing.";
+            text: root.quick-incline ? "Pick a button, then set its incline in %. Tap the value to type it." : "Pick a button, then set its speed in " + Format.speed-unit() + ". Tap the value to type it.";
 
-            // Two rows of four slots, whatever the count: the sheet keeps its size.
+            // Two rows of four slots, whatever the count: the sheet keeps its size. The first
+            // free slot adds a button.
             GridLayout {
-                spacing: Theme.space-xs;
+                spacing: Theme.space-sm * Theme.zoom;
 
                 for b[i] in root.quick-list: Button {
                     row: floor(i / 4);
@@ -2153,41 +2187,82 @@ export component SettingsPage inherits Rectangle {
                     text: root.quick-incline ? Format.incline-short(b.value) : Format.speed-short(b.value);
                     icon: b.locked ? IconName.lock : IconName.none;
                     selected: i == root.quick-edit.selected;
-                    label: (root.quick-incline ? "Incline " + Format.incline-short(b.value) + " percent" : "Speed " + Format.speed-short(b.value) + " " + Format.speed-unit()) + (b.locked ? ", over your cap" : "");
+                    label: (root.quick-incline ? "Incline " + Format.incline-short(b.value) + " percent" : "Speed " + Format.speed-short(b.value) + " " + Format.speed-unit()) + (b.locked ? ", over your limit" : "");
                     clicked => {
                         root.quick-select(root.quick-sheet-axis, i);
                     }
                 }
 
-                // Empty slots up to eight: the grid keeps four equal columns and two rows,
-                // so nothing moves when a button is added or removed.
                 for k in (8 - root.quick-list.length): Rectangle {
                     row: floor((root.quick-list.length + k) / 4);
                     col: mod(root.quick-list.length + k, 4);
                     height: ButtonMetrics.height(ButtonSize.small);
+                    border-radius: ButtonMetrics.radius(ButtonSize.small);
+                    border-width: k == 0 ? 0 : Theme.border-width;
+                    border-color: Theme.border;
+
+                    if k == 0: Button {
+                        width: 100%;
+                        size: ButtonSize.small;
+                        fill: true;
+                        icon: IconName.plus;
+                        label: "Add a button";
+                        enabled: root.quick-edit.can-add;
+                        clicked => {
+                            root.quick-add(root.quick-sheet-axis);
+                        }
+                    }
                 }
             }
 
-            Stepper {
-                size: ButtonSize.small;
-                label: root.quick-incline ? "Selected incline" : "Selected speed";
-                editable: true;
-                value: root.quick-incline ? Format.incline(root.quick-value) + " %" : Format.speed(root.quick-value) + " " + Format.speed-unit();
-                edit-text: root.quick-incline ? Format.incline(root.quick-value) : Format.speed(root.quick-value);
-                unit: root.quick-incline ? "%" : Format.speed-unit();
-                signed: root.quick-incline;
-                value-color: root.quick-incline ? Theme.incline-text : Theme.speed-text;
-                value-width: root.sheet-width - 2 * (Theme.small ? Theme.space-lg : Theme.space-2xl) - 2 * Theme.height-sm - 2 * Theme.gap;
-                can-decrease: root.quick-edit.can-lower;
-                can-increase: root.quick-edit.can-raise;
-                decrement => {
-                    root.quick-step(root.quick-sheet-axis, -1);
+            // Coarse steps outside, fine ones inside: any value is a few presses away.
+            HorizontalLayout {
+                spacing: Theme.gap;
+
+                Button {
+                    width: root.quick-coarse-w;
+                    size: ButtonSize.small;
+                    text: "−1";
+                    label: "Decrease by 1";
+                    enabled: root.quick-edit.can-lower;
+                    clicked => {
+                        root.quick-step(root.quick-sheet-axis, -root.quick-coarse);
+                    }
                 }
-                increment => {
-                    root.quick-step(root.quick-sheet-axis, 1);
+
+                Stepper {
+                    size: ButtonSize.small;
+                    label: root.quick-incline ? "Selected incline" : "Selected speed";
+                    editable: true;
+                    framed: true;
+                    value: root.quick-incline ? Format.incline(root.quick-value) + root.quick-unit : Format.speed(root.quick-value) + root.quick-unit;
+                    edit-text: root.quick-incline ? Format.incline(root.quick-value) : Format.speed(root.quick-value);
+                    unit: root.quick-unit;
+                    signed: root.quick-incline;
+                    value-color: root.quick-incline ? Theme.incline-text : Theme.speed-text;
+                    value-width: root.sheet-width - 2 * (Theme.small ? Theme.space-lg : Theme.space-2xl) - 2 * Theme.height-sm - 2 * root.quick-coarse-w - 4 * Theme.gap;
+                    can-decrease: root.quick-edit.can-lower;
+                    can-increase: root.quick-edit.can-raise;
+                    decrement => {
+                        root.quick-step(root.quick-sheet-axis, -1);
+                    }
+                    increment => {
+                        root.quick-step(root.quick-sheet-axis, 1);
+                    }
+                    typed(t) => {
+                        root.type-value(root.quick-incline ? SteppedValue.quick-incline : SteppedValue.quick-speed, 0, t);
+                    }
                 }
-                typed(t) => {
-                    root.type-value(root.quick-incline ? SteppedValue.quick-incline : SteppedValue.quick-speed, 0, t);
+
+                Button {
+                    width: root.quick-coarse-w;
+                    size: ButtonSize.small;
+                    text: "+1";
+                    label: "Increase by 1";
+                    enabled: root.quick-edit.can-raise;
+                    clicked => {
+                        root.quick-step(root.quick-sheet-axis, root.quick-coarse);
+                    }
                 }
             }
 
@@ -2195,32 +2270,18 @@ export component SettingsPage inherits Rectangle {
                 spacing: Theme.gap;
 
                 Button {
-                    text: "Add";
-                    icon: IconName.plus;
-                    fill: true;
-                    enabled: root.quick-edit.can-add;
-                    clicked => {
-                        root.quick-add(root.quick-sheet-axis);
-                    }
-                }
-
-                Button {
                     text: "Remove";
-                    icon: IconName.minus;
+                    label: "Remove the selected button";
                     fill: true;
                     enabled: root.quick-edit.can-remove;
                     clicked => {
                         root.quick-remove(root.quick-sheet-axis);
                     }
                 }
-            }
-
-            HorizontalLayout {
-                spacing: Theme.gap;
 
                 Button {
-                    text: "Reset to defaults";
-                    kind: ButtonKind.ghost;
+                    text: "Reset";
+                    label: "Reset to defaults";
                     fill: true;
                     enabled: !root.quick-edit.is-default;
                     clicked => {

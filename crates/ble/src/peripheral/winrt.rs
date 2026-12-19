@@ -232,7 +232,21 @@ impl Pod {
                 },
             ))
             .map_err(|e| failed(shared, Step::Watch, &e))?;
+        let opened = Self::publish(shared, &radio, radio_token).await;
+        if opened.is_err() {
+            // `close` may have removed it already; the result does not matter then.
+            let _ = radio.RemoveStateChanged(radio_token);
+        }
+        opened
+    }
 
+    /// The second half of [`Self::open`], with the radio watched: creates the service and asks
+    /// for advertising. On an error the caller stops watching the radio.
+    async fn publish(
+        shared: &Arc<Shared>,
+        radio: &Radio,
+        radio_token: i64,
+    ) -> Result<Self, PeripheralState> {
         let created =
             GattServiceProvider::CreateAsync(GUID::from_u128(uuid128(Service::Rsc.uuid16())))
                 .map_err(|e| failed(shared, Step::Application, &e))?
@@ -242,7 +256,6 @@ impl Pod {
             .Error()
             .map_err(|e| failed(shared, Step::Application, &e))?;
         if error != BluetoothError::Success {
-            let _ = radio.RemoveStateChanged(radio_token);
             return Err(refused(shared, Step::Application, error));
         }
         let provider = created
@@ -265,7 +278,7 @@ impl Pod {
         let mut pod = Self {
             provider,
             characteristics: Vec::new(),
-            radio,
+            radio: radio.clone(),
             radio_token,
             status_token,
             advertising: false,
@@ -672,12 +685,24 @@ fn seen(shared: &Arc<Shared>, session: &GattSession) -> Option<String> {
     Some(key)
 }
 
+/// Answers a read. The deferral is completed whatever came of it: Windows holds the request
+/// open until then.
 fn on_read(
     shared: &Arc<Shared>,
     chr: Chr,
     args: &GattReadRequestedEventArgs,
 ) -> windows::core::Result<()> {
     let deferral = args.GetDeferral()?;
+    let answered = answer_read(shared, chr, args);
+    deferral.Complete()?;
+    answered
+}
+
+fn answer_read(
+    shared: &Arc<Shared>,
+    chr: Chr,
+    args: &GattReadRequestedEventArgs,
+) -> windows::core::Result<()> {
     let session = args.Session()?;
     let device = seen(shared, &session);
     let request = args.GetRequestAsync()?.join()?;
@@ -692,21 +717,31 @@ fn on_read(
             mtu: session.MaxPduSize().ok(),
         },
     );
-    let responded = match answer {
+    // The server has changed, also when the answer cannot be sent.
+    shared.wake();
+    match answer {
         Ok(value) => request.RespondWithValue(&buffer(&value)?),
         Err(error) => request.RespondWithProtocolError(error.code(false)),
-    };
-    shared.wake();
-    deferral.Complete()?;
-    responded
+    }
 }
 
+/// Takes a write and answers it. The deferral is completed as in [`on_read`].
 fn on_write(
     shared: &Arc<Shared>,
     chr: Chr,
     args: &GattWriteRequestedEventArgs,
 ) -> windows::core::Result<()> {
     let deferral = args.GetDeferral()?;
+    let answered = answer_write(shared, chr, args);
+    deferral.Complete()?;
+    answered
+}
+
+fn answer_write(
+    shared: &Arc<Shared>,
+    chr: Chr,
+    args: &GattWriteRequestedEventArgs,
+) -> windows::core::Result<()> {
     let session = args.Session()?;
     let device = seen(shared, &session);
     let request = args.GetRequestAsync()?.join()?;
@@ -734,7 +769,6 @@ fn on_write(
         (true, Err(error)) => request.RespondWithProtocolError(error.code(true)),
     };
     shared.wake();
-    deferral.Complete()?;
     responded
 }
 

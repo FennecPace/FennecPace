@@ -96,7 +96,7 @@ fn quick_speed_above_the_cap_is_locked_and_clamped() {
     assert!(!view.command_failure.visible, "informational, not blocking");
     let toast = &view.toasts[0];
     assert_eq!(toast.title, "Target limited");
-    assert!(toast.message.contains("your cap"), "{}", toast.message);
+    assert!(toast.message.contains("your limit"), "{}", toast.message);
     rig.advance(secs(40));
     assert_eq!(rig.sim_target(), 1200);
     assert_eq!(rig.view().run.targets.speed, 1200);
@@ -107,11 +107,11 @@ fn target_limited_toast_reads_in_the_display_units() {
     for (units, message) in [
         (
             Units::Metric,
-            "Asked for 14.0 km/h; 12.0 km/h is sent instead: your cap.",
+            "Asked for 14.0 km/h; 12.0 km/h is sent instead: your limit.",
         ),
         (
             Units::Imperial,
-            "Asked for 8.7 mph; 7.5 mph is sent instead: your cap.",
+            "Asked for 8.7 mph; 7.5 mph is sent instead: your limit.",
         ),
     ] {
         let settings = Settings {
@@ -143,7 +143,7 @@ fn incline_limited_toast_drops_a_zero_decimal() {
     let toast = &rig.view().notices.toasts[0];
     assert_eq!(
         toast.message,
-        "Asked for 12.5 %; 10 % is sent instead: your cap."
+        "Asked for 12.5 %; 10 % is sent instead: your limit."
     );
 }
 

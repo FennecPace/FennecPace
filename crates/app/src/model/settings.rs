@@ -21,8 +21,7 @@ use super::zones::HrZones;
 ///
 /// A product choice for now, not a measured safe value: `UserCaps` has no default on purpose
 /// (see `fennecpace_core::safety::caps`), so the app picks one and lets the user change it in
-/// Settings. 16.0 km/h since 2026-12-14 (before: 12.0): at 12.0 an ordinary interval session
-/// was held back on the first run.
+/// Settings. High enough that an ordinary interval session is not held back on the first run.
 pub const DEFAULT_CAP_SPEED: u16 = 1600;
 /// Incline cap the app starts with, 0.1 %. Same reasoning as [`DEFAULT_CAP_SPEED`].
 pub const DEFAULT_CAP_INCLINE: i16 = 100;

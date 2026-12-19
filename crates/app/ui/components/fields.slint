@@ -85,8 +85,8 @@ export component TextField inherits Rectangle {
             font-family: root.mono ? Theme.font-mono : "";
             font-size: root.font-size;
             color: root.enabled ? Theme.text : Theme.text-secondary;
-            selection-background-color: Theme.primary-tint;
-            selection-foreground-color: Theme.text;
+            selection-background-color: Theme.primary;
+            selection-foreground-color: Theme.on-primary;
             accessible-label: root.label;
             edited => {
                 root.edited(self.text);
@@ -184,8 +184,8 @@ export component SearchField inherits Rectangle {
                 vertical-alignment: center;
                 font-size: root.font-size;
                 color: Theme.text;
-                selection-background-color: Theme.primary-tint;
-                selection-foreground-color: Theme.text;
+                selection-background-color: Theme.primary;
+                selection-foreground-color: Theme.on-primary;
                 accessible-role: AccessibleRole.text-input;
                 accessible-label: root.label;
                 key-pressed(event) => {

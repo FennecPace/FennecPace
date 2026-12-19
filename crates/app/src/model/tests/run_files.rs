@@ -2,14 +2,15 @@
 //! run is exported as the app's own file and imported on another device, and a run is
 //! played back in the History.
 
+use fennecpace_core::session::RunId;
 use fennecpace_sim::SimConfig;
 
 use super::{Rig, rig_settings, secs};
 use crate::backup::pick::{Picked, PickedFile};
-use crate::model::history::StoredRun;
+use crate::model::history::{self, StoredRun};
 use crate::model::view::ToastTone;
 use crate::model::workout_share::ShareIntent;
-use crate::model::{Command, UiIntent};
+use crate::model::{Command, Input, UiIntent};
 use crate::run_export::RunFormat;
 
 /// A connected rig.
@@ -423,11 +424,107 @@ fn a_replay_jumps_from_step_to_step() {
     let first = rig.view().history.replay;
     assert_eq!((first.step.number, first.previous_s), (1, 0));
     assert!(first.next_s > 0 && first.next_s < first.end_s);
-    // Whole seconds: the jump may land just before the step's start, so look one second on.
-    rig.ui(UiIntent::ReplaySeek(first.next_s + 1));
+    rig.ui(UiIntent::ReplaySeek(first.next_s));
     let second = rig.view().history.replay;
     assert_eq!(second.step.number, 2);
     assert_eq!(second.previous_s, 0, "just into a step: the one before");
     rig.ui(UiIntent::ReplaySeek(first.next_s + 5));
     assert_eq!(rig.view().history.replay.previous_s, first.next_s);
+}
+
+/// The run file of a short run made on another device.
+fn file_of_another_device() -> Result<Box<StoredRun>, String> {
+    let mut athlete = rig();
+    free_run(&mut athlete, 20);
+    exported(&mut athlete)
+}
+
+#[test]
+fn a_file_picked_before_a_run_and_read_during_it_is_refused() {
+    let file = file_of_another_device();
+    let mut rig = rig();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.input(Input::RunFile(file));
+    assert!(saved(&rig).is_empty());
+    assert!(rig.view().history.runs.is_empty());
+    assert!(last_toast(&rig).1.starts_with("Finish your run first"));
+}
+
+#[test]
+fn a_deleted_run_that_is_imported_again_cannot_also_be_undone() {
+    let file = file_of_another_device();
+    let mut coach = rig();
+    coach.run_pick = Some(file.clone());
+    coach.ui(UiIntent::ImportRun);
+    coach.ui(UiIntent::DeleteRun(0));
+    assert_ne!(coach.view().history.undo_text, "");
+    coach.run_pick = Some(file);
+    coach.ui(UiIntent::ImportRun);
+    assert_eq!(coach.view().history.undo_text, "");
+    assert!(coach.commands.contains(&Command::ForgetDeletedRun));
+    coach.ui(UiIntent::UndoDeleteRun);
+    assert_eq!(coach.view().history.runs.len(), 1);
+}
+
+#[test]
+fn a_full_history_takes_no_import_and_loses_no_run() {
+    let file = file_of_another_device();
+    let mut coach = rig();
+    let info = file.as_ref().map(|run| run.info.clone()).expect("a run");
+    let full: Vec<_> = (0..history::MAX_RUNS)
+        .map(|n| history::RunInfo {
+            id: RunId::from_u128(n as u128 + 1),
+            ..info.clone()
+        })
+        .collect();
+    coach.input(Input::RunsLoaded(full));
+    coach.run_pick = Some(file);
+    coach.ui(UiIntent::ImportRun);
+    assert!(saved(&coach).is_empty());
+    assert_eq!(coach.view().history.runs.len(), history::MAX_RUNS);
+    assert!(last_toast(&coach).1.starts_with("The History is full"));
+}
+
+#[test]
+fn a_run_the_store_could_not_save_is_said() {
+    let mut rig = rig();
+    rig.input(Input::RunStoreFailed {
+        title: "Run not saved",
+        why: "No space left on device".to_owned(),
+    });
+    let (title, text, tone) = last_toast(&rig);
+    assert_eq!(
+        (title.as_str(), text.as_str(), tone),
+        (
+            "Run not saved",
+            "No space left on device",
+            ToastTone::Warning
+        )
+    );
+}
+
+#[test]
+fn a_replay_names_no_step_when_the_laps_do_not_tell_it() {
+    let mut rig = rig();
+    workout_run(&mut rig, 10);
+    let mut run = saved(&rig).remove(0);
+    let plan = run.info.plan.as_mut().expect("a plan");
+    // As after a step that was skipped before it began: done, but no lap of its own.
+    plan.steps_done += 1;
+    run.info.id = RunId::from_u128(7);
+    let mut other = self::rig();
+    other.input(Input::RunFile(Ok(Box::new(run.clone()))));
+    other.ui(UiIntent::ReplayOpen);
+    let replay = other.view().history.replay;
+    assert!(replay.open);
+    assert_eq!(replay.step.number, 0);
+    // As after an added round: more steps than the kept plan has.
+    let plan = run.info.plan.as_mut().expect("a plan");
+    plan.steps_done -= 1;
+    plan.steps += 2;
+    run.info.id = RunId::from_u128(8);
+    let mut other = self::rig();
+    other.input(Input::RunFile(Ok(Box::new(run))));
+    other.ui(UiIntent::ReplayOpen);
+    assert_eq!(other.view().history.replay.step.number, 0);
 }

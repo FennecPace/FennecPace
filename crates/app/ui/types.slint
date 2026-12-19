@@ -232,7 +232,9 @@ export struct StartConfirm {
     belt-incline: int,
     first-speed: int,
     first-incline: int,
+    first-end: StepEnd,
     first-duration-s: int,
+    first-distance-m: int,
     peak-speed: int,
     peak-incline: int,
     cap-speed: int,
@@ -273,7 +275,9 @@ export struct ReconnectConfirm {
     step-number: int,         // 1-based, 0 in a free run
     step-speed: int,
     step-incline: int,
+    step-end: StepEnd,
     step-remaining-s: int,
+    step-remaining-m: int,
     writes: [PendingWrite],   // exactly what "send" would write
     stopped: bool,            // outside a run: a held Stop stopped the belt; only levelling the deck is offered
     deck-known: bool,         // with `stopped`: the treadmill has said where the deck is (`belt-incline`)
@@ -580,11 +584,11 @@ export struct PaceZoneRow {
     builtin: bool,            // cannot be deleted, can be reset
     slow: string,             // "7:00"
     fast: string,             // "6:00"
-    range: string,            // "7:00–6:00 /km"
-    speeds: string,           // "8.6–10.0 km/h"
+    range: string,            // "6:00–7:00 /km"
+    speeds: string,           // "10.0–8.6 km/h"
     mid-speed: int,           // what a step in this zone runs at, 0.01 km/h
     can-reset: bool,          // built-in and not as the default table has it
-    suggested: string,        // the range the threshold pace suggests, "4:10–3:50"; "" = none
+    suggested: string,        // the range the threshold pace suggests, "3:50–4:10"; "" = none
     suggested-speeds: string,
     changes: bool,            // the suggestion differs from the range
 }

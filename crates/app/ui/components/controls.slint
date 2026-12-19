@@ -110,8 +110,8 @@ export component Switch {
     in property <string> label;
     callback toggled(bool);
 
-    property <length> track-w: Theme.dense ? 36px * Theme.zoom : 48px;
-    property <length> track-h: Theme.dense ? 20px * Theme.zoom : 28px;
+    property <length> track-w: (Theme.dense ? 36px : 48px) * Theme.zoom;
+    property <length> track-h: (Theme.dense ? 20px : 28px) * Theme.zoom;
     property <length> knob-gap: 3px;
 
     min-width: root.track-w;
@@ -175,7 +175,7 @@ export component CheckBox {
     in property <string> label;
     callback toggled(bool);
 
-    property <length> box: Theme.dense ? 18px * Theme.zoom : 24px;
+    property <length> box: (Theme.dense ? 18px : 24px) * Theme.zoom;
 
     min-width: Theme.height-sm;
     preferred-width: Theme.height-sm;
@@ -248,6 +248,7 @@ export component CheckBox {
 //   editable     true: the value can be typed (a `typed` handler is then required). Default
 //                false, so a new stepper is buttons only until it is wired for typing; live belt
 //                targets never are.
+//   framed       the value always has its outline, as a field: where typing is the main way in.
 //   label        what is changed, for the buttons' accessible names ("Decrease Max speed").
 //   value-color  a Theme colour (speed-text, incline-text, text).
 //   value-width  width of the value slot (default fits "24.0 km/h").
@@ -266,9 +267,10 @@ export component Stepper {
     in property <bool> whole;
     in property <bool> signed;
     in property <bool> editable: false;
+    in property <bool> framed: false;
     in property <string> label;
     in property <color> value-color: Theme.text;
-    in property <length> value-width: Theme.dense ? 96px * Theme.zoom : 140px;
+    in property <length> value-width: (Theme.dense ? 96px : 140px) * Theme.zoom;
     in property <ButtonSize> size: ButtonSize.regular;
     in property <bool> enabled: true;
     in property <bool> can-decrease: true;
@@ -349,7 +351,7 @@ export component Stepper {
         num := Rectangle {
             width: root.value-width;
             border-radius: ButtonMetrics.radius(root.size);
-            border-width: root.can-edit && !root.editing && (value-press.hovered || value-press.pressed) ? Theme.border-width : 0;
+            border-width: root.can-edit && !root.editing && (root.framed || value-press.hovered || value-press.pressed) ? Theme.border-width : 0;
             border-color: Theme.control-border;
             background: root.can-edit && !root.editing && value-press.pressed ? Theme.control : transparent;
 

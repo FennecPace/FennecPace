@@ -17,9 +17,11 @@ use fennecpace::update::Installer;
 use fennecpace_update::Kind;
 use fennecpace_update::asset::{self, Facts, Os};
 use fennecpace_update::checker::Failure;
-use jni::objects::{JObject, JValue};
+use jni::objects::JValue;
 use jni::{jni_sig, jni_str};
 use slint::android::AndroidApp;
+
+use crate::activity::call_activity;
 
 /// Hands a checked APK to the system installer.
 pub struct ApkInstaller {
@@ -60,23 +62,14 @@ impl ApkInstaller {
 
 /// Calls `MainActivity.<method>(String)` with `text`. Runs on an updater thread.
 fn call_with_string(app: &AndroidApp, method: &'static str, text: &str) -> jni::errors::Result<()> {
-    let activity = app.activity_as_ptr().cast::<jni::sys::_jobject>();
-    jni::JavaVM::singleton()?.attach_current_thread(|env| {
-        // SAFETY: as in `android::share_file`: the glue keeps a global reference to the
-        // activity until `onDestroy` has been handled, and the controller is shut down before
-        // the event loop's thread returns.
-        #[allow(
-            unsafe_code,
-            reason = "the activity is only available as a raw reference"
-        )]
-        let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
+    call_activity(app, |env, activity| {
         let text = env.new_string(text)?;
         let name = match method {
             "installUpdate" => jni_str!("installUpdate"),
             _ => jni_str!("openUrl"),
         };
         env.call_method(
-            &*activity,
+            activity,
             name,
             jni_sig!("(Ljava/lang/String;)V"),
             &[JValue::Object(&text)],

@@ -7,7 +7,8 @@
 //! Bluetooth permissions, [`crate::adapters`] fails with a message instead of touching
 //! btleplug, so the Devices screen shows why there is no scan, and nothing panics.
 //!
-//! **Not tested on a device.**
+//! No automatic test covers this module: it needs a device. The app has been tried on very few
+//! treadmills.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};

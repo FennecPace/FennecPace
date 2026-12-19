@@ -89,9 +89,10 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0-or-later"
 
 ; The PATH entry lives in the user's environment (HKCU), as the install is per user. It is
 ; edited by PowerShell and not with NSIS strings: those hold 1024 characters in the standard
-; build, and a longer PATH would be cut. The value keeps its type and its unexpanded
-; %VARIABLES%. The directory is handed over in the environment, so nothing in it is parsed
-; as code. `Mode` is add or remove; removing a directory that is not listed does nothing.
+; build, and a longer PATH would be cut. A changed value is always written as REG_EXPAND_SZ,
+; whatever its type was, and its %VARIABLES% stay unexpanded. The directory is handed over in
+; the environment, so nothing in it is parsed as code. `Mode` is add or
+; remove; removing a directory that is not listed does nothing.
 !macro EditPath Mode
   System::Call 'kernel32::SetEnvironmentVariable(t "FENNECPACE_PATH_DIR", t "$INSTDIR")'
   System::Call 'kernel32::SetEnvironmentVariable(t "FENNECPACE_PATH_MODE", t "${Mode}")'

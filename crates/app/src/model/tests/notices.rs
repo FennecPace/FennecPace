@@ -105,7 +105,7 @@ fn console_change_in_a_free_run_is_a_toast_not_a_sheet() {
     assert!(!notices.console_override.visible);
     let toast = notices.toasts.last().cloned().unwrap();
     assert_eq!(toast.title, "Speed changed on the treadmill → 9.0 km/h");
-    assert_eq!(toast.message, "FennecPace follows the machine.");
+    assert_eq!(toast.message, "FennecPace follows the treadmill.");
     assert_eq!(toast.tone, ToastTone::Warning);
 }
 

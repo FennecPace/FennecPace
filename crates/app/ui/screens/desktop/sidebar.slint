@@ -3,7 +3,7 @@
 
 import { Theme } from "../../theme/tokens.slint";
 import { LinkState, Page } from "../../types.slint";
-import { Button, ButtonKind, ButtonSize, Body, BrandMark, Icon, IconName, Panel, Small, StatusLine, Title, Tone, ToneStyle } from "../../components/kit.slint";
+import { Button, ButtonKind, ButtonSize, Body, BrandMark, Icon, IconName, Panel, Small, Title, Tone, ToneStyle } from "../../components/kit.slint";
 
 export component Sidebar inherits Rectangle {
     in property <Page> page;
@@ -42,7 +42,7 @@ export component Sidebar inherits Rectangle {
     }
 
     VerticalLayout {
-        padding-top: Theme.dense ? Theme.space-lg : Theme.space-2xl;
+        padding-top: (Theme.dense ? Theme.space-lg : Theme.space-2xl) * Theme.zoom;
         padding-bottom: self.padding-top;
         padding-left: root.rail ? Theme.space-sm : Theme.space-md;
         padding-right: self.padding-left;
@@ -137,6 +137,9 @@ export component Sidebar inherits Rectangle {
                     Body {
                         text: root.treadmill-name != "" ? root.treadmill-name : "No treadmill";
                         strong: true;
+                        // A long name takes a second line rather than losing its end.
+                        wrap: word-wrap;
+                        max-lines: 2;
                         overflow: elide;
                     }
 
@@ -172,12 +175,12 @@ export component Sidebar inherits Rectangle {
 
                     Body {
                         text: root.heart-rate > 0 ? "\{root.heart-rate} bpm" : "No heart rate";
-                        strong: root.heart-rate > 0;
+                        strong: true;
                         overflow: elide;
                     }
 
                     Small {
-                        text: root.heart-rate > 0 && root.heart-rate-source != "" ? "From the \{root.heart-rate-source}" : " ";
+                        text: root.heart-rate > 0 && root.heart-rate-source != "" ? "From the \{root.heart-rate-source}" : root.heart-rate > 0 ? " " : "No reading";
                         color: Theme.text-muted;
                         overflow: elide;
                     }

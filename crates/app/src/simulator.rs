@@ -1,9 +1,35 @@
 //! The simulated treadmill as a device: console actions from the simulator panel, and the
 //! snapshot the panel shows. Used by the driver and by the model tests alike.
 
-use fennecpace_sim::{BeltState, SimulatedHeartRateSensor, SimulatedTreadmill};
+use fennecpace_ftms::codec::range::{InclinationRange, SpeedRange};
+use fennecpace_sim::{BeltState, SimConfig, SimulatedHeartRateSensor, SimulatedTreadmill};
 
 use crate::model::{SimOp, SimSnapshot};
+
+/// `config` with a range that reaches the user's limits, speed in 0.01 km/h and incline in
+/// 0.1 %: the simulated treadmill can do whatever the user allows. Never a smaller range than
+/// the profile's, and the ends stay on its steps.
+#[must_use]
+pub fn reaching(mut config: SimConfig, (speed, incline): (u16, i16)) -> SimConfig {
+    let range = config.speed_range;
+    let step = range.increment();
+    let top = speed.max(range.maximum());
+    let top = range.minimum()
+        + (top - range.minimum())
+            .div_ceil(step)
+            .min((u16::MAX - range.minimum()) / step)
+            * step;
+    if let Ok(wider) = SpeedRange::new(range.minimum(), top, step) {
+        config.speed_range = wider;
+    }
+    let range = config.inclination_range;
+    if incline > range.maximum()
+        && let Ok(wider) = InclinationRange::new(range.minimum(), incline, range.increment())
+    {
+        config.inclination_range = wider;
+    }
+    config
+}
 
 /// A simulated treadmill whose link can be held down from the console panel.
 #[derive(Debug, Default)]
@@ -12,19 +38,28 @@ pub struct SimDevice {
     pub sim: SimulatedTreadmill,
     /// "Drop link" was pressed: new links are refused until "Restore link".
     pub link_blocked: bool,
+    /// What the machine was built as.
+    pub config: SimConfig,
 }
 
 impl SimDevice {
     /// A machine with this configuration and a heart-rate sensor, so the heart-rate chart and
     /// zones can be tried without hardware.
     #[must_use]
-    pub fn new(config: fennecpace_sim::SimConfig) -> Self {
+    pub fn new(config: SimConfig) -> Self {
         let sim = SimulatedTreadmill::new(config);
         sim.fit_heart_rate_sensor();
         Self {
             sim,
             link_blocked: false,
+            config,
         }
+    }
+
+    /// The belt stands.
+    #[must_use]
+    pub fn at_rest(&self) -> bool {
+        self.sim.state().belt != BeltState::Running && self.sim.state().speed == 0
     }
 
     /// Does what the console panel asked.
@@ -91,5 +126,40 @@ pub fn apply_sensor(sensor: &SimulatedHeartRateSensor, op: SimOp) {
         | SimOp::InsertKey
         | SimOp::DropLink
         | SimOp::RestoreLink => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fennecpace_scan::sim::Profile;
+
+    fn ends(caps: (u16, i16)) -> (u16, i16) {
+        let config = reaching(Profile::FullControl.config(), caps);
+        (
+            config.speed_range.maximum(),
+            config.inclination_range.maximum(),
+        )
+    }
+
+    #[test]
+    fn the_simulated_treadmill_reaches_the_users_limits() {
+        assert_eq!(ends((2500, 200)), (2500, 200));
+        // Off its steps: the next step above, so the limit itself can be reached.
+        assert_eq!(ends((2505, 150)), (2510, 150));
+    }
+
+    #[test]
+    fn low_limits_leave_the_simulated_treadmill_as_it_is() {
+        assert_eq!(ends((1200, 100)), (2000, 150));
+        assert_eq!(ends((2000, 150)), (2000, 150));
+        assert_eq!(ends((0, 0)), (2000, 150));
+    }
+
+    #[test]
+    fn a_limit_past_every_range_saturates() {
+        let (speed, incline) = ends((u16::MAX, i16::MAX));
+        assert!(speed > 65_500, "{speed}");
+        assert_eq!(incline, i16::MAX);
     }
 }

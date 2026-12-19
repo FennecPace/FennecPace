@@ -882,6 +882,131 @@ async fn listen_with_zero_packets_keeps_the_verdict_and_notes_the_silence() {
     );
 }
 
+/// A machine that never answers the read of one characteristic or the subscription to another.
+struct Silent {
+    inner: FakeTreadmill,
+    read: Option<u128>,
+    subscribe: Option<u128>,
+}
+
+impl Silent {
+    fn new(read: Option<u128>, subscribe: Option<u128>) -> Self {
+        let mut inner = FakeTreadmill::new();
+        inner.set_value(expand(uuid::FITNESS_MACHINE_FEATURE), vec![0; 8]);
+        inner.set_value(
+            expand(uuid::SUPPORTED_SPEED_RANGE),
+            vec![100, 0, 0xD0, 7, 10, 0],
+        );
+        inner.set_value(TD, Vec::new());
+        inner.set_value(expand(uuid::FITNESS_MACHINE_STATUS), Vec::new());
+        Self {
+            inner,
+            read,
+            subscribe,
+        }
+    }
+
+    async fn check(&mut self, abort: &mut AbortSignal) -> Inspection {
+        inspect_read_only(
+            self,
+            &sim::gatt_table(&SimConfig::full_control()),
+            &InspectOptions::default(),
+            abort,
+            &mut |_| {},
+        )
+        .await
+    }
+}
+
+impl Transport for Silent {
+    async fn read(&mut self, c: u128) -> Result<Vec<u8>, TransportError> {
+        if self.read == Some(c) {
+            std::future::pending::<()>().await;
+        }
+        self.inner.read(c).await
+    }
+
+    async fn write(&mut self, c: u128, value: &[u8]) -> Result<(), TransportError> {
+        self.inner.write(c, value).await
+    }
+
+    async fn subscribe(&mut self, c: u128) -> Result<(), TransportError> {
+        if self.subscribe == Some(c) {
+            std::future::pending::<()>().await;
+        }
+        self.inner.subscribe(c).await
+    }
+
+    async fn next_notification(&mut self) -> Result<Notification, TransportError> {
+        self.inner.next_notification().await
+    }
+
+    async fn disconnect(&mut self) -> Result<(), TransportError> {
+        self.inner.disconnect().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_read_ends_in_an_error_and_the_check_goes_on() {
+    let mut t = Silent::new(Some(expand(uuid::FITNESS_MACHINE_FEATURE)), None);
+    let i = t.check(&mut AbortSignal::never()).await;
+    let feature = i.ftms.feature.and_then(|f| f.read_error);
+    assert_eq!(feature.as_deref(), Some("no answer within 15 s"));
+    assert!(
+        i.errors
+            .iter()
+            .any(|e| e.step.starts_with("read ") && e.message == "no answer within 15 s"),
+        "{:?}",
+        i.errors
+    );
+    assert!(i.speed_range.is_some(), "the next values are still read");
+    assert_eq!(i.listen.ended_by, "duration");
+    assert!(!i.link_lost);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_subscription_ends_in_an_error_and_the_next_is_made() {
+    let mut t = Silent::new(None, Some(TD));
+    let i = t.check(&mut AbortSignal::never()).await;
+    let subs = &i.listen.subscriptions;
+    assert_eq!(subs[0].error.as_deref(), Some("no answer within 15 s"));
+    assert!(!subs[0].ok);
+    assert!(subs[1].ok, "{subs:?}");
+    assert!(i.errors.iter().any(|e| e.step.starts_with("subscribe ")));
+    assert_eq!(i.listen.ended_by, "duration");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_abort_ends_an_unanswered_read_or_subscription_at_once() {
+    for (read, subscribe) in [
+        (Some(expand(uuid::FITNESS_MACHINE_FEATURE)), None),
+        (None, Some(TD)),
+    ] {
+        let mut t = Silent::new(read, subscribe);
+        let (handle, mut abort) = AbortSignal::new();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            handle.abort();
+        });
+        let started = tokio::time::Instant::now();
+        let i = t.check(&mut abort).await;
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(i.listen.ended_by, "interrupted");
+        let last = if read.is_some() {
+            i.reads.last().and_then(|r| r.error.clone())
+        } else {
+            assert_eq!(i.listen.subscriptions.len(), 1);
+            i.listen.subscriptions[0].error.clone()
+        };
+        assert_eq!(last.as_deref(), Some("interrupted before an answer came"));
+        assert!(
+            i.errors.iter().all(|e| !e.message.contains("interrupted")),
+            "{:?}",
+            i.errors
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn cancel_mid_listen_ends_at_once_and_closes_the_link() {
     let config = SimConfig::full_control();

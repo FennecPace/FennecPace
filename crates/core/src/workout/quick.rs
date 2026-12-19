@@ -127,7 +127,7 @@ pub enum Expected {
     Open,
     /// `@` before the target.
     At,
-    /// A target: pace, speed, `keep` or `#id`.
+    /// A target: pace, speed, `keep`, `#id` or the key of a built-in zone.
     Target,
     /// A digit.
     Digit,
@@ -146,7 +146,10 @@ impl fmt::Display for Expected {
             Self::PlusOrClose => "'+' or ')'",
             Self::Open => "'('",
             Self::At => "'@'",
-            Self::Target => "a pace, a speed, 'keep' or '#id'",
+            Self::Target => {
+                let zones = ZoneKey::ALL.map(ZoneKey::key).join(", ");
+                return write!(f, "a pace, a speed, 'keep', '#id' or a zone ({zones})");
+            }
             Self::Digit => "a digit",
             Self::Unit => "a unit",
             Self::Incline => "an incline such as 2.5%",

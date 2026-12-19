@@ -177,35 +177,42 @@ export component HoldStopButton {
     property <bool> narrow: root.width < 150px * root.s;
     property <length> pad: root.narrow ? Theme.space-sm : Theme.space-md * root.s;
     property <length> icon-room: root.narrow ? 0px : (Theme.icon-size-small + Theme.space-sm) * root.s;
-    property <length> room: max(1px, root.width - 2 * root.pad - root.icon-room);
+    property <length> room: max(1px, root.width - 2 * root.pad);
+    property <length> word-room: max(1px, root.room - root.icon-room);
     property <string> shown-hint: !root.enabled ? root.disabled-hint : root.cancelled ? "not stopped · hold 1 s" : root.hint;
 
     HorizontalLayout {
         padding-left: root.pad;
         padding-right: root.pad;
-        spacing: Theme.space-sm * root.s;
         alignment: center;
-
-        if !root.narrow: VerticalLayout {
-            alignment: center;
-            Icon {
-                name: IconName.stop;
-                color: root.enabled ? Theme.stop : Theme.control-disabled-text;
-                size: Theme.icon-size-small * root.s;
-            }
-        }
 
         VerticalLayout {
             alignment: center;
             width: root.room;
 
-            Text {
-                text: root.text;
-                font-size: min(root.font-size, root.room / (max(1, root.text.character-count) * 0.62));
-                font-weight: Theme.weight-heavy;
-                color: root.enabled ? Theme.stop : Theme.control-disabled-text;
-                horizontal-alignment: center;
-                overflow: elide;
+            // The icon stands beside the word, both centred over the hint.
+            HorizontalLayout {
+                spacing: Theme.space-sm * root.s;
+                alignment: center;
+
+                if !root.narrow: VerticalLayout {
+                    alignment: center;
+                    Icon {
+                        name: IconName.stop;
+                        color: root.enabled ? Theme.stop : Theme.control-disabled-text;
+                        size: Theme.icon-size-small * root.s;
+                    }
+                }
+
+                Text {
+                    max-width: root.word-room;
+                    text: root.text;
+                    font-size: min(root.font-size, root.word-room / (max(1, root.text.character-count) * 0.62));
+                    font-weight: Theme.weight-heavy;
+                    color: root.enabled ? Theme.stop : Theme.control-disabled-text;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
             }
 
             // One line where it fits at up to a fifth smaller; else it wraps inside the button.

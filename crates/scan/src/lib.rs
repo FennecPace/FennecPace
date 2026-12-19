@@ -1,9 +1,10 @@
 //! `fennecpace-scan`: inspects a Bluetooth fitness machine and writes everything it exposes to
 //! one versioned JSON file, plus a short summary on stdout.
 //!
-//! The report is meant mainly for an AI agent that sets the app up for the machine and fixes
-//! the codec, secondarily for a person. Raw bytes are always kept as hex next to every decoded
-//! value, and decode errors are recorded verbatim instead of stopping the run.
+//! The report has to be enough to set the app up for the machine and to correct the codec
+//! without having the machine at hand, so it is made to be read by programs first. Raw bytes
+//! are always kept as hex next to every decoded value, and decode errors are recorded verbatim
+//! instead of stopping the run.
 //!
 //! # Run
 //!
@@ -81,6 +82,8 @@
 //! classification      { outcome "A"|"B"|"C"|"D"|"undetermined", summary, read_only,
 //!                       evidence[], feature_claims { speed_target, inclination_target } }
 //! errors[]            { step, message }
+//! link_trace[]        one line of text per step of the Bluetooth layer, with its duration and
+//!                       result; empty for the simulator
 //! ```
 //!
 //! Treadmill Data check: `expected_length` is what the flags announce under the current GATT

@@ -15,17 +15,17 @@ export enum RowMode { wide, two-line, three-line, stacked }
 // Columns of the one-line step table, shared by the header and the rows. Compact widths scale
 // with `Theme.zoom` like the compact tokens.
 export global Columns {
-    out property <length> kind: Theme.dense ? 104px * Theme.zoom : 130px;
-    out property <length> end-mode: Theme.dense ? 92px * Theme.zoom : 118px;
-    out property <length> end-value: Theme.dense ? 76px * Theme.zoom : 96px;
-    out property <length> target-mode: Theme.dense ? 84px * Theme.zoom : 108px;
-    out property <length> target-value: Theme.dense ? 70px * Theme.zoom : 90px;
-    out property <length> belt: Theme.dense ? 140px * Theme.zoom : 170px;
-    out property <length> incline: Theme.dense ? 80px * Theme.zoom : 100px;
-    out property <length> note: Theme.dense ? 240px * Theme.zoom : 300px;  // at least
+    out property <length> kind: (Theme.dense ? 104px : 130px) * Theme.zoom;
+    out property <length> end-mode: (Theme.dense ? 92px : 118px) * Theme.zoom;
+    out property <length> end-value: (Theme.dense ? 76px : 96px) * Theme.zoom;
+    out property <length> target-mode: (Theme.dense ? 84px : 108px) * Theme.zoom;
+    out property <length> target-value: (Theme.dense ? 70px : 90px) * Theme.zoom;
+    out property <length> belt: (Theme.dense ? 140px : 170px) * Theme.zoom;
+    out property <length> incline: (Theme.dense ? 80px : 100px) * Theme.zoom;
+    out property <length> note: (Theme.dense ? 240px : 300px) * Theme.zoom;  // at least
     // At most: a note is a few words; the spare width of a wide table goes after it, before the
     // row tools, which keep their place at the right end.
-    out property <length> note-max: Theme.dense ? 400px * Theme.zoom : 440px;
+    out property <length> note-max: (Theme.dense ? 400px : 440px) * Theme.zoom;
     out property <length> tools: 3 * Theme.height-sm + 2 * Theme.space-xs;
     out property <length> stripe: Theme.space-xs;
     out property <length> indent: Theme.space-xl;
@@ -35,7 +35,7 @@ export global Columns {
     // three).
     out property <length> wide-min: kind + end-mode + end-value + target-mode + target-value + belt + incline
         + note + tools + stripe + indent + 12 * Theme.space-sm;
-    out property <length> two-line-min: Theme.dense ? 560px * Theme.zoom : 640px;
+    out property <length> two-line-min: (Theme.dense ? 560px : 640px) * Theme.zoom;
 }
 
 // Move up, move down, remove: small ghost icon buttons.
@@ -96,7 +96,7 @@ export global EditorText {
 // One line of the editor: a step, or the header of a repeat group. Wide: one line on the shared
 // columns. Two-line: kind, end, length, belt, tools / target, value, incline, note. Three-line
 // (narrow editor): kind, end, length, tools / target, value, incline, belt / note. Stacked (phone
-// card): two fields per line, then the incline and the note on a line each, the tools last.
+// card): two fields per line, the tools last.
 export component EditorLine inherits VerticalLayout {
     in property <EditorRow> data;
     in property <bool> read-only;
@@ -112,6 +112,8 @@ export component EditorLine inherits VerticalLayout {
     callback add-to-repeat();
     // "Repeat in repeat": shown on a top-level group's header.
     callback add-repeat-in();
+    // "Split rounds": on a top-level group of two rounds or more.
+    callback split();
     callback move(int);
     callback remove();
     // A field of this line got the keyboard focus.
@@ -147,7 +149,7 @@ export component EditorLine inherits VerticalLayout {
         Rectangle {
             row: 0;
             col: 0;
-            rowspan: root.at(1, 2, 3, 5);
+            rowspan: root.at(1, 2, 3, 4);
             width: Columns.stripe;
             border-radius: Columns.stripe / 2;
             background: StepColors.of(root.data.step-kind);
@@ -281,8 +283,6 @@ export component EditorLine inherits VerticalLayout {
         HorizontalLayout {
             row: root.at(0, 1, 1, 3);
             col: root.at(7, 3, 3, 1);
-            // Stacked: a line of its own.
-            colspan: root.at(1, 1, 1, 2);
             min-width: root.fixed(Columns.incline);
             max-width: root.cap(Columns.incline);
             preferred-width: root.fixed(Columns.incline);
@@ -292,8 +292,8 @@ export component EditorLine inherits VerticalLayout {
             TextField {
                 label: "Incline";
                 value: root.data.incline-text;
-                placeholder: "keep";
-                align: TextHorizontalAlignment.right;
+                placeholder: root.stacked ? "Keep incline" : "keep";
+                align: root.stacked ? TextHorizontalAlignment.left : TextHorizontalAlignment.right;
                 enabled: !root.read-only;
                 edited(t) => {
                     root.typing(EditorField.incline, t);
@@ -315,15 +315,15 @@ export component EditorLine inherits VerticalLayout {
         }
 
         TextField {
-            // Stacked: the last field, over the whole line.
-            row: root.at(0, 1, 2, 4);
-            col: root.at(8, 4, 1, 1);
-            colspan: root.at(1, 2, 4, 2);
+            // Stacked: beside the incline.
+            row: root.at(0, 1, 2, 3);
+            col: root.at(8, 4, 1, 2);
+            colspan: root.at(1, 2, 4, 1);
             min-width: root.fixed(Columns.note);
             max-width: root.wide ? Columns.note-max : 100000px;
             label: "Note";
             value: root.data.note;
-            placeholder: "note";
+            placeholder: root.stacked ? "Note" : "note";
             enabled: !root.read-only;
             edited(t) => {
                 root.typing(EditorField.note, t);
@@ -346,7 +346,7 @@ export component EditorLine inherits VerticalLayout {
         }
 
         if !root.read-only: RowTools {
-            row: root.at(0, 0, 0, 5);
+            row: root.at(0, 0, 0, 4);
             col: root.at(10, 5, 4, 1);
             colspan: root.at(1, 1, 1, 2);
             what: "step";
@@ -460,10 +460,21 @@ export component EditorLine inherits VerticalLayout {
             if !root.data.in-outer: Button {
                 size: ButtonSize.small;
                 icon: IconName.repeat;
-                text: !root.data.outer ? "Repeat this" : root.stacked ? "Repeat" : "Repeat in repeat";
+                text: root.stacked ? "Repeat" : root.data.outer ? "Repeat in repeat" : "Repeat this";
                 label: root.data.outer ? "Repeat in repeat" : "Repeat this repeat";
                 clicked => {
                     root.add-repeat-in();
+                }
+            }
+
+            // Each round as steps of its own, to give every round its own speed and incline.
+            if !root.data.in-outer: Button {
+                size: ButtonSize.small;
+                text: root.stacked ? "Split" : "Split rounds";
+                label: "Split the rounds into steps of their own";
+                enabled: root.data.repeat-count > 1;
+                clicked => {
+                    root.split();
                 }
             }
         }
@@ -551,6 +562,7 @@ export component StepRows inherits VerticalLayout {
     in property <int> hover-row: -1;
     callback add-step-to-repeat(int);
     callback add-repeat-to-repeat(int);
+    callback split-rounds(int);
     callback remove(int, int);
     callback move(int, int, int);
     callback set-kind(int, int, StepKind);
@@ -617,7 +629,7 @@ export component StepRows inherits VerticalLayout {
                         ? root.zone-ranges[r.zone-index] + " · " + EditorText.belt(r)
                     : EditorText.belt(r);
                 subtitle-color: r.over-cap ? Theme.warning : Theme.text-muted;
-                tag: r.over-cap ? "over cap" : "";
+                tag: r.over-cap ? "Over limit" : "";
 
                 EditorLine {
                     data: r;
@@ -633,6 +645,7 @@ export component StepRows inherits VerticalLayout {
                     set-skip(on) => { root.set-skip-last-recovery(r.block, on); }
                     add-to-repeat => { root.add-step-to-repeat(r.block); }
                     add-repeat-in => { root.add-repeat-to-repeat(r.block); }
+                    split => { root.split-rounds(r.block); }
                     move(d) => { root.move(r.block, r.step, d); }
                     remove => { root.remove(r.block, r.step); }
                     focused => { root.focused(i); }
@@ -653,6 +666,7 @@ export component StepRows inherits VerticalLayout {
                 set-skip(on) => { root.set-skip-last-recovery(r.block, on); }
                 add-to-repeat => { root.add-step-to-repeat(r.block); }
                     add-repeat-in => { root.add-repeat-to-repeat(r.block); }
+                    split => { root.split-rounds(r.block); }
                 move(d) => { root.move(r.block, r.step, d); }
                 remove => { root.remove(r.block, r.step); }
                 focused => { root.focused(i); }
@@ -662,7 +676,7 @@ export component StepRows inherits VerticalLayout {
 }
 
 // Status of the editor: a chip, the message (what blocks Start, or that all is fine) and
-// "Change caps". Fixed height, so a new message never moves what is under it. Phone
+// "Change limits". Fixed height, so a new message never moves what is under it. Phone
 // (`compact`): the message gets the full width under the chip and the button, two lines.
 export component EditorStatus inherits GridLayout {
     in property <bool> compact;
@@ -705,9 +719,8 @@ export component EditorStatus inherits GridLayout {
         alignment: center;
 
         Button {
-            text: "Change caps";
+            text: "Change limits";
             size: ButtonSize.small;
-            kind: ButtonKind.ghost;
             clicked => {
                 root.open-caps();
             }

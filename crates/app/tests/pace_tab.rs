@@ -205,7 +205,7 @@ const STEPS: [Step; 9] = [
         name: "open it again",
         act: |w, notes| {
             let interval = zone(w, INTERVAL);
-            if interval.range != "5:45–5:30 /km" || !interval.changes {
+            if interval.range != "5:30–5:45 /km" || !interval.changes {
                 notes.push(format!(
                     "changed without a confirmation: {}",
                     interval.range
@@ -243,7 +243,7 @@ const STEPS: [Step; 9] = [
                 && !interval.changes
                 && interval.range == format!("{} /km", interval.suggested)
                 // 7:00 at 106 to 115 % of its speed.
-                && interval.range == "6:36–6:05 /km"
+                && interval.range == "6:05–6:36 /km"
                 // The name the user gave stays; the range is the suggested one.
                 && zone(w, TEMPO).name == NEW_NAME
                 && !zone(w, TEMPO).changes

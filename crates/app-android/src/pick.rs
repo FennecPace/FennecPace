@@ -29,6 +29,8 @@ use jni::objects::{JObject, JString};
 use jni::{EnvUnowned, jni_sig, jni_str};
 use slint::android::AndroidApp;
 
+use crate::activity::call_activity;
+
 /// Largest document copied and read for an import: 128 MB. An export of 500 one-hour runs (the
 /// run bound) is 30 to 60 MB. `MAX_IMPORT_BYTES` in `MainActivity.kt` is the same number.
 pub const MAX_DOCUMENT_BYTES: u64 = 128 * 1024 * 1024;
@@ -98,17 +100,8 @@ fn answer(picked: Picked) {
 
 /// Calls `MainActivity.pickDataFile()`. Runs on the controller thread.
 fn open_picker(app: &AndroidApp) -> jni::errors::Result<()> {
-    let activity = app.activity_as_ptr().cast::<jni::sys::_jobject>();
-    jni::JavaVM::singleton()?.attach_current_thread(|env| {
-        // SAFETY: as in `share_file`: the glue keeps a global reference to the activity until
-        // `onDestroy` has been handled, and the controller is shut down before the event
-        // loop's thread returns.
-        #[allow(
-            unsafe_code,
-            reason = "the activity is only available as a raw reference"
-        )]
-        let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
-        env.call_method(&*activity, jni_str!("pickDataFile"), jni_sig!("()V"), &[])?;
+    call_activity(app, |env, activity| {
+        env.call_method(activity, jni_str!("pickDataFile"), jni_sig!("()V"), &[])?;
         Ok(())
     })
 }

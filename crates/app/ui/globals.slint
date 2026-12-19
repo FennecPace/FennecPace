@@ -21,7 +21,7 @@ import {
     StartConfirm, StepEnd, StepKind, StepState, Support, Targets, TargetKind, Telemetry, UnitSystem,
     WorkoutProgress, WorkoutSummary, EditorRow, EditorRowKind, EditorField, TargetMode, Density, ChartPoint,
     ChartMarker, ChartMarkerKind, Toast, HrZone, SpeedNote, Volume, CheckStage, CheckVerdict, Fact,
-    StepMark, TestRow, LogStatus, QuickAxis, QuickEdit, SteppedValue, EditorDraft, LeavePrompt,
+    TestRow, LogStatus, QuickAxis, QuickEdit, SteppedValue, EditorDraft, LeavePrompt,
 } from "types.slint";
 import { Watch, WatchTone, VoiceMessage, MuteConfirm } from "types.slint";
 import { LicenceRow } from "types.slint";
@@ -39,6 +39,13 @@ export global Nav {
     in-out property <bool> run-full-screen: true;
     // Phone run screen: page of the stats box (0 stats, 1 chart). UI state only.
     in-out property <int> run-phone-page: 0;
+    // What is open inside a page, here so that the system's Back can close it (see
+    // `AppRoot.go-back`); closed when its page is left. The phone's run detail and workout
+    // editor, the replay's speed sheet and the quick button sheet of Settings.
+    in-out property <bool> history-detail: false;
+    in-out property <bool> replay-speed: false;
+    in-out property <bool> workout-editor: false;
+    in-out property <bool> quick-buttons: false;
 }
 
 // Bluetooth devices and the treadmill link.
@@ -144,7 +151,7 @@ export global Run {
         { value: 1100, label: "long" },
         { value: 1200, label: "tempo" },
         { value: 1400, label: "fast" },
-        { value: 2000, label: "over cap", locked: true },
+        { value: 2000, label: "over limit", locked: true },
     ];
     in property <[QuickButton]> quick-inclines: [
         { value: 0 }, { value: 20 }, { value: 40, state: QuickState.reached }, { value: 50 },
@@ -326,7 +333,7 @@ export global Notices {
     };
     in property <CommandFailure> command-failure: {
         visible: false,
-        message: "Speed 12.0 km/h was not accepted: the machine answered \"control not permitted\".",
+        message: "Speed 12.0 km/h was not accepted: the treadmill answered \"control not permitted\".",
     };
 
     callback confirm-start();
@@ -508,13 +515,13 @@ export global Workouts {
     in property <int> selected-peak-speed: 1670;
     in property <bool> selected-within-limits: false;
     // Which step goes above which cap and is held there, "" when none.
-    in property <string> cap-message: "Step 2 (Run) asks 16.7 km/h; it is held at your speed cap of 12.0 km/h.";
+    in property <string> cap-message: "Step 2 (Run) asks 16.7 km/h; it is held at your speed limit of 12.0 km/h.";
     // Start is possible: the workout validates. Steps above the caps are held there.
     in property <bool> can-start: true;
     // The pace zones a step can ask for, in the order of the Pace tab.
     in property <[string]> zone-names: ["Recovery", "Easy", "Steady", "Tempo", "Threshold", "Interval", "Repetition", "Sprint"];
     // Each zone's pace range, as on the Pace tab; same order.
-    in property <[string]> zone-ranges: ["10:00–9:00 /km", "9:00–8:00 /km", "8:00–7:00 /km", "7:00–6:00 /km", "6:00–5:45 /km", "5:45–5:30 /km", "5:30–5:15 /km", "5:15–5:00 /km"];
+    in property <[string]> zone-ranges: ["9:00–10:00 /km", "8:00–9:00 /km", "7:00–8:00 /km", "6:00–7:00 /km", "5:45–6:00 /km", "5:30–5:45 /km", "5:15–5:30 /km", "5:00–5:15 /km"];
     // Problem with the name the user typed last ("" = fine).
     in property <string> name-error: "";
     // The selected workout in shorthand, for "Copy shorthand".
@@ -540,6 +547,10 @@ export global Workouts {
     // "Repeat in repeat" on a group's header: a repeat group goes into a new outer group, an
     // outer group gets one more repeat group.
     callback add-repeat-to-repeat(/* block */ int);
+    // "Split rounds" on a top-level group's header: each round becomes blocks of its own.
+    callback split-rounds(/* block */ int);
+    // Writes the incline that stands in for running outdoors into every step with a speed.
+    callback suggest-inclines();
     callback remove(/* block */ int, /* step */ int);
     callback move(/* block */ int, /* step */ int, /* -1 up, +1 down */ int);
     callback set-kind(int, int, StepKind);
@@ -796,7 +807,7 @@ export global Settings {
     in property <Density> density: Density.auto;
 
     // User caps and ramp rate (0.01 km/h per second). The machine maxima come from
-    // `Connection.capabilities`. The run screens show the caps as "your cap" labels only;
+    // `Connection.capabilities`. The run screens show the caps as "your limit" labels only;
     // clamping is the core's job.
     in property <int> cap-speed: 1200;
     in property <int> cap-incline: 100;
@@ -902,14 +913,14 @@ export global Settings {
     // or `hr-suggestion-note` says why there is none.
     in property <bool> pace-zones-on: true;
     in property <[PaceZoneRow]> pace-zones: [
-        { name: "Recovery", builtin: true, slow: "10:00", fast: "9:00", range: "10:00–9:00 /km", speeds: "6.0–6.7 km/h", mid-speed: 633 },
-        { name: "Easy", builtin: true, slow: "9:00", fast: "8:00", range: "9:00–8:00 /km", speeds: "6.7–7.5 km/h", mid-speed: 708 },
-        { name: "Steady", builtin: true, slow: "8:00", fast: "7:00", range: "8:00–7:00 /km", speeds: "7.5–8.6 km/h", mid-speed: 804 },
-        { name: "Tempo", builtin: true, slow: "7:00", fast: "6:00", range: "7:00–6:00 /km", speeds: "8.6–10.0 km/h", mid-speed: 929 },
-        { name: "Threshold", builtin: true, slow: "6:00", fast: "5:45", range: "6:00–5:45 /km", speeds: "10.0–10.4 km/h", mid-speed: 1022 },
-        { name: "Interval", builtin: true, slow: "5:45", fast: "5:30", range: "5:45–5:30 /km", speeds: "10.4–10.9 km/h", mid-speed: 1067 },
-        { name: "Repetition", builtin: true, slow: "5:30", fast: "5:15", range: "5:30–5:15 /km", speeds: "10.9–11.4 km/h", mid-speed: 1117 },
-        { name: "Sprint", builtin: true, slow: "5:15", fast: "5:00", range: "5:15–5:00 /km", speeds: "11.4–12.0 km/h", mid-speed: 1171 },
+        { name: "Recovery", builtin: true, slow: "10:00", fast: "9:00", range: "9:00–10:00 /km", speeds: "6.7–6.0 km/h", mid-speed: 633 },
+        { name: "Easy", builtin: true, slow: "9:00", fast: "8:00", range: "8:00–9:00 /km", speeds: "7.5–6.7 km/h", mid-speed: 708 },
+        { name: "Steady", builtin: true, slow: "8:00", fast: "7:00", range: "7:00–8:00 /km", speeds: "8.6–7.5 km/h", mid-speed: 804 },
+        { name: "Tempo", builtin: true, slow: "7:00", fast: "6:00", range: "6:00–7:00 /km", speeds: "10.0–8.6 km/h", mid-speed: 929 },
+        { name: "Threshold", builtin: true, slow: "6:00", fast: "5:45", range: "5:45–6:00 /km", speeds: "10.4–10.0 km/h", mid-speed: 1022 },
+        { name: "Interval", builtin: true, slow: "5:45", fast: "5:30", range: "5:30–5:45 /km", speeds: "10.9–10.4 km/h", mid-speed: 1067 },
+        { name: "Repetition", builtin: true, slow: "5:30", fast: "5:15", range: "5:15–5:30 /km", speeds: "11.4–10.9 km/h", mid-speed: 1117 },
+        { name: "Sprint", builtin: true, slow: "5:15", fast: "5:00", range: "5:00–5:15 /km", speeds: "12.0–11.4 km/h", mid-speed: 1171 },
     ];
     in property <bool> pace-can-add: true;
     in property <string> pace-unit: "/km";
@@ -1264,10 +1275,9 @@ export global Check {
 // Developer) and the debug export (always offered).
 // The log only observes; nothing here reaches the treadmill.
 export global Troubleshooting {
-    // The feature is on: Settings shows the section.
-    in property <bool> enabled: false;
     // "Record session logs" is on.
     in property <bool> recording: false;
+    callback set-recording(bool);
     // What the run screen's chip shows.
     in property <LogStatus> status: LogStatus.off;
     in property <bool> exporting: false;
@@ -1275,7 +1285,6 @@ export global Troubleshooting {
     // Where the zip went, or why it could not be written. Empty: nothing to say.
     in property <string> export-message: "";
 
-    callback set-recording(bool);
     // Builds the debug zip and hands it to the platform (a file on the desktop, the share
     // sheet on a phone).
     callback export-debug();
@@ -1325,5 +1334,7 @@ export global Updates {
     callback set-enabled(bool);
     callback check-now();
     callback open-page();
+    // The invitation to the project's Discord server.
+    callback open-discord();
     callback update-now();
 }

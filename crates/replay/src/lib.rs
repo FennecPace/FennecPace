@@ -16,7 +16,7 @@
 //! A crate above both keeps the simulator free of the log format and keeps the replay out of
 //! every normal build.
 //!
-//! # Replaying a tester's log
+//! # Replaying a recorded log
 //!
 //! ```no_run
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {

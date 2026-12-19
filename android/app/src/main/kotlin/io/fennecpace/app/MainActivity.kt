@@ -75,7 +75,7 @@ class MainActivity : NativeActivity() {
         if (Build.VERSION.SDK_INT >= 33) {
             // Above the default priority: on Android 14+ the Slint backend registers its own
             // callback, which finishes the activity when the UI does not use the Back key.
-            val callback = OnBackInvokedCallback { leaveForBackground() }
+            val callback = OnBackInvokedCallback { goBack() }
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_OVERLAY,
                 callback,
@@ -166,7 +166,7 @@ class MainActivity : NativeActivity() {
 
     @Deprecated("Android 12 and older only; newer versions use the OnBackInvokedCallback")
     override fun onBackPressed() {
-        leaveForBackground()
+        goBack()
     }
 
     override fun onRequestPermissionsResult(
@@ -207,7 +207,25 @@ class MainActivity : NativeActivity() {
     /** A [RunState]. Main thread only. */
     private var runState = RunState.NONE
 
-    /** Back. It never ends the app; during a run the small window stays. */
+    /**
+     * Back: inside the app first. The library answers with [leaveApp] when there is nothing to
+     * go back to; while it has no window, Back leaves at once.
+     */
+    private fun goBack() {
+        if (!nativeBack()) {
+            leaveForBackground()
+        }
+    }
+
+    /** Called from native code, on its thread: Back had nothing to go back to. */
+    @Suppress("unused")
+    fun leaveApp() {
+        runOnUiThread { leaveForBackground() }
+    }
+
+    private external fun nativeBack(): Boolean
+
+    /** Leaves the app without ending it; during a run the small window stays. */
     private fun leaveForBackground() {
         if (!enterSmallWindow()) {
             moveTaskToBack(true)
@@ -415,7 +433,11 @@ class MainActivity : NativeActivity() {
             when {
                 engine == null -> {
                     ttsPending = text
-                    tts = TextToSpeech(this) { status -> runOnUiThread { onSpeechReady(status) } }
+                    // Posted, never called at once: without an engine the constructor itself
+                    // reports the failure, before [tts] is set.
+                    tts = TextToSpeech(this) { status ->
+                        Handler(Looper.getMainLooper()).post { onSpeechReady(status) }
+                    }
                 }
                 !ttsReady -> ttsPending = text
                 else -> say(engine, text)
@@ -887,12 +909,6 @@ class MainActivity : NativeActivity() {
 
         /** Numbers the copies of opened files within this process. */
         val openedCount = AtomicLong()
-
-        /**
-         * Whether [name] ends in `.fpworkouts` (any case) after a name of at least one
-         * character: the rule of `is_workout_file_name` in `crates/app/src/workout_file.rs`.
-         */
-        fun isWorkoutFileName(name: String): Boolean = openedExtension(name) == WORKOUT_EXTENSION
 
         /** A run file's extension: `EXTENSION` in `crates/app/src/run_file.rs`. */
         const val RUN_EXTENSION = "fprun"

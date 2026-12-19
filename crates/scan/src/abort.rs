@@ -1,5 +1,5 @@
 //! A one-way "stop now" signal, set by Ctrl-C, checked before every control point write and
-//! raced against every wait.
+//! raced against the inspection's reads and subscriptions and every wait for a notification.
 
 use tokio::sync::watch;
 

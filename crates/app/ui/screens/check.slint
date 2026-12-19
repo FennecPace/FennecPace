@@ -242,13 +242,11 @@ export component CheckScreen inherits Rectangle {
     // The sheet that sends the user to the treadmill's console. It goes by itself.
     property <bool> console-sheet: root.testing && root.test-console != ConsoleAsk.nothing
         && !root.close-confirm.visible && !root.test-question;
-    // Checking or failed, on a window (not a phone): little content, see the layout.
-    property <bool> short: !root.compact && (root.checking || root.stage == CheckStage.failed);
     property <bool> has-result: root.stage == CheckStage.result;
     // From the window width, not from this element (that would loop through the layout).
     property <length> column-w: min(Theme.window-width - 2 * Theme.space-page, Theme.reading-width);
     property <length> side: (root.width - root.column-w) / 2;
-    property <length> sheet-w: root.compact ? root.width : min(root.width - 2 * Theme.space-page, Theme.reading-width * 0.75);
+    property <length> sheet-w: min(root.width - 2 * Theme.space-page, Theme.reading-width * 0.75);
     // The row with Stop during the test. Sheets never cover it.
     property <length> stop-row-h: Theme.height-lg;
     property <length> sheet-area-h: root.testing ? root.height - root.stop-row-h - 2 * Theme.space-md : root.height;
@@ -263,14 +261,9 @@ export component CheckScreen inherits Rectangle {
     VerticalLayout {
         padding-left: root.side;
         padding-right: root.side;
-        padding-top: Theme.space-md;
+        padding-top: Theme.space-page-top;
         padding-bottom: Theme.space-md;
-        spacing: Theme.space-md;
-
-        // A short stage in a tall window: the group sits in the middle, its button under it.
-        if root.short: Rectangle {
-            vertical-stretch: 1;
-        }
+        spacing: Theme.gap;
 
         PageHeader {
             title: "Check my treadmill";
@@ -278,10 +271,8 @@ export component CheckScreen inherits Rectangle {
         }
 
         ScrollColumn {
-            vertical-stretch: root.short ? 0 : 1;
+            vertical-stretch: 1;
             inner-spacing: Theme.space-lg;
-            // The panels end where the buttons under them end; the thumb lies over the edge.
-            thumb-gutter: 0;
 
             // ------------------------------------------------------ read-only check running
             if root.checking: Panel {
@@ -628,11 +619,6 @@ export component CheckScreen inherits Rectangle {
                 root.stop();
             }
         }
-
-        // A little above the middle reads as centred.
-        if root.short: Rectangle {
-            vertical-stretch: 1.5;
-        }
     }
 
     // -------------------------------------------------------------- sheets
@@ -646,6 +632,8 @@ export component CheckScreen inherits Rectangle {
         y: 0;
         height: root.sheet-area-h;
         alignment: root.compact ? end : center;
+        // During the test the sheet stands clear of the Stop row already.
+        padding-bottom: root.compact && !root.testing ? Theme.space-md : 0;
         padding-left: (root.width - root.sheet-w) / 2;
         padding-right: self.padding-left;
 

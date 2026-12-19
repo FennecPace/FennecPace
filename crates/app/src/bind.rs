@@ -367,7 +367,9 @@ fn notices(w: &ui::AppWindow, n: &view::NoticesView, p: Option<&view::NoticesVie
             belt_incline: c.belt_incline,
             first_speed: c.first_speed,
             first_incline: c.first_incline,
+            first_end: c.first_end.into(),
             first_duration_s: c.first_duration_s,
+            first_distance_m: c.first_distance_m,
             peak_speed: c.peak_speed,
             peak_incline: c.peak_incline,
             cap_speed: c.cap_speed,
@@ -402,7 +404,9 @@ fn notices(w: &ui::AppWindow, n: &view::NoticesView, p: Option<&view::NoticesVie
             step_number: r.step_number,
             step_speed: r.step_speed,
             step_incline: r.step_incline,
+            step_end: r.step_end.into(),
             step_remaining_s: r.step_remaining_s,
+            step_remaining_m: r.step_remaining_m,
             writes: model(&r.writes, |w| ui::PendingWrite {
                 target: w.target.into(),
                 from: w.from,
@@ -754,7 +758,6 @@ fn troubleshooting(
 ) {
     let g = w.global::<ui::Troubleshooting>();
     sync!(p, n, g {
-        enabled => set_enabled,
         recording => set_recording,
         status => set_status,
         exporting => set_exporting,
@@ -1128,6 +1131,10 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(Workouts, on_add_repeat_to_repeat, |block| {
         UiIntent::AddRepeatToRepeat(block)
     });
+    on!(Workouts, on_split_rounds, |block| UiIntent::SplitRounds(
+        block
+    ));
+    on!(Workouts, on_suggest_inclines, || UiIntent::SuggestInclines);
     on!(Workouts, on_remove, |block, step| UiIntent::RemoveRow {
         block,
         step
@@ -1377,6 +1384,7 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(Updates, on_set_enabled, |on| UiIntent::SetCheckUpdates(on));
     on!(Updates, on_check_now, || UiIntent::CheckForUpdates);
     on!(Updates, on_open_page, || UiIntent::OpenReleasePage);
+    on!(Updates, on_open_discord, || UiIntent::OpenDiscord);
     on!(Updates, on_update_now, || UiIntent::UpdateNow);
     on!(SafetyNotice, on_agree_clicked, || {
         UiIntent::AgreeSafetyNotice

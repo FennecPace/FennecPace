@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds fennecpace-<label>-1.x86_64.rpm from already built release binaries, with rpmbuild.
-# CI runs it in a Fedora container (see .github/workflows/ci.yml); any host with rpmbuild and
+# CI runs it on its Debian runner (see .github/workflows/ci.yml); any host with rpmbuild and
 # desktop-file-utils works. No root needed.
 #
 #   packaging/rpm/build-rpm.sh [BINDIR] [OUTDIR]

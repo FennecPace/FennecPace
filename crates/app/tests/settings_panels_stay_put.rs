@@ -105,6 +105,7 @@ const TABS: [&[(&str, usize)]; 7] = [
     &[
         ("version", 1),
         ("update-checks", 1),
+        ("discord", 1),
         ("licences", 1),
         ("safety", 1),
         ("developer", 1),

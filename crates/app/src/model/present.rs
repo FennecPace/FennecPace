@@ -886,6 +886,11 @@ impl App {
             first_incline: first
                 .and_then(|info| info.incline)
                 .map_or(0, |i| int(i.deci_percent().min(hold.incline))),
+            first_end: first.map_or(view::StepEnd::Open, |info| workouts::step_end(info.end)),
+            first_distance_m: first.map_or(0, |info| match info.end {
+                StepEnd::Distance(d) => int(d.metres()),
+                StepEnd::Time(_) | StepEnd::Open => 0,
+            }),
             first_duration_s: first.map_or(0, |info| match info.end {
                 StepEnd::Time(t) => secs(t),
                 StepEnd::Distance(_) | StepEnd::Open => 0,
@@ -945,9 +950,12 @@ impl App {
                 sheet.step_number = int(info.index).saturating_add(1);
                 sheet.step_speed = info.speed.speed().map_or(0, |s| int(s.centi_kmh()));
                 sheet.step_incline = info.incline.map_or(0, |i| int(i.deci_percent()));
+                sheet.step_end = workouts::step_end(info.end);
             }
-            if let Remaining::Time(left) = snapshot.step_remaining {
-                sheet.step_remaining_s = secs(left);
+            match snapshot.step_remaining {
+                Remaining::Time(left) => sheet.step_remaining_s = secs(left),
+                Remaining::Distance(left) => sheet.step_remaining_m = int(left.metres()),
+                Remaining::Open => {}
             }
         }
         sheet

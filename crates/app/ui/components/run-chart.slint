@@ -150,7 +150,9 @@ export component RunChart inherits Rectangle {
     property <bool> zones-on: root.show-hr && root.show-zones && root.hr-zones.length >= 5;
     property <int> last: root.points.length - 1;
     property <int> t-end: max(60, root.points.length > 0 ? root.points[root.last].t-s : 0);
-    property <length> pad: Theme.space-md;
+    // A box as low as one stat tile (a short phone): the curves alone, no legend.
+    property <bool> bare: root.height < 90px;
+    property <length> pad: root.bare ? Theme.space-sm : Theme.space-md;
     property <length> label-size: root.font-size * 0.85;
     // Heart rate leads: a thick curve (about 2.5 px at the default size); speed and incline
     // step back to thinner lines while it is drawn.
@@ -161,7 +163,7 @@ export component RunChart inherits Rectangle {
     property <length> legend-row: root.font-size + Theme.space-sm;
     // The scale note gets a line of its own when the keys and it do not fit side by side.
     property <bool> narrow: root.width < 40 * root.label-size;
-    property <length> legend-h: root.narrow ? 2 * root.legend-row : root.legend-row;
+    property <length> legend-h: root.bare ? 0 : root.narrow ? 2 * root.legend-row : root.legend-row;
     // Too narrow for the three keys in full (the chart beside the stats at 1024 x 768): the
     // heart-rate key drops "· zones", the bands name themselves at the right.
     property <bool> tight: root.width < 30 * root.label-size;
@@ -284,7 +286,7 @@ export component RunChart inherits Rectangle {
     }
 
     // Legend: only the series that are drawn.
-    HorizontalLayout {
+    if !root.bare: HorizontalLayout {
         x: root.pad;
         y: root.pad;
         width: root.width - 2 * root.pad;
@@ -321,7 +323,7 @@ export component RunChart inherits Rectangle {
         }
     }
 
-    if root.narrow: Caption {
+    if root.narrow && !root.bare: Caption {
         x: root.pad;
         y: root.pad + root.legend-row;
         height: root.legend-row;

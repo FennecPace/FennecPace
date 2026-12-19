@@ -87,11 +87,11 @@ impl Rig {
         let counter = Rc::clone(&stops);
         run.on_stop(move || counter.set(counter.get() + 1));
         mock_elapsed_time(Duration::from_millis(1));
-        // Phone: the row is 64 high with 12 around it, Stop takes 36 % of its width.
+        // Phone: the row is 64 high, 16 from the sides and 12 from the bottom; Stop takes 36 % of its width.
         // Desktop: Stop is the last control of the right column.
         let (centre, stop_height) = if width < 760.0 {
             (
-                LogicalPosition::new(width - 12.0 - 0.18 * (width - 24.0), height - 44.0),
+                LogicalPosition::new(width - 16.0 - 0.18 * (width - 32.0), height - 44.0),
                 64.0,
             )
         } else {

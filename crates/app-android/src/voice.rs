@@ -19,9 +19,11 @@ use std::sync::{Arc, PoisonError, RwLock};
 use fennecpace::model::Volume;
 use fennecpace::sound::VoiceSink;
 use fennecpace::speech::{self, Speaker};
-use jni::objects::{JObject, JValue};
+use jni::objects::JValue;
 use jni::{jni_sig, jni_str};
 use slint::android::AndroidApp;
+
+use crate::activity::call_activity;
 
 /// Extra time the focus is held after a sentence's samples: the output's own buffer.
 const DUCK_TAIL_MS: i64 = 300;
@@ -90,18 +92,10 @@ fn duck_for(app: &AndroidApp, ms: i64) -> jni::errors::Result<()> {
     if !*open {
         return Ok(());
     }
-    let activity = app.activity_as_ptr().cast::<jni::sys::_jobject>();
-    jni::JavaVM::singleton()?.attach_current_thread(|env| {
-        // SAFETY: as in `android::speak`: the glue keeps a global reference to the activity
-        // until `onDestroy` has been handled; `open` is held for the call, and `close` runs
-        // before the event loop's thread returns.
-        #[allow(
-            unsafe_code,
-            reason = "the activity is only available as a raw reference"
-        )]
-        let activity = unsafe { env.as_cast_raw::<JObject>(&activity)? };
+    // `open` is held for the call: `close` waits for it.
+    call_activity(app, |env, activity| {
         env.call_method(
-            &*activity,
+            activity,
             jni_str!("duckFor"),
             jni_sig!("(J)V"),
             &[JValue::Long(ms)],
