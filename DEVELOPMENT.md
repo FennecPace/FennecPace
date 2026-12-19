@@ -86,4 +86,5 @@ FENNECPACE_RENDER_DIR=help/images cargo test -p fennecpace --test screenshots --
 
 ## CI and releases
 
-CI checks every push to `main`. Releases are built and published from tags.
+CI checks every push to `main` and every pull request; for a pull request from outside a maintainer
+has to start the run first. Releases are built and published from tags.

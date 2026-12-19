@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds fennecpace-<label>-windows-x86_64-setup.exe from already built Windows programs, with
-# NSIS 3 (`makensis`). Runs on Linux (cross-built programs, as in CI) and on Windows (Git Bash).
+# NSIS 3 (`makensis`). Runs on Windows (Git Bash, as in CI) and on Linux (cross-built programs).
 #
 #   packaging/windows/build-installer.sh [BINDIR] [OUTDIR]
 #

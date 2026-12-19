@@ -1,28 +1,25 @@
 # Packaging
 
-How FennecPace is packaged, for maintainers. CI (`.github/workflows/ci.yml`) runs only on `main` and
-on tags: a push to `main` is checked, with no packages; a tag `vX.Y.Z` is checked, packaged and
-published as a GitHub release with `SHA256SUMS`. A run started by hand on any branch builds
-every package and leaves them in a directory on the runner. Every package can also be built
-on a Linux machine, see "Building locally".
+How FennecPace is packaged, for maintainers. CI (`.github/workflows/ci.yml`) runs on `main`, on
+tags and on pull requests: a push to `main` and a pull request are checked, with no packages; a tag
+`vX.Y.Z` is checked, packaged and published as a GitHub release with `SHA256SUMS`. A run started by
+hand on any branch builds every package and keeps them with the run for 14 days. Every package can
+also be built on a Linux machine, see "Building locally".
 
-Every job runs on the project's own runner, a Debian 13 machine (label `agent-box`), which
-costs no runner minutes. All Linux packages are made from **one** release build there; the
-Windows packages from one cross build (`cargo xwin`, target `x86_64-pc-windows-msvc`).
-Nothing is compiled twice. The runner sets, in its own environment and not in the workflow:
-`CARGO_TARGET_DIR`, `PKG_CONFIG_PATH` and `PKG_CONFIG_SYSROOT_DIR` (ALSA headers),
-`LD_LIBRARY_PATH`, `PACKAGING_TOOLS_BIN` (makensis, rpmbuild, mksquashfs, bsdtar), `NSISDIR`,
-`RPM_CONFIGDIR`, `DEB_SHLIBDEPS_ARGS`, `WINDOWS_CROSS_BIN` (the LLVM tools `cargo xwin`
-needs), `ANDROID_HOME` and `JAVA_HOME`. It has no root and no containers: CI lists each
-package and checks its contents, and installs none.
+Every job runs on GitHub's machines, none on a machine of the project. A pull request from outside
+waits until a maintainer approves its run, and it never sees a secret. All Linux packages are made
+from **one** release build on Ubuntu 24.04; the Arch and RPM packages are put together in containers
+of those distributions. The Windows packages come from one build on Windows. CI installs the Debian,
+Arch and RPM packages and the Windows installer, runs the command line tools, and on Windows
+uninstalls again.
 
 | File | Platform | Built by |
 |---|---|---|
 | `fennecpace-<label>-linux-x86_64.tar.gz` | Linux, plain archive | CI shell step |
-| `fennecpace_<label>_amd64.deb` | Debian 13+, Ubuntu 25.04+ | `linux/build-deb.sh` |
+| `fennecpace_<label>_amd64.deb` | Debian 13+, Ubuntu 24.04+ | `linux/build-deb.sh` |
 | `fennecpace-<label>-x86_64.AppImage` | other Linux distributions | `linux/build-appimage.sh` |
 | `fennecpace-<arch>-1-x86_64.pkg.tar.zst` | Arch Linux | `arch/build-package.sh` + `arch/PKGBUILD` |
-| `fennecpace-<label>-1.x86_64.rpm` | Fedora 42+ | `rpm/build-rpm.sh` + `rpm/fennecpace.spec` |
+| `fennecpace-<label>-1.x86_64.rpm` | Fedora 40+ | `rpm/build-rpm.sh` + `rpm/fennecpace.spec` |
 | `fennecpace-<label>-windows-x86_64.zip` | Windows, plain archive | CI shell step |
 | `fennecpace-<label>-windows-x86_64-setup.exe` | Windows 10/11 x64 installer | `windows/build-installer.sh` (NSIS 3) |
 | `fennecpace-<label>-android-arm64.apk` | Android 8.0+ (API 26), arm64 phones | `android/` Gradle project, see `android/README.md` |
@@ -224,35 +221,29 @@ rows of `components.tsv` with what Gradle resolves (`generate.py check-gradle`).
 
 ### glibc floor
 
-The Linux binaries come from the project's runner, Debian 13 (glibc 2.41). dpkg and rpm turn
-the highest glibc reference of the binaries into a requirement, so the package managers
-enforce the floor. A distribution with an older glibc cannot install or run them:
+The Linux binaries come from Ubuntu 24.04 (glibc 2.39). dpkg and rpm turn the highest glibc
+reference of the binaries into a requirement, so the package managers enforce the floor. A
+distribution with an older glibc cannot install or run them:
 
 | Distribution | glibc | Installs |
 |---|---|---|
 | Debian 13 | 2.41 | yes |
-| Ubuntu 25.04 and newer | 2.41 and newer | yes |
-| Ubuntu 24.04 | 2.39 | **no** |
-| Fedora 42 and newer | 2.41 and newer | yes |
-| RHEL / Alma / Rocky 10 | 2.39 | **no** |
+| Debian 12 | 2.36 | **no** |
+| Ubuntu 24.04 and newer | 2.39 and newer | yes |
+| Fedora 40 and newer | 2.39 and newer | yes |
+| RHEL / Alma / Rocky 10 | 2.39 | yes |
+| RHEL / Alma / Rocky 9 | 2.34 | **no** |
 | Arch Linux | 2.44 | yes |
 
-Up to 0.1.0 the binaries came from an Ubuntu 24.04 machine (glibc 2.39). Supporting older
-distributions again would need the binaries built against an older glibc. Not done.
+Release 0.4.0 was built on Debian 13 and needs glibc 2.41.
 
 ## Not verified yet
 
-- **The built-in voice on Windows**: cross-built and linked, never run on Windows; the DLL load
-  and the SAPI fallback without the Visual C++ runtime are first checked by hand.
-
-- **Windows installer**: built with NSIS on Linux and its contents listed, never run on
-  Windows: CI cross-builds it and cannot run it. Unsigned: SmartScreen
-  warns ("Windows protected your PC", *More info* > *Run anyway*). NSIS (zlib licence) allows
-  distributing installers for any software, GPL included; the installer is a separate program
-  and does not link FennecPace.
-- **Installing the Linux packages**: CI builds the deb, RPM and Arch package with dpkg, rpm
-  4.20.1 and makepkg 7.1.0 on Debian and checks their contents; it installs none. `apt install`,
-  `dnf install` and `pacman -U` are first checked by hand.
+- **The built-in voice on Windows**: built and installed in CI, never heard; the DLL load and the
+  SAPI fallback without the Visual C++ runtime are first checked by hand.
+- **Windows warning**: the installer is unsigned, so SmartScreen warns ("Windows protected your PC",
+  *More info* > *Run anyway*). NSIS (zlib licence) allows distributing installers for any software,
+  GPL included; the installer is a separate program and does not link FennecPace.
 - **Unsigned RPM on Fedora 45**: Fedora 45 plans to make rpm enforce signatures. If `dnf install
   ./fennecpace-*.rpm` refuses, use `dnf install --nogpgcheck ./fennecpace-*.rpm` or sign the
   packages.
@@ -260,7 +251,7 @@ distributions again would need the binaries built against an older glibc. Not do
   `fuse3`); without it run `./fennecpace-*.AppImage --appimage-extract-and-run`. The tools run
   with the tool name as first argument (`./fennecpace-*.AppImage fennecpace-scan --help`) or
   through a link named `fennecpace-scan` / `fennecpace-dev`.
-- **The desktop app's window** was never opened from a package (no display on the build host).
+- **The desktop app's window** was never opened from a package in CI (no display there).
   For docks and task bars to match the window to the desktop entry, the app calls
   `slint::set_xdg_app_id("fennecpace")` before it shows its window (`crates/app/src/lib.rs`;
   Wayland app id and X11 window class; the desktop entry says `StartupWMClass=fennecpace`).
