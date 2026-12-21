@@ -29,7 +29,7 @@ import { Updates } from "globals.slint";
 import { SafetyNotice } from "globals.slint";
 import { SafetyNoticeOverlay } from "screens/safety-notice.slint";
 import { WorkoutShare } from "globals.slint";
-import { WorkoutFileBusy, WorkoutFileChooser, WorkoutImportSheet } from "screens/workout-import.slint";
+import { WorkoutFileBusy, WorkoutFileChooser, WorkoutFormatSheet, WorkoutImportSheet } from "screens/workout-import.slint";
 
 // Phone layout when `phone` is set.
 export component AppRoot inherits Rectangle {
@@ -122,6 +122,10 @@ export component AppRoot inherits Rectangle {
         }
         if (WorkoutShare.review-open) {
             WorkoutShare.cancel();
+            return true;
+        }
+        if (WorkoutShare.format-open) {
+            WorkoutShare.cancel-format();
             return true;
         }
         if (WorkoutShare.choose-open) {
@@ -776,6 +780,14 @@ export component AppRoot inherits Rectangle {
                     }
                     ramp-lead: Settings.ramp-lead;
                     export-fit-on-finish: Settings.export-fit-on-finish;
+                    zwo-workouts: Settings.zwo-workouts;
+                    zwo-pace: Settings.zwo-pace;
+                    step-zwo-pace(steps) => {
+                        Settings.step-zwo-pace(steps);
+                    }
+                    type-zwo-pace(t) => {
+                        Settings.type-zwo-pace(t);
+                    }
                     cap-speed: Settings.cap-speed;
                     cap-incline: Settings.cap-incline;
                     ramp-rate: Settings.ramp-rate;
@@ -1175,7 +1187,7 @@ export component AppRoot inherits Rectangle {
 
     // ---------------------------------------------------------------- workout files
 
-    // Over the pages, never during a run: the desktop's chooser, the import sheet, and a note
+    // Over the pages, never during a run: the desktop's chooser, the import and export sheets, and a note
     // while a file is written or read.
     if !root.in-run && WorkoutShare.choose-open: WorkoutFileChooser {
         x: 0;
@@ -1204,6 +1216,17 @@ export component AppRoot inherits Rectangle {
         rows: WorkoutShare.rows;
         confirm-text: WorkoutShare.confirm-text;
         can-confirm: WorkoutShare.can-confirm;
+        zwo: WorkoutShare.review-zwo;
+        ten-km: WorkoutShare.ten-km;
+        ten-km-note: WorkoutShare.ten-km-note;
+        ten-km-error: WorkoutShare.ten-km-error;
+        pace-unit: Settings.pace-unit;
+        step-ten-km(steps) => {
+            WorkoutShare.step-ten-km(steps);
+        }
+        type-ten-km(t) => {
+            WorkoutShare.type-ten-km(t);
+        }
         set-ticked(i, on) => {
             WorkoutShare.set-ticked(i, on);
         }
@@ -1215,6 +1238,38 @@ export component AppRoot inherits Rectangle {
         }
         cancel => {
             WorkoutShare.cancel();
+        }
+    }
+
+    if !root.in-run && WorkoutShare.format-open: WorkoutFormatSheet {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        compact: root.phone;
+        what: WorkoutShare.format-title;
+        zwo: WorkoutShare.format-zwo;
+        can-zwo: WorkoutShare.format-can-zwo;
+        note: WorkoutShare.format-note;
+        can-export: WorkoutShare.format-can-export;
+        ten-km: WorkoutShare.ten-km;
+        ten-km-note: WorkoutShare.ten-km-note;
+        ten-km-error: WorkoutShare.ten-km-error;
+        pace-unit: Settings.pace-unit;
+        set-zwo(on) => {
+            WorkoutShare.set-zwo(on);
+        }
+        step-ten-km(steps) => {
+            WorkoutShare.step-ten-km(steps);
+        }
+        type-ten-km(t) => {
+            WorkoutShare.type-ten-km(t);
+        }
+        confirm => {
+            WorkoutShare.export-format();
+        }
+        cancel => {
+            WorkoutShare.cancel-format();
         }
     }
 

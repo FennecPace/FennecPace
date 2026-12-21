@@ -1502,6 +1502,7 @@ dependencies = [
  "ort",
  "qrcode",
  "rfd",
+ "roxmltree",
  "rqrr",
  "rustls",
  "rxing",

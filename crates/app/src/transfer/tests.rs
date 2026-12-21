@@ -537,6 +537,8 @@ mod layout {
             gentle_stop: !defaults.gentle_stop,
             // Not carried.
             gentle_stop_speed: defaults.gentle_stop_speed,
+            zwo_workouts: defaults.zwo_workouts,
+            zwo_pace: defaults.zwo_pace,
             export_fit_on_finish: !defaults.export_fit_on_finish,
             density: Density::Compact,
             cap_speed: 1450,
@@ -695,12 +697,15 @@ mod layout {
             safety_notice: 7,
             pin_app: true,
             gentle_stop_speed: 150,
+            zwo_workouts: true,
+            zwo_pace: Some(260),
             ..Settings::default()
         };
         let bytes = codec::encode(&settings, &[]);
         assert!(!bytes.windows(5).any(|w| w == b"AA:BB"));
         let read = codec::decode_everything(&bytes).expect("readable").0;
         assert!(!read.pin_app);
+        assert_eq!((read.zwo_workouts, read.zwo_pace), (false, None));
         assert_eq!(
             read.gentle_stop_speed,
             Settings::default().gentle_stop_speed

@@ -121,6 +121,8 @@ pub enum SettingKey {
     RampLead,
     /// Export a FIT file when a run is finished on its summary.
     ExportFitOnFinish,
+    /// Export and import `.zwo` workout files.
+    ZwoWorkouts,
 }
 
 /// Something done on the simulated treadmill's console, from the simulator panel.
@@ -365,6 +367,8 @@ pub enum UiIntent {
     /// Something done on the Pace tab: the action, the zone's place in the list (ignored by
     /// the threshold and suggestion actions), a step count, and typed text.
     PaceZone(PaceAction, i32, i32, String),
+    /// The 10 km pace for `.zwo` files, on the Settings page.
+    ZwoPace(super::workout_share::zwo::PaceEdit),
     /// A value typed into a stepper: read, put on the stepper's grid and range, and applied
     /// the way its buttons are (see `typed`). Text without a number changes nothing.
     TypeValue(super::typed::Target, String),
@@ -887,6 +891,9 @@ pub enum Command {
     /// Write these workouts into one workout file ([`crate::workout_file`]) where the user
     /// finds it and report [`Input::WorkoutFile`] with the result.
     ExportWorkouts(Vec<Workout>),
+    /// Write this workout into a `.zwo` file ([`crate::zwo`]) for a runner with this 10 km
+    /// pace, as [`Command::ExportWorkouts`].
+    ExportZwo(Workout, fennecpace_core::units::Pace),
     /// Have the platform pick a run file, read and check it and report [`Input::RunFile`].
     /// Nothing is written.
     FindRunFile,

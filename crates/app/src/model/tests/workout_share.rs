@@ -9,10 +9,13 @@ use fennecpace_ftms::codec::control_point::Request;
 use fennecpace_sim::SimConfig;
 
 use super::{Rig, secs};
+use crate::model::types::SettingKey;
 use crate::model::view::{RunMode, ToastTone};
+use crate::model::workout_share::zwo::PaceEdit;
 use crate::model::workout_share::{FileAnswer, ShareIntent};
 use crate::model::{App, Command, Settings, UiIntent};
 use crate::workout_file::{self, Incoming, WorkoutFile};
+use crate::zwo;
 
 fn timed(minutes: u64, centi_kmh: u16) -> Block {
     Block::Step(Step::new(
@@ -91,6 +94,193 @@ fn on_in_a_fresh_install_and_hidden_when_switched_off() {
         "no entry works with the flag off"
     );
     assert!(!rig.view().share.selecting);
+}
+
+fn zwo_on(rig: Rig) -> Rig {
+    let mut rig = with_workouts(rig, mine());
+    rig.ui(UiIntent::SetOption(SettingKey::ZwoWorkouts, true));
+    rig
+}
+
+/// Where "Hills" and "Tempo" stand in the list.
+fn places(rig: &Rig) -> (i32, i32) {
+    let list = rig.view().workouts.workouts;
+    let at = |name: &str| {
+        let i = list.iter().position(|w| w.name == name).expect(name);
+        i32::try_from(i).expect("short list")
+    };
+    (at("Hills"), at("Tempo"))
+}
+
+#[test]
+fn without_the_zwift_setting_an_export_asks_nothing_and_a_zwo_file_is_refused() {
+    let mut rig = with_workouts(Rig::new(SimConfig::full_control()), mine());
+    rig.ui(UiIntent::SetOption(SettingKey::ZwoWorkouts, false));
+    let (hills, _) = places(&rig);
+    share(&mut rig, ShareIntent::ExportOne(hills));
+    assert!(!rig.view().share.format_open);
+    assert!(matches!(
+        rig.commands.last(),
+        Some(Command::ExportWorkouts(_))
+    ));
+    let file = zwo::parse(ZWO).expect("a workout");
+    rig.workout_pick = Some(FileAnswer::Zwo("race.zwo".to_owned(), file));
+    share(&mut rig, ShareIntent::Import);
+    assert!(!rig.view().share.review_open);
+    let (_, text, tone) = last_toast(&rig);
+    assert!(text.contains("Settings"), "{text}");
+    assert_eq!(tone, ToastTone::Warning);
+    // The pace belongs to the setting.
+    rig.ui(UiIntent::ZwoPace(PaceEdit::Typed("4:20".to_owned())));
+    assert_eq!(rig.view().settings.zwo_pace, "");
+}
+
+#[test]
+fn the_export_sheet_starts_from_the_stored_pace_and_stores_the_changed_one() {
+    let mut rig = zwo_on(Rig::new(SimConfig::full_control()));
+    let (hills, _) = places(&rig);
+    rig.ui(UiIntent::ZwoPace(PaceEdit::Typed("4:20".to_owned())));
+    share(&mut rig, ShareIntent::ExportOne(hills));
+    let view = rig.view().share;
+    assert!(view.format_open && view.format_zwo && view.format_can_export);
+    assert_eq!(view.ten_km, "4:20");
+
+    // Cancel stores nothing.
+    share(&mut rig, ShareIntent::TenKm(PaceEdit::Step(1)));
+    assert_eq!(rig.view().share.ten_km, "4:25");
+    share(&mut rig, ShareIntent::CancelFormat);
+    assert!(!rig.view().share.format_open);
+    assert_eq!(rig.view().settings.zwo_pace, "4:20");
+
+    share(&mut rig, ShareIntent::ExportOne(hills));
+    share(&mut rig, ShareIntent::TenKm(PaceEdit::Step(-2)));
+    share(&mut rig, ShareIntent::ExportFormat);
+    assert_eq!(rig.view().settings.zwo_pace, "4:10");
+    let Some(Command::ExportZwo(workout, pace)) = rig.commands.last().cloned() else {
+        panic!("exported: {:?}", rig.commands.last());
+    };
+    assert_eq!((workout.name.as_str(), pace.secs_per_km()), ("Hills", 250));
+    assert!(!rig.view().share.busy && !rig.view().share.format_open);
+}
+
+#[test]
+fn without_a_pace_only_the_own_file_can_be_exported() {
+    let mut rig = zwo_on(Rig::new(SimConfig::full_control()));
+    let (hills, _) = places(&rig);
+    share(&mut rig, ShareIntent::ExportOne(hills));
+    let view = rig.view().share;
+    assert_eq!(view.ten_km, "");
+    assert!(!view.format_can_export);
+    let before = rig.commands.len();
+    share(&mut rig, ShareIntent::ExportFormat);
+    assert_eq!(rig.commands.len(), before);
+    assert!(rig.view().share.format_open, "still asking");
+    share(&mut rig, ShareIntent::SetZwo(false));
+    assert!(rig.view().share.format_can_export);
+    share(&mut rig, ShareIntent::ExportFormat);
+    assert!(matches!(
+        rig.commands.last(),
+        Some(Command::ExportWorkouts(_))
+    ));
+}
+
+#[test]
+fn a_typed_pace_outside_the_range_is_refused_and_the_limits_are_taken() {
+    let mut rig = zwo_on(Rig::new(SimConfig::full_control()));
+    let (hills, _) = places(&rig);
+    share(&mut rig, ShareIntent::ExportOne(hills));
+    let mut typed = |text: &str| {
+        share(
+            &mut rig,
+            ShareIntent::TenKm(PaceEdit::Typed(text.to_owned())),
+        );
+        let view = rig.view().share;
+        (view.ten_km, view.ten_km_error)
+    };
+    assert_eq!(typed("2:30"), ("2:30".to_owned(), false));
+    assert_eq!(typed("2:29"), ("2:30".to_owned(), true));
+    assert_eq!(typed("15:00"), ("15:00".to_owned(), false));
+    assert_eq!(typed("15:01"), ("15:00".to_owned(), true));
+    assert_eq!(typed("fast"), ("15:00".to_owned(), true));
+    assert_eq!(typed(""), (String::new(), true));
+    // The buttons stop at the limits.
+    share(&mut rig, ShareIntent::TenKm(PaceEdit::Step(i32::MAX)));
+    assert_eq!(
+        rig.view().share.ten_km,
+        "7:00",
+        "the first press sets a pace"
+    );
+    share(&mut rig, ShareIntent::TenKm(PaceEdit::Step(i32::MAX)));
+    assert_eq!(rig.view().share.ten_km, "15:00");
+    share(&mut rig, ShareIntent::TenKm(PaceEdit::Step(i32::MIN)));
+    assert_eq!(rig.view().share.ten_km, "2:30");
+}
+
+#[test]
+fn several_workouts_go_into_the_own_file_and_cancel_returns_to_the_selection() {
+    let mut rig = zwo_on(Rig::new(SimConfig::full_control()));
+    let (hills, tempo) = places(&rig);
+    share(&mut rig, ShareIntent::StartSelecting);
+    share(&mut rig, ShareIntent::Toggle(hills));
+    share(&mut rig, ShareIntent::Toggle(tempo));
+    share(&mut rig, ShareIntent::ExportSelected);
+    share(&mut rig, ShareIntent::SetZwo(true));
+    let view = rig.view().share;
+    assert!(view.format_open && !view.format_zwo && !view.format_can_zwo);
+    share(&mut rig, ShareIntent::CancelFormat);
+    let view = rig.view().share;
+    assert!(view.selecting);
+    assert_eq!(view.ticked.iter().filter(|t| **t).count(), 2);
+    share(&mut rig, ShareIntent::ExportSelected);
+    share(&mut rig, ShareIntent::ExportFormat);
+    let Some(Command::ExportWorkouts(list)) = rig.commands.last() else {
+        panic!("exported");
+    };
+    assert_eq!(list.len(), 2);
+}
+
+/// Ten minutes at the 10 km pace.
+const ZWO: &str = "<workout_file><name>Race</name><sportType>run</sportType>\
+    <durationType>time</durationType><workout>\
+    <SteadyState Duration=\"600\" Power=\"1.0\" pace=\"2\"/></workout></workout_file>";
+
+#[test]
+fn the_speeds_of_a_zwo_file_follow_the_pace_of_the_import_sheet() {
+    let mut rig = zwo_on(Rig::new(SimConfig::full_control()));
+    let file = zwo::parse(ZWO).expect("a workout");
+    rig.workout_pick = Some(FileAnswer::Zwo("race.zwo".to_owned(), file));
+    share(&mut rig, ShareIntent::Import);
+    let view = rig.view().share;
+    assert!(view.review_open && view.review_zwo);
+    assert!(!view.rows[0].importable && !view.can_confirm, "no pace yet");
+
+    share(
+        &mut rig,
+        ShareIntent::TenKm(PaceEdit::Typed("5:00".to_owned())),
+    );
+    let view = rig.view().share;
+    assert!(view.rows[0].importable && view.rows[0].ticked && view.can_confirm);
+    assert_eq!(view.rows[0].peak_speed, 1200);
+
+    // A typed name and an unticked box survive a change of the pace.
+    share(&mut rig, ShareIntent::Rename(0, "My race".to_owned()));
+    share(&mut rig, ShareIntent::SetTicked(0, false));
+    share(
+        &mut rig,
+        ShareIntent::TenKm(PaceEdit::Typed("6:00".to_owned())),
+    );
+    let row = rig.view().share.rows[0].clone();
+    assert_eq!((row.name.as_str(), row.peak_speed), ("My race", 1000));
+    assert!(!row.ticked);
+
+    share(&mut rig, ShareIntent::SetTicked(0, true));
+    share(&mut rig, ShareIntent::Confirm);
+    assert_eq!(rig.view().settings.zwo_pace, "6:00");
+    let stored = rig.commands.iter().rev().find_map(|c| match c {
+        Command::SaveWorkouts(list) => Some(list.clone()),
+        _ => None,
+    });
+    assert_eq!(stored.expect("stored")[2].name, "My race");
 }
 
 #[test]

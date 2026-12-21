@@ -77,6 +77,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The signature of a release's checksums (Ed25519): the library the TLS stack already brings.
 ring = "0.17"
 flate2 = "1"
+# Reads `.zwo` workout files (XML); the library the UI toolkit already brings.
+roxmltree = "0.21"
 # Phone transfer: the QR code of the link, modules only (no image, SVG or text renderers).
 qrcode = { version = "0.15", default-features = false }
 # Test-only: reads the generated QR code back, as a scanner would. No image library.

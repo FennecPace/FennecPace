@@ -7,11 +7,13 @@ use super::super::App;
 use super::super::toasts::ToastKey;
 use super::super::types::Command;
 use super::super::view::{ToastTone, WorkoutShareView};
+use super::zwo::{FormatSheet, PaceEdit, TenKm, ZWO_OFF};
 use super::{
     BUSY, Context, FileAnswer, MachineRange, NOT_A_WORKOUT_FILE, REFUSED, SWITCHED_OFF, ShareIntent,
 };
 use crate::backup::pick::Picked;
 use crate::workout_file::is_workout_file_name;
+use crate::zwo::is_zwo_file_name;
 
 impl App {
     /// The library's export and import entries are offered.
@@ -50,6 +52,56 @@ impl App {
         self.toasts.push(ToastKey::WorkoutFile, &title, &text, tone);
     }
 
+    /// The 10 km pace a sheet starts from.
+    fn ten_km(&self) -> TenKm {
+        TenKm::new(
+            self.settings.zwo_pace,
+            self.settings.pace_zones.threshold_pace(),
+        )
+    }
+
+    /// Stores the 10 km pace, if it changed.
+    fn store_ten_km(&mut self, ten_km: &TenKm) {
+        let pace = ten_km.pace.map(|p| p.secs_per_km());
+        if self.settings.zwo_pace != pace {
+            self.settings.zwo_pace = pace;
+            self.save();
+        }
+    }
+
+    /// The 10 km pace changed on the Settings page. A refused text is said and changes nothing.
+    pub(in crate::model) fn edit_zwo_pace(&mut self, edit: &PaceEdit) {
+        if !self.settings.zwo_workouts {
+            return;
+        }
+        // The first press with no pace stored starts from the estimate, if there is one.
+        let mut ten_km = TenKm::new(self.settings.zwo_pace, None);
+        if ten_km.pace.is_none()
+            && matches!(edit, PaceEdit::Step(_))
+            && self.ten_km().pace.is_some()
+        {
+            ten_km = self.ten_km();
+        } else {
+            ten_km.edit(edit, self.settings.units);
+        }
+        if ten_km.error.is_empty() {
+            self.store_ten_km(&ten_km);
+        } else {
+            self.share_toast(Err(("Pace not changed".to_owned(), ten_km.error)));
+        }
+    }
+
+    /// "Export" of `list`: at once, or through the sheet that asks for the kind of file.
+    fn export_workouts(&mut self, list: Vec<Workout>, back: Option<Vec<String>>) {
+        if self.settings.zwo_workouts {
+            let ten_km = self.ten_km();
+            self.share.ask_format(FormatSheet::new(list, back, ten_km));
+        } else {
+            self.share.export_started();
+            self.out.push(Command::ExportWorkouts(list));
+        }
+    }
+
     /// The list entry at `index`, cloned.
     fn share_entry(&self, index: i32) -> Option<Workout> {
         let index = usize::try_from(index).ok()?;
@@ -84,8 +136,8 @@ impl App {
                     .map(|e| e.workout.clone())
                     .collect();
                 if !list.is_empty() {
-                    self.share.export_started();
-                    self.out.push(Command::ExportWorkouts(list));
+                    let back = ticked.to_vec();
+                    self.export_workouts(list, Some(back));
                 }
             }
             ShareIntent::ExportOne(index) => {
@@ -93,10 +145,28 @@ impl App {
                     return;
                 }
                 if let Some(workout) = self.share_entry(index) {
-                    self.share.export_started();
-                    self.out.push(Command::ExportWorkouts(vec![workout]));
+                    self.export_workouts(vec![workout], None);
                 }
             }
+            ShareIntent::SetZwo(on) => self.share.set_zwo(on),
+            ShareIntent::TenKm(edit) => {
+                let zones = self.zone_table().into_owned();
+                self.share
+                    .edit_ten_km(&edit, self.settings.units, self.catalogue.saved(), &zones);
+            }
+            ShareIntent::ExportFormat => {
+                let Some(sheet) = self.share.take_format() else {
+                    return;
+                };
+                match (sheet.zwo, sheet.ten_km.pace, sheet.workouts.first()) {
+                    (true, Some(pace), Some(workout)) => {
+                        self.store_ten_km(&sheet.ten_km);
+                        self.out.push(Command::ExportZwo(workout.clone(), pace));
+                    }
+                    _ => self.out.push(Command::ExportWorkouts(sheet.workouts)),
+                }
+            }
+            ShareIntent::CancelFormat => self.share.cancel_format(),
             ShareIntent::Import => {
                 if !self.sharing_on() || !self.share.idle() {
                     return;
@@ -153,9 +223,13 @@ impl App {
                 if self.catalogue.saving() {
                     return;
                 }
+                let ten_km = self.share.ten_km().cloned();
                 let Some(list) = self.share.confirm(self.catalogue.saved()) else {
                     return;
                 };
+                if let Some(ten_km) = ten_km {
+                    self.store_ten_km(&ten_km);
+                }
                 let added = self.catalogue.add_imported(list);
                 self.save_workouts();
                 self.transfer_import_answered(true);
@@ -185,7 +259,8 @@ impl App {
             self.run_file_opened(file);
             return;
         }
-        let named = !file.path.as_os_str().is_empty() && is_workout_file_name(&file.name);
+        let named = !file.path.as_os_str().is_empty()
+            && (is_workout_file_name(&file.name) || is_zwo_file_name(&file.name));
         let refused = if !self.sharing_on() {
             Some(SWITCHED_OFF.to_owned())
         } else if self.run.is_some() {
@@ -218,7 +293,20 @@ impl App {
 
     pub(in crate::model) fn share_answer(&mut self, answer: FileAnswer) {
         let zones = self.zone_table().into_owned();
-        let toast = self.share.answer(answer, self.catalogue.saved(), &zones);
+        let toast = match answer {
+            FileAnswer::Zwo(name, file) if self.settings.zwo_workouts => {
+                let ten_km = self.ten_km();
+                self.share
+                    .offer_zwo(name, file, ten_km, self.catalogue.saved(), &zones);
+                None
+            }
+            FileAnswer::Zwo(..) => self.share.answer(
+                FileAnswer::Read(Err(ZWO_OFF.to_owned())),
+                self.catalogue.saved(),
+                &zones,
+            ),
+            other => self.share.answer(other, self.catalogue.saved(), &zones),
+        };
         if self.run.is_some() && self.share.reviewing() {
             // A run was opened while the file was read: let it go.
             self.share.cancel();

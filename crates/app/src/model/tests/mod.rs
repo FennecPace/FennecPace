@@ -470,6 +470,15 @@ impl Rig {
                 };
                 vec![Input::CodesRead(answer)]
             }
+            Command::ExportZwo(workout, ten_km) => {
+                let result = crate::zwo::export(&workout, ten_km).map(|bytes| {
+                    self.workout_files.push(bytes);
+                    "Saved as /somewhere/workout.zwo".to_owned()
+                });
+                vec![Input::WorkoutFile(
+                    super::workout_share::FileAnswer::Exported(result),
+                )]
+            }
             Command::ExportWorkouts(list) => {
                 let refs: Vec<_> = list.iter().collect();
                 let result = crate::workout_file::export(&refs).map(|bytes| {

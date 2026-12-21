@@ -1099,6 +1099,16 @@ impl App {
                 .unwrap_or_default(),
             threshold_hr: s.pace_zones.threshold_hr().map_or(0, i32::from),
             pace_error: self.pace_error.clone(),
+            zwo_workouts: s.zwo_workouts,
+            zwo_pace: s
+                .zwo_pace
+                .map(|secs| {
+                    super::fields::pace_text(
+                        fennecpace_core::units::Pace::from_secs_per_km(secs),
+                        s.units,
+                    )
+                })
+                .unwrap_or_default(),
             hr_suggestion,
             hr_suggestion_note,
             keep_screen_on_supported: self.screen_keeper,

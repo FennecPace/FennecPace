@@ -101,6 +101,8 @@ const TABS: [&[(&str, usize)]; 7] = [
         ("export-debug", 1),
         ("send-to-phone", 1),
         ("receive-data", 1),
+        ("zwift-row", 1),
+        ("zwift-pace-row", 1),
     ],
     &[
         ("version", 1),
@@ -519,6 +521,12 @@ fn switches(tab: usize) -> Vec<Switch> {
                 fold: Fold::None,
             },
         ],
+        4 => vec![Switch {
+            name: "Zwift workouts",
+            get: |w| w.global::<Settings>().get_zwo_workouts(),
+            set: |w, on| option(w, SettingOption::ZwoWorkouts, on),
+            fold: Fold::None,
+        }],
         5 => vec![
             Switch {
                 name: "Check for updates",

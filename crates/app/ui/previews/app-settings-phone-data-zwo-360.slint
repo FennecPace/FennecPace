@@ -1,0 +1,23 @@
+// Preview only: Settings on a phone, the Data tab with .zwo files switched on.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, Settings } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 1400px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.settings;
+        Settings.page-tab = 4;
+        Settings.zwo-workouts = true;
+        Settings.zwo-pace = "4:20";
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

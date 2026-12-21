@@ -165,6 +165,11 @@ export component SettingsPage inherits Rectangle {
     in property <bool> gentle-stop-can-raise: true;
     in property <bool> ramp-lead;
     in property <bool> export-fit-on-finish;
+    // `.zwo` workout files, and the 10 km pace they count in ("": not set).
+    in property <bool> zwo-workouts;
+    in property <string> zwo-pace;
+    callback step-zwo-pace(int);
+    callback type-zwo-pace(string);
     in property <Density> density;
     in property <int> cap-speed;
     in property <int> cap-incline;
@@ -489,6 +494,9 @@ export component SettingsPage inherits Rectangle {
         { tab: 3, title: "Gentle stop speed", sub: "Stop slows the belt to this first. Choose an easy walk." },
         // 39 Discord, shown in About under "Check for updates".
         { tab: 5, title: "Discord", sub: "Questions, ideas and news. Opens in your browser." },
+        // 40 Zwift workouts, 41 their 10 km pace: rows of the Data tab, above Export debug info.
+        { tab: 4, title: "Zwift workouts", sub: "Export and import workouts as .zwo files." },
+        { tab: 4, title: "10 km pace in Zwift", sub: "The one in your Zwift profile. Speeds in .zwo files count from it." },
     ];
     property <string> pin-sub: "Blocks Home and the recent apps. Android asks each time, and may lock the screen after the run (its settings: App pinning).";
     property <string> safety-sub: "What you agreed to before your first run.";
@@ -509,7 +517,7 @@ export component SettingsPage inherits Rectangle {
     }
     // Whether row `i` exists on this platform and in this state.
     pure function present(i: int) -> bool {
-        i == 38 || i == 39 ? true : i == 37 ? root.pin-app-supported : i >= 34 ? root.pace-zones-on : i == 7 ? !root.compact : i == 13 ? root.voices-shown : i == 17 || i == 18 ? root.hr : i == 26 ? root.data-import-available : i == 32 ? root.transfer-send : i == 33 ? root.transfer-receive : true
+        i >= 38 ? true : i == 37 ? root.pin-app-supported : i >= 34 ? root.pace-zones-on : i == 7 ? !root.compact : i == 13 ? root.voices-shown : i == 17 || i == 18 ? root.hr : i == 26 ? root.data-import-available : i == 32 ? root.transfer-send : i == 33 ? root.transfer-receive : true
     }
     // Row `i` is on screen: in its open tab, or found by the search.
     pure function shown(i: int) -> bool {
@@ -552,7 +560,7 @@ export component SettingsPage inherits Rectangle {
     // A tab's panel: the open tab, or a group of results.
     pure function group(t: int) -> bool {
         t == 6 ? root.pace-zones-on && (root.searching ? root.found-between(34, 37) : root.tab == 6)
-            : root.searching ? root.found-in(t) || (t == 0 && root.shown(37)) || (t == 1 && root.voice-found) || (t == 3 && root.shown(38)) || (t == 4 && (root.shown(32) || root.shown(33))) || (t == 5 && root.shown(39)) : root.tab == t
+            : root.searching ? root.found-in(t) || (t == 0 && root.shown(37)) || (t == 1 && root.voice-found) || (t == 3 && root.shown(38)) || (t == 4 && (root.shown(32) || root.shown(33) || root.shown(40) || root.shown(41))) || (t == 5 && root.shown(39)) : root.tab == t
     }
     property <bool> experimental-group: root.has-experimental && (root.searching ? root.experimental-found : root.tab == 5);
     property <bool> developer-group: root.searching ? root.developer-found : root.tab == 5;
@@ -1556,6 +1564,50 @@ export component SettingsPage inherits Rectangle {
                                 clicked => {
                                     root.scan-codes();
                                 }
+                            }
+                        }
+                    }
+
+                    if root.shown(40): zwift-row := ListRow {
+                        title: root.rows[40].title;
+                        subtitle: root.rows[40].sub;
+                        subtitle-lines: 0;
+
+                        Switch {
+                            label: "Zwift workouts";
+                            checked: root.zwo-workouts;
+                            toggled(on) => {
+                                root.set-option(SettingOption.zwo-workouts, on);
+                            }
+                        }
+                    }
+
+                    // Always there, so nothing moves with the switch above.
+                    if root.shown(41): zwift-pace-row := ListRow {
+                        title: root.rows[41].title;
+                        subtitle: root.rows[41].sub;
+                        subtitle-lines: 0;
+                        trailing-width: root.slot;
+                        stacked: root.stack;
+
+                        Stepper {
+                            enabled: root.zwo-workouts;
+                            size: ButtonSize.small;
+                            label: "10 km pace in Zwift";
+                            editable: true;
+                            value: root.zwo-pace == "" ? "Not set" : root.zwo-pace + " " + root.pace-unit;
+                            edit-text: root.zwo-pace;
+                            unit: root.pace-unit;
+                            value-color: root.zwo-pace == "" ? Theme.text-muted : Theme.speed-text;
+                            value-width: root.stepper-value;
+                            decrement => {
+                                root.step-zwo-pace(-1);
+                            }
+                            increment => {
+                                root.step-zwo-pace(1);
+                            }
+                            typed(t) => {
+                                root.type-zwo-pace(t);
                             }
                         }
                     }

@@ -131,6 +131,7 @@ pub mod transfer;
 pub mod update;
 pub mod voices;
 pub mod workout_file;
+pub mod zwo;
 
 use std::thread::JoinHandle;
 

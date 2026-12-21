@@ -11,7 +11,7 @@ use fennecpace_core::workout::model::Workout;
 use crate::backup::pick::{ImportPicker, Picked};
 use crate::local_time::Zone;
 use crate::model::workout_share::{FileAnswer, FileChoices, FoundFile};
-use crate::workout_file;
+use crate::{workout_file, zwo};
 
 /// What a pick of a file to open led to.
 pub enum UserPick {
@@ -109,13 +109,66 @@ pub fn open(picked: Picked) -> FileAnswer {
         Picked::Failed(why) | Picked::Unavailable(why) => return FileAnswer::Read(Err(why)),
         Picked::File(file) => file,
     };
-    let result = workout_file::read(&file.path);
+    let result = if zwo::is_zwo_file_name(&file.name) {
+        zwo::read(&file.path).map(|content| FileAnswer::Zwo(file.name.clone(), content))
+    } else {
+        workout_file::read(&file.path)
+            .map(|content| FileAnswer::Read(Ok((file.name.clone(), content))))
+    };
     if file.copy {
         let _ = std::fs::remove_file(&file.path);
     }
-    FileAnswer::Read(
-        result
-            .map(|content| (file.name.clone(), content))
-            .map_err(|why| format!("{} cannot be imported: {why}", file.name)),
-    )
+    result.unwrap_or_else(|why| {
+        FileAnswer::Read(Err(format!("{} cannot be imported: {why}", file.name)))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::expect_used,
+        clippy::panic,
+        reason = "test code: a failed expectation is a failed test"
+    )]
+
+    use super::*;
+    use crate::backup::pick::PickedFile;
+
+    #[test]
+    fn a_zwo_file_is_read_as_one_whatever_the_case_of_its_name() {
+        let dir = tempfile_dir();
+        let path = dir.join("copy");
+        let text = "<workout_file><name>Race</name><sportType>run</sportType>\
+            <durationType>time</durationType><workout>\
+            <SteadyState Duration=\"600\" Power=\"1.0\" pace=\"2\"/></workout></workout_file>";
+        std::fs::write(&path, text).expect("written");
+        let answer = open(Picked::File(PickedFile {
+            path: path.clone(),
+            name: "Race.ZWO".to_owned(),
+            copy: true,
+        }));
+        let FileAnswer::Zwo(name, file) = answer else {
+            panic!("read as a .zwo file: {answer:?}");
+        };
+        assert_eq!((name.as_str(), file.name.as_str()), ("Race.ZWO", "Race"));
+        assert!(!path.exists(), "the copy is let go");
+
+        std::fs::write(&path, "no xml").expect("written");
+        let answer = open(Picked::File(PickedFile {
+            path,
+            name: "bad.zwo".to_owned(),
+            copy: true,
+        }));
+        let FileAnswer::Read(Err(why)) = answer else {
+            panic!("refused: {answer:?}");
+        };
+        assert!(why.starts_with("bad.zwo cannot be imported: "), "{why}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn tempfile_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("fennecpace-zwo-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
 }

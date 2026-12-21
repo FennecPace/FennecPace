@@ -38,6 +38,8 @@ ureq.workspace = true
 rustls.workspace = true
 flate2.workspace = true
 tar.workspace = true
+# `.zwo` workout files.
+roxmltree.workspace = true
 # Phone transfer (Settings, "Send to phone"): the QR codes that hold the data (packed with
 # `flate2` above).
 qrcode.workspace = true

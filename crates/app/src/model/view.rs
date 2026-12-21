@@ -1032,6 +1032,9 @@ pub struct SettingsView {
     /// "Ramp lead" on the Treadmill tab of Settings.
     pub ramp_lead: bool,
     pub export_fit_on_finish: bool,
+    /// `.zwo` workout files are switched on, and the 10 km pace they count in ("": not set).
+    pub zwo_workouts: bool,
+    pub zwo_pace: String,
     pub density: Density,
     pub cap_speed: i32,
     pub cap_incline: i32,
@@ -1428,6 +1431,21 @@ pub struct WorkoutShareView {
     /// "Import 2 workouts".
     pub confirm_text: String,
     pub can_confirm: bool,
+    /// The file is a `.zwo` file: the sheet shows the 10 km pace.
+    pub review_zwo: bool,
+    /// The export sheet: which kind of file.
+    pub format_open: bool,
+    /// What is exported: a name or a number of workouts.
+    pub format_title: String,
+    pub format_zwo: bool,
+    /// A `.zwo` file can hold the choice (one workout).
+    pub format_can_zwo: bool,
+    pub format_note: String,
+    pub format_can_export: bool,
+    /// The 10 km pace of the open sheet ("": not set) and the line under it.
+    pub ten_km: String,
+    pub ten_km_note: String,
+    pub ten_km_error: bool,
 }
 
 /// `ShareRow`: one workout of the file being imported.

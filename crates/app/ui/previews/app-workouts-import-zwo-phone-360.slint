@@ -1,0 +1,26 @@
+// Preview only: the import sheet with a .zwo file, on a small phone.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, WorkoutShare } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+import { ImportPreview } from "workout-import-data.slint";
+
+export component Preview inherits Window {
+    width: 360px;
+    height: 640px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.workouts;
+        ImportPreview.fill("normal");
+        WorkoutShare.review-file = "race.zwo";
+        WorkoutShare.review-zwo = true;
+        WorkoutShare.ten-km = "4:20";
+        WorkoutShare.ten-km-note = "Has to match your Zwift profile, or every speed is off.";
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

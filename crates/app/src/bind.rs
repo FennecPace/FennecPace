@@ -158,7 +158,7 @@ const fn typed_target(kind: ui::SteppedValue, zone: i32) -> typed::Target {
 }
 bridge!(one ui::SettingOption, SettingKey {
     LapSound, AutoLapInWorkouts, CountdownBeeps, Sounds, VoiceCues, KeepScreenOn, PinApp,
-    HeartRateSensors, HeartRateZones, GentleStop, RampLead, ExportFitOnFinish,
+    HeartRateSensors, HeartRateZones, GentleStop, RampLead, ExportFitOnFinish, ZwoWorkouts,
 });
 
 /// Copies `next` into the globals, skipping what did not change since `previous`.
@@ -658,6 +658,8 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
         gentle_stop_can_raise => set_gentle_stop_can_raise,
         ramp_lead => set_ramp_lead,
         export_fit_on_finish => set_export_fit_on_finish,
+        zwo_workouts => set_zwo_workouts,
+        zwo_pace => set_zwo_pace,
         density => set_density,
         cap_speed => set_cap_speed,
         cap_incline => set_cap_incline,
@@ -935,6 +937,16 @@ fn share(w: &ui::AppWindow, n: &view::WorkoutShareView, p: Option<&view::Workout
         rows => set_rows via |v: &Vec<view::ShareRow>| model(v, share_row),
         confirm_text => set_confirm_text,
         can_confirm => set_can_confirm,
+        review_zwo => set_review_zwo,
+        format_open => set_format_open,
+        format_title => set_format_title,
+        format_zwo => set_format_zwo,
+        format_can_zwo => set_format_can_zwo,
+        format_note => set_format_note,
+        format_can_export => set_format_can_export,
+        ten_km => set_ten_km,
+        ten_km_note => set_ten_km_note,
+        ten_km_error => set_ten_km_error,
     });
 }
 
@@ -1254,6 +1266,7 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(PhoneTransfer, on_close_receive, || UiIntent::CloseReceive);
     {
         use crate::model::workout_share::ShareIntent as S;
+        use crate::model::workout_share::zwo::PaceEdit;
         let share = |intent| UiIntent::WorkoutShare(intent);
         on!(WorkoutShare, on_start_selecting, || share(
             S::StartSelecting
@@ -1278,6 +1291,21 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
         )));
         on!(WorkoutShare, on_confirm, || share(S::Confirm));
         on!(WorkoutShare, on_cancel, || share(S::Cancel));
+        on!(WorkoutShare, on_set_zwo, |on| share(S::SetZwo(on)));
+        on!(WorkoutShare, on_step_ten_km, |steps| share(S::TenKm(
+            PaceEdit::Step(steps)
+        )));
+        on!(WorkoutShare, on_type_ten_km, |t| share(S::TenKm(
+            PaceEdit::Typed(t.to_string())
+        )));
+        on!(WorkoutShare, on_export_format, || share(S::ExportFormat));
+        on!(WorkoutShare, on_cancel_format, || share(S::CancelFormat));
+        on!(Settings, on_step_zwo_pace, |steps| UiIntent::ZwoPace(
+            PaceEdit::Step(steps)
+        ));
+        on!(Settings, on_type_zwo_pace, |t| UiIntent::ZwoPace(
+            PaceEdit::Typed(t.to_string())
+        ));
     }
 
     // The page's search runs in the UI thread; nothing goes to the model.

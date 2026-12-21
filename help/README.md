@@ -130,6 +130,18 @@ the next step, **+30 s** makes the current step longer, **Easier** and **Harder*
 
 <img alt="A workout during an interval" src="images/workout.png" width="200">
 
+### Zwift workout files
+
+Switch on **Settings, Data, Zwift workouts** to export and import workouts as Zwift workout files (`.zwo`).
+
+- These files hold no speeds, only shares of your race pace. Set **10 km pace in Zwift** to the 10 km pace
+  of your Zwift profile, or every speed is off. The export and the import show it again, and you can
+  change it there.
+- **Export** then asks which kind of file you want: Zwift or FennecPace. A Zwift file holds one workout.
+- On a computer Zwift reads the files from `Documents/Zwift/Workouts/` and the folder with your Zwift number
+  in it.
+- A Zwift file cannot keep everything: pace zones become fixed speeds, and steps without an end get one.
+
 ## Stop
 
 **Hold** the Stop button for one second, so a stray touch can't stop the belt. The belt first slows down

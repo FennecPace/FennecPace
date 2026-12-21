@@ -55,6 +55,12 @@
 //! workouts are checked as a file's and go through the same names, duplicates and pace zones
 //! as above. The sheet says that only workouts are added and nothing else changes.
 //!
+//! # `.zwo` files
+//!
+//! With the setting "Zwift workouts" on, an export first asks which kind of file
+//! ([`Stage::Format`]), and a picked `.zwo` file opens the import sheet with the runner's 10 km
+//! pace above its one row; see [`zwo`].
+//!
 //! # A file from outside
 //!
 //! "Open with" or "Share" on a workout file in another app ([`crate::open_with`]) leads to
@@ -82,6 +88,9 @@ use super::types::Units;
 use super::view::{ImportFileRow, ShareRow, WorkoutShareView, int, secs};
 use super::workouts::{self, PREVIEW_INCREMENT};
 use crate::workout_file::{Incoming, WorkoutFile, ZoneUse, foreign_zones_fixed};
+use crate::zwo::Zwo;
+
+use self::zwo::{FormatSheet, PaceEdit, TenKm, ZwoReview};
 
 /// A workout file found for the desktop's chooser.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +143,14 @@ pub enum ShareIntent {
     Confirm,
     /// The import sheet: closed without importing.
     Cancel,
+    /// The export sheet: a `.zwo` file (true) or the app's own.
+    SetZwo(bool),
+    /// The export or import sheet: the 10 km pace.
+    TenKm(PaceEdit),
+    /// The export sheet: "Export".
+    ExportFormat,
+    /// The export sheet: closed without exporting.
+    CancelFormat,
     /// A file handed to the app from outside ("Open with", "Share"; see
     /// [`crate::open_with`]): offered as if it had been picked with "Import workouts", when
     /// that may happen now.
@@ -147,6 +164,8 @@ pub enum FileAnswer {
     Exported(Result<String, String>),
     /// A file was read: its name as shown and what it holds, or why it cannot be imported.
     Read(Result<(String, WorkoutFile), String>),
+    /// A `.zwo` file was read: its name as shown and what it holds.
+    Zwo(String, Zwo),
     /// The picker was closed without a choice.
     Cancelled,
     /// The desktop: the workout files found, for the app's own chooser.
@@ -183,6 +202,8 @@ enum Stage {
     Idle,
     /// The list is a selection; the keys of the ticked entries.
     Selecting(Vec<String>),
+    /// The export sheet: which kind of file (only with `.zwo` files switched on).
+    Format(Box<FormatSheet>),
     /// The driver writes the file.
     Exporting,
     /// The platform picks the file, or the driver reads it.
@@ -190,11 +211,12 @@ enum Stage {
     /// The desktop's chooser is open.
     Choose(FileChoices),
     /// The import sheet; `codes`: the workouts came from a set of codes (device transfer)
-    /// rather than a file.
+    /// rather than a file. `zwo`: the file is a `.zwo` file.
     Review {
         file: String,
         rows: Vec<Row>,
         codes: bool,
+        zwo: Option<Box<ZwoReview>>,
     },
 }
 
@@ -535,6 +557,7 @@ impl WorkoutShare {
                             file,
                             rows: rows(content, saved, zones),
                             codes: false,
+                            zwo: None,
                         };
                         None
                     }
@@ -544,6 +567,8 @@ impl WorkoutShare {
                     }
                 }
             }
+            // Needs the runner's pace: `offer_zwo`.
+            FileAnswer::Zwo(..) => None,
             FileAnswer::Cancelled => {
                 // The picker was closed, or the "Save as" dialog of an export.
                 if matches!(self.stage, Stage::Finding | Stage::Exporting) {
@@ -581,8 +606,105 @@ impl WorkoutShare {
             file: FROM_CODES.to_owned(),
             rows: rows(file, saved, zones),
             codes: true,
+            zwo: None,
         };
         true
+    }
+
+    /// A `.zwo` file was read: the import sheet opens with it. Only while one is looked for.
+    pub fn offer_zwo(
+        &mut self,
+        name: String,
+        file: Zwo,
+        ten_km: TenKm,
+        saved: &[Workout],
+        zones: &PaceZones,
+    ) {
+        if self.stage != Stage::Finding {
+            return;
+        }
+        let review = ZwoReview { file, ten_km };
+        self.stage = Stage::Review {
+            file: name,
+            rows: rows(review.workouts(), saved, zones),
+            codes: false,
+            zwo: Some(Box::new(review)),
+        };
+    }
+
+    /// The export sheet opens. Only from idle or the selection.
+    pub fn ask_format(&mut self, sheet: FormatSheet) {
+        if self.idle() || self.selecting() {
+            self.stage = Stage::Format(Box::new(sheet));
+        }
+    }
+
+    /// The export sheet: the kind of file. One that cannot hold the choice is not taken.
+    pub fn set_zwo(&mut self, on: bool) {
+        if let Stage::Format(sheet) = &mut self.stage {
+            sheet.zwo = on && sheet.can_zwo();
+        }
+    }
+
+    /// The export sheet: closed, back to the selection it came from.
+    pub fn cancel_format(&mut self) {
+        if let Stage::Format(sheet) = &mut self.stage {
+            self.stage = sheet.back.take().map_or(Stage::Idle, Stage::Selecting);
+        }
+    }
+
+    /// "Export" in the export sheet: the sheet, which closes. `None`: it cannot go ahead.
+    pub fn take_format(&mut self) -> Option<FormatSheet> {
+        match &self.stage {
+            Stage::Format(sheet) if sheet.can_export() => {}
+            _ => return None,
+        }
+        match std::mem::replace(&mut self.stage, Stage::Exporting) {
+            Stage::Format(sheet) => Some(*sheet),
+            _ => None,
+        }
+    }
+
+    /// The 10 km pace of the open sheet, `None` when it has none.
+    #[must_use]
+    pub fn ten_km(&self) -> Option<&TenKm> {
+        match &self.stage {
+            Stage::Format(sheet) => Some(&sheet.ten_km),
+            Stage::Review { zwo: Some(z), .. } => Some(&z.ten_km),
+            _ => None,
+        }
+    }
+
+    /// Changes the 10 km pace of the open sheet. In the import sheet the workout's speeds
+    /// follow; its tick and a name the user typed stay.
+    pub fn edit_ten_km(
+        &mut self,
+        edit: &PaceEdit,
+        units: Units,
+        saved: &[Workout],
+        zones: &PaceZones,
+    ) {
+        match &mut self.stage {
+            Stage::Format(sheet) => sheet.ten_km.edit(edit, units),
+            Stage::Review {
+                rows: shown,
+                zwo: Some(review),
+                ..
+            } => {
+                review.ten_km.edit(edit, units);
+                let mut next = rows(review.workouts(), saved, zones);
+                for (new, old) in next.iter_mut().zip(shown.iter()) {
+                    if old.name != old.proposed {
+                        new.name.clone_from(&old.name);
+                    }
+                    if old.importable() && new.importable() && !old.duplicate {
+                        new.ticked = old.ticked;
+                    }
+                }
+                *shown = next;
+            }
+            _ => {}
+        }
     }
 
     /// The user chose the file at `index` of the chooser: where it is and its name as shown.
@@ -680,7 +802,27 @@ impl WorkoutShare {
                 };
             }
         }
-        if let Stage::Review { file, rows, codes } = &self.stage {
+        if let Stage::Format(sheet) = &self.stage {
+            view.format_open = true;
+            view.format_title = sheet.title();
+            view.format_zwo = sheet.zwo;
+            view.format_can_zwo = sheet.can_zwo();
+            view.format_note = sheet.note();
+            view.format_can_export = sheet.can_export();
+        }
+        if let Some(ten_km) = self.ten_km() {
+            view.ten_km = ten_km.text(ctx.units);
+            ten_km.note().clone_into(&mut view.ten_km_note);
+            view.ten_km_error = !ten_km.error.is_empty() || ten_km.pace.is_none();
+        }
+        if let Stage::Review {
+            file,
+            rows,
+            codes,
+            zwo,
+        } = &self.stage
+        {
+            view.review_zwo = zwo.is_some();
             view.review_open = true;
             view.review_file.clone_from(file);
             let n = rows.iter().filter(|r| r.ticked && r.importable()).count();
@@ -787,6 +929,7 @@ fn share_row(rows: &[Row], index: usize, row: &Row, ctx: &Context<'_>) -> ShareR
 }
 
 mod app;
+pub mod zwo;
 
 #[cfg(test)]
 mod tests;

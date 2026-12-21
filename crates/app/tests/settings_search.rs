@@ -32,7 +32,7 @@ const SIZES: [(f32, f32); 2] = [(360.0, 9000.0), (1536.0, 9000.0)];
 const TAB: i32 = 3;
 
 /// Every row id of the page (see `SettingsPage`), and the page's other parts the search swaps.
-const IDS: [&str; 49] = [
+const IDS: [&str; 51] = [
     "units",
     "quick-speeds",
     "quick-inclines",
@@ -65,6 +65,8 @@ const IDS: [&str; 49] = [
     "export-debug",
     "send-to-phone",
     "receive-data",
+    "zwift-row",
+    "zwift-pace-row",
     "version",
     "update-checks",
     "discord",
@@ -90,7 +92,12 @@ struct Case {
     shows: &'static [(&'static str, usize)],
 }
 
-const CASES: [Case; 38] = [
+const CASES: [Case; 39] = [
+    // Rows appended to the table and shown on the Data tab.
+    Case {
+        query: "zwift",
+        shows: &[("zwift-row", 1), ("zwift-pace-row", 1)],
+    },
     // A row that stands outside its tab's block of the table.
     Case {
         query: "easy walk",

@@ -803,6 +803,12 @@ export global Settings {
     in property <bool> ramp-lead: false;
     // Finishing a run on its summary also exports its FIT file.
     in property <bool> export-fit-on-finish: false;
+    // `.zwo` workout files are exported and imported, and the 10 km pace their speeds count in
+    // ("": not set), in `pace-unit`.
+    in property <bool> zwo-workouts: false;
+    in property <string> zwo-pace: "";
+    callback step-zwo-pace(/* steps, plus is slower */ int);
+    callback type-zwo-pace(string);
     // Display density outside a run (see `Theme.dense`).
     in property <Density> density: Density.auto;
 
@@ -1136,7 +1142,26 @@ export global WorkoutShare {
     in property <[ShareRow]> rows: [];
     in property <string> confirm-text: "Import";
     in property <bool> can-confirm: false;
+    // The file is a `.zwo` file: its speeds follow the 10 km pace below.
+    in property <bool> review-zwo: false;
+    // The export sheet: which kind of file (only with `Settings.zwo-workouts`).
+    in property <bool> format-open: false;
+    in property <string> format-title: "";
+    in property <bool> format-zwo: false;
+    // A `.zwo` file can hold the choice (one workout).
+    in property <bool> format-can-zwo: true;
+    in property <string> format-note: "";
+    in property <bool> format-can-export: false;
+    // The 10 km pace of the open sheet ("": not set) and the line under it.
+    in property <string> ten-km: "";
+    in property <string> ten-km-note: "";
+    in property <bool> ten-km-error: false;
 
+    callback set-zwo(bool);
+    callback step-ten-km(/* steps, plus is slower */ int);
+    callback type-ten-km(string);
+    callback export-format();
+    callback cancel-format();
     callback start-selecting();
     callback cancel-selecting();
     callback toggle(/* list index */ int);

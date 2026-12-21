@@ -16,6 +16,7 @@ use super::types::{AutoLapChoice, Density, SettingKey, Units, Volume};
 use super::voice::VoiceMessages;
 use super::voices::VoiceChoice;
 use super::zones::HrZones;
+use crate::zwo::PACE_BOUNDS;
 
 /// Speed cap the app starts with, 0.01 km/h.
 ///
@@ -194,6 +195,12 @@ pub struct Settings {
     /// them loads with the default table. Boxed: the settings stay small enough to pass
     /// around by value.
     pub pace_zones: Box<PaceZones>,
+    /// `.zwo` workout files are exported and imported ([`crate::zwo`]). Off unless the user
+    /// switches it on. This and the pace stay on this device: the transfer codes do not carry
+    /// them.
+    pub zwo_workouts: bool,
+    /// The runner's 10 km pace those files count in, seconds per kilometre; `None`: not set.
+    pub zwo_pace: Option<u16>,
     /// Session logs are recorded while the feature `run-log` is on too. Since version 1 the
     /// one switch "Session log" sets both together; before, "Record session logs" was a
     /// second switch next to the flag. Off by default.
@@ -254,6 +261,8 @@ impl Default for Settings {
             heart_rate_zones: true,
             hr_zones: HrZones::default(),
             pace_zones: Box::default(),
+            zwo_workouts: false,
+            zwo_pace: None,
             record_logs: false,
             quick_speeds: DEFAULT_QUICK_SPEEDS.to_vec(),
             quick_inclines: DEFAULT_QUICK_INCLINES.to_vec(),
@@ -296,6 +305,9 @@ impl Settings {
             .clamp(CUSTOM_LAP_RANGE.0, CUSTOM_LAP_RANGE.1);
         self.hr_zones = self.hr_zones.sanitized();
         self.hr_sensor = self.hr_sensor.filter(|key| !key.is_empty());
+        self.zwo_pace = self
+            .zwo_pace
+            .filter(|secs| (PACE_BOUNDS.0..=PACE_BOUNDS.1).contains(secs));
         self.quick_speeds = quick::repaired_speeds(&self.quick_speeds);
         self.quick_inclines = quick::repaired_inclines(&self.quick_inclines);
         self
@@ -458,6 +470,7 @@ impl Settings {
             SettingKey::GentleStop => self.gentle_stop = on,
             SettingKey::RampLead => self.ramp_lead = on,
             SettingKey::ExportFitOnFinish => self.export_fit_on_finish = on,
+            SettingKey::ZwoWorkouts => self.zwo_workouts = on,
         }
     }
 

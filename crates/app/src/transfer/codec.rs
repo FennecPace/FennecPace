@@ -318,6 +318,8 @@ fn write_settings(out: &mut Out, settings: &Settings) {
         gentle_stop,
         // Not in the layout, which an older app reads to its last byte.
         gentle_stop_speed: _,
+        zwo_workouts: _,
+        zwo_pace: _,
         export_fit_on_finish,
         density,
         cap_speed,
@@ -855,6 +857,8 @@ fn read_settings(r: &mut In<'_>) -> Read<Settings> {
         heart_rate_zones: on(15),
         hr_zones: HrZones { max, custom },
         pace_zones: Box::new(pace_zones),
+        zwo_workouts: false,
+        zwo_pace: None,
         record_logs: on(16),
         quick_speeds,
         quick_inclines,

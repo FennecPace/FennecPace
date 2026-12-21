@@ -1,5 +1,6 @@
 // Workout files in the workout library (feature `workout-sharing`): the sheet that lists the
-// workouts of a file before they are imported, and the desktop's chooser of the file.
+// workouts of a file before they are imported, the desktop's chooser of the file, and the
+// export sheet that asks for the kind of file (only with `.zwo` files switched on).
 //
 // Import sheet (also for workouts received in codes of the device transfer): one card per
 // workout of the file: a tick box and the name (editable; the
@@ -17,8 +18,8 @@ import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
 import { ImportFileRow, ShareRow } from "../globals.slint";
 import {
-    Button, ButtonKind, ButtonSize, CheckBox, ListRow, ListView, Panel, Scrim, ScrollColumn, Sheet, Small,
-    TextField,
+    Button, ButtonKind, ButtonSize, CheckBox, ListRow, ListView, Panel, Scrim, ScrollColumn, Segmented, Sheet,
+    Small, Stepper, TextField,
 } from "../components/kit.slint";
 import { EditorText } from "workouts/editor-line.slint";
 
@@ -53,6 +54,151 @@ component SheetPlace {
     }
 }
 
+// The runner's 10 km pace, which the speeds of a `.zwo` file count in: the stepper, and under
+// it a line that keeps two lines of height, so a changed text moves nothing.
+component TenKmPace {
+    in property <string> pace;
+    in property <string> unit;
+    in property <string> note;
+    in property <bool> error;
+    in property <bool> enabled: true;
+    in property <bool> compact;
+    callback step(int);
+    callback typed(string);
+
+    // Never squeezed by the list below it.
+    min-height: content.preferred-height;
+    vertical-stretch: 0;
+
+    content := VerticalLayout {
+        spacing: Theme.space-xs;
+
+        ListRow {
+            min-height: self.preferred-height;
+            title: "10 km pace in Zwift";
+            stacked: root.compact;
+            trailing-width: root.compact ? 0px : 240px * Theme.zoom;
+
+            Stepper {
+                size: ButtonSize.small;
+                label: "10 km pace in Zwift";
+                enabled: root.enabled;
+                editable: true;
+                value: root.pace == "" ? "Not set" : root.pace + " " + root.unit;
+                edit-text: root.pace;
+                unit: root.unit;
+                value-color: root.pace == "" ? Theme.text-muted : Theme.speed-text;
+                value-width: (root.compact ? root.width : 240px * Theme.zoom) - 2 * Theme.height-sm - 2 * Theme.gap;
+                decrement => {
+                    root.step(-1);
+                }
+                increment => {
+                    root.step(1);
+                }
+                typed(t) => {
+                    root.typed(t);
+                }
+            }
+        }
+
+        Small {
+            min-height: 3 * Theme.font-small;
+            text: root.enabled ? root.note : "";
+            color: root.error ? Theme.warning-text : Theme.text-secondary;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// "Export" with `.zwo` files switched on: the kind of file, what it means for the workout, and
+// the pace a `.zwo` file needs. Everything keeps its place whichever kind is chosen.
+export component WorkoutFormatSheet inherits Rectangle {
+    in property <bool> compact;
+    // What is exported: a name or a number of workouts.
+    in property <string> what;
+    in property <bool> zwo;
+    in property <bool> can-zwo;
+    in property <string> note;
+    in property <bool> can-export;
+    in property <string> ten-km;
+    in property <string> ten-km-note;
+    in property <bool> ten-km-error;
+    in property <string> pace-unit;
+    callback set-zwo(bool);
+    callback step-ten-km(int);
+    callback type-ten-km(string);
+    callback confirm();
+    callback cancel();
+
+    // A tap outside never closes it.
+    TouchArea { }
+
+    SheetPlace {
+        width: root.width;
+        height: root.height;
+        compact: root.compact;
+        max-sheet-width: 520px * Theme.zoom;
+
+        Sheet {
+            title: "Export " + root.what;
+
+            Segmented {
+                label: "Kind of file";
+                options: ["Zwift", "FennecPace"];
+                selected: root.zwo ? 0 : 1;
+                enabled: root.can-zwo;
+                activated(i) => {
+                    root.set-zwo(i == 0);
+                }
+            }
+
+            Small {
+                min-height: 4.5 * Theme.font-small;
+                text: root.note;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+
+            if root.can-zwo: TenKmPace {
+                compact: root.compact;
+                enabled: root.zwo;
+                pace: root.ten-km;
+                unit: root.pace-unit;
+                note: root.ten-km-note;
+                error: root.ten-km-error;
+                step(n) => {
+                    root.step-ten-km(n);
+                }
+                typed(t) => {
+                    root.type-ten-km(t);
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.gap;
+
+                Button {
+                    text: "Cancel";
+                    fill: true;
+                    clicked => {
+                        root.cancel();
+                    }
+                }
+
+                Button {
+                    text: "Export";
+                    kind: ButtonKind.primary;
+                    fill: true;
+                    enabled: root.can-export;
+                    clicked => {
+                        root.confirm();
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component WorkoutImportSheet inherits Rectangle {
     in property <bool> compact;
     in property <string> file;
@@ -62,6 +208,14 @@ export component WorkoutImportSheet inherits Rectangle {
     in property <[ShareRow]> rows;
     in property <string> confirm-text;
     in property <bool> can-confirm;
+    // A `.zwo` file: the 10 km pace stands above the list.
+    in property <bool> zwo;
+    in property <string> ten-km;
+    in property <string> ten-km-note;
+    in property <bool> ten-km-error;
+    in property <string> pace-unit;
+    callback step-ten-km(int);
+    callback type-ten-km(string);
     callback set-ticked(/* row */ int, bool);
     callback rename(/* row */ int, string);
     callback confirm();
@@ -78,7 +232,21 @@ export component WorkoutImportSheet inherits Rectangle {
 
         Sheet {
             title: "Import workouts";
-            text: root.text != "" ? root.text : "From " + root.file + ". Tick the workouts you want and check their names: an import only adds workouts, it never changes yours.";
+            text: root.text != "" ? root.text : root.zwo ? "From " + root.file + ". It is added to your workouts and changes none of them." : "From " + root.file + ". Tick the workouts you want and check their names: an import only adds workouts, it never changes yours.";
+
+            if root.zwo: TenKmPace {
+                compact: root.compact;
+                pace: root.ten-km;
+                unit: root.pace-unit;
+                note: root.ten-km-note;
+                error: root.ten-km-error;
+                step(n) => {
+                    root.step-ten-km(n);
+                }
+                typed(t) => {
+                    root.type-ten-km(t);
+                }
+            }
 
             ScrollColumn {
                 vertical-stretch: 1;

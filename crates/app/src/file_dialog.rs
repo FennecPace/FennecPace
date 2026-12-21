@@ -19,11 +19,12 @@ use std::path::PathBuf;
 use crate::backup::pick::{Picked, PickedFile};
 use crate::export::{DialogAnswer, FileKind};
 
-/// A file-type filter of a dialog: its name in the list and the one extension it shows.
+/// A file-type filter of a dialog: its name in the list and the extensions it shows (none:
+/// every file).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Filter {
     name: String,
-    extension: String,
+    extensions: Vec<String>,
 }
 
 /// The name of the filter that shows every file, next to the file type's.
@@ -32,7 +33,7 @@ const ALL_FILES: &str = "All files";
 /// The import: one data file, from anywhere on the computer.
 #[must_use]
 pub fn open_data_file() -> Picked {
-    open_file("Import data", DATA_FILES, "json")
+    open_file("Import data", DATA_FILES, &["json"])
 }
 
 /// The import of workouts: one workout file, from anywhere on the computer.
@@ -40,15 +41,15 @@ pub fn open_data_file() -> Picked {
 pub fn open_workout_file() -> Picked {
     open_file(
         "Import workouts",
-        WORKOUT_FILES,
-        crate::workout_file::EXTENSION,
+        "Workout files",
+        &[crate::workout_file::EXTENSION, crate::zwo::EXTENSION],
     )
 }
 
 /// The import of a run: one run file, from anywhere on the computer.
 #[must_use]
 pub fn open_run_file() -> Picked {
-    open_file("Import run", RUN_FILES, crate::run_file::EXTENSION)
+    open_file("Import run", RUN_FILES, &[crate::run_file::EXTENSION])
 }
 
 /// The filter name of a run file.
@@ -58,10 +59,10 @@ const DATA_FILES: &str = "FennecPace data files";
 /// The filter name of a workout file.
 const WORKOUT_FILES: &str = "FennecPace workout files";
 
-fn open_file(title: &str, files: &str, extension: &str) -> Picked {
+fn open_file(title: &str, files: &str, extensions: &[&str]) -> Picked {
     let filter = Filter {
         name: files.to_owned(),
-        extension: extension.to_owned(),
+        extensions: extensions.iter().map(|e| (*e).to_owned()).collect(),
     };
     match platform::open(title, &filter) {
         DialogAnswer::Path(path) => Picked::File(PickedFile {
@@ -101,11 +102,20 @@ fn filter_for(kind: Option<FileKind>, name: &str) -> Filter {
         .unwrap_or_default();
     let name = match kind {
         Some(FileKind::Data) => DATA_FILES.to_owned(),
-        Some(FileKind::Workouts) => WORKOUT_FILES.to_owned(),
+        Some(FileKind::Workouts) if extension == crate::workout_file::EXTENSION => {
+            WORKOUT_FILES.to_owned()
+        }
         _ if extension.is_empty() => ALL_FILES.to_owned(),
         _ => format!("{} files", extension.to_uppercase()),
     };
-    Filter { name, extension }
+    Filter {
+        name,
+        extensions: if extension.is_empty() {
+            Vec::new()
+        } else {
+            vec![extension]
+        },
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -200,7 +210,7 @@ mod platform {
     /// The options of the call: the token, the filters (the file type's first and chosen,
     /// then every file) and, for a save, the suggested name.
     fn options(token: &str, filter: &Filter, suggested: Option<&str>) -> PropMap {
-        let own: PortalFilter = (filter.name.clone(), vec![(0, glob(&filter.extension))]);
+        let own: PortalFilter = (filter.name.clone(), globs(&filter.extensions));
         let all: PortalFilter = (ALL_FILES.to_owned(), vec![(0, "*".to_owned())]);
         let mut options = PropMap::new();
         options.insert(
@@ -225,11 +235,11 @@ mod platform {
     }
 
     /// `*.json`; every file for no extension.
-    pub(super) fn glob(extension: &str) -> String {
-        if extension.is_empty() {
-            "*".to_owned()
+    pub(super) fn globs(extensions: &[String]) -> Vec<(u32, String)> {
+        if extensions.is_empty() {
+            vec![(0, "*".to_owned())]
         } else {
-            format!("*.{extension}")
+            extensions.iter().map(|e| (0, format!("*.{e}"))).collect()
         }
     }
 
@@ -289,10 +299,10 @@ mod platform {
 
     fn dialog(title: &str, filter: &Filter) -> rfd::FileDialog {
         let dialog = rfd::FileDialog::new().set_title(title);
-        let dialog = if filter.extension.is_empty() {
+        let dialog = if filter.extensions.is_empty() {
             dialog
         } else {
-            dialog.add_filter(filter.name.as_str(), &[filter.extension.as_str()])
+            dialog.add_filter(filter.name.as_str(), &filter.extensions)
         };
         // rfd writes `*.{extension}`: `*` gives `*.*`.
         dialog.add_filter(ALL_FILES, &["*"])
@@ -383,14 +393,21 @@ mod tests {
             filter_for(Some(FileKind::Run), "fennecpace-run-20261209-0730.fit"),
             Filter {
                 name: "FIT files".to_owned(),
-                extension: "fit".to_owned()
+                extensions: vec!["fit".to_owned()]
+            }
+        );
+        assert_eq!(
+            filter_for(Some(FileKind::Workouts), "hills.zwo"),
+            Filter {
+                name: "ZWO files".to_owned(),
+                extensions: vec!["zwo".to_owned()]
             }
         );
         assert_eq!(
             filter_for(Some(FileKind::Data), "fennecpace-data-20261209-073015.json"),
             Filter {
                 name: "FennecPace data files".to_owned(),
-                extension: "json".to_owned()
+                extensions: vec!["json".to_owned()]
             }
         );
         assert_eq!(filter_for(None, "notes").name, ALL_FILES);
@@ -399,13 +416,16 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn portal_answers_and_request_paths() {
-        use platform::{glob, request_path, response};
+        use platform::{globs, request_path, response};
         assert_eq!(
             request_path(":1.42", "fennecpace_7_0"),
             "/org/freedesktop/portal/desktop/request/1_42/fennecpace_7_0"
         );
-        assert_eq!(glob("json"), "*.json");
-        assert_eq!(glob(""), "*");
+        assert_eq!(
+            globs(&["fpworkouts".to_owned(), "zwo".to_owned()]),
+            [(0, "*.fpworkouts".to_owned()), (0, "*.zwo".to_owned())]
+        );
+        assert_eq!(globs(&[]), [(0, "*".to_owned())]);
         assert_eq!(
             response(0, &["file:///tmp/a%20b.json".to_owned()]),
             DialogAnswer::Path(PathBuf::from("/tmp/a b.json"))

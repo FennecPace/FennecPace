@@ -3523,6 +3523,7 @@ impl App {
                 self.change_hr_zones(|z| z.change_upper(number, delta));
             }
             UiIntent::ResetHrZones => self.change_hr_zones(zones::HrZones::reset),
+            UiIntent::ZwoPace(edit) => self.edit_zwo_pace(&edit),
             UiIntent::PaceZone(action, index, steps, text) => {
                 self.pace_intent(action, index, steps, &text);
             }
