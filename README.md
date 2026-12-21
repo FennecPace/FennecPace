@@ -70,7 +70,7 @@ Packages are attached to each [release](https://github.com/FennecPace/FennecPace
 | Other Linux | `fennecpace-<version>-x86_64.AppImage` | `chmod +x <file>`, then run it |
 | Windows | `fennecpace-<version>-windows-x86_64-setup.exe` | run it: installs for the current user, no administrator rights (unsigned, Windows will warn) |
 
-The Linux packages need glibc 2.41 or newer: Debian 13, Ubuntu 25.04, Fedora 42, Arch, or newer.
+The Linux packages need glibc 2.39 or newer: Debian 13, Ubuntu 24.04, Fedora 40, Arch, or newer.
 Plain `.tar.gz` and `.zip` archives are there too. iOS and macOS are not planned yet: there is no
 hardware to test on.
 

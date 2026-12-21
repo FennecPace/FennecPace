@@ -1482,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "fennecpace"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "cpal",
@@ -1523,7 +1523,7 @@ dependencies = [
 
 [[package]]
 name = "fennecpace-android"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "fennecpace",
  "fennecpace-ble",
@@ -1535,7 +1535,7 @@ dependencies = [
 
 [[package]]
 name = "fennecpace-ble"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "btleplug",
  "dbus",
@@ -1552,7 +1552,7 @@ dependencies = [
 
 [[package]]
 name = "fennecpace-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "fennecpace-ftms",
  "fennecpace-sim",
@@ -1560,7 +1560,7 @@ dependencies = [
 
 [[package]]
 name = "fennecpace-devtool"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "fennecpace-ble",
  "fennecpace-core",
@@ -1573,15 +1573,15 @@ dependencies = [
 
 [[package]]
 name = "fennecpace-fit"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "fennecpace-ftms"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "fennecpace-replay"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "fennecpace-ftms",
  "fennecpace-scan",
@@ -1589,7 +1589,7 @@ dependencies = [
 
 [[package]]
 name = "fennecpace-scan"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "fennecpace-ble",
  "fennecpace-ftms",
@@ -1601,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "fennecpace-sim"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "fennecpace-core",
  "fennecpace-ftms",
@@ -1609,7 +1609,7 @@ dependencies = [
 
 [[package]]
 name = "fennecpace-update"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "ring",
  "semver",
