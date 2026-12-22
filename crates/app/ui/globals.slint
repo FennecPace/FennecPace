@@ -733,6 +733,10 @@ export global History {
     in-out property <bool> export-open: false;
     callback export-run(/* format */ int);
     callback dismiss-export();
+    // The selected run, as it was done, as a Zwift workout file (only with
+    // `Settings.zwo-workouts`): opens the workouts' export sheet, which asks for the pace.
+    in property <bool> can-export-zwo: false;
+    callback export-zwo();
     // "Import run": picks a run file (the export's format 2) and lists its run.
     callback import-run();
     // Replay: the selected run played back on its chart. It only reads the recording.
@@ -806,10 +810,13 @@ export global Settings {
     in property <bool> ramp-lead: false;
     // Finishing a run on its summary also exports its FIT file.
     in property <bool> export-fit-on-finish: false;
-    // `.zwo` workout files are exported and imported, and the 10 km pace their speeds count in
-    // ("": not set), in `pace-unit`.
+    // `.zwo` workout files are exported and imported, and the race pace their speeds count
+    // in: the race (0 one mile, 1 5 km, 2 10 km, 3 half marathon, 4 marathon) and the pace
+    // set for it ("": not set), in `pace-unit`.
     in property <bool> zwo-workouts: false;
+    in property <int> zwo-race: 2;
     in property <string> zwo-pace: "";
+    callback set-zwo-race(int);
     callback step-zwo-pace(/* steps, plus is slower */ int);
     callback type-zwo-pace(string);
     // Display density outside a run (see `Theme.dense`).
@@ -1146,24 +1153,29 @@ export global WorkoutShare {
     in property <[ShareRow]> rows: [];
     in property <string> confirm-text: "Import";
     in property <bool> can-confirm: false;
-    // The file is a `.zwo` file: its speeds follow the 10 km pace below.
+    // The file is a `.zwo` file: its speeds follow the race pace below.
     in property <bool> review-zwo: false;
     // The export sheet: which kind of file (only with `Settings.zwo-workouts`).
     in property <bool> format-open: false;
     in property <string> format-title: "";
     in property <bool> format-zwo: false;
+    // Only a `.zwo` file is asked for: no other kind to choose.
+    in property <bool> format-only-zwo: false;
     // A `.zwo` file can hold the choice (one workout).
     in property <bool> format-can-zwo: true;
     in property <string> format-note: "";
     in property <bool> format-can-export: false;
-    // The 10 km pace of the open sheet ("": not set) and the line under it.
-    in property <string> ten-km: "";
-    in property <string> ten-km-note: "";
-    in property <bool> ten-km-error: false;
+    // The race pace of the open sheet: the race (as `Settings.zwo-race`), the pace ("": not
+    // set) and the line under it.
+    in property <int> zwift-race: 2;
+    in property <string> zwift-pace: "";
+    in property <string> zwift-pace-note: "";
+    in property <bool> zwift-pace-error: false;
 
     callback set-zwo(bool);
-    callback step-ten-km(/* steps, plus is slower */ int);
-    callback type-ten-km(string);
+    callback set-zwift-race(int);
+    callback step-zwift-pace(/* steps, plus is slower */ int);
+    callback type-zwift-pace(string);
     callback export-format();
     callback cancel-format();
     callback start-selecting();

@@ -46,7 +46,11 @@ impl App {
         let sensor = self.settings.hr_sensor.clone();
         let pin_app = self.settings.pin_app;
         let gentle_stop_speed = self.settings.gentle_stop_speed;
-        let zwo = (self.settings.zwo_workouts, self.settings.zwo_pace);
+        let zwo = (
+            self.settings.zwo_workouts,
+            self.settings.zwo_race,
+            self.settings.zwo_paces.clone(),
+        );
         let partial = imported.scope == crate::backup::Scope::SettingsAndWorkouts;
         self.settings = imported.settings.sanitized();
         self.settings.safety_notice = agreed;
@@ -57,7 +61,11 @@ impl App {
             self.settings.hr_sensor = sensor;
             self.settings.pin_app = pin_app;
             self.settings.gentle_stop_speed = gentle_stop_speed;
-            (self.settings.zwo_workouts, self.settings.zwo_pace) = zwo;
+            (
+                self.settings.zwo_workouts,
+                self.settings.zwo_race,
+                self.settings.zwo_paces,
+            ) = zwo;
         }
         self.settings_replaced(voice_was_on);
         self.follow_voice();

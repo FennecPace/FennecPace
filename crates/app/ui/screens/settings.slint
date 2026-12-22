@@ -168,9 +168,11 @@ export component SettingsPage inherits Rectangle {
     in property <bool> gentle-stop-can-raise: true;
     in property <bool> ramp-lead;
     in property <bool> export-fit-on-finish;
-    // `.zwo` workout files, and the 10 km pace they count in ("": not set).
+    // `.zwo` workout files, and the race pace they count in ("": not set).
     in property <bool> zwo-workouts;
+    in property <int> zwo-race: 2;
     in property <string> zwo-pace;
+    callback set-zwo-race(int);
     callback step-zwo-pace(int);
     callback type-zwo-pace(string);
     in property <Density> density;
@@ -494,9 +496,9 @@ export component SettingsPage inherits Rectangle {
         { tab: 3, title: "Gentle stop speed", sub: "Stop slows the belt to this first. Choose an easy walk." },
         // 39 Discord, shown in About under "Check for updates".
         { tab: 5, title: "Discord", sub: "Questions, ideas and news. Opens in your browser." },
-        // 40 Zwift workouts, 41 their 10 km pace: rows of the Data tab, above Export debug info.
+        // 40 Zwift workouts, 41 their race pace: rows of the Data tab, above Export debug info.
         { tab: 4, title: "Zwift workouts", sub: "Export and import workouts as .zwo files." },
-        { tab: 4, title: "10 km pace in Zwift", sub: "The one in your Zwift profile. Speeds in .zwo files count from it." },
+        { tab: 4, title: "Zwift pace", sub: "A race distance and its pace, as in your Zwift profile." },
         // 42 Custom lap distance, shown under "Auto lap".
         { tab: 0, title: "Custom lap distance", sub: "Used when Auto lap is set to Custom." },
     ];
@@ -1624,24 +1626,40 @@ export component SettingsPage inherits Rectangle {
                         trailing-width: root.slot;
                         stacked: root.stack;
 
-                        Stepper {
-                            enabled: root.zwo-workouts;
-                            size: ButtonSize.small;
-                            label: "10 km pace in Zwift";
-                            editable: true;
-                            value: root.zwo-pace == "" ? "Not set" : root.zwo-pace + " " + root.pace-unit;
-                            edit-text: root.zwo-pace;
-                            unit: root.pace-unit;
-                            value-color: root.zwo-pace == "" ? Theme.text-muted : Theme.speed-text;
-                            value-width: root.stepper-value;
-                            decrement => {
-                                root.step-zwo-pace(-1);
+                        VerticalLayout {
+                            spacing: Theme.space-sm;
+
+                            Choice {
+                                label: "Zwift race distance";
+                                enabled: root.zwo-workouts;
+                                options: ["1 mile", "5 km", "10 km", "Half marathon", "Marathon"];
+                                selected: root.zwo-race;
+                                activated(i) => {
+                                    // A pace still being typed belongs to the race before.
+                                    zwift-stepper.commit();
+                                    root.set-zwo-race(i);
+                                }
                             }
-                            increment => {
-                                root.step-zwo-pace(1);
-                            }
-                            typed(t) => {
-                                root.type-zwo-pace(t);
+
+                            zwift-stepper := Stepper {
+                                enabled: root.zwo-workouts;
+                                size: ButtonSize.small;
+                                label: "Zwift pace";
+                                editable: true;
+                                value: root.zwo-pace == "" ? "Not set" : root.zwo-pace + " " + root.pace-unit;
+                                edit-text: root.zwo-pace;
+                                unit: root.pace-unit;
+                                value-color: root.zwo-pace == "" ? Theme.text-muted : Theme.speed-text;
+                                value-width: root.stepper-value;
+                                decrement => {
+                                    root.step-zwo-pace(-1);
+                                }
+                                increment => {
+                                    root.step-zwo-pace(1);
+                                }
+                                typed(t) => {
+                                    root.type-zwo-pace(t);
+                                }
                             }
                         }
                     }

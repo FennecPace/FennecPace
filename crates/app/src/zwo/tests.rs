@@ -8,7 +8,14 @@ use fennecpace_core::workout::model::OuterRepeat;
 use fennecpace_core::workout::zones::{ZoneKey, ZoneRef};
 
 /// 5:00 /km: 12.0 km/h is 100 %.
-const FIVE: Pace = Pace::from_secs_per_km(300);
+const FIVE: RacePace = ten_km(300);
+
+const fn ten_km(secs: u16) -> RacePace {
+    RacePace {
+        race: Race::TenKm,
+        pace: Pace::from_secs_per_km(secs),
+    }
+}
 
 fn mins(m: u64) -> StepEnd {
     StepEnd::Time(Duration::from_secs(m * 60))
@@ -42,8 +49,8 @@ fn workout(blocks: Vec<Block>) -> Workout {
     }
 }
 
-fn written(blocks: Vec<Block>, pace: Pace) -> String {
-    String::from_utf8(export(&workout(blocks), pace).expect("exported")).expect("text")
+fn written(blocks: Vec<Block>, own: RacePace) -> String {
+    String::from_utf8(export(&workout(blocks), own).expect("exported")).expect("text")
 }
 
 fn file(kind: &str, steps: &str) -> String {
@@ -85,7 +92,7 @@ fn the_same_speed_is_another_share_for_another_runner() {
         written(run(), FIVE)
             .contains("<SteadyState Duration=\"600\" Power=\"1.000000\" pace=\"2\"/>")
     );
-    assert!(written(run(), Pace::from_secs_per_km(240)).contains("Power=\"0.800000\""));
+    assert!(written(run(), ten_km(240)).contains("Power=\"0.800000\""));
 }
 
 #[test]
@@ -104,7 +111,7 @@ fn a_plain_workout_comes_back_as_it_was() {
     ];
     // At every pace the setting takes, so rounding never moves a speed.
     for secs in PACE_BOUNDS.0..=PACE_BOUNDS.1 {
-        let pace = Pace::from_secs_per_km(secs);
+        let pace = ten_km(secs);
         let read = parse(&written(blocks.clone(), pace)).expect("read");
         assert_eq!(read.name, "Test");
         assert_eq!(read.blocks(pace), Ok(blocks.clone()), "{secs}");
@@ -246,7 +253,7 @@ fn each_race_pace_is_derived_from_the_10_km_pace() {
         ["0", "1", "2", "3", "4"].map(at),
         [1340, 1250, 1200, 1150, 1100]
     );
-    // Junk is taken for the 10 km pace.
+    // Junk is taken for the 10 km.
     assert_eq!(["5", "8268", "-256", ""].map(at), [1200; 4]);
 }
 
@@ -386,4 +393,53 @@ fn a_step_without_an_incline_is_flat_after_a_hill_only() {
         read(&(hill + group)),
         [Some(40), Some(0), Some(0), Some(0), Some(0)]
     );
+}
+
+#[test]
+fn every_race_writes_its_number_and_reads_back_the_same_speeds() {
+    let blocks = vec![step(StepKind::Work, mins(1), kmh(1300))];
+    for (index, race) in Race::ALL.into_iter().enumerate() {
+        let own = RacePace {
+            race,
+            pace: Pace::from_secs_per_km(300),
+        };
+        let text = written(blocks.clone(), own);
+        // 13 km/h of 12 km/h, whichever race is run at 5:00 /km.
+        assert!(text.contains("1.083333"), "{text}");
+        assert!(text.contains(&format!("pace=\"{index}\"")), "{text}");
+        let read = parse(&text).expect("read");
+        assert_eq!(read.blocks(own), Ok(blocks.clone()));
+        // A runner who set another race gets the speed derived from it.
+        let other = Race::ALL[(index + 2) % 5];
+        let derived = RacePace {
+            race: other,
+            pace: own.estimate(other),
+        };
+        let steps = read.blocks(derived).expect("steps");
+        let speed = asked(steps[0].steps().first().expect("a step")).expect("a speed");
+        assert!(
+            (1290..=1310).contains(&speed.centi_kmh()),
+            "{race:?} {speed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_race_pace_suggests_the_others_and_keeps_the_bounds() {
+    let from = |secs, race| ten_km(secs).estimate(race).secs_per_km();
+    assert_eq!(from(300, Race::TenKm), 300);
+    assert_eq!(from(300, Race::Mile), 269);
+    assert_eq!(from(300, Race::FiveKm), 288);
+    assert_eq!(from(300, Race::Half), 314);
+    assert_eq!(from(300, Race::Marathon), 327);
+    assert_eq!(from(150, Race::Mile), 150);
+    assert_eq!(from(900, Race::Marathon), 900);
+}
+
+#[test]
+fn a_race_index_out_of_range_is_the_ten_km() {
+    assert_eq!(Race::at(0), Race::Mile);
+    assert_eq!(Race::at(4), Race::Marathon);
+    assert_eq!(Race::at(5), Race::TenKm);
+    assert_eq!(Race::at(-1), Race::TenKm);
 }

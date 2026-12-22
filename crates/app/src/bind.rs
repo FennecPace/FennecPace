@@ -564,6 +564,7 @@ fn history(w: &ui::AppWindow, n: &view::HistoryView, p: Option<&view::HistoryVie
         export_busy => set_export_busy,
         export_ok => set_export_ok,
         export_message => set_export_message,
+        can_export_zwo => set_can_export_zwo,
         detail => set_detail via run_detail,
         replay => set_replay via |r: &view::ReplayView| ui::ReplayView {
             open: r.open,
@@ -662,6 +663,7 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
         ramp_lead => set_ramp_lead,
         export_fit_on_finish => set_export_fit_on_finish,
         zwo_workouts => set_zwo_workouts,
+        zwo_race => set_zwo_race,
         zwo_pace => set_zwo_pace,
         density => set_density,
         cap_speed => set_cap_speed,
@@ -944,12 +946,14 @@ fn share(w: &ui::AppWindow, n: &view::WorkoutShareView, p: Option<&view::Workout
         format_open => set_format_open,
         format_title => set_format_title,
         format_zwo => set_format_zwo,
+        format_only_zwo => set_format_only_zwo,
         format_can_zwo => set_format_can_zwo,
         format_note => set_format_note,
         format_can_export => set_format_can_export,
-        ten_km => set_ten_km,
-        ten_km_note => set_ten_km_note,
-        ten_km_error => set_ten_km_error,
+        zwift_race => set_zwift_race,
+        zwift_pace => set_zwift_pace,
+        zwift_pace_note => set_zwift_pace_note,
+        zwift_pace_error => set_zwift_pace_error,
     });
 }
 
@@ -1222,6 +1226,9 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
             _ => RunFormat::Fit,
         })
     });
+    on!(History, on_export_zwo, || {
+        UiIntent::WorkoutShare(crate::model::workout_share::ShareIntent::ExportRunZwo)
+    });
     on!(History, on_dismiss_export, || UiIntent::DismissRunExport);
     on!(History, on_import_run, || UiIntent::ImportRun);
     on!(History, on_replay_open, || UiIntent::ReplayOpen);
@@ -1270,6 +1277,7 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     {
         use crate::model::workout_share::ShareIntent as S;
         use crate::model::workout_share::zwo::PaceEdit;
+        use crate::zwo::Race;
         let share = |intent| UiIntent::WorkoutShare(intent);
         on!(WorkoutShare, on_start_selecting, || share(
             S::StartSelecting
@@ -1295,14 +1303,20 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
         on!(WorkoutShare, on_confirm, || share(S::Confirm));
         on!(WorkoutShare, on_cancel, || share(S::Cancel));
         on!(WorkoutShare, on_set_zwo, |on| share(S::SetZwo(on)));
-        on!(WorkoutShare, on_step_ten_km, |steps| share(S::TenKm(
-            PaceEdit::Step(steps)
+        on!(WorkoutShare, on_set_zwift_race, |i| share(S::ZwiftPace(
+            PaceEdit::Race(Race::at(i))
         )));
-        on!(WorkoutShare, on_type_ten_km, |t| share(S::TenKm(
+        on!(WorkoutShare, on_step_zwift_pace, |steps| share(
+            S::ZwiftPace(PaceEdit::Step(steps))
+        ));
+        on!(WorkoutShare, on_type_zwift_pace, |t| share(S::ZwiftPace(
             PaceEdit::Typed(t.to_string())
         )));
         on!(WorkoutShare, on_export_format, || share(S::ExportFormat));
         on!(WorkoutShare, on_cancel_format, || share(S::CancelFormat));
+        on!(Settings, on_set_zwo_race, |i| UiIntent::ZwoPace(
+            PaceEdit::Race(Race::at(i))
+        ));
         on!(Settings, on_step_zwo_pace, |steps| UiIntent::ZwoPace(
             PaceEdit::Step(steps)
         ));

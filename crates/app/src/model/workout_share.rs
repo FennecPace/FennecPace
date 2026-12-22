@@ -58,7 +58,7 @@
 //! # `.zwo` files
 //!
 //! With the setting "Zwift workouts" on, an export first asks which kind of file
-//! ([`Stage::Format`]), and a picked `.zwo` file opens the import sheet with the runner's 10 km
+//! ([`Stage::Format`]; the History opens the same sheet for the plan of a run), and a picked `.zwo` file opens the import sheet with the runner's 10 km
 //! pace above its one row; see [`zwo`].
 //!
 //! # A file from outside
@@ -90,7 +90,7 @@ use super::workouts::{self, PREVIEW_INCREMENT};
 use crate::workout_file::{Incoming, WorkoutFile, ZoneUse, foreign_zones_fixed};
 use crate::zwo::Zwo;
 
-use self::zwo::{FormatSheet, PaceEdit, TenKm, ZwoReview};
+use self::zwo::{FormatSheet, PaceEdit, ZwiftPace, ZwoReview};
 
 /// A workout file found for the desktop's chooser.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +129,8 @@ pub enum ShareIntent {
     ExportSelected,
     /// Export the list entry at this index alone (the editor's "Export").
     ExportOne(i32),
+    /// The plan of the run selected in the History as a `.zwo` file.
+    ExportRunZwo,
     /// "Import workouts": find the file.
     Import,
     /// The desktop's chooser: read the file at this index of the list as shown.
@@ -145,8 +147,8 @@ pub enum ShareIntent {
     Cancel,
     /// The export sheet: a `.zwo` file (true) or the app's own.
     SetZwo(bool),
-    /// The export or import sheet: the 10 km pace.
-    TenKm(PaceEdit),
+    /// The export or import sheet: the Zwift pace.
+    ZwiftPace(PaceEdit),
     /// The export sheet: "Export".
     ExportFormat,
     /// The export sheet: closed without exporting.
@@ -616,14 +618,14 @@ impl WorkoutShare {
         &mut self,
         name: String,
         file: Zwo,
-        ten_km: TenKm,
+        zwift_pace: ZwiftPace,
         saved: &[Workout],
         zones: &PaceZones,
     ) {
         if self.stage != Stage::Finding {
             return;
         }
-        let review = ZwoReview { file, ten_km };
+        let review = ZwoReview { file, zwift_pace };
         self.stage = Stage::Review {
             file: name,
             rows: rows(review.workouts(), saved, zones),
@@ -642,7 +644,7 @@ impl WorkoutShare {
     /// The export sheet: the kind of file. One that cannot hold the choice is not taken.
     pub fn set_zwo(&mut self, on: bool) {
         if let Stage::Format(sheet) = &mut self.stage {
-            sheet.zwo = on && sheet.can_zwo();
+            sheet.zwo = sheet.only_zwo || (on && sheet.can_zwo());
         }
     }
 
@@ -665,19 +667,19 @@ impl WorkoutShare {
         }
     }
 
-    /// The 10 km pace of the open sheet, `None` when it has none.
+    /// The Zwift pace of the open sheet, `None` when it has none.
     #[must_use]
-    pub fn ten_km(&self) -> Option<&TenKm> {
+    pub fn zwift_pace(&self) -> Option<&ZwiftPace> {
         match &self.stage {
-            Stage::Format(sheet) => Some(&sheet.ten_km),
-            Stage::Review { zwo: Some(z), .. } => Some(&z.ten_km),
+            Stage::Format(sheet) => Some(&sheet.zwift_pace),
+            Stage::Review { zwo: Some(z), .. } => Some(&z.zwift_pace),
             _ => None,
         }
     }
 
-    /// Changes the 10 km pace of the open sheet. In the import sheet the workout's speeds
+    /// Changes the Zwift pace of the open sheet. In the import sheet the workout's speeds
     /// follow; its tick and a name the user typed stay.
-    pub fn edit_ten_km(
+    pub fn edit_zwift_pace(
         &mut self,
         edit: &PaceEdit,
         units: Units,
@@ -685,13 +687,13 @@ impl WorkoutShare {
         zones: &PaceZones,
     ) {
         match &mut self.stage {
-            Stage::Format(sheet) => sheet.ten_km.edit(edit, units),
+            Stage::Format(sheet) => sheet.zwift_pace.edit(edit, units),
             Stage::Review {
                 rows: shown,
                 zwo: Some(review),
                 ..
             } => {
-                review.ten_km.edit(edit, units);
+                review.zwift_pace.edit(edit, units);
                 let mut next = rows(review.workouts(), saved, zones);
                 for (new, old) in next.iter_mut().zip(shown.iter()) {
                     if old.name != old.proposed {
@@ -806,14 +808,16 @@ impl WorkoutShare {
             view.format_open = true;
             view.format_title = sheet.title();
             view.format_zwo = sheet.zwo;
+            view.format_only_zwo = sheet.only_zwo;
             view.format_can_zwo = sheet.can_zwo();
             view.format_note = sheet.note();
             view.format_can_export = sheet.can_export();
         }
-        if let Some(ten_km) = self.ten_km() {
-            view.ten_km = ten_km.text(ctx.units);
-            ten_km.note().clone_into(&mut view.ten_km_note);
-            view.ten_km_error = !ten_km.error.is_empty() || ten_km.pace.is_none();
+        if let Some(zwift_pace) = self.zwift_pace() {
+            view.zwift_race = int(zwift_pace.race.index());
+            view.zwift_pace = zwift_pace.text(ctx.units);
+            zwift_pace.note().clone_into(&mut view.zwift_pace_note);
+            view.zwift_pace_error = !zwift_pace.error.is_empty() || zwift_pace.pace().is_none();
         }
         if let Stage::Review {
             file,

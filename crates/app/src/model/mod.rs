@@ -125,6 +125,7 @@ pub mod pace_zones;
 mod present;
 pub mod quick;
 mod run_files;
+mod run_steps;
 pub mod safety_notice;
 pub mod saved;
 pub mod sensor;

@@ -1098,7 +1098,7 @@ impl<P: FnMut(View)> Driver<P> {
                         .push_back(Input::WorkoutFile(FileAnswer::Exported(Err(why)))),
                 }
             }
-            Command::ExportZwo(workout, ten_km) => match crate::zwo::export(&workout, ten_km) {
+            Command::ExportZwo(workout, own) => match crate::zwo::export(&workout, own) {
                 Ok(bytes) => self.save(
                     FileKind::Workouts,
                     &crate::zwo::file_name(&workout.name),

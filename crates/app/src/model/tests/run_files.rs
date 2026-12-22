@@ -3,13 +3,17 @@
 //! played back in the History.
 
 use fennecpace_core::session::RunId;
+use fennecpace_core::units::Speed;
+use fennecpace_core::workout::model::{Block, StepEnd, Target, Workout};
 use fennecpace_sim::SimConfig;
 
 use super::{Rig, rig_settings, secs};
 use crate::backup::pick::{Picked, PickedFile};
 use crate::model::history::{self, StoredRun};
+use crate::model::types::SettingKey;
 use crate::model::view::ToastTone;
 use crate::model::workout_share::ShareIntent;
+use crate::model::workout_share::zwo::PaceEdit;
 use crate::model::{Command, Input, UiIntent};
 use crate::run_export::RunFormat;
 
@@ -531,4 +535,71 @@ fn a_replay_names_no_step_when_the_laps_do_not_tell_it() {
     other.input(Input::RunFile(Ok(Box::new(run))));
     other.ui(UiIntent::ReplayOpen);
     assert_eq!(other.view().history.replay.step.number, 0);
+}
+
+#[test]
+fn a_done_workout_is_exported_from_the_history_as_a_zwo_file() {
+    let mut rig = rig();
+    workout_run(&mut rig, 60);
+    let run = saved(&rig).pop().expect("saved");
+    let export = UiIntent::WorkoutShare(ShareIntent::ExportRunZwo);
+
+    // Only with the setting on.
+    rig.ui(UiIntent::SetOption(SettingKey::ZwoWorkouts, false));
+    assert!(!rig.view().history.can_export_zwo);
+    rig.ui(export.clone());
+    assert!(!rig.view().share.format_open);
+
+    rig.ui(UiIntent::SetOption(SettingKey::ZwoWorkouts, true));
+    rig.ui(UiIntent::ZwoPace(PaceEdit::Typed("5:00".to_owned())));
+    assert!(rig.view().history.can_export_zwo);
+    rig.ui(export.clone());
+    let sheet = rig.view().share;
+    assert!(sheet.format_open && sheet.format_zwo && sheet.format_can_export);
+    assert_eq!(sheet.zwift_pace, "5:00");
+    // Zwift was chosen before: no other kind of file, and the sheet says so.
+    assert!(sheet.format_only_zwo);
+    assert_eq!(sheet.format_title, format!("“{}” to Zwift", run.info.name));
+    rig.ui(UiIntent::WorkoutShare(ShareIntent::SetZwo(false)));
+    assert!(rig.view().share.format_zwo);
+    rig.ui(UiIntent::WorkoutShare(ShareIntent::ExportFormat));
+    let (workout, pace) = rig
+        .commands
+        .iter()
+        .rev()
+        .find_map(|c| match c {
+            Command::ExportZwo(workout, pace) => Some((workout.clone(), *pace)),
+            _ => None,
+        })
+        .expect("exported");
+    assert_eq!(pace.pace.secs_per_km(), 300);
+    assert_eq!(workout.name, run.info.name);
+    // What was run, not the plan: that has more steps than a minute of it.
+    let seconds = |workout: &Workout| {
+        let ends = workout.blocks.iter().flat_map(Block::steps).map(|s| s.end);
+        ends.map(|end| match end {
+            StepEnd::Time(time) => time.as_secs(),
+            StepEnd::Distance(_) | StepEnd::Open => unreachable!("by time"),
+        })
+        .sum::<u64>()
+    };
+    let moving = run.info.moving_time.as_secs();
+    assert!((moving - 10..=moving).contains(&seconds(&workout)));
+    assert_ne!(workout.blocks, run.info.plan.expect("a plan").blocks);
+
+    // A free run too: one speed, held to the Stop.
+    free_run(&mut rig, 60);
+    assert!(rig.view().history.can_export_zwo);
+    rig.ui(export);
+    rig.ui(UiIntent::WorkoutShare(ShareIntent::ExportFormat));
+    let Some(Command::ExportZwo(workout, _)) = rig.commands.last() else {
+        panic!("exported: {:?}", rig.commands.last());
+    };
+    let held = workout
+        .blocks
+        .iter()
+        .flat_map(Block::steps)
+        .map(|s| s.target);
+    let ten = Target::Speed(Speed::from_centi_kmh(1000));
+    assert_eq!(held.filter(|target| *target == ten).count(), 1);
 }

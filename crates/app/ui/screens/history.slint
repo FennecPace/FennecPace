@@ -11,7 +11,7 @@
 
 import { HrZone, ReplayView, RunDetail, RunSummary } from "../types.slint";
 import {
-    Theme, IconName, Banner, Button, ButtonKind, ButtonSize, PageHeader, Panel, SheetOverlay, Sheet, Title, Tone,
+    Theme, IconName, Banner, Button, ButtonKind, ButtonSize, ListRow, ListRowStyle, PageHeader, Panel, SheetOverlay, Sheet, Title, Tone,
 } from "../components/kit.slint";
 import { DeleteRunButton, DetailColumn, DetailWide, ExportRunButton, HistoryEmpty, ReplayRunButton, RunList } from "history/parts.slint";
 import { ReplayScreen } from "history/replay.slint";
@@ -58,6 +58,12 @@ component DeleteAllButton inherits Button {
     size: ButtonSize.small;
 }
 
+// One kind of file in the export sheet: what it is called and what it is for.
+component ExportRow inherits ListRow {
+    style: ListRowStyle.card;
+    clickable: true;
+}
+
 export component HistoryPage inherits Rectangle {
     in property <bool> compact;
 
@@ -86,6 +92,9 @@ export component HistoryPage inherits Rectangle {
     in property <string> export-message;
     callback export-run(/* format */ int);
     callback dismiss-export();
+    // The run can go into a Zwift workout file; `export-zwo` asks for the pace first.
+    in property <bool> can-export-zwo;
+    callback export-zwo();
     // "Import run" in the header: picks a run file and lists its run.
     callback import-run();
     // Replay of the selected run, and its speed sheet.
@@ -370,37 +379,47 @@ export component HistoryPage inherits Rectangle {
 
         Sheet {
             title: "Export this run";
-            text: "FIT suits most training apps, TCX is for those that want XML. The run file opens in FennecPace, with its plan.";
 
-            HorizontalLayout {
-                spacing: Theme.gap;
+            VerticalLayout {
+                spacing: Theme.space-sm;
 
-                Button {
-                    text: "FIT file";
-                    kind: ButtonKind.primary;
-                    fill: true;
+                ExportRow {
+                    title: "FIT";
+                    subtitle: "For most training apps";
                     enabled: !root.export-busy;
                     clicked => {
                         root.export-run(0);
                     }
                 }
 
-                Button {
-                    text: "TCX file";
-                    fill: true;
+                ExportRow {
+                    title: "TCX";
+                    subtitle: "The same run as XML";
                     enabled: !root.export-busy;
                     clicked => {
                         root.export-run(1);
                     }
                 }
-            }
 
-            // For another FennecPace: the run as the History shows it, its plan included.
-            Button {
-                text: "FennecPace run file";
-                enabled: !root.export-busy;
-                clicked => {
-                    root.export-run(2);
+                // For another FennecPace: the run as the History shows it, its plan included.
+                ExportRow {
+                    title: "FennecPace";
+                    subtitle: "The whole run, with its plan";
+                    enabled: !root.export-busy;
+                    clicked => {
+                        root.export-run(2);
+                    }
+                }
+
+                // The run as it was done, as steps to run again: such a file holds nothing else.
+                if root.can-export-zwo: ExportRow {
+                    title: "Zwift workout";
+                    subtitle: "Your run as a workout, to run it again in Zwift";
+                    enabled: !root.export-busy;
+                    clicked => {
+                        root.close-export();
+                        root.export-zwo();
+                    }
                 }
             }
 
@@ -416,6 +435,7 @@ export component HistoryPage inherits Rectangle {
 
             Button {
                 text: "Close";
+                kind: ButtonKind.ghost;
                 clicked => {
                     root.close-export();
                 }

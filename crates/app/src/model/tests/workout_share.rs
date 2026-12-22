@@ -16,6 +16,7 @@ use crate::model::workout_share::{FileAnswer, ShareIntent};
 use crate::model::{App, Command, Settings, UiIntent};
 use crate::workout_file::{self, Incoming, WorkoutFile};
 use crate::zwo;
+use crate::zwo::Race;
 
 fn timed(minutes: u64, centi_kmh: u16) -> Block {
     Block::Step(Step::new(
@@ -132,14 +133,14 @@ fn without_the_zwift_setting_an_export_asks_nothing_and_a_zwo_file_still_opens()
     let before = rig.view().workouts.workouts.len();
     share(
         &mut rig,
-        ShareIntent::TenKm(PaceEdit::Typed("5:00".to_owned())),
+        ShareIntent::ZwiftPace(PaceEdit::Typed("5:00".to_owned())),
     );
     share(&mut rig, ShareIntent::Confirm);
     assert_eq!(rig.view().workouts.workouts.len(), before + 1);
     assert!(!rig.app.settings().zwo_workouts);
     // The pace on the Settings page belongs to the setting.
     rig.ui(UiIntent::ZwoPace(PaceEdit::Typed("4:20".to_owned())));
-    assert_eq!(rig.app.settings().zwo_pace, Some(300));
+    assert_eq!(rig.view().settings.zwo_pace, "5:00");
 }
 
 #[test]
@@ -150,24 +151,79 @@ fn the_export_sheet_starts_from_the_stored_pace_and_stores_the_changed_one() {
     share(&mut rig, ShareIntent::ExportOne(hills));
     let view = rig.view().share;
     assert!(view.format_open && view.format_zwo && view.format_can_export);
-    assert_eq!(view.ten_km, "4:20");
+    assert_eq!(view.zwift_pace, "4:20");
 
     // Cancel stores nothing.
-    share(&mut rig, ShareIntent::TenKm(PaceEdit::Step(1)));
-    assert_eq!(rig.view().share.ten_km, "4:25");
+    share(&mut rig, ShareIntent::ZwiftPace(PaceEdit::Step(1)));
+    assert_eq!(rig.view().share.zwift_pace, "4:25");
     share(&mut rig, ShareIntent::CancelFormat);
     assert!(!rig.view().share.format_open);
     assert_eq!(rig.view().settings.zwo_pace, "4:20");
 
     share(&mut rig, ShareIntent::ExportOne(hills));
-    share(&mut rig, ShareIntent::TenKm(PaceEdit::Step(-2)));
+    share(&mut rig, ShareIntent::ZwiftPace(PaceEdit::Step(-2)));
     share(&mut rig, ShareIntent::ExportFormat);
     assert_eq!(rig.view().settings.zwo_pace, "4:10");
     let Some(Command::ExportZwo(workout, pace)) = rig.commands.last().cloned() else {
         panic!("exported: {:?}", rig.commands.last());
     };
-    assert_eq!((workout.name.as_str(), pace.secs_per_km()), ("Hills", 250));
+    assert_eq!(
+        (workout.name.as_str(), pace.pace.secs_per_km()),
+        ("Hills", 250)
+    );
     assert!(!rig.view().share.busy && !rig.view().share.format_open);
+}
+
+#[test]
+fn each_race_keeps_its_pace_and_the_file_counts_in_the_chosen_one() {
+    let mut rig = zwo_on(Rig::new(SimConfig::full_control()));
+    let (hills, _) = places(&rig);
+    rig.ui(UiIntent::ZwoPace(PaceEdit::Typed("5:00".to_owned())));
+
+    // The Settings page shows no estimate; the first press takes it.
+    rig.ui(UiIntent::ZwoPace(PaceEdit::Race(Race::Half)));
+    assert_eq!(rig.view().settings.zwo_race, 3);
+    assert_eq!(rig.view().settings.zwo_pace, "");
+    rig.ui(UiIntent::ZwoPace(PaceEdit::Step(1)));
+    assert_eq!(rig.view().settings.zwo_pace, "5:14");
+    rig.ui(UiIntent::ZwoPace(PaceEdit::Race(Race::TenKm)));
+    assert_eq!(rig.view().settings.zwo_pace, "5:00");
+
+    // A sheet shows the estimate at once and stores it only with the export.
+    let race = |race| ShareIntent::ZwiftPace(PaceEdit::Race(race));
+    share(&mut rig, ShareIntent::ExportOne(hills));
+    share(&mut rig, race(Race::FiveKm));
+    let view = rig.view().share;
+    assert_eq!((view.zwift_race, view.zwift_pace.as_str()), (1, "4:48"));
+    assert!(view.format_can_export && !view.zwift_pace_error);
+    share(&mut rig, ShareIntent::CancelFormat);
+    assert_eq!(rig.view().settings.zwo_race, 2);
+
+    share(&mut rig, ShareIntent::ExportOne(hills));
+    share(&mut rig, race(Race::FiveKm));
+    share(&mut rig, ShareIntent::ExportFormat);
+    let settings = rig.view().settings;
+    assert_eq!((settings.zwo_race, settings.zwo_pace.as_str()), (1, "4:48"));
+    let Some(Command::ExportZwo(_, own)) = rig.commands.last() else {
+        panic!("exported: {:?}", rig.commands.last());
+    };
+    assert_eq!((own.race, own.pace.secs_per_km()), (Race::FiveKm, 288));
+}
+
+#[test]
+fn an_emptied_pace_is_not_filled_with_an_estimate_again() {
+    let mut rig = zwo_on(Rig::new(SimConfig::full_control()));
+    let (hills, _) = places(&rig);
+    rig.ui(UiIntent::ZwoPace(PaceEdit::Typed("5:00".to_owned())));
+    share(&mut rig, ShareIntent::ExportOne(hills));
+    share(&mut rig, ShareIntent::ZwiftPace(PaceEdit::Race(Race::Mile)));
+    share(
+        &mut rig,
+        ShareIntent::ZwiftPace(PaceEdit::Typed(String::new())),
+    );
+    let view = rig.view().share;
+    assert_eq!(view.zwift_pace, "");
+    assert!(!view.format_can_export);
 }
 
 #[test]
@@ -176,7 +232,7 @@ fn without_a_pace_only_the_own_file_can_be_exported() {
     let (hills, _) = places(&rig);
     share(&mut rig, ShareIntent::ExportOne(hills));
     let view = rig.view().share;
-    assert_eq!(view.ten_km, "");
+    assert_eq!(view.zwift_pace, "");
     assert!(!view.format_can_export);
     let before = rig.commands.len();
     share(&mut rig, ShareIntent::ExportFormat);
@@ -199,10 +255,10 @@ fn a_typed_pace_outside_the_range_is_refused_and_the_limits_are_taken() {
     let mut typed = |text: &str| {
         share(
             &mut rig,
-            ShareIntent::TenKm(PaceEdit::Typed(text.to_owned())),
+            ShareIntent::ZwiftPace(PaceEdit::Typed(text.to_owned())),
         );
         let view = rig.view().share;
-        (view.ten_km, view.ten_km_error)
+        (view.zwift_pace, view.zwift_pace_error)
     };
     assert_eq!(typed("2:30"), ("2:30".to_owned(), false));
     assert_eq!(typed("2:29"), ("2:30".to_owned(), true));
@@ -211,16 +267,16 @@ fn a_typed_pace_outside_the_range_is_refused_and_the_limits_are_taken() {
     assert_eq!(typed("fast"), ("15:00".to_owned(), true));
     assert_eq!(typed(""), (String::new(), true));
     // The buttons stop at the limits.
-    share(&mut rig, ShareIntent::TenKm(PaceEdit::Step(i32::MAX)));
+    share(&mut rig, ShareIntent::ZwiftPace(PaceEdit::Step(i32::MAX)));
     assert_eq!(
-        rig.view().share.ten_km,
+        rig.view().share.zwift_pace,
         "7:00",
         "the first press sets a pace"
     );
-    share(&mut rig, ShareIntent::TenKm(PaceEdit::Step(i32::MAX)));
-    assert_eq!(rig.view().share.ten_km, "15:00");
-    share(&mut rig, ShareIntent::TenKm(PaceEdit::Step(i32::MIN)));
-    assert_eq!(rig.view().share.ten_km, "2:30");
+    share(&mut rig, ShareIntent::ZwiftPace(PaceEdit::Step(i32::MAX)));
+    assert_eq!(rig.view().share.zwift_pace, "15:00");
+    share(&mut rig, ShareIntent::ZwiftPace(PaceEdit::Step(i32::MIN)));
+    assert_eq!(rig.view().share.zwift_pace, "2:30");
 }
 
 #[test]
@@ -263,7 +319,7 @@ fn the_speeds_of_a_zwo_file_follow_the_pace_of_the_import_sheet() {
 
     share(
         &mut rig,
-        ShareIntent::TenKm(PaceEdit::Typed("5:00".to_owned())),
+        ShareIntent::ZwiftPace(PaceEdit::Typed("5:00".to_owned())),
     );
     let view = rig.view().share;
     assert!(view.rows[0].importable && view.rows[0].ticked && view.can_confirm);
@@ -274,7 +330,7 @@ fn the_speeds_of_a_zwo_file_follow_the_pace_of_the_import_sheet() {
     share(&mut rig, ShareIntent::SetTicked(0, false));
     share(
         &mut rig,
-        ShareIntent::TenKm(PaceEdit::Typed("6:00".to_owned())),
+        ShareIntent::ZwiftPace(PaceEdit::Typed("6:00".to_owned())),
     );
     let row = rig.view().share.rows[0].clone();
     assert_eq!((row.name.as_str(), row.peak_speed), ("My race", 1000));

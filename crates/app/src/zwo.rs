@@ -6,9 +6,9 @@
 //! A running step carries no speed. It carries `Power`, a share (1.0 = 100 %) of one of the
 //! runner's race paces, and `pace`, which of them: 0 one mile, 1 5 km, 2 10 km, 3 half
 //! marathon, 4 marathon. The race paces themselves are in the runner's Zwift profile, not in the
-//! file, so reading or writing one needs the runner's own value. This module always writes shares of
-//! the 10 km pace ([`TEN_KM`]) and takes that pace as an argument; the other race paces in a
-//! file are derived from it ([`RACE_SPEED`]). A wrong 10 km pace scales every speed.
+//! file, so reading or writing one needs the runner's own value: one race and its pace
+//! ([`RacePace`]). This module writes shares of that pace; the other race paces in a file that
+//! is read are derived from it ([`RACE_SPEED`]). A wrong pace scales every speed.
 //!
 //! # Lengths
 //!
@@ -44,6 +44,7 @@ use fennecpace_core::workout::model::{
 use fennecpace_core::workout::plan::Plan;
 use fennecpace_core::workout::zones::THRESHOLD_BOUNDS;
 use roxmltree::{Document, Node, ParsingOptions};
+use serde::{Deserialize, Serialize};
 
 use crate::model::fields::{MAX_NAME_CHARS, MAX_NOTE_CHARS, cut};
 use crate::workout_file::{MAX_FILE_BYTES, check_blocks};
@@ -54,7 +55,7 @@ pub const EXTENSION: &str = "zwo";
 /// MIME type of the file: not `text/xml`, so that no app on the way renames it to `.xml`.
 pub const MIME: &str = "application/octet-stream";
 
-/// Fastest and slowest 10 km pace accepted, seconds per kilometre: 2:30 and 15:00 /km.
+/// Fastest and slowest race pace accepted, seconds per kilometre: 2:30 and 15:00 /km.
 pub const PACE_BOUNDS: (u16, u16) = THRESHOLD_BOUNDS;
 
 /// Most steps written to one file, repeat groups written out.
@@ -63,8 +64,74 @@ pub const MAX_STEPS_WRITTEN: u64 = 1000;
 /// Most XML nodes read from one file.
 pub const MAX_NODES: u32 = 20_000;
 
-/// The `pace` of the 10 km race.
-const TEN_KM: usize = 2;
+/// The races a runner's Zwift profile holds a pace for, in the order of `pace` (0 to 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Race {
+    /// One mile.
+    Mile,
+    /// 5 km.
+    FiveKm,
+    /// 10 km.
+    #[default]
+    TenKm,
+    /// Half marathon.
+    Half,
+    /// Marathon.
+    Marathon,
+}
+
+impl Race {
+    /// All of them, in the file's order.
+    pub const ALL: [Self; 5] = [
+        Self::Mile,
+        Self::FiveKm,
+        Self::TenKm,
+        Self::Half,
+        Self::Marathon,
+    ];
+
+    /// The file's `pace`, and the index in [`Self::ALL`].
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The race at `index` of [`Self::ALL`], as the UI names it; the 10 km for any other.
+    #[must_use]
+    pub fn at(index: i32) -> Self {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| Self::ALL.get(index).copied())
+            .unwrap_or_default()
+    }
+
+    /// Its speed in 1/10000 of the 10 km speed.
+    const fn speed(self) -> u64 {
+        RACE_SPEED[self.index()]
+    }
+}
+
+/// A race and the runner's pace for it: what the shares of a file count in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RacePace {
+    /// The race.
+    pub race: Race,
+    /// The runner's pace for it.
+    pub pace: Pace,
+}
+
+impl RacePace {
+    /// The pace this one suggests for `race`, inside [`PACE_BOUNDS`]: an estimate by the rule
+    /// of [`RACE_SPEED`].
+    #[must_use]
+    pub fn estimate(self, race: Race) -> Pace {
+        let secs = u64::from(self.pace.secs_per_km()) * self.race.speed();
+        let secs = (secs + race.speed() / 2) / race.speed();
+        let secs = u16::try_from(secs).unwrap_or(u16::MAX);
+        Pace::from_secs_per_km(secs.clamp(PACE_BOUNDS.0, PACE_BOUNDS.1))
+    }
+}
 
 /// Speed of each race (`pace` 0 to 4) in 1/10000 of the 10 km speed, by the common endurance
 /// rule that the time grows with the distance to the power of 1.06.
@@ -182,20 +249,20 @@ fn asked(step: &Step) -> Option<Speed> {
 struct Writer {
     out: String,
     by_time: bool,
-    ten_km: Pace,
+    own: RacePace,
     /// The speed of the step before, for a step that keeps it.
     speed: Option<Speed>,
     /// The incline the steps before leave the deck at, if they set one.
     incline: Option<Incline>,
 }
 
-/// The file of `workout` for a runner whose 10 km pace is `ten_km`.
+/// The file of `workout` for a runner with the race pace `own`.
 ///
 /// # Errors
 ///
 /// The workout cannot be shared at all ([`check_blocks`]) or has more than
 /// [`MAX_STEPS_WRITTEN`] steps once its groups are written out.
-pub fn export(workout: &Workout, ten_km: Pace) -> Result<Vec<u8>, String> {
+pub fn export(workout: &Workout, own: RacePace) -> Result<Vec<u8>, String> {
     let refused = |why: String| format!("“{}” cannot be exported: {why}", workout.name);
     check_blocks(&workout.blocks).map_err(refused)?;
     let mut written = 0u64;
@@ -238,7 +305,7 @@ pub fn export(workout: &Workout, ten_km: Pace) -> Result<Vec<u8>, String> {
             if by_time { "time" } else { "distance" }
         ),
         by_time,
-        ten_km,
+        own,
         speed: None,
         incline: None,
     };
@@ -305,9 +372,9 @@ impl Writer {
             StepEnd::Time(time) => (time.as_millis() + 500) / 1000,
             StepEnd::Distance(distance) if self.by_time => {
                 let metres = u64::from(distance.metres());
-                // Without a speed of its own: the time at the 10 km pace.
+                // Without a speed of its own: the time at the race pace.
                 let secs = speed.map_or_else(
-                    || metres * u64::from(self.ten_km.secs_per_km()) / 1000,
+                    || metres * u64::from(self.own.pace.secs_per_km()) / 1000,
                     |v| {
                         let v = u64::from(v.centi_kmh());
                         (metres * 360 + v / 2) / v
@@ -322,10 +389,10 @@ impl Writer {
         u64::try_from(length).unwrap_or(u64::MAX).max(1)
     }
 
-    /// `speed` as a share of the 10 km speed: `0.923077`.
+    /// `speed` as a share of the race speed: `0.923077`.
     fn share(&self, speed: Speed) -> String {
         // speed / (360000 / pace), in millionths.
-        let product = u64::from(speed.centi_kmh()) * u64::from(self.ten_km.secs_per_km());
+        let product = u64::from(speed.centi_kmh()) * u64::from(self.own.pace.secs_per_km());
         decimal((product * 25 + 4) / 9)
     }
 
@@ -336,11 +403,12 @@ impl Writer {
         let _ = writeln!(
             self.out,
             "        <IntervalsT Repeat=\"{count}\" OnDuration=\"{}\" OffDuration=\"{}\" \
-             OnPower=\"{}\" OffPower=\"{}\" pace=\"{TEN_KM}\"/>",
+             OnPower=\"{}\" OffPower=\"{}\" pace=\"{}\"/>",
             self.length(on.end, Some(on_speed)),
             self.length(off.end, Some(off_speed)),
             self.share(on_speed),
             self.share(off_speed),
+            self.own.race.index(),
         );
         self.speed = Some(off_speed);
         self.incline = off.incline.or(on.incline).or(self.incline);
@@ -371,7 +439,7 @@ impl Writer {
             } else {
                 write!(self.out, " PowerLow=\"{share}\" PowerHigh=\"{share}\"")
             };
-            let _ = write!(self.out, " pace=\"{TEN_KM}\"");
+            let _ = write!(self.out, " pace=\"{}\"", self.own.race.index());
         } else {
             self.out.push_str(" FlatRoad=\"0\"");
         }
@@ -437,8 +505,8 @@ fn escaped(text: &str) -> String {
 struct Share {
     /// Millionths of the race speed.
     millionths: u32,
-    /// The race: an index of [`RACE_SPEED`].
-    race: usize,
+    /// The race.
+    race: Race,
 }
 
 /// What a step of the file asks for.
@@ -467,7 +535,7 @@ enum Element {
     },
 }
 
-/// A file as read. Its speeds are known once the runner's 10 km pace is ([`Zwo::blocks`]).
+/// A file as read. Its speeds are known once a race pace of the runner is ([`Zwo::blocks`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Zwo {
     /// The workout's name, cut to the app's bound; may be empty.
@@ -595,12 +663,11 @@ fn element(node: &Node<'_, '_>) -> Result<Element, String> {
             .filter(|v| *v > 0)
             .ok_or_else(|| missing(name))
     };
-    // A race this app does not know (some files hold junk here) is taken for the 10 km, the
-    // app's own reference.
+    // A race this app does not know (some files hold junk here) is taken for the 10 km.
     let race = attribute(node, "pace")
         .and_then(|v| v.parse::<usize>().ok())
-        .filter(|race| *race < RACE_SPEED.len())
-        .unwrap_or(TEN_KM);
+        .and_then(|index| Race::ALL.get(index).copied())
+        .unwrap_or_default();
     let share = |name: &str| {
         number(node, name).map(|v| Share {
             millionths: whole(v * f64::from(WHOLE), MAX_SHARE),
@@ -695,12 +762,12 @@ fn incline(node: &Node<'_, '_>) -> Option<Incline> {
 }
 
 impl Zwo {
-    /// The workout's steps for a runner whose 10 km pace is `ten_km`, speeds to 0.1 km/h.
+    /// The workout's steps for a runner with the race pace `own`, speeds to 0.1 km/h.
     ///
     /// # Errors
     ///
     /// They break a bound every imported workout has to keep ([`check_blocks`]).
-    pub fn blocks(&self, ten_km: Pace) -> Result<Vec<Block>, String> {
+    pub fn blocks(&self, own: RacePace) -> Result<Vec<Block>, String> {
         let mut blocks = Vec::new();
         // Whether the step before left the deck up or down. In the app a step without an incline
         // keeps the deck there, in the file it is flat.
@@ -718,10 +785,10 @@ impl Zwo {
                     off,
                     note,
                 } => {
-                    let mut work = Step::new(StepKind::Work, self.end(on.0), target(on.1, ten_km));
+                    let mut work = Step::new(StepKind::Work, self.end(on.0), target(on.1, own));
                     work.note.clone_from(note);
                     work.incline = incline_of(None);
-                    let rest = Step::new(StepKind::Recover, self.end(off.0), target(off.1, ten_km));
+                    let rest = Step::new(StepKind::Recover, self.end(off.0), target(off.1, own));
                     blocks.push(Block::Repeat(Repeat {
                         count: *count,
                         steps: vec![work, rest],
@@ -748,10 +815,10 @@ impl Zwo {
                         Ask::Steady(share) => blocks.push(Block::Step(Step::new(
                             *kind,
                             self.end(*length),
-                            target(*share, ten_km),
+                            target(*share, own),
                         ))),
                         Ask::Ramp(from, to) => {
-                            self.ramp(&mut blocks, *kind, *length, (*from, *to), ten_km);
+                            self.ramp(&mut blocks, *kind, *length, (*from, *to), own);
                         }
                     }
                     for (i, block) in blocks.iter_mut().skip(first).enumerate() {
@@ -785,7 +852,7 @@ impl Zwo {
         kind: StepKind,
         length: u32,
         (from, to): (Share, Share),
-        ten_km: Pace,
+        own: RacePace,
     ) {
         let one = if self.by_time {
             RAMP_STEP_SECS
@@ -813,18 +880,18 @@ impl Zwo {
             blocks.push(Block::Step(Step::new(
                 kind,
                 self.end(until - done),
-                target(share, ten_km),
+                target(share, own),
             )));
             done = until;
         }
     }
 }
 
-/// The speed of `share` for a runner whose 10 km pace is `ten_km`, to 0.1 km/h and never 0.
-fn target(share: Share, ten_km: Pace) -> Target {
-    let race = RACE_SPEED.get(share.race).copied().unwrap_or(10_000);
+/// The speed of `share` for a runner with the race pace `own`, to 0.1 km/h and never 0.
+fn target(share: Share, own: RacePace) -> Target {
+    let race = share.race.speed();
     // 360000 / pace is the 10 km speed in 0.01 km/h.
-    let over = u64::from(ten_km.secs_per_km()).max(1) * 10_000 * u64::from(WHOLE);
+    let over = u64::from(own.pace.secs_per_km()).max(1) * own.race.speed() * u64::from(WHOLE);
     let centi = (360_000 * race * u64::from(share.millionths) + over / 2) / over;
     let tenth = Speed::from_centi_kmh(10);
     let speed = Speed::from_centi_kmh(u16::try_from(centi).unwrap_or(u16::MAX));

@@ -64,14 +64,21 @@ fn a_typed_value_goes_with_the_sheet_and_a_left_page_closes_its_sheets() {
     nav.set_page(Page::Workouts);
     let share = w.global::<WorkoutShare>();
     let typed = note("pace");
-    share.on_type_ten_km(move |t| typed(&t));
+    share.on_type_zwift_pace(move |t| typed(&t));
     let sent = note("export");
     share.on_export_format(move || sent(""));
     share.set_format_can_zwo(true);
     share.set_format_zwo(true);
     share.set_format_can_export(false);
     share.set_format_open(true);
-    type_into(&w, "10 km pace in Zwift", "5:10");
+    // Another race chosen while a pace is typed: the pace belongs to the race before.
+    let chosen = note("race");
+    share.on_set_zwift_race(move |i| chosen(&i.to_string()));
+    type_into(&w, "Zwift pace", "5:20");
+    find(&w, AccessibleRole::RadioButton, "Half").mock_single_click(PointerEventButton::Left);
+    assert_eq!(asked.take(), ["pace 5:20", "race 3"]);
+
+    type_into(&w, "Zwift pace", "5:10");
     press(&w, "Export");
     share.set_format_open(false);
     assert_eq!(asked.take(), ["pace 5:10", "export "]);

@@ -1,0 +1,25 @@
+// Preview only: the export sheet for a done workout of the History: a Zwift file only, on the desktop.
+
+import { Nav, WorkoutShare } from "../globals.slint";
+import { Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.history;
+        WorkoutShare.enabled = true;
+        WorkoutShare.format-open = true;
+        WorkoutShare.format-title = "“Anaerobic Interval” to Zwift";
+        WorkoutShare.format-zwo = true;
+        WorkoutShare.format-only-zwo = true;
+        WorkoutShare.format-can-export = true;
+        WorkoutShare.zwift-pace = "4:20";
+        WorkoutShare.zwift-pace-note = "The same pace as in your Zwift profile.";
+    }
+
+    AppRoot {
+    }
+}

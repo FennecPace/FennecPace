@@ -944,6 +944,8 @@ pub struct HistoryView {
     pub export_ok: bool,
     /// Where the exported file went, or why there is none; "" before an export.
     pub export_message: String,
+    /// The selected run can go into a `.zwo` file.
+    pub can_export_zwo: bool,
     pub replay: ReplayView,
 }
 
@@ -1035,8 +1037,10 @@ pub struct SettingsView {
     /// "Ramp lead" on the Treadmill tab of Settings.
     pub ramp_lead: bool,
     pub export_fit_on_finish: bool,
-    /// `.zwo` workout files are switched on, and the 10 km pace they count in ("": not set).
+    /// `.zwo` workout files are switched on, and the race pace they count in: the place of the race
+    /// in `Race::ALL`, and the pace set for it ("": not set).
     pub zwo_workouts: bool,
+    pub zwo_race: i32,
     pub zwo_pace: String,
     pub density: Density,
     pub cap_speed: i32,
@@ -1434,21 +1438,25 @@ pub struct WorkoutShareView {
     /// "Import 2 workouts".
     pub confirm_text: String,
     pub can_confirm: bool,
-    /// The file is a `.zwo` file: the sheet shows the 10 km pace.
+    /// The file is a `.zwo` file: the sheet shows the Zwift pace.
     pub review_zwo: bool,
     /// The export sheet: which kind of file.
     pub format_open: bool,
     /// What is exported: a name or a number of workouts.
     pub format_title: String,
     pub format_zwo: bool,
+    /// Only a `.zwo` file is asked for: no other kind to choose.
+    pub format_only_zwo: bool,
     /// A `.zwo` file can hold the choice (one workout).
     pub format_can_zwo: bool,
     pub format_note: String,
     pub format_can_export: bool,
-    /// The 10 km pace of the open sheet ("": not set) and the line under it.
-    pub ten_km: String,
-    pub ten_km_note: String,
-    pub ten_km_error: bool,
+    /// The race pace of the open sheet: the place of the race in `Race::ALL`, the pace
+    /// ("": not set) and the line under it.
+    pub zwift_race: i32,
+    pub zwift_pace: String,
+    pub zwift_pace_note: String,
+    pub zwift_pace_error: bool,
 }
 
 /// `ShareRow`: one workout of the file being imported.

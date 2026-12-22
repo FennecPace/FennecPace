@@ -22,6 +22,7 @@ use fennecpace_core::workout::model::{Block, Workout, WorkoutId};
 use super::chart::Chart;
 use super::fields;
 use super::local_time::{self, UtcOffset};
+use super::run_steps;
 use super::view::{self, HistoryView, Lap, ReplayView, RunDetail, RunSummary, int};
 use super::zones::HrZones;
 
@@ -118,12 +119,16 @@ impl RunPlan {
     /// The plan's chart, as the workout editor draws it.
     #[must_use]
     pub fn bars(&self, name: &str) -> Vec<view::ProfileBar> {
-        let workout = Workout {
+        super::workouts::profile(&self.workout(name), super::EXACT_SPEED)
+    }
+
+    /// The plan as a workout of its own, not one of the library's.
+    fn workout(&self, name: &str) -> Workout {
+        Workout {
             id: WorkoutId::from_u128(0),
             name: name.to_owned(),
             blocks: self.blocks.clone(),
-        };
-        super::workouts::profile(&workout, super::EXACT_SPEED)
+        }
     }
 }
 
@@ -668,6 +673,25 @@ impl History {
         self.runs.get(self.selected).map(|e| e.info.id)
     }
 
+    /// Whether [`Self::selected_as_workout`] has something to give.
+    #[must_use]
+    pub fn selected_moved(&self) -> bool {
+        self.selected_samples().is_some_and(run_steps::moved)
+    }
+
+    /// The selected run as a workout that repeats it as it was done ([`run_steps`]); `None`
+    /// while its series is not in memory, and for a run in which the belt never moved.
+    #[must_use]
+    pub fn selected_as_workout(&self) -> Option<Workout> {
+        let blocks = run_steps::steps(self.selected_samples()?, crate::workout_file::MAX_STEPS);
+        let info = &self.runs.get(self.selected)?.info;
+        (!blocks.is_empty()).then(|| Workout {
+            id: WorkoutId::from_u128(0),
+            name: info.name.clone(),
+            blocks,
+        })
+    }
+
     /// The selected run with its series if that is in memory, for an export, which is then
     /// under way. `None` without a selected run or while an export is under way.
     pub fn start_export(&mut self) -> Option<(RunInfo, Option<Vec<Sample>>)> {
@@ -836,6 +860,7 @@ impl History {
                 Export::Done(Ok(text) | Err(text)) => text.clone(),
                 Export::Idle | Export::Busy => String::new(),
             },
+            can_export_zwo: false,
         }
     }
 }

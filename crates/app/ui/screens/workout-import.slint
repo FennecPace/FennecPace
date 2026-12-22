@@ -18,66 +18,96 @@ import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
 import { ImportFileRow, ShareRow } from "../globals.slint";
 import {
-    Button, ButtonKind, ButtonSize, CheckBox, ListRow, ListView, Panel, ScrollColumn, Segmented, Sheet,
+    Button, ButtonKind, ButtonSize, CheckBox, Choice, ListRow, ListView, Panel, ScrollColumn, Segmented, Sheet,
     SheetOverlay, Small, Stepper, TextField,
 } from "../components/kit.slint";
 import { EditorText } from "workouts/editor-line.slint";
 
-// The runner's 10 km pace, which the speeds of a `.zwo` file count in: the stepper, and under
-// it a line that keeps two lines of height, so a changed text moves nothing.
-component TenKmPace {
+// The pace the speeds of a `.zwo` file count in: which race of the runner's Zwift profile, its
+// pace, and a line that says where the pace comes from.
+component ZwiftPaceRow {
+    // 0 one mile, 1 5 km, 2 10 km, 3 half marathon, 4 marathon.
+    in property <int> race;
     in property <string> pace;
     in property <string> unit;
     in property <string> note;
     in property <bool> error;
-    in property <bool> enabled: true;
     in property <bool> compact;
+    callback set-race(int);
     callback step(int);
     callback typed(string);
     // What stands in the open field, "" when it is closed (see `Stepper.edited`).
     callback edited(string);
+
+    function choose-race(index: int) {
+        // A pace still being typed belongs to the race before.
+        stepper.commit();
+        root.set-race(index);
+    }
 
     // Never squeezed by the list below it.
     min-height: content.preferred-height;
     vertical-stretch: 0;
 
     content := VerticalLayout {
-        spacing: Theme.space-xs;
+        spacing: Theme.space-sm;
+
+        // Five names fit side by side only in the wide sheet.
+        if !root.compact: Segmented {
+            label: "Zwift race distance";
+            size: ButtonSize.small;
+            options: ["1 mile", "5 km", "10 km", "Half", "Marathon"];
+            selected: root.race;
+            activated(i) => {
+                root.choose-race(i);
+            }
+        }
 
         ListRow {
             min-height: self.preferred-height;
-            title: "10 km pace in Zwift";
+            title: "Zwift pace";
             stacked: root.compact;
             trailing-width: root.compact ? 0px : 240px * Theme.zoom;
 
-            Stepper {
-                size: ButtonSize.small;
-                label: "10 km pace in Zwift";
-                enabled: root.enabled;
-                editable: true;
-                value: root.pace == "" ? "Not set" : root.pace + " " + root.unit;
-                edit-text: root.pace;
-                unit: root.unit;
-                value-color: root.pace == "" ? Theme.text-muted : Theme.speed-text;
-                value-width: (root.compact ? root.width : 240px * Theme.zoom) - 2 * Theme.height-sm - 2 * Theme.gap;
-                decrement => {
-                    root.step(-1);
+            VerticalLayout {
+                spacing: Theme.space-sm;
+
+                if root.compact: Choice {
+                    label: "Zwift race distance";
+                    options: ["1 mile", "5 km", "10 km", "Half marathon", "Marathon"];
+                    selected: root.race;
+                    activated(i) => {
+                        root.choose-race(i);
+                    }
                 }
-                increment => {
-                    root.step(1);
-                }
-                typed(t) => {
-                    root.typed(t);
-                }
-                edited(t) => {
-                    root.edited(t);
+
+                stepper := Stepper {
+                    size: ButtonSize.small;
+                    label: "Zwift pace";
+                    editable: true;
+                    value: root.pace == "" ? "Not set" : root.pace + " " + root.unit;
+                    edit-text: root.pace;
+                    unit: root.unit;
+                    value-color: root.pace == "" ? Theme.text-muted : Theme.speed-text;
+                    value-width: (root.compact ? root.width : 240px * Theme.zoom) - 2 * Theme.height-sm - 2 * Theme.gap;
+                    decrement => {
+                        root.step(-1);
+                    }
+                    increment => {
+                        root.step(1);
+                    }
+                    typed(t) => {
+                        root.typed(t);
+                    }
+                    edited(t) => {
+                        root.edited(t);
+                    }
                 }
             }
         }
 
         Small {
-            min-height: 3 * Theme.font-small;
-            text: root.enabled ? root.note : "";
+            text: root.note;
             color: root.error ? Theme.warning-text : Theme.text-secondary;
             wrap: word-wrap;
         }
@@ -85,22 +115,25 @@ component TenKmPace {
 }
 
 // "Export" with `.zwo` files switched on: the kind of file, what it means for the workout, and
-// the pace a `.zwo` file needs. Everything keeps its place whichever kind is chosen.
+// the pace a `.zwo` file needs. From the History only a `.zwo` file is asked for: no choice.
 export component WorkoutFormatSheet inherits Rectangle {
     in property <bool> compact;
     // What is exported: a name or a number of workouts.
     in property <string> what;
     in property <bool> zwo;
+    in property <bool> only-zwo;
     in property <bool> can-zwo;
     in property <string> note;
     in property <bool> can-export;
-    in property <string> ten-km;
-    in property <string> ten-km-note;
-    in property <bool> ten-km-error;
+    in property <int> zwift-race;
+    in property <string> zwift-pace;
+    in property <string> zwift-pace-note;
+    in property <bool> zwift-pace-error;
     in property <string> pace-unit;
     callback set-zwo(bool);
-    callback step-ten-km(int);
-    callback type-ten-km(string);
+    callback set-zwift-race(int);
+    callback step-zwift-pace(int);
+    callback type-zwift-pace(string);
     callback confirm();
     callback cancel();
 
@@ -108,7 +141,7 @@ export component WorkoutFormatSheet inherits Rectangle {
     property <string> open-pace;
     function finish() {
         if (root.open-pace != "") {
-            root.type-ten-km(root.open-pace);
+            root.type-zwift-pace(root.open-pace);
         }
         root.confirm();
     }
@@ -124,7 +157,7 @@ export component WorkoutFormatSheet inherits Rectangle {
         Sheet {
             title: "Export " + root.what;
 
-            Segmented {
+            if !root.only-zwo: Segmented {
                 label: "Kind of file";
                 options: ["Zwift", "FennecPace"];
                 selected: root.zwo ? 0 : 1;
@@ -134,25 +167,27 @@ export component WorkoutFormatSheet inherits Rectangle {
                 }
             }
 
-            Small {
-                min-height: 4.5 * Theme.font-small;
+            if root.note != "": Small {
                 text: root.note;
                 color: Theme.text-secondary;
                 wrap: word-wrap;
             }
 
-            if root.can-zwo: TenKmPace {
+            if root.zwo: ZwiftPaceRow {
                 compact: root.compact;
-                enabled: root.zwo;
-                pace: root.ten-km;
+                race: root.zwift-race;
+                pace: root.zwift-pace;
                 unit: root.pace-unit;
-                note: root.ten-km-note;
-                error: root.ten-km-error;
+                note: root.zwift-pace-note;
+                error: root.zwift-pace-error;
+                set-race(i) => {
+                    root.set-zwift-race(i);
+                }
                 step(n) => {
-                    root.step-ten-km(n);
+                    root.step-zwift-pace(n);
                 }
                 typed(t) => {
-                    root.type-ten-km(t);
+                    root.type-zwift-pace(t);
                 }
                 edited(t) => {
                     root.open-pace = t;
@@ -193,14 +228,16 @@ export component WorkoutImportSheet inherits Rectangle {
     in property <[ShareRow]> rows;
     in property <string> confirm-text;
     in property <bool> can-confirm;
-    // A `.zwo` file: the 10 km pace stands above the list.
+    // A `.zwo` file: the race pace stands above the list.
     in property <bool> zwo;
-    in property <string> ten-km;
-    in property <string> ten-km-note;
-    in property <bool> ten-km-error;
+    in property <int> zwift-race;
+    in property <string> zwift-pace;
+    in property <string> zwift-pace-note;
+    in property <bool> zwift-pace-error;
     in property <string> pace-unit;
-    callback step-ten-km(int);
-    callback type-ten-km(string);
+    callback set-zwift-race(int);
+    callback step-zwift-pace(int);
+    callback type-zwift-pace(string);
     callback set-ticked(/* row */ int, bool);
     callback rename(/* row */ int, string);
     callback confirm();
@@ -210,7 +247,7 @@ export component WorkoutImportSheet inherits Rectangle {
     property <string> open-pace;
     function finish() {
         if (root.open-pace != "") {
-            root.type-ten-km(root.open-pace);
+            root.type-zwift-pace(root.open-pace);
         }
         root.confirm();
     }
@@ -228,17 +265,21 @@ export component WorkoutImportSheet inherits Rectangle {
             title: "Import workouts";
             text: root.text != "" ? root.text : root.zwo ? "From " + root.file + ". It is added to your workouts and changes none of them." : "From " + root.file + ". Tick the workouts you want and check their names: an import only adds workouts, it never changes yours.";
 
-            if root.zwo: TenKmPace {
+            if root.zwo: ZwiftPaceRow {
                 compact: root.compact;
-                pace: root.ten-km;
+                race: root.zwift-race;
+                pace: root.zwift-pace;
                 unit: root.pace-unit;
-                note: root.ten-km-note;
-                error: root.ten-km-error;
+                note: root.zwift-pace-note;
+                error: root.zwift-pace-error;
+                set-race(i) => {
+                    root.set-zwift-race(i);
+                }
                 step(n) => {
-                    root.step-ten-km(n);
+                    root.step-zwift-pace(n);
                 }
                 typed(t) => {
-                    root.type-ten-km(t);
+                    root.type-zwift-pace(t);
                 }
                 edited(t) => {
                     root.open-pace = t;

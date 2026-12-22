@@ -703,6 +703,10 @@ export component AppRoot inherits Rectangle {
                     dismiss-export => {
                         History.dismiss-export();
                     }
+                    can-export-zwo: History.can-export-zwo;
+                    export-zwo => {
+                        History.export-zwo();
+                    }
                     import-run => {
                         History.import-run();
                     }
@@ -794,7 +798,11 @@ export component AppRoot inherits Rectangle {
                     ramp-lead: Settings.ramp-lead;
                     export-fit-on-finish: Settings.export-fit-on-finish;
                     zwo-workouts: Settings.zwo-workouts;
+                    zwo-race: Settings.zwo-race;
                     zwo-pace: Settings.zwo-pace;
+                    set-zwo-race(i) => {
+                        Settings.set-zwo-race(i);
+                    }
                     step-zwo-pace(steps) => {
                         Settings.step-zwo-pace(steps);
                     }
@@ -1196,15 +1204,19 @@ export component AppRoot inherits Rectangle {
         confirm-text: WorkoutShare.confirm-text;
         can-confirm: WorkoutShare.can-confirm;
         zwo: WorkoutShare.review-zwo;
-        ten-km: WorkoutShare.ten-km;
-        ten-km-note: WorkoutShare.ten-km-note;
-        ten-km-error: WorkoutShare.ten-km-error;
+        zwift-race: WorkoutShare.zwift-race;
+        zwift-pace: WorkoutShare.zwift-pace;
+        zwift-pace-note: WorkoutShare.zwift-pace-note;
+        zwift-pace-error: WorkoutShare.zwift-pace-error;
         pace-unit: Settings.pace-unit;
-        step-ten-km(steps) => {
-            WorkoutShare.step-ten-km(steps);
+        set-zwift-race(i) => {
+            WorkoutShare.set-zwift-race(i);
         }
-        type-ten-km(t) => {
-            WorkoutShare.type-ten-km(t);
+        step-zwift-pace(steps) => {
+            WorkoutShare.step-zwift-pace(steps);
+        }
+        type-zwift-pace(t) => {
+            WorkoutShare.type-zwift-pace(t);
         }
         set-ticked(i, on) => {
             WorkoutShare.set-ticked(i, on);
@@ -1228,21 +1240,26 @@ export component AppRoot inherits Rectangle {
         compact: root.phone;
         what: WorkoutShare.format-title;
         zwo: WorkoutShare.format-zwo;
+        only-zwo: WorkoutShare.format-only-zwo;
         can-zwo: WorkoutShare.format-can-zwo;
         note: WorkoutShare.format-note;
         can-export: WorkoutShare.format-can-export;
-        ten-km: WorkoutShare.ten-km;
-        ten-km-note: WorkoutShare.ten-km-note;
-        ten-km-error: WorkoutShare.ten-km-error;
+        zwift-race: WorkoutShare.zwift-race;
+        zwift-pace: WorkoutShare.zwift-pace;
+        zwift-pace-note: WorkoutShare.zwift-pace-note;
+        zwift-pace-error: WorkoutShare.zwift-pace-error;
         pace-unit: Settings.pace-unit;
         set-zwo(on) => {
             WorkoutShare.set-zwo(on);
         }
-        step-ten-km(steps) => {
-            WorkoutShare.step-ten-km(steps);
+        set-zwift-race(i) => {
+            WorkoutShare.set-zwift-race(i);
         }
-        type-ten-km(t) => {
-            WorkoutShare.type-ten-km(t);
+        step-zwift-pace(steps) => {
+            WorkoutShare.step-zwift-pace(steps);
+        }
+        type-zwift-pace(t) => {
+            WorkoutShare.type-zwift-pace(t);
         }
         confirm => {
             WorkoutShare.export-format();

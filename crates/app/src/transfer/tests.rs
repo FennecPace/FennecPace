@@ -18,6 +18,8 @@ use super::payload::{MAX_INFLATED, UnpackError, deflate, inflate, unpack};
 use super::*;
 use crate::backup::Scope;
 use crate::model::settings::Settings;
+use crate::model::workout_share::zwo::RacePaces;
+use crate::zwo::Race;
 
 /// A small generator, so the sample workouts differ as a user's do.
 struct Numbers(u64);
@@ -538,7 +540,8 @@ mod layout {
             // Not carried.
             gentle_stop_speed: defaults.gentle_stop_speed,
             zwo_workouts: defaults.zwo_workouts,
-            zwo_pace: defaults.zwo_pace,
+            zwo_race: defaults.zwo_race,
+            zwo_paces: defaults.zwo_paces,
             export_fit_on_finish: !defaults.export_fit_on_finish,
             density: Density::Compact,
             cap_speed: 1450,
@@ -692,20 +695,29 @@ mod layout {
 
     #[test]
     fn the_device_settings_are_not_carried() {
+        let mut paces = RacePaces::default();
+        paces.set(
+            Race::Half,
+            Some(fennecpace_core::units::Pace::from_secs_per_km(260)),
+        );
         let settings = Settings {
             hr_sensor: Some("AA:BB:CC:DD:EE:FF".to_owned()),
             safety_notice: 7,
             pin_app: true,
             gentle_stop_speed: 150,
             zwo_workouts: true,
-            zwo_pace: Some(260),
+            zwo_race: Race::Half,
+            zwo_paces: Box::new(paces),
             ..Settings::default()
         };
         let bytes = codec::encode(&settings, &[]);
         assert!(!bytes.windows(5).any(|w| w == b"AA:BB"));
         let read = codec::decode_everything(&bytes).expect("readable").0;
         assert!(!read.pin_app);
-        assert_eq!((read.zwo_workouts, read.zwo_pace), (false, None));
+        assert_eq!(
+            (read.zwo_workouts, read.zwo_race, read.zwo_paces),
+            (false, Race::default(), Box::default())
+        );
         assert_eq!(
             read.gentle_stop_speed,
             Settings::default().gentle_stop_speed

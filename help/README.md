@@ -112,7 +112,7 @@ Open the run in the **History** and press **Replay**. It plays the run back with
 and the workout step of every moment; tap the chart to jump. The button at the bottom right changes the
 replay speed. A replay sends nothing to the treadmill.
 
-**Export** also writes a **FennecPace run file**: somebody else opens it with **Import** in their History,
+**Export** also writes a **FennecPace** file: somebody else opens it with **Import** in their History,
 sees the whole run with its plan and can replay it.
 
 ## Workouts
@@ -139,10 +139,13 @@ the next step, **+30 s** makes the current step longer, **Easier** and **Harder*
 Switch on **Settings, Data, Zwift workouts** to export workouts as Zwift workout files (`.zwo`). Importing
 one works without it: open the file with FennecPace, or choose it with **Import workouts**.
 
-- These files hold no speeds, only shares of your race pace. Set **10 km pace in Zwift** to the 10 km pace
-  of your Zwift profile, or every speed is off. The export and the import show it again, and you can
-  change it there.
-- **Export** then asks which kind of file you want: Zwift or FennecPace. A Zwift file holds one workout.
+- These files hold no speeds, only shares of a race pace. Under **Zwift pace** choose a race distance (1 mile,
+  5 km, 10 km, half marathon or marathon) and enter the pace your Zwift profile has for it, or every speed is
+  off. The export and the import show it again, and you can change it there.
+- **Export** in the workouts then asks which kind of file you want: Zwift or FennecPace. A Zwift file holds one workout.
+- To run a done run again in Zwift, open it in the **History**, press **Export** and choose **Zwift workout**.
+  The file holds what you really ran, not the plan: every speed you held, for as long as you held it, with its
+  incline. It works for free runs too.
 - On a computer Zwift reads the files from `Documents/Zwift/Workouts/` and the folder with your Zwift number
   in it.
 - A Zwift file cannot keep everything: pace zones become fixed speeds, and steps without an end get one.

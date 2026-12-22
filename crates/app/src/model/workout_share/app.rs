@@ -7,18 +7,23 @@ use super::super::App;
 use super::super::toasts::ToastKey;
 use super::super::types::Command;
 use super::super::view::{ToastTone, WorkoutShareView};
-use super::zwo::{FormatSheet, PaceEdit, TenKm};
+use super::zwo::{FormatSheet, PaceEdit, RacePaces, ZwiftPace};
 use super::{
     BUSY, Context, FileAnswer, MachineRange, NOT_A_WORKOUT_FILE, REFUSED, SWITCHED_OFF, ShareIntent,
 };
 use crate::backup::pick::Picked;
 use crate::workout_file::is_workout_file_name;
-use crate::zwo::is_zwo_file_name;
+use crate::zwo::{Race, is_zwo_file_name};
 
 impl App {
     /// The library's export and import entries are offered.
     fn sharing_on(&self) -> bool {
         self.feature(Feature::WorkoutSharing)
+    }
+
+    /// The History offers the selected run as a `.zwo` file.
+    pub(in crate::model) fn can_export_run_zwo(&self) -> bool {
+        self.sharing_on() && self.settings.zwo_workouts && self.history.selected_moved()
     }
 
     /// The machine's range for the notes of the import sheet: the connected machine's, else
@@ -52,50 +57,51 @@ impl App {
         self.toasts.push(ToastKey::WorkoutFile, &title, &text, tone);
     }
 
-    /// The 10 km pace a sheet starts from.
-    fn ten_km(&self) -> TenKm {
-        TenKm::new(
-            self.settings.zwo_pace,
+    /// The Zwift pace a sheet starts from.
+    fn zwift_pace(&self) -> ZwiftPace {
+        ZwiftPace::new(
+            self.settings.zwo_race,
+            *self.settings.zwo_paces,
             self.settings.pace_zones.threshold_pace(),
         )
     }
 
-    /// Stores the 10 km pace, if it changed.
-    fn store_ten_km(&mut self, ten_km: &TenKm) {
-        let pace = ten_km.pace.map(|p| p.secs_per_km());
-        if self.settings.zwo_pace != pace {
-            self.settings.zwo_pace = pace;
+    /// Stores the race and the paces, if they changed.
+    fn store_zwift_pace(&mut self, race: Race, paces: RacePaces) {
+        if (self.settings.zwo_race, *self.settings.zwo_paces) != (race, paces) {
+            (self.settings.zwo_race, *self.settings.zwo_paces) = (race, paces);
             self.save();
         }
     }
 
-    /// The 10 km pace changed on the Settings page. A refused text is said and changes nothing.
+    /// The Zwift pace changed on the Settings page. A refused text is said and changes nothing.
     pub(in crate::model) fn edit_zwo_pace(&mut self, edit: &PaceEdit) {
         if !self.settings.zwo_workouts {
             return;
         }
-        // The first press with no pace stored starts from the estimate, if there is one.
-        let mut ten_km = TenKm::new(self.settings.zwo_pace, None);
-        if ten_km.pace.is_none()
-            && matches!(edit, PaceEdit::Step(_))
-            && self.ten_km().pace.is_some()
+        let mut next = self.zwift_pace();
+        // The page shows no estimate: the first press with no pace stored takes it.
+        if matches!(edit, PaceEdit::Step(_))
+            && next.paces.get(next.race).is_none()
+            && next.pace().is_some()
         {
-            ten_km = self.ten_km();
+            next.paces = next.accepted();
         } else {
-            ten_km.edit(edit, self.settings.units);
+            next.edit(edit, self.settings.units);
         }
-        if ten_km.error.is_empty() {
-            self.store_ten_km(&ten_km);
+        if next.error.is_empty() {
+            self.store_zwift_pace(next.race, next.paces);
         } else {
-            self.share_toast(Err(("Pace not changed".to_owned(), ten_km.error)));
+            self.share_toast(Err(("Pace not changed".to_owned(), next.error)));
         }
     }
 
     /// "Export" of `list`: at once, or through the sheet that asks for the kind of file.
     fn export_workouts(&mut self, list: Vec<Workout>, back: Option<Vec<String>>) {
         if self.settings.zwo_workouts {
-            let ten_km = self.ten_km();
-            self.share.ask_format(FormatSheet::new(list, back, ten_km));
+            let zwift_pace = self.zwift_pace();
+            self.share
+                .ask_format(FormatSheet::new(list, back, zwift_pace));
         } else {
             self.share.export_started();
             self.out.push(Command::ExportWorkouts(list));
@@ -148,20 +154,33 @@ impl App {
                     self.export_workouts(vec![workout], None);
                 }
             }
+            ShareIntent::ExportRunZwo => {
+                if self.can_export_run_zwo()
+                    && self.share.idle()
+                    && let Some(workout) = self.history.selected_as_workout()
+                {
+                    let sheet = FormatSheet::only_zwo(workout, self.zwift_pace());
+                    self.share.ask_format(sheet);
+                }
+            }
             ShareIntent::SetZwo(on) => self.share.set_zwo(on),
-            ShareIntent::TenKm(edit) => {
+            ShareIntent::ZwiftPace(edit) => {
                 let zones = self.zone_table().into_owned();
-                self.share
-                    .edit_ten_km(&edit, self.settings.units, self.catalogue.saved(), &zones);
+                self.share.edit_zwift_pace(
+                    &edit,
+                    self.settings.units,
+                    self.catalogue.saved(),
+                    &zones,
+                );
             }
             ShareIntent::ExportFormat => {
                 let Some(sheet) = self.share.take_format() else {
                     return;
                 };
-                match (sheet.zwo, sheet.ten_km.pace, sheet.workouts.first()) {
-                    (true, Some(pace), Some(workout)) => {
-                        self.store_ten_km(&sheet.ten_km);
-                        self.out.push(Command::ExportZwo(workout.clone(), pace));
+                match (sheet.zwo, sheet.zwift_pace.own(), sheet.workouts.first()) {
+                    (true, Some(own), Some(workout)) => {
+                        self.store_zwift_pace(own.race, sheet.zwift_pace.accepted());
+                        self.out.push(Command::ExportZwo(workout.clone(), own));
                     }
                     _ => self.out.push(Command::ExportWorkouts(sheet.workouts)),
                 }
@@ -223,12 +242,12 @@ impl App {
                 if self.catalogue.saving() {
                     return;
                 }
-                let ten_km = self.share.ten_km().cloned();
+                let zwift_pace = self.share.zwift_pace().cloned();
                 let Some(list) = self.share.confirm(self.catalogue.saved()) else {
                     return;
                 };
-                if let Some(ten_km) = ten_km {
-                    self.store_ten_km(&ten_km);
+                if let Some(zwift_pace) = zwift_pace {
+                    self.store_zwift_pace(zwift_pace.race, zwift_pace.accepted());
                 }
                 let added = self.catalogue.add_imported(list);
                 self.save_workouts();
@@ -295,9 +314,9 @@ impl App {
         let zones = self.zone_table().into_owned();
         let toast = match answer {
             FileAnswer::Zwo(name, file) => {
-                let ten_km = self.ten_km();
+                let zwift_pace = self.zwift_pace();
                 self.share
-                    .offer_zwo(name, file, ten_km, self.catalogue.saved(), &zones);
+                    .offer_zwo(name, file, zwift_pace, self.catalogue.saved(), &zones);
                 None
             }
             other => self.share.answer(other, self.catalogue.saved(), &zones),

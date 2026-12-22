@@ -26,10 +26,11 @@ use super::toasts::Axis;
 use super::types::{Found, FoundKind};
 use super::view::{
     self, Capabilities, CloseAsk, CloseConfirm, ConnectionView, ConsoleOverride, ControlResult,
-    Device, DeviceKind, DeviceStatus, FeatureFlag, FinishedView, LinkLost, LinkState, NoticesView,
-    PendingWrite, QuickButton, QuickEditView, QuickState, ReconnectConfirm, RunMode, RunPhase,
-    RunStep, RunView, SettingsView, SimConsoleView, SpeedNote, StartConfirm, StepState, Support,
-    TargetKind, Targets, Telemetry, View, VoiceMessage, WorkoutProgress, WorkoutsView, int, secs,
+    Device, DeviceKind, DeviceStatus, FeatureFlag, FinishedView, HistoryView, LinkLost, LinkState,
+    NoticesView, PendingWrite, QuickButton, QuickEditView, QuickState, ReconnectConfirm, RunMode,
+    RunPhase, RunStep, RunView, SettingsView, SimConsoleView, SpeedNote, StartConfirm, StepState,
+    Support, TargetKind, Targets, Telemetry, View, VoiceMessage, WorkoutProgress, WorkoutsView,
+    int, secs,
 };
 use super::voice::VoiceCategory;
 use super::workouts::{self, MAX_STEPS, figures, target_speed};
@@ -44,9 +45,12 @@ impl App {
             run: self.run_view(),
             notices: self.notices_view(),
             workouts: self.workouts_view(),
-            history: self
-                .history
-                .view(self.settings.zones_on().then_some(&self.settings.hr_zones)),
+            history: HistoryView {
+                can_export_zwo: self.can_export_run_zwo(),
+                ..self
+                    .history
+                    .view(self.settings.zones_on().then_some(&self.settings.hr_zones))
+            },
             settings: self.settings_view(),
             sim: self.sim_view(),
             check: self
@@ -1059,14 +1063,11 @@ impl App {
             threshold_hr: s.pace_zones.threshold_hr().map_or(0, i32::from),
             pace_error: self.pace_error.clone(),
             zwo_workouts: s.zwo_workouts,
+            zwo_race: int(s.zwo_race.index()),
             zwo_pace: s
-                .zwo_pace
-                .map(|secs| {
-                    super::fields::pace_text(
-                        fennecpace_core::units::Pace::from_secs_per_km(secs),
-                        s.units,
-                    )
-                })
+                .zwo_paces
+                .get(s.zwo_race)
+                .map(|pace| super::fields::pace_text(pace, s.units))
                 .unwrap_or_default(),
             hr_suggestion,
             hr_suggestion_note,
