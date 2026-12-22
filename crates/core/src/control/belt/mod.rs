@@ -893,6 +893,13 @@ pub struct BeltController {
     stop_repeats: u8,
     /// The belt speed when the machine's Stop was sent.
     stop_from: Option<Speed>,
+    /// The ramp down to the machine minimum has written a step.
+    fallback_written: bool,
+    /// The lowest speed target the machine may hold after it left a Stop, or a step of the
+    /// ramp that followed, unanswered: no ramp of a Stop starts above it. Forgotten as soon as
+    /// the machine's target is known again, the belt halts or starts, another speed is
+    /// written for anything but a Stop, or the link drops.
+    stop_ceiling: Option<Speed>,
     /// The user asked for control and has not been told the outcome.
     control_asked: bool,
     /// A target whose answer the link loss cut off.
@@ -974,6 +981,8 @@ impl BeltController {
             stop_retried: false,
             stop_repeats: 0,
             stop_from: None,
+            fallback_written: false,
+            stop_ceiling: None,
             control_asked: false,
             lost_write: (None, None),
             carry_on_wait: Duration::ZERO,
@@ -1687,8 +1696,10 @@ impl BeltController {
             return;
         }
         // The ramp would wait for the answer to a Pause or Start still on its way, for seconds
-        // on a machine that gives none. The machine's Stop does not wait.
-        let blocked = self.pause_command.is_some()
+        // on a machine that gives none. The machine's Stop does not wait. A Stop still on its way
+        // belongs to a stop that is over: its late answer must not end this one.
+        let blocked = self.stop_command.is_some()
+            || self.pause_command.is_some()
             || self.start_command.is_some()
             || self.start_speed.is_some()
             || self.start_for_targets.is_some();
@@ -1706,6 +1717,37 @@ impl BeltController {
         }
     }
 
+    /// The target the next speed step starts from. The ramp of a Stop does not start above the
+    /// belt: a belt still speeding up to its target would go on doing so. That holds for every
+    /// step of the gentle ramp and for the first step of the ramp down to the machine minimum.
+    /// Once that ramp has written a step, a belt below it is slowing down faster than the ramp
+    /// for a reason of its own, and [`Self::stop_step_raises`] ends the ramp.
+    fn ramp_target(&self) -> Option<Speed> {
+        let target = self.follower.speed_target();
+        let from_belt = match self.stop {
+            StopPhase::GentleRamp { .. } => true,
+            StopPhase::FallbackRamp => !self.fallback_written,
+            _ => false,
+        };
+        let (true, Axis::Available(bounds)) = (from_belt, self.speed_axis) else {
+            return target;
+        };
+        let goal = self
+            .speed_plan
+            .goal()
+            .map(|goal| bounds.resolve(goal).target.speed());
+        match (target, self.follower.measured_speed(), goal) {
+            // A target that is the goal already is left to be found reached.
+            (Some(target), Some(measured), Some(goal)) if measured < target && goal < target => {
+                Some(measured)
+            }
+            // Nor does it start above a target the machine may hold, where it has left the
+            // Stop or a step of this ramp unanswered.
+            (None, Some(measured), _) => self.stop_ceiling.filter(|held| *held < measured),
+            _ => target,
+        }
+    }
+
     /// The walking pace to ramp down to, if a gentle ramp is configured, possible and needed.
     fn gentle_goal(&self) -> Option<Speed> {
         let gentle = self.config.gentle_stop?;
@@ -1716,11 +1758,13 @@ impl BeltController {
             return None;
         }
         let goal = bounds.resolve(gentle.walking_pace).target.speed();
-        let fastest = self
+        // What counts is the belt, not the target it is still speeding up to: a ramp down from
+        // that target would make a slow belt faster first.
+        let current = self
             .follower
-            .speed_target()
-            .max(self.follower.measured_speed())?;
-        (fastest > goal).then_some(goal)
+            .measured_speed()
+            .or(self.follower.speed_target())?;
+        (current > goal).then_some(goal)
     }
 
     /// Sends the machine's Stop, or falls back if that is not possible (rule 8).
@@ -1758,6 +1802,7 @@ impl BeltController {
             self.end_stop();
         } else if self.follower.belt_running() {
             self.stop = StopPhase::FallbackRamp;
+            self.fallback_written = false;
             self.speed_plan.request_now(bounds.lowest().speed());
         } else if latched
             && self.follower.measured_speed().is_none()
@@ -1914,6 +1959,11 @@ impl BeltController {
     /// Looks for the next thing to hand to the session. Returns whether anything changed, in
     /// which case the caller processes the session's outputs and asks again.
     fn advance(&mut self, fx: &mut Vec<Effect>) -> bool {
+        if self.follower.speed_target().is_some()
+            || matches!(self.follower.motion(), Motion::Stopped | Motion::Paused)
+        {
+            self.stop_ceiling = None;
+        }
         let mut changed = self.give_up_on_control(fx);
         changed |= self.ask_for_running_belt(fx);
 
@@ -1968,11 +2018,9 @@ impl BeltController {
             && self.target_due()
             && let Axis::Available(bounds) = self.speed_axis
         {
-            let next = self.speed_plan.next(
-                &bounds,
-                self.follower.speed_target(),
-                self.follower.measured_speed(),
-            );
+            let next =
+                self.speed_plan
+                    .next(&bounds, self.ramp_target(), self.follower.measured_speed());
             match next {
                 Next::Idle | Next::Wait => {}
                 Next::Reached => {
@@ -1993,6 +2041,13 @@ impl BeltController {
                         changed = true;
                     }
                 }
+                Next::Write(value) if self.stop_step_raises(&bounds, value) => {
+                    // The belt is as slow as this ramp can make it: the machine heads for
+                    // the goal or below it already, or the belt is below it.
+                    self.speed_plan.cancel();
+                    self.speed_goal_reached();
+                    changed = true;
+                }
                 Next::Write(value) => {
                     self.waiting_for_belt = false;
                     changed = true;
@@ -2002,6 +2057,7 @@ impl BeltController {
                             self.speed_write = Some(PendingWrite { id, value, ticket });
                             self.speed_echo.wrote(i32::from(value.centi_kmh()));
                             self.speed_echoed = false;
+                            self.fallback_written = self.stop == StopPhase::FallbackRamp;
                         }
                         Err(reason) => {
                             if let Some(goal) = self.speed_plan.goal() {
@@ -2067,6 +2123,29 @@ impl BeltController {
             }
         }
         changed
+    }
+
+    /// Whether a step of the ramp of a Stop would not slow the belt down: it lies above the
+    /// target the machine holds or, where that is not known, above the belt speed it reports.
+    /// A Stop writes no such step: its ramp is over then. The machine's lowest speed is the
+    /// exception: there is nothing slower to ask for.
+    fn stop_step_raises(&self, bounds: &SpeedBounds, value: BoundedSpeed) -> bool {
+        if !matches!(
+            self.stop,
+            StopPhase::GentleRamp { .. } | StopPhase::FallbackRamp
+        ) || value.centi_kmh() == bounds.lowest().centi_kmh()
+        {
+            return false;
+        }
+        let held = self.follower.speed_target().or(self.stop_ceiling);
+        let measured = self.follower.measured_speed();
+        if held.is_some_and(|target| value.speed() > target) {
+            return true;
+        }
+        // The gentle ramp may tell a belt that is slower than the walking pace that pace, if
+        // it lies below the target the belt heads for. The ramp to the minimum only goes down.
+        (held.is_none() || self.stop == StopPhase::FallbackRamp)
+            && measured.is_some_and(|measured| value.speed() > measured)
     }
 
     /// Whether the next target may be written as far as [`Habits::spacing`] goes. The ramp of a
@@ -2175,6 +2254,11 @@ impl BeltController {
         if self.start_kick != Some(Duration::ZERO) {
             return false;
         }
+        // The confirmed Start made the last speed worthless. A belt that reported one a moment
+        // ago may still be coasting: its next report tells.
+        if self.follower.measured_speed().is_none() && self.since_speed < SPEED_STALE_AFTER {
+            return false;
+        }
         self.start_kick = None;
         let Axis::Available(bounds) = self.speed_axis else {
             return false;
@@ -2276,6 +2360,10 @@ impl BeltController {
     /// Gate, then session: the only path of a target to the machine.
     fn authorized(&mut self, write: BeltWrite) -> Result<CommandId, Refusal> {
         let target = !matches!(write, BeltWrite::Start);
+        if self.stop == StopPhase::None && matches!(write, BeltWrite::Speed(_) | BeltWrite::Start) {
+            // The belt is started or sent to another speed.
+            self.stop_ceiling = None;
+        }
         let write = self.gate.authorize(write).map_err(Refusal::Gate)?;
         let id = self.submit_write(write).map_err(Refusal::Session)?;
         if target {
@@ -2338,6 +2426,7 @@ impl BeltController {
 
     fn drain(&mut self, fx: &mut Vec<Effect>) {
         while let Some(output) = self.inbox.pop_front() {
+            let reported = self.follower.measured_speed().is_some();
             match output {
                 Output::Do(action) => fx.push(Effect::Gatt(action)),
                 Output::Ready {
@@ -2374,6 +2463,12 @@ impl BeltController {
                 Output::ControlChanged(control) => self.on_control_changed(control, fx),
                 // Diagnostics of the session; nothing to act on.
                 Output::Undecodable { .. } | Output::UnexpectedResponse { .. } => {}
+            }
+            if reported && self.follower.measured_speed().is_none() {
+                // The belt speed was forgotten because the belt starts anew. How long the
+                // machine is silent about the new one counts from here: time that passed
+                // before, however much in one step of the clock, says nothing about it.
+                self.since_speed = Duration::ZERO;
             }
         }
     }
@@ -2542,6 +2637,7 @@ impl BeltController {
         self.start_command = None;
         self.control_command = None;
         self.stop = StopPhase::None;
+        self.stop_ceiling = None;
         self.pause = PauseState::None;
         self.waiting_for_belt = false;
         self.drop_speed_attempts();
@@ -2630,6 +2726,15 @@ impl BeltController {
         }
         if matches!(change, MachineChange::Stopped(_) | MachineChange::Paused) {
             self.start_overruled = true;
+        }
+        // Nor does a Start that still waits its turn go out after that. Only the announcement
+        // of the app's own Pause says nothing about a Start asked for since.
+        if matches!(change, MachineChange::Stopped(_))
+            || (change == MachineChange::Paused && self.pause_command.is_none())
+        {
+            let mut out = Vec::new();
+            self.session.cancel_queued_start(&mut out);
+            self.inbox.extend(out);
         }
         fx.push(Effect::MachineChanged(change));
     }
@@ -2774,7 +2879,20 @@ impl BeltController {
             fx.push(Effect::Adapted(Adaptation::LowestSpeedEnded(outcome)));
             if outcome.is_success() {
                 self.follower.speed_accepted(write.ticket, write.value);
-            } else if !matches!(
+                return;
+            }
+            if matches!(
+                outcome,
+                CommandOutcome::Timeout
+                    | CommandOutcome::Overtaken
+                    | CommandOutcome::AttError(_)
+                    | CommandOutcome::WriteFailed
+            ) {
+                // Whether the machine took it is not known, so neither is the target it holds:
+                // the next step starts from the belt speed it reports.
+                self.follower.speed_unanswered(write.ticket);
+            }
+            if !matches!(
                 outcome,
                 CommandOutcome::Timeout | CommandOutcome::Overtaken | CommandOutcome::LinkLost
             ) {
@@ -2863,6 +2981,13 @@ impl BeltController {
                     measured,
                 }));
                 self.follower.speed_unanswered(write.ticket);
+                if self.stop == StopPhase::FallbackRamp {
+                    // The machine holds this target or the one before it: the ramp goes on
+                    // from the lower of the two, never back up to the belt.
+                    let written = write.value.speed();
+                    self.stop_ceiling =
+                        Some(self.stop_ceiling.map_or(written, |held| held.min(written)));
+                }
                 self.speed_plan.accepted();
                 true
             }
@@ -3060,6 +3185,7 @@ impl BeltController {
         if outcome == CommandOutcome::Timeout && self.stop == StopPhase::Commanded {
             // Whether the machine took it is not known, so neither is the target it holds.
             let ticket = self.follower.speed_ticket();
+            self.stop_ceiling = self.follower.speed_target().or(self.stop_ceiling);
             self.follower.speed_unanswered(ticket);
             if self.stop_repeats < STOP_REPEATS && closer(Speed::ZERO, self.stop_from, measured) {
                 // The belt is slowing down. No speed target may get in its way; another Stop
@@ -3141,7 +3267,12 @@ impl BeltController {
     }
 
     fn start_finished(&mut self, outcome: CommandOutcome, fx: &mut Vec<Effect>) {
-        if outcome == CommandOutcome::Overtaken {
+        if matches!(
+            outcome,
+            CommandOutcome::Overtaken | CommandOutcome::Cancelled
+        ) {
+            // A stop came first, at the app or at the machine.
+            self.start_kick = None;
             return;
         }
         if outcome.is_success() || outcome == CommandOutcome::Timeout {

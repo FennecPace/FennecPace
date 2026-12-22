@@ -193,7 +193,8 @@ class MainActivity : NativeActivity() {
         shutDownSpeech()
         FootPodServer.stop()
         if (RunState.onBelt(runState)) {
-            RunService.show(this, RunState.STOPPING)
+            // Without buttons: a press would wait for this thread, which waits below.
+            RunService.show(this, RunState.CLOSING)
         }
         // Waits until the native library has ended. During a run that is after it has stopped
         // the belt (the app was swiped away), so the service has to outlive this call: without

@@ -119,6 +119,7 @@ class RunService : Service() {
             val (title, text) = when (state) {
                 RunState.PAUSED -> R.string.run_paused_title to R.string.run_paused_text
                 RunState.STOPPING -> R.string.run_stopping_title to R.string.run_stopping_text
+                RunState.CLOSING -> R.string.run_stopping_title to R.string.run_closing_text
                 else -> R.string.run_notification_title to R.string.run_notification_text
             }
             val builder = Notification.Builder(context, CHANNEL_ID)

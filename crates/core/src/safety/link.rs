@@ -431,6 +431,18 @@ impl LinkGate {
     /// documentation. `None` while that is not decided ([`Self::may_carry_on`]), and once the
     /// belt was seen to do something else: then the user has to answer.
     pub fn carry_on(&mut self, speed: Speed, incline: Option<Incline>) -> Option<Proposal> {
+        if self.state == GateState::Down {
+            // A report that comes while the new link is still being set up counts against
+            // carrying on only: a belt it shows standing, or changed, does not carry on once
+            // the link is ready.
+            if self
+                .before
+                .is_some_and(|before| !before.runs_on(speed, incline))
+            {
+                self.before = None;
+            }
+            return None;
+        }
         if !self.may_carry_on() {
             return None;
         }

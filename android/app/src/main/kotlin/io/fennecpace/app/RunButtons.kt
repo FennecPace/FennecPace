@@ -19,6 +19,12 @@ object RunState {
     /** A run is open and the belt has not been started on the console yet. */
     const val WAITING = 5
 
+    /**
+     * The app was closed during a run and the native library is stopping the belt. Set by
+     * `MainActivity.onDestroy`, never reported by the library. Nothing outside can be pressed.
+     */
+    const val CLOSING = 6
+
     /** A run is open: the belt moves or may start to. */
     fun onBelt(state: Int): Boolean = state >= RUNNING
 }
@@ -41,7 +47,10 @@ enum class RunButtons(val action: String, val icon: Int, val label: Int) {
     )
 
     companion object {
-        /** Stop as long as the belt may move, also while it is being stopped. */
+        /**
+         * Stop as long as the belt may move, also while it is being stopped; nothing while the
+         * app closes, when a press would reach nobody.
+         */
         fun offered(state: Int): List<RunButtons> = when (state) {
             RunState.RUNNING -> listOf(PAUSE, STOP)
             RunState.PAUSED, RunState.STOPPING, RunState.WAITING -> listOf(STOP)

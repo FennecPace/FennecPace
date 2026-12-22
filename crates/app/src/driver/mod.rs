@@ -169,7 +169,13 @@ struct Driver<P> {
     offset_checked_s: Option<u64>,
     /// The platform's camera scanner ("Scan codes"), if it has one.
     scanner: Option<std::sync::Arc<dyn crate::transfer::scan::CodeScanner>>,
+    /// A copy is with every task that holds a Bluetooth link, until the link is closed.
+    open_links: mpsc::Sender<()>,
 }
+
+/// How long the end of the program waits for its Bluetooth links to close. A link left open
+/// keeps the treadmill from being found again.
+const CLOSE_LINKS: Duration = Duration::from_secs(2);
 
 /// Wall clock in ms since the Unix epoch; 0 if the clock is before it.
 fn wall_clock() -> UnixMillis {
@@ -271,6 +277,7 @@ pub fn run<P: FnMut(View)>(
         .enable_time()
         .build()?;
     let (events, event_rx) = mpsc::unbounded_channel();
+    let (open_links, links_closed) = mpsc::channel(1);
     let driver = Driver {
         app,
         store,
@@ -306,9 +313,25 @@ pub fn run<P: FnMut(View)>(
         utc_offset: None,
         offset_checked_s: None,
         scanner,
+        open_links,
     };
-    runtime.block_on(driver.main(messages, event_rx));
+    runtime.block_on(async {
+        driver.main(messages, event_rx).await;
+        // The driver is gone, and its senders with it: the link tasks close their links now.
+        wait_for_links(links_closed).await;
+    });
     Ok(())
+}
+
+/// Waits until every task that holds a link has ended, [`CLOSE_LINKS`] at most.
+async fn wait_for_links(mut closed: mpsc::Receiver<()>) {
+    // Nothing is ever sent: the channel ends with the last sender.
+    if tokio::time::timeout(CLOSE_LINKS, closed.recv())
+        .await
+        .is_err()
+    {
+        eprintln!("fennecpace: a Bluetooth link did not close in time");
+    }
 }
 
 impl<P: FnMut(View)> Driver<P> {
@@ -597,12 +620,12 @@ impl<P: FnMut(View)> Driver<P> {
         T: fennecpace_ftms::transport::Transport + Send + 'static,
     {
         let (operations, rx) = mpsc::unbounded_channel();
-        tokio::spawn(link::run(
-            transport,
-            self.generation,
-            rx,
-            self.events.clone(),
-        ));
+        let open = self.open_links.clone();
+        let link = link::run(transport, self.generation, rx, self.events.clone());
+        tokio::spawn(async move {
+            link.await;
+            drop(open);
+        });
         self.link = Some(LinkHandle { operations });
     }
 
@@ -1199,7 +1222,9 @@ impl<P: FnMut(View)> Driver<P> {
                 let known = self.adapter_of(&id);
                 let (handle, abort) = Abort::new();
                 self.sensor_abort = Some(handle);
+                let open = self.open_links.clone();
                 tokio::spawn(async move {
+                    let _open = open;
                     let located =
                         locate(known, &id, FoundKind::HeartRateSensor, &events, &abort).await;
                     let connected = match located {

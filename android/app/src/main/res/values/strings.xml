@@ -8,6 +8,7 @@
     <string name="run_paused_text">Open the app to go on.</string>
     <string name="run_stopping_title">Stopping the belt</string>
     <string name="run_stopping_text">Stay on the belt until it stands.</string>
+    <string name="run_closing_text">The app was closed and is stopping the belt. Stay on until it stands, or stop it on the treadmill.</string>
     <string name="run_pause">Pause</string>
     <string name="run_stop">Stop</string>
     <string name="share_report">Share the treadmill report</string>

@@ -966,6 +966,79 @@ fn stop_does_not_wait_behind_an_unanswered_pause_or_start() {
     }
 }
 
+/// The Start waits behind the Pause; somebody stops the belt at the machine meanwhile.
+#[test]
+fn start_that_waits_its_turn_is_not_sent_after_a_stop_at_the_machine() {
+    // Stopped on the console, stopped by the safety key.
+    for status in [&[0x02, 0x01][..], &[0x03][..]] {
+        let mut script = unanswered_pause();
+        script.elapse(1000);
+        script.intent(Intent::Start);
+        assert_eq!(wrote(&script, 0, START), 0, "it waits");
+        script.notify(Characteristic::Status, status);
+        script.effects.clear();
+        for _ in 0..20 {
+            script.elapse(1000);
+        }
+        assert_eq!(wrote(&script, 0, START), 0);
+        assert!(!script.effects.contains(&Effect::StartOnConsole));
+        assert!(!script.effects.contains(&Effect::PlanTimer(PlanTimer::Run)));
+        // Asked for again, it is sent.
+        assert_eq!(start_again(&mut script), 1);
+    }
+}
+
+/// The machine announces the app's own Pause: the Start asked for since still counts.
+#[test]
+fn start_that_waits_behind_a_pause_is_sent_once_the_pause_is_over() {
+    let mut script = unanswered_pause();
+    script.intent(Intent::Start);
+    script.notify(Characteristic::Status, &[0x02, 0x02]);
+    for _ in 0..6 {
+        script.elapse(1000);
+    }
+    assert_eq!(wrote(&script, 0, START), 1);
+}
+
+/// A late answer to the first Stop must not be taken for one to the second.
+#[test]
+fn late_answer_to_an_old_stop_does_not_end_the_next_one() {
+    let mut script = Script::running();
+    script.answer = Answer::Silence;
+    script.intent(Intent::StopNow);
+    script.notify(Characteristic::Status, &[0x02, 0x01]);
+    script.notify(Characteristic::Status, &[0x04]);
+    script.data(900);
+    script.intent(Intent::Stop);
+    script.notify(Characteristic::ControlPoint, &[0x80, 0x08, 0x01]);
+    script.elapse(1000);
+    assert_eq!(script.stop_writes(), 2);
+}
+
+/// Resumed while the belt still coasts: the lowest speed is only for a belt that stands.
+#[test]
+fn lowest_speed_after_start_waits_for_a_report_of_the_belt() {
+    for (reported, writes) in [(500, 0), (0, 1)] {
+        let config = ControlConfig {
+            habits: Habits {
+                start: StartWay::StartThenSpeed,
+                ..Habits::default()
+            },
+            ..ControlConfig::default()
+        };
+        let mut script = Script::with(config, Some(SPEED_1_TO_20), Some(INCLINE_0_TO_15));
+        script.data(500);
+        script.intent(Intent::Pause);
+        script.intent(Intent::Start);
+        script.elapse(100);
+        assert_eq!(wrote(&script, 0, START), 1);
+        assert_eq!(wrote(&script, 0, SET_SPEED), 0);
+        script.data(reported);
+        script.elapse(100);
+        assert_eq!(wrote(&script, 0, SET_SPEED), writes, "{reported}");
+    }
+}
+
 /// One press on the console is one increment, about as far as an echo may be rounded.
 #[test]
 fn one_press_on_the_console_ends_a_ramp_on_a_machine_that_does_not_echo() {

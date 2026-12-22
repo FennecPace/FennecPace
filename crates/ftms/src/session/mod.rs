@@ -406,6 +406,35 @@ pub enum Action {
     },
 }
 
+impl Action {
+    /// The control point request this writes, if it writes one.
+    fn request(&self) -> Option<Request> {
+        match self {
+            Self::Write { value, .. } => Request::decode(value).ok(),
+            Self::Subscribe(_) | Self::Read(_) => None,
+        }
+    }
+
+    /// Whether this writes the machine's Stop.
+    #[must_use]
+    pub fn is_stop(&self) -> bool {
+        self.request() == Some(STOP)
+    }
+
+    /// Whether this writes a target or starts the belt: what a later Stop makes pointless.
+    #[must_use]
+    pub fn moves_belt(&self) -> bool {
+        matches!(
+            self.request(),
+            Some(
+                Request::SetTargetSpeed(_)
+                    | Request::SetTargetInclination(_)
+                    | Request::StartOrResume
+            )
+        )
+    }
+}
+
 /// What [`Session::handle`] and [`Session::submit`] produce.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Output {
@@ -726,6 +755,11 @@ impl Session {
             out,
         );
         self.queue.len() != before
+    }
+
+    /// Removes a Start or Resume that still waits its turn, as [`Self::cancel_queued`].
+    pub fn cancel_queued_start(&mut self, out: &mut Vec<Output>) -> bool {
+        self.cancel_queued(OpCode::StartOrResume, out)
     }
 
     /// Feeds one event in and appends what follows from it to `out`.

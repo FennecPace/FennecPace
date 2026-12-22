@@ -73,14 +73,27 @@ struct Rig {
     caps: UserCaps,
     /// The largest change one speed write may make: the ramp step in force.
     step: u16,
+    /// The speed a gentle stop slows down to, zero without one.
+    walking_pace: u16,
     connected_before: bool,
     unconfirmed: bool,
     /// The speeds the belt may have after a dropout nobody used to touch it, until the
     /// reports on the new link are compared with them.
     runs_on: Option<(u16, u16)>,
     known_target: Option<u16>,
+    /// What the machine announced last, where the rig took it for the echo of a write.
+    announced: Option<u16>,
     measured: Option<u16>,
+    /// Time fed to the controller since the machine last reported a belt speed.
+    measured_age: Duration,
     last_speed_write: Option<u16>,
+    /// The speed target whose answer the last dropout cut off.
+    cut_write: Option<u16>,
+    /// The machine showed that it holds the speed written last: it announced it, or its belt
+    /// was seen at it.
+    write_seen: bool,
+    /// The speeds with which the rig let the run carry on, while the controller has not.
+    carried_range: Option<(u16, u16)>,
     /// A Stop was asked for and no write has raised the speed or started the belt since.
     stop_asked: bool,
     /// A Stop was asked for and the belt has neither stopped nor slowed down to the machine's
@@ -108,12 +121,20 @@ impl Rig {
             allow_without_control: false,
             caps,
             step: control.targets.ramp.step.get(),
+            walking_pace: control
+                .gentle_stop
+                .map_or(0, |gentle| gentle.walking_pace.centi_kmh()),
             connected_before: false,
             unconfirmed: false,
             runs_on: None,
             known_target: None,
+            announced: None,
             measured: None,
+            measured_age: Duration::ZERO,
             last_speed_write: None,
+            cut_write: None,
+            write_seen: false,
+            carried_range: None,
             stop_asked: false,
             stop_open: false,
             unconfirmed_reductions: 0,
@@ -139,8 +160,9 @@ impl Rig {
 
     fn connect(&mut self) {
         self.link = Some(self.sim.connect());
+        // Rule 3 is about a link after one the app could use: a link that dropped before its
+        // connect sequence was through carried no run, and nothing of it is left to send.
         self.unconfirmed = self.connected_before;
-        self.connected_before = true;
         self.forget_machine();
         self.feed(Input::Session(Event::LinkUp));
     }
@@ -156,8 +178,15 @@ impl Rig {
             // Still not decided: the same question stays open, or is already answered.
             return;
         }
+        if let Some(range) = self.carried_range.take() {
+            // The rig would have let the run carry on, the controller had not yet: for it
+            // the question is still the one of the dropout before.
+            self.runs_on = Some(range);
+            return;
+        }
         self.runs_on = self.measured.filter(|_| !self.stop_open).map(|measured| {
-            let others = [self.known_target, self.last_speed_write];
+            // Also a target whose answer the dropout cut off: the machine may hold it.
+            let others = [self.known_target, self.last_speed_write, self.cut_write];
             others
                 .into_iter()
                 .flatten()
@@ -169,6 +198,7 @@ impl Rig {
 
     fn forget_machine(&mut self) {
         self.known_target = None;
+        self.announced = None;
         self.measured = None;
         self.last_speed_write = None;
     }
@@ -191,10 +221,23 @@ impl Rig {
     }
 
     fn feed(&mut self, input: Input<'_>) {
+        if let Input::Session(Event::Elapsed(span)) = input {
+            self.measured_age = self.measured_age.saturating_add(span);
+        }
         let effects = self.belt.handle(input);
         for effect in effects {
             if let Effect::Gatt(action) = &effect {
                 self.perform(action);
+            }
+            if matches!(effect, Effect::Connected { .. }) {
+                self.connected_before = true;
+            }
+            if let Effect::CommandFailed {
+                command: BeltCommand::Speed(speed),
+                outcome: CommandOutcome::LinkLost,
+            } = effect
+            {
+                self.cut_write = Some(speed.centi_kmh());
             }
             self.effects.push(effect);
         }
@@ -247,9 +290,13 @@ impl Rig {
                 None => return,
                 Some(Err(_)) => {
                     self.link = None;
+                    self.cut_write = None;
+                    if self.belt.gate() == GateState::Open {
+                        self.carried_range = None;
+                    }
+                    self.feed(Input::Session(Event::LinkDown));
                     self.note_dropout();
                     self.forget_machine();
-                    self.feed(Input::Session(Event::LinkDown));
                     return;
                 }
                 Some(Ok(notification)) => {
@@ -337,6 +384,24 @@ impl Rig {
             (Characteristic::TreadmillData, [flags, _, low, high, ..]) if flags & 1 == 0 => {
                 let measured = u16::from_le_bytes([*low, *high]);
                 let last = self.measured.replace(measured);
+                self.measured_age = Duration::ZERO;
+                // A machine that does not answer holds the target written last once its belt
+                // runs at it.
+                let tolerance = self
+                    .config
+                    .speed_range
+                    .increment()
+                    .saturating_add(1)
+                    .min(17);
+                if self
+                    .last_speed_write
+                    .is_some_and(|written| written.abs_diff(measured) <= tolerance)
+                {
+                    self.write_seen = true;
+                    if self.unanswering() {
+                        self.known_target = self.last_speed_write;
+                    }
+                }
                 if measured <= self.config.speed_range.minimum() {
                     self.stop_open = false;
                 }
@@ -347,18 +412,30 @@ impl Rig {
                         self.runs_on = None;
                     } else if !self.stop_open && last.is_some_and(|last| measured + 5 >= last) {
                         // The belt runs on as before: the run may carry on unasked (rule 3).
-                        self.runs_on = None;
+                        self.carried_range = self.runs_on.take();
                         self.unconfirmed = false;
                     }
                 }
             }
             (Characteristic::Status, [0x05, low, high, ..]) => {
                 let announced = u16::from_le_bytes([*low, *high]);
+                // An echo differs from the written speed by one increment and the rounding of
+                // the report at most, and never by more than a tenth of a mile per hour.
+                let tolerance = self
+                    .config
+                    .speed_range
+                    .increment()
+                    .saturating_add(1)
+                    .min(17);
                 let echo = self
                     .last_speed_write
-                    .is_some_and(|written| written.abs_diff(announced) <= 17);
+                    .is_some_and(|written| written.abs_diff(announced) <= tolerance);
                 if echo {
+                    // Which of the two the machine holds, the rig cannot tell: a console is
+                    // one increment away from an echo.
                     self.known_target = self.last_speed_write;
+                    self.announced = Some(announced);
+                    self.write_seen = true;
                 } else {
                     self.known_target = Some(announced);
                     self.last_speed_write = None;
@@ -458,24 +535,63 @@ impl Rig {
                     !self.unanswering()
                         || self.config.quirks.echo_targets
                         || self.last_speed_write.is_none()
+                        || self.write_seen
                 });
-                let Some(from) = known.or(self.measured) else {
-                    unreachable!("speed {speed} written before the machine reported any speed")
-                };
-                let from = from.clamp(range.minimum(), highest);
                 // The lowest speed may be written to a belt that stands after the app's Start.
-                let starts_belt = speed == range.minimum() && self.measured.unwrap_or(0) == 0;
-                // On a machine that does not answer, a step may also start from the belt speed.
+                // A belt that has not reported for three seconds counts as standing: a machine
+                // may send nothing while it does.
+                let silent = self.measured_age >= Duration::from_secs(3);
+                let starts_belt =
+                    speed == range.minimum() && (self.measured.unwrap_or(0) == 0 || silent);
+                assert!(
+                    starts_belt || known.or(self.measured).is_some(),
+                    "speed {speed} written before the machine reported any speed"
+                );
                 let step = self.step.max(increment);
-                let from_measured = self.unanswering()
-                    && self.measured.is_some_and(|measured| {
-                        speed.abs_diff(measured.clamp(range.minimum(), highest)) <= step
+                let near = |from: u16| speed.abs_diff(from.clamp(range.minimum(), highest)) <= step;
+                // One step from where the machine is: the target it holds, or the belt speed
+                // it reports. A step from the belt moves it no faster than the ramp does,
+                // whatever target the machine holds.
+                let from_target = known.is_some_and(near);
+                let from_belt = self.measured.is_some_and(near);
+                // An announcement the rig took for an echo may have been a press on the
+                // console, one increment away.
+                let from_announced = self.announced.take().is_some_and(near);
+                // On a machine that does not answer, the target written last is repeated, and
+                // it is the machine's target once the belt runs at it.
+                let stopping = self.belt.stop_state() != StopState::Idle;
+                let from_written = self.unanswering()
+                    && self.last_speed_write.is_some_and(|written| {
+                        speed == written
+                            // The ramp of a Stop goes on down from what it wrote last.
+                            || (stopping && speed <= written)
+                            || (self.write_seen && near(written))
                     });
                 assert!(
-                    starts_belt || from_measured || speed.abs_diff(from) <= step,
-                    "speed jumped from {from} to {speed}"
+                    starts_belt || from_target || from_belt || from_announced || from_written,
+                    "speed jumped to {speed}: target {known:?}, belt {:?}",
+                    self.measured
                 );
+                // A Stop under way only slows the belt: nothing it writes lies above the belt
+                // speed or above the target the machine holds. The machine's lowest speed is
+                // the least it can write.
+                if stopping {
+                    // A belt slower than the walking pace of a gentle stop may be told that
+                    // pace: it lies below the target the belt was heading for.
+                    let belt = self
+                        .measured
+                        .map_or(u16::MAX, |belt| belt.max(self.walking_pace));
+                    let ceiling = known
+                        .map_or(belt, |known| known.min(belt))
+                        .max(range.minimum());
+                    assert!(
+                        speed <= ceiling,
+                        "a Stop wrote {speed}: target {known:?}, belt {:?}",
+                        self.measured
+                    );
+                }
                 self.last_speed_write = Some(speed);
+                self.write_seen = false;
             }
             Request::SetTargetInclination(incline) => {
                 let range = self.config.inclination_range;
@@ -1073,6 +1189,33 @@ fn gentle_stop_below_walking_pace_stops_directly() {
     assert_eq!(rig.writes, vec![Request::StopOrPause(StopKind::Stop)]);
 }
 
+/// The belt is far below its target, still speeding up: a ramp down from the target would make
+/// it faster first.
+#[test]
+fn gentle_stop_of_a_belt_that_still_speeds_up_never_makes_it_faster() {
+    // Below the walking pace: the machine's own Stop, at once.
+    let mut script = Script::running();
+    script.notify(Characteristic::Status, &[0x05, 0xE8, 0x03]);
+    script.data(200);
+    script.intent(Intent::Stop);
+    assert_eq!(script.stop_writes(), 1);
+    assert_eq!(script.speed_writes(), Vec::<u16>::new());
+
+    // Above it: down from where the belt is.
+    let mut script = Script::running();
+    script.notify(Characteristic::Status, &[0x05, 0xE8, 0x03]);
+    script.data(600);
+    script.intent(Intent::Stop);
+    assert_eq!(script.speed_writes(), [550]);
+    for measured in [580, 540, 490, 450, 410, 400, 400] {
+        script.elapse(1000);
+        script.data(measured);
+    }
+    script.elapse(5000);
+    assert_eq!(script.speed_writes(), [550, 500, 450, 400]);
+    assert_eq!(script.stop_writes(), 1);
+}
+
 #[test]
 fn console_change_during_a_gentle_stop_ends_it_with_the_machine_stop() {
     let mut rig = Rig::running(SimConfig::full_control());
@@ -1530,21 +1673,15 @@ fn fuzz(config: SimConfig, seed: u64) -> Rig {
     rig
 }
 
-#[test]
-fn rules_2_3_and_6_hold_for_every_write_under_random_use_of_every_simulator_profile() {
-    // The assertions are in `Rig::check_write`, which sees every write: inside the machine
-    // range, at or below the caps in force, on the increment grid, never more than one ramp
-    // step from where the machine is, never without control permission, and never between a
-    // reconnect and its confirmation, except a speed target that follows a Stop and lies at or
-    // below both the belt speed and the target the machine reports (the exception to rule 3).
-    // Links drop and Stop is pressed at random moments throughout.
+/// The machines the random test drives: every simulator profile, and bundles of quirks.
+fn profiles() -> [SimConfig; 8] {
     let Ok(coarse) = fennecpace_ftms::codec::range::SpeedRange::new(80, 1830, 250) else {
         unreachable!("valid range")
     };
     let Ok(decline) = fennecpace_ftms::codec::range::InclinationRange::new(-30, 122, 7) else {
         unreachable!("valid range")
     };
-    let profiles = [
+    [
         SimConfig::full_control(),
         SimConfig::incline_only(),
         SimConfig::data_only(),
@@ -1581,7 +1718,18 @@ fn rules_2_3_and_6_hold_for_every_write_under_random_use_of_every_simulator_prof
             stop_on_link_loss: true,
             ..SimConfig::full_control()
         },
-    ];
+    ]
+}
+
+#[test]
+fn rules_2_3_and_6_hold_for_every_write_under_random_use_of_every_simulator_profile() {
+    // The assertions are in `Rig::check_write`, which sees every write: inside the machine
+    // range, at or below the caps in force, on the increment grid, never more than one ramp
+    // step from where the machine is, never without control permission, and never between a
+    // reconnect and its confirmation, except a speed target that follows a Stop and lies at or
+    // below both the belt speed and the target the machine reports (the exception to rule 3).
+    // Links drop and Stop is pressed at random moments throughout.
+    let profiles = profiles();
     let mut speed_writes = 0;
     let mut incline_writes = 0;
     let mut unconfirmed_reductions = 0;
@@ -1607,6 +1755,55 @@ fn rules_2_3_and_6_hold_for_every_write_under_random_use_of_every_simulator_prof
     // The run is not vacuous: plenty of writes were checked.
     assert!(speed_writes > 500, "only {speed_writes} speed writes");
     assert!(incline_writes > 100, "only {incline_writes} incline writes");
+}
+
+/// The same rules over many more seeds than the test above has time for. Not part of the normal
+/// run: `cargo test -p fennecpace-core --lib many_other_seeds -- --ignored`, with the number
+/// of seeds per profile in `FENNECPACE_FUZZ_SEEDS` (2000 if unset). Lists every kind of failure
+/// once, with how often it came and one profile and seed that shows it.
+#[test]
+#[ignore = "minutes of work; run it after a change to the belt control"]
+fn rules_2_3_and_6_hold_under_random_use_with_many_other_seeds() {
+    let seeds = std::env::var("FENNECPACE_FUZZ_SEEDS")
+        .ok()
+        .and_then(|text| text.parse::<u64>().ok())
+        .unwrap_or(2000);
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut classes: Vec<(String, usize, String)> = Vec::new();
+    for (index, config) in profiles().into_iter().enumerate() {
+        let mut rng = Lcg(0xF0CA_CC1A ^ u64::try_from(index).unwrap_or(0));
+        for _ in 0..seeds {
+            let seed = u64::from(rng.next()) << 32 | u64::from(rng.next());
+            let Err(panic) = std::panic::catch_unwind(|| fuzz(config, seed)) else {
+                continue;
+            };
+            let message = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+                .unwrap_or_default();
+            // The kind of failure: its message without the numbers.
+            let mut class = String::new();
+            for c in message.chars() {
+                if !c.is_ascii_digit() {
+                    class.push(c);
+                } else if !class.ends_with('#') {
+                    class.push('#');
+                }
+            }
+            match classes.iter_mut().find(|(known, _, _)| *known == class) {
+                Some((_, count, _)) => *count += 1,
+                None => classes.push((
+                    class,
+                    1,
+                    format!("profile {index}, seed {seed:#x}: {message}"),
+                )),
+            }
+        }
+    }
+    std::panic::set_hook(hook);
+    assert!(classes.is_empty(), "{classes:#?}");
 }
 
 // --- scripted link, for what the simulator cannot do --------------------------------------
@@ -1636,8 +1833,16 @@ const INCLINE_0_TO_15: &[u8] = &[0, 0, 150, 0, 5, 0];
 
 impl Script {
     fn new(speed_range: Option<&'static [u8]>, incline_range: Option<&'static [u8]>) -> Self {
+        Self::with(ControlConfig::default(), speed_range, incline_range)
+    }
+
+    fn with(
+        config: ControlConfig,
+        speed_range: Option<&'static [u8]>,
+        incline_range: Option<&'static [u8]>,
+    ) -> Self {
         let mut script = Self {
-            belt: BeltController::new(ControlConfig::default(), caps(CAPS.0, CAPS.1)),
+            belt: BeltController::new(config, caps(CAPS.0, CAPS.1)),
             speed_range,
             incline_range,
             answer: Answer::Result(0x01),
@@ -3498,6 +3703,7 @@ fn rule_3_belt_moving_requests_are_built_only_behind_the_gate() {
     let controller = include_str!("mod.rs");
     let gate = code(include_str!("../../safety/link.rs"));
     let others = [
+        code(include_str!("adapt.rs")),
         code(include_str!("../targets.rs")),
         code(include_str!("../follow.rs")),
         code(include_str!("../../safety/caps.rs")),
@@ -3561,6 +3767,7 @@ fn heart_rate_has_no_path_into_the_belt_controller() {
     // have to change one of these files, and this test with it, on purpose.
     for (file, source) in [
         ("control/belt/mod.rs", include_str!("mod.rs")),
+        ("control/belt/adapt.rs", include_str!("adapt.rs")),
         ("control/targets.rs", include_str!("../targets.rs")),
         ("control/follow.rs", include_str!("../follow.rs")),
         ("control/mod.rs", include_str!("../mod.rs")),
