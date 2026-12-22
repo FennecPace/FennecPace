@@ -69,8 +69,8 @@ impl Places {
                 PathBuf::from("/usr/share"),
             ],
         };
-        let program = match var("APPIMAGE") {
-            Some(image) => PathBuf::from(image),
+        let program = match crate::appimage::own() {
+            Some(image) => image,
             None => std::env::current_exe().ok()?,
         };
         Some(Self {

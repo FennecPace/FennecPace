@@ -17,10 +17,10 @@ pub mod http;
 #[cfg(test)]
 mod tests;
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use fennecpace_update::checker::{CheckError, Failure};
 use fennecpace_update::release::{self, Asset, Release};
@@ -123,6 +123,9 @@ pub struct Updates {
     installer: Arc<dyn Installer>,
     client: Client,
     keys: &'static [PublicKey],
+    /// The download that passed its check, and its sum: the only file that is ever applied,
+    /// and only while it still has that sum (it may wait on disk until a run is over).
+    checked: Arc<Mutex<Option<(PathBuf, sums::Sum)>>>,
 }
 
 impl Updates {
@@ -142,6 +145,7 @@ impl Updates {
             installer,
             client: Client::new(policy, agent),
             keys: signature::RELEASE_KEYS,
+            checked: Arc::default(),
         }
     }
 
@@ -219,17 +223,54 @@ impl Updates {
                     }),
                     None => Err(Failure::Failed),
                 };
-                report(Report::Downloaded(result));
+                let mut checked = self.checked.lock().unwrap_or_else(PoisonError::into_inner);
+                *checked = result.as_ref().ok().cloned();
+                drop(checked);
+                report(Report::Downloaded(result.map(|(path, _)| path)));
             }
             Effect::Apply {
                 staged,
                 name,
                 label,
             } => {
-                let result = self.installer.apply(&staged, &name, &label);
+                let result = if self.still_checked(&staged) {
+                    self.installer.apply(&staged, &name, &label)
+                } else {
+                    let _ = std::fs::remove_file(&staged);
+                    Err(Failure::Damaged)
+                };
                 report(Report::Applied(result));
             }
             Effect::Restart => report(Report::Restarted(self.installer.restart())),
+        }
+    }
+}
+
+impl Updates {
+    /// Whether `staged` is the download that was checked, unchanged since.
+    fn still_checked(&self, staged: &Path) -> bool {
+        let checked = self
+            .checked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        checked.is_some_and(|(path, sum)| {
+            path == staged && sum_of_file(staged).is_ok_and(|now| now == sum)
+        })
+    }
+}
+
+/// The SHA-256 of the file at `path`.
+fn sum_of_file(path: &Path) -> std::io::Result<sums::Sum> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = sums::Hasher::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return Ok(hasher.finish()),
+            Ok(n) => hasher.update(&buffer[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
         }
     }
 }
@@ -292,7 +333,7 @@ pub struct SignedSums<'a> {
 
 /// Downloads `file` of a release into `dir` and checks it: the release's sums against their
 /// signature first (before anything big is fetched), then the file against the sums. Returns
-/// the checked file. Nothing installed is touched.
+/// the checked file and its sum. Nothing installed is touched.
 ///
 /// # Errors
 ///
@@ -306,7 +347,7 @@ pub fn download(
     from: &SignedSums<'_>,
     dir: &Path,
     progress: &mut dyn FnMut(u64),
-) -> Result<PathBuf, Failure> {
+) -> Result<(PathBuf, sums::Sum), Failure> {
     let (sums, signature) = (from.sums, from.signature);
     let policy = client.policy();
     if !policy.asset_ok(&file.url, &file.name)
@@ -342,10 +383,11 @@ pub fn download(
         fetch_to(client, &file.url, file.size, &part, None, progress).and_then(|(size, digest)| {
             sums::trusted(&listed, &file.name, &digest, size, file.size)
                 .map_err(|_| Failure::Damaged)?;
-            std::fs::rename(&part, &done).map_err(|_| Failure::Failed)
+            std::fs::rename(&part, &done).map_err(|_| Failure::Failed)?;
+            Ok(digest)
         });
     match result {
-        Ok(()) => Ok(done),
+        Ok(digest) => Ok((done, digest)),
         Err(failure) => {
             let _ = std::fs::remove_file(&part);
             Err(failure)

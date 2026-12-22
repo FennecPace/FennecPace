@@ -253,7 +253,8 @@ fn copy(
 /// A redirect's `Location` against the URL it came from: absolute, scheme-relative (`//host`)
 /// or a path on the same host.
 fn resolve(base: &str, location: &str) -> Option<String> {
-    if location.contains("://") {
+    // Only at the start: a path may carry another address in its query.
+    if location.starts_with("https://") || location.starts_with("http://") {
         return Some(location.to_owned());
     }
     let (scheme, rest) = base.split_once("://")?;
@@ -286,6 +287,11 @@ mod tests {
             resolve(base, "/other").as_deref(),
             Some("https://github.com/other")
         );
+        assert_eq!(
+            resolve(base, "/login?back=https://github.com/x").as_deref(),
+            Some("https://github.com/login?back=https://github.com/x")
+        );
         assert_eq!(resolve(base, "relative"), None);
+        assert_eq!(resolve(base, "ftp://github.com/x"), None);
     }
 }

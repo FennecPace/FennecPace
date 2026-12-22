@@ -98,6 +98,8 @@ pub mod ui {
     slint::include_modules!();
 }
 
+#[cfg(target_os = "linux")]
+pub mod appimage;
 pub mod backup;
 mod bind;
 #[cfg(any(windows, target_os = "linux"))]

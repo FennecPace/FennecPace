@@ -99,9 +99,10 @@ impl Raw {
             .ok_or(FeedError::BadTag(self.tag_name.clone()))?;
         Ok(Release {
             tag: self.tag_name,
-            version,
             page: self.html_url,
-            prerelease: self.prerelease,
+            // The tag counts too: a release published without the mark is still a trial one.
+            prerelease: self.prerelease || !version.pre.is_empty(),
+            version,
             assets: self.assets,
         })
     }
@@ -237,6 +238,14 @@ mod tests {
         ));
         let body = r#"{"tag_name":"v1.0.0","html_url":"x","draft":true,"assets":[]}"#;
         assert_eq!(parse_one(body.as_bytes()), Err(FeedError::Draft));
+    }
+
+    #[test]
+    fn a_tag_with_a_suffix_is_a_pre_release_without_the_mark_too() {
+        let body = r#"{"tag_name":"v1.0.0-rc.1","html_url":"x","prerelease":false,"assets":[]}"#;
+        assert!(parse_one(body.as_bytes()).expect("read").prerelease);
+        let body = r#"{"tag_name":"v1.0.0","html_url":"x","prerelease":true,"assets":[]}"#;
+        assert!(parse_one(body.as_bytes()).expect("read").prerelease);
     }
 
     #[test]

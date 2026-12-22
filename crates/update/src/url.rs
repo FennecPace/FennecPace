@@ -51,6 +51,16 @@ pub fn parts(url: &str) -> Option<Parts<'_>> {
     })
 }
 
+/// Whether a browser would shorten `path`: a segment `.` or `..`, also spelt with `%2e`, or
+/// with a `\`, which it takes for a slash.
+fn has_dot_segment(path: &str) -> bool {
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    path.split(['/', '\\']).any(|segment| {
+        let plain = segment.to_ascii_lowercase().replace("%2e", ".");
+        plain == "." || plain == ".."
+    })
+}
+
 /// Why a URL is refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
@@ -183,13 +193,16 @@ impl Policy {
     }
 
     /// Whether `url` is a release page that may be opened in the browser: an allowed URL on
-    /// `github.com` whose path is inside the repository. Any page of the local test server is.
+    /// `github.com` whose path is inside the repository and stays there (no `..`, which a
+    /// browser follows out of it). Any page of the local test server is.
     #[must_use]
     pub fn page_ok(&self, url: &str) -> bool {
         self.check(url).is_ok()
             && parts(url).is_some_and(|p| {
                 let repository = format!("/{}/", crate::REPOSITORY.to_ascii_lowercase());
-                (p.host == "github.com" && p.path.to_ascii_lowercase().starts_with(&repository))
+                (p.host == "github.com"
+                    && p.path.to_ascii_lowercase().starts_with(&repository)
+                    && !has_dot_segment(p.path))
                     || (self.loopback && p.host == "127.0.0.1")
             })
     }
@@ -338,6 +351,15 @@ mod tests {
         assert!(p.page_ok("https://github.com/FennecPace/FennecPace/releases/tag/v0.7.2"));
         assert!(!p.page_ok("https://github.com/someone/else/releases/tag/v0.7.2"));
         assert!(!p.page_ok("https://example.com/FennecPace/FennecPace/"));
+        for out in ["..", "%2E%2e", ".%2e", "x\\..\\.."] {
+            let url = format!("https://github.com/FennecPace/FennecPace/{out}/../someone/else");
+            assert!(!p.page_ok(&url), "{url}");
+            let url = format!("https://github.com/FennecPace/FennecPace/{out}");
+            assert!(!p.page_ok(&url), "{url}");
+        }
+        assert!(
+            p.page_ok("https://github.com/FennecPace/FennecPace/compare/v0.7.1...v0.7.2?a=/../")
+        );
         // A release host, but not the one with the pages.
         for host in ["api.github.com", "objects.githubusercontent.com"] {
             let url = format!("https://{host}/FennecPace/FennecPace/releases/tag/v0.7.2");

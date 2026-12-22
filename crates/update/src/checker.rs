@@ -302,14 +302,20 @@ impl Checker {
                 self.next = Some(self.now.saturating_add(INTERVAL));
                 let newer = crate::version::is_newer(&release.version, &self.running)
                     && (!release.prerelease || !self.running.pre.is_empty());
+                // A download that waits for its tap is kept while it is still the newest.
+                let same = self.offer.as_ref().is_some_and(|o| o.tag == release.tag);
+                if !(newer && same) {
+                    self.staged = None;
+                }
                 self.offer = newer.then(|| release.clone());
                 self.latest = Some(release);
-                self.status = if newer {
-                    Status::Available
-                } else {
+                self.status = if !newer {
                     Status::UpToDate
+                } else if self.staged.is_some() {
+                    Status::Ready
+                } else {
+                    Status::Available
                 };
-                self.staged = None;
             }
             Ok(None) => {
                 self.failures = 0;
@@ -783,6 +789,26 @@ mod tests {
         c.handle(Input::Applied(Ok(())));
         assert!(c.handle(Input::UpdateNow { blocked: true }).is_empty());
         assert_eq!(c.note(true), "Finish the run first.");
+    }
+
+    #[test]
+    fn a_waiting_download_outlives_a_check_until_a_newer_release_is_out() {
+        let mut c = found(Kind::LinuxArchive, "v0.7.2");
+        c.handle(Input::UpdateNow { blocked: false });
+        c.handle(Input::Downloaded {
+            result: Ok(PathBuf::from("/tmp/staged")),
+            blocked: true,
+        });
+        assert!(is_check(&c.handle(Input::Tick(INTERVAL))));
+        c.handle(Input::Checked(Ok(Some(release("v0.7.2")))));
+        assert_eq!(c.status(), Status::Ready);
+        assert!(is_check(&c.handle(Input::CheckNow)));
+        c.handle(Input::Checked(Ok(Some(release("v0.7.3")))));
+        assert_eq!(c.status(), Status::Available);
+        assert!(matches!(
+            &c.handle(Input::UpdateNow { blocked: false })[..],
+            [Effect::Download { label, .. }] if label == "0.7.3"
+        ));
     }
 
     #[test]

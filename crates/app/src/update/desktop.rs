@@ -66,9 +66,10 @@ impl Desktop {
         let exe = std::env::current_exe()
             .ok()
             .map(|p| p.canonicalize().unwrap_or(p));
-        let appimage = std::env::var_os("APPIMAGE")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute() && p.is_file() && cfg!(target_os = "linux"));
+        #[cfg(target_os = "linux")]
+        let appimage = crate::appimage::own();
+        #[cfg(not(target_os = "linux"))]
+        let appimage: Option<PathBuf> = None;
         let dir = appimage
             .as_deref()
             .or(exe.as_deref())

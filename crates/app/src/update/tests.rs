@@ -202,7 +202,7 @@ impl Files {
             signature: &self.signature,
             keys: keys(),
         };
-        download(&server.client(), &self.file, &from, dir, progress)
+        download(&server.client(), &self.file, &from, dir, progress).map(|(path, _)| path)
     }
 }
 
@@ -469,6 +469,93 @@ impl Installer for NoInstall {
     fn restart(&self) -> Result<(), String> {
         Ok(())
     }
+}
+
+/// Counts what it is asked to put in place.
+#[derive(Debug)]
+struct Counting {
+    dir: PathBuf,
+    applied: std::sync::atomic::AtomicUsize,
+}
+
+impl Installer for Counting {
+    fn kind(&self) -> fennecpace_update::Kind {
+        fennecpace_update::Kind::LinuxArchive
+    }
+    fn staging(&self) -> Option<PathBuf> {
+        Some(self.dir.clone())
+    }
+    fn apply(&self, _: &Path, _: &str, _: &str) -> Result<(), Failure> {
+        self.applied
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+    fn open_page(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn restart(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn only_the_checked_download_is_applied_and_only_unchanged() {
+    let server = Server::start(
+        vec![(format!("/dl/{NAME}"), ok(CONTENT))]
+            .into_iter()
+            .chain(signed_sums())
+            .collect(),
+    );
+    let dir = temp_dir("apply");
+    let installer = Arc::new(Counting {
+        dir: dir.clone(),
+        applied: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let updates = Updates::with_policy(
+        Arc::clone(&installer) as Arc<dyn Installer>,
+        server.policy(),
+    )
+    .trusting(keys());
+    let last = |effect: Effect| {
+        let reports = std::cell::RefCell::new(Vec::new());
+        updates.perform(effect, &|report| reports.borrow_mut().push(report));
+        reports.into_inner().pop().expect("a report")
+    };
+    let apply = |staged: &Path| {
+        last(Effect::Apply {
+            staged: staged.to_path_buf(),
+            name: NAME.to_owned(),
+            label: "0.7.2".to_owned(),
+        })
+    };
+    // A file nobody checked.
+    let foreign = dir.join("foreign");
+    std::fs::write(&foreign, CONTENT).expect("foreign");
+    assert_eq!(apply(&foreign), Report::Applied(Err(Failure::Damaged)));
+
+    let files = Files::new(&server, "/dl", CONTENT.len() as u64);
+    let download = Effect::Download {
+        file: files.file,
+        sums: files.sums,
+        signature: files.signature,
+        label: "0.7.2".to_owned(),
+    };
+    let staged = dir.join(NAME);
+    assert_eq!(
+        last(download.clone()),
+        Report::Downloaded(Ok(staged.clone()))
+    );
+    // Changed while it waited.
+    std::fs::write(&staged, b"something else entirely!!!!").expect("changed");
+    assert_eq!(apply(&staged), Report::Applied(Err(Failure::Damaged)));
+    assert!(!staged.exists());
+    let count = || installer.applied.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(count(), 0);
+
+    assert_eq!(last(download), Report::Downloaded(Ok(staged.clone())));
+    assert_eq!(apply(&staged), Report::Applied(Ok(())));
+    assert_eq!(count(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

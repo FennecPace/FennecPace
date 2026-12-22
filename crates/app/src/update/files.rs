@@ -1,7 +1,7 @@
 //! Putting a checked update in place.
 //!
 //! The files of an archive are written next to the old ones as `<name>.new`, then each old
-//! file is renamed aside to `<name>.old` and the new one renamed into its place. If any step
+//! file is kept as `<name>.old` and the new one renamed into its place. If any step
 //! fails, every file already swapped is renamed back and the `.new` files are removed: the old
 //! program stays as it was and runs. Renaming works on a running program on Linux and on
 //! Windows (where the running `.exe` cannot be overwritten or removed, only renamed); the
@@ -45,6 +45,7 @@ pub const fn names(kind: Kind) -> &'static [&'static str] {
             "fennecpace-dev.exe",
             "README.md",
             "LICENSE",
+            "THIRD-PARTY-LICENSES.txt",
             "voice/voice.onnx",
             "voice/voice.onnx.json",
             "voice/onnxruntime.dll",
@@ -57,6 +58,7 @@ pub const fn names(kind: Kind) -> &'static [&'static str] {
             "fennecpace-dev",
             "README.md",
             "LICENSE",
+            "THIRD-PARTY-LICENSES.txt",
             "voice/voice.onnx",
             "voice/voice.onnx.json",
             "voice/libonnxruntime.so",
@@ -72,12 +74,37 @@ fn with_suffix(dir: &Path, name: &str, suffix: &str) -> PathBuf {
 
 /// Removes what an earlier update left in `dir`: the `.old` and `.new` files of `names`.
 /// Missing files are fine; a file that cannot be removed (still running) stays for next time.
+/// An update that was cut off between its two renames left only the `.old` file: that one is
+/// put back instead.
 pub fn clean_up(dir: &Path, names: &[&str]) {
     for name in names {
-        for suffix in [OLD, NEW] {
-            let _ = fs::remove_file(with_suffix(dir, name, suffix));
-        }
+        settle_old(dir, name);
+        let _ = fs::remove_file(with_suffix(dir, name, NEW));
     }
+}
+
+/// Removes the `.old` file of `name`, or puts it back if nothing is in its place.
+fn settle_old(dir: &Path, name: &str) {
+    let (target, old) = (dir.join(name), with_suffix(dir, name, OLD));
+    if target.exists() {
+        let _ = fs::remove_file(old);
+    } else {
+        let _ = fs::rename(old, target);
+    }
+}
+
+/// Keeps the file at `target` as `old`. On Unix as a second name of the same file, so that
+/// `target` is there at every moment and the new file replaces it in one step; elsewhere, and
+/// on a file system without such names, it is renamed.
+fn set_aside(
+    target: &Path,
+    old: &Path,
+    rename: &mut dyn FnMut(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    if cfg!(unix) && fs::hard_link(target, old).is_ok() {
+        return Ok(());
+    }
+    rename(target, old)
 }
 
 #[cfg(unix)]
@@ -160,8 +187,11 @@ fn unpack_zip(
     let file = File::open(archive).map_err(|_| Failure::Failed)?;
     let mut zip = zip::ZipArchive::new(file).map_err(|_| Failure::Damaged)?;
     for name in wanted {
-        let Ok(mut entry) = zip.by_name(&format!("{folder}/{name}")) else {
-            continue;
+        let mut entry = match zip.by_name(&format!("{folder}/{name}")) {
+            Ok(entry) => entry,
+            Err(zip::result::ZipError::FileNotFound) => continue,
+            // There, but unreadable: leaving it out would mix two versions.
+            Err(_) => return Err(Failure::Damaged),
         };
         if !entry.is_file() || entry.size() > max {
             return Err(Failure::Damaged);
@@ -224,7 +254,7 @@ pub fn swap_in(
 ) -> Result<(), Failure> {
     // Leftovers of an earlier update would block the renames aside.
     for name in names {
-        let _ = fs::remove_file(with_suffix(dir, name, OLD));
+        settle_old(dir, name);
     }
     // Per name: whether an old file was moved aside, once swapped.
     let mut swapped: Vec<(&str, bool)> = Vec::new();
@@ -234,7 +264,7 @@ pub fn swap_in(
         let old = with_suffix(dir, name, OLD);
         let new = with_suffix(dir, name, NEW);
         let had_old = target.exists();
-        if had_old && rename(&target, &old).is_err() {
+        if had_old && set_aside(&target, &old, rename).is_err() {
             failed = true;
             break;
         }
@@ -256,9 +286,7 @@ pub fn swap_in(
                 let _ = fs::remove_file(&target);
             }
         }
-        for name in names {
-            let _ = fs::remove_file(with_suffix(dir, name, NEW));
-        }
+        clean_up(dir, names);
         return Err(Failure::Failed);
     }
     clean_up(dir, names);
@@ -501,10 +529,8 @@ mod tests {
             fs::write(with_suffix(&dir, name, NEW), format!("new {name}")).expect("new");
         }
         // The third rename into place fails (a full disk, a lock).
-        let mut calls = 0;
         let result = swap_in(&dir, all, &mut |from, to| {
-            calls += 1;
-            if calls == 6 {
+            if from == with_suffix(&dir, all[2], NEW) {
                 return Err(io::Error::other("refused"));
             }
             fs::rename(from, to)
@@ -530,6 +556,64 @@ mod tests {
         assert!(!dir.join("fennecpace.exe.old").exists());
         assert!(!dir.join("fennecpace-scan.exe.new").exists());
         assert!(dir.join("keep.old").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_update_cut_off_between_the_renames_gets_the_old_file_back() {
+        let dir = temp_dir("cut-off");
+        fs::write(dir.join("fennecpace-scan.old"), "old scan").expect("old");
+        fs::write(dir.join("fennecpace-scan.new"), "new scan").expect("new");
+        clean_up(&dir, names(Kind::LinuxArchive));
+        assert_eq!(read(&dir.join("fennecpace-scan")), "old scan");
+        assert!(!dir.join("fennecpace-scan.old").exists());
+        assert!(!dir.join("fennecpace-scan.new").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_program_is_there_at_every_step_of_the_swap() {
+        let dir = temp_dir("in-place");
+        fs::write(dir.join("fennecpace"), "old app").expect("old");
+        fs::write(dir.join("fennecpace.new"), "new app").expect("new");
+        swap_in(&dir, &["fennecpace"], &mut |from, to| {
+            assert_eq!(read(&dir.join("fennecpace")), "old app");
+            fs::rename(from, to)
+        })
+        .expect("swapped");
+        assert_eq!(read(&dir.join("fennecpace")), "new app");
+        assert!(!dir.join("fennecpace.old").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_zip_with_an_unreadable_file_is_damaged_and_changes_nothing() {
+        let dir = temp_dir("zip-unreadable");
+        let staged = dir.join("staged.zip");
+        old_install(&dir, &["fennecpace.exe", "fennecpace-scan.exe"]);
+        zip_file(
+            &staged,
+            "fennecpace-0.7.2-windows-x86_64",
+            &[
+                ("fennecpace.exe", b"new app"),
+                ("fennecpace-scan.exe", b"new scan"),
+            ],
+        );
+        // The second file's entry in the directory names a compression nobody knows.
+        let mut bytes = fs::read(&staged).expect("zip");
+        let second = bytes
+            .windows(4)
+            .rposition(|w| w == b"PK\x01\x02")
+            .expect("an entry");
+        bytes[second + 10] = 77;
+        fs::write(&staged, bytes).expect("changed");
+        assert_eq!(
+            apply_archive(&staged, Kind::WindowsArchive, "0.7.2", &dir),
+            Err(Failure::Damaged)
+        );
+        assert_eq!(read(&dir.join("fennecpace.exe")), "old fennecpace.exe");
+        assert!(!dir.join("fennecpace.exe.new").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
