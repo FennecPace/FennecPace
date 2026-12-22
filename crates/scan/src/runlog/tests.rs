@@ -854,6 +854,23 @@ fn a_log_name_gives_its_start_back() {
 }
 
 #[test]
+fn log_files_lists_the_session_logs_newest_first() {
+    let dir = TempDir::new();
+    assert!(log_files(&dir.0.join("missing")).unwrap().is_empty());
+    dir.touch("report.json");
+    std::fs::create_dir(dir.0.join("fennecpace-log-folder.jsonl")).unwrap();
+    for (secs, size) in [(100, 1), (300, 3), (200, 2)] {
+        std::fs::write(dir.0.join(file_name(secs)), vec![0_u8; size]).unwrap();
+    }
+    let expected = [(300, 3), (200, 2), (100, 1)].map(|(secs, size)| LogFile {
+        name: file_name(secs),
+        path: dir.0.join(file_name(secs)),
+        size,
+    });
+    assert_eq!(log_files(&dir.0).unwrap(), expected);
+}
+
+#[test]
 fn purge_deletes_logs_past_the_age_and_keeps_one_at_it() {
     let dir = TempDir::new();
     let now = 1_000_000;

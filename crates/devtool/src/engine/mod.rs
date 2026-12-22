@@ -32,13 +32,14 @@ use fennecpace_ftms::session::{
 };
 use fennecpace_ftms::transport::{Notification, Transport, TransportError};
 use fennecpace_scan::abort::Abort;
+use fennecpace_scan::time::millis;
 use fennecpace_scan::{decode, names};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
 
 use crate::consent::{BeltConsent, RawConsent};
-use crate::log::{Log, ms};
+use crate::log::Log;
 use crate::num::{kmh, pct, secs};
 
 /// How often time moves for the belt controller and the watchdog.
@@ -508,6 +509,12 @@ impl<T: Transport> Engine<T> {
         end
     }
 
+    /// Gives the transport and the log back after [`Self::run`], for what the transport still
+    /// knows about the link.
+    pub fn into_parts(self) -> (T, Log) {
+        (self.transport, self.log)
+    }
+
     // --- output ---------------------------------------------------------------------------
 
     fn say(&mut self, text: &str) {
@@ -683,7 +690,7 @@ impl<T: Transport> Engine<T> {
             && (self.belt_active || moving)
             && silent >= self.settings.watchdog
         {
-            let silent_ms = ms(silent);
+            let silent_ms = millis(silent);
             self.log
                 .record("watchdog", json!({ "silent_ms": silent_ms }));
             self.loud(&format!(
@@ -1045,7 +1052,7 @@ impl<T: Transport> Engine<T> {
         if matched.is_some() {
             self.in_flight = None;
         }
-        let latency_ms = matched.map(|p| ms(now.saturating_duration_since(p.sent_at)));
+        let latency_ms = matched.map(|p| millis(now.saturating_duration_since(p.sent_at)));
         let result = u8::from(response.result);
         self.log.record(
             "cp_response",

@@ -38,12 +38,12 @@
 
 use std::fmt;
 
-use fennecpace_ftms::uuid::expand;
+use fennecpace_ftms::uuid::{RSC_MEASUREMENT, RUNNING_SPEED_AND_CADENCE_SERVICE, expand};
 
 /// Running Speed and Cadence service.
-pub const SERVICE: u16 = 0x1814;
+pub const SERVICE: u16 = RUNNING_SPEED_AND_CADENCE_SERVICE;
 /// RSC Measurement characteristic (notify).
-pub const MEASUREMENT: u16 = 0x2A53;
+pub const MEASUREMENT: u16 = RSC_MEASUREMENT;
 /// RSC Feature characteristic (read).
 pub const FEATURE: u16 = 0x2A54;
 /// SC Control Point characteristic (write, indicate).
@@ -95,9 +95,6 @@ pub enum DecodeError {
         /// Octets it has.
         got: usize,
     },
-    /// An SC Control Point answer must start with the Response Code op code; this one starts
-    /// with another.
-    NotAResponse(u8),
 }
 
 impl fmt::Display for DecodeError {
@@ -106,7 +103,6 @@ impl fmt::Display for DecodeError {
             Self::Truncated { needed, got } => {
                 write!(f, "value too short: {got} octets, {needed} needed")
             }
-            Self::NotAResponse(op) => write!(f, "op code {op:#04x} is not a response"),
         }
     }
 }
@@ -324,72 +320,6 @@ pub const ATT_PROCEDURE_ALREADY_IN_PROGRESS: u8 = 0x80;
 /// indications on the control point (RSCS §3.4).
 pub const ATT_CCCD_IMPROPERLY_CONFIGURED: u8 = 0x81;
 
-/// A request written to the SC Control Point.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ControlRequest {
-    /// Set Cumulative Value: the new total distance, 1/10 m.
-    SetCumulativeValue(u32),
-    /// Start Sensor Calibration.
-    StartCalibration,
-    /// Update Sensor Location to this location.
-    UpdateSensorLocation(u8),
-    /// Request Supported Sensor Locations.
-    RequestSupportedLocations,
-    /// Any other op code (reserved, or a response code written by mistake).
-    Other(u8),
-}
-
-impl ControlRequest {
-    /// The op code.
-    #[must_use]
-    pub const fn op_code(self) -> u8 {
-        match self {
-            Self::SetCumulativeValue(_) => OP_SET_CUMULATIVE_VALUE,
-            Self::StartCalibration => OP_START_CALIBRATION,
-            Self::UpdateSensorLocation(_) => OP_UPDATE_SENSOR_LOCATION,
-            Self::RequestSupportedLocations => OP_REQUEST_SUPPORTED_LOCATIONS,
-            Self::Other(op) => op,
-        }
-    }
-
-    /// The written value: op code, then the parameter.
-    #[must_use]
-    pub fn encode(self) -> Vec<u8> {
-        let mut out = vec![self.op_code()];
-        match self {
-            Self::SetCumulativeValue(value) => out.extend_from_slice(&value.to_le_bytes()),
-            Self::UpdateSensorLocation(location) => out.push(location),
-            Self::StartCalibration | Self::RequestSupportedLocations | Self::Other(_) => {}
-        }
-        out
-    }
-
-    /// Reads a written value. Octets after the parameter are ignored.
-    ///
-    /// # Errors
-    ///
-    /// [`DecodeError::Truncated`] for an empty value or a parameter shorter than its op code
-    /// needs.
-    pub fn decode(value: &[u8]) -> Result<Self, DecodeError> {
-        need(value, 1)?;
-        Ok(match value[0] {
-            OP_SET_CUMULATIVE_VALUE => {
-                need(value, 5)?;
-                Self::SetCumulativeValue(u32::from_le_bytes([
-                    value[1], value[2], value[3], value[4],
-                ]))
-            }
-            OP_START_CALIBRATION => Self::StartCalibration,
-            OP_UPDATE_SENSOR_LOCATION => {
-                need(value, 2)?;
-                Self::UpdateSensorLocation(value[1])
-            }
-            OP_REQUEST_SUPPORTED_LOCATIONS => Self::RequestSupportedLocations,
-            op => Self::Other(op),
-        })
-    }
-}
-
 /// Response Value of an SC Control Point answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ResponseValue {
@@ -401,8 +331,6 @@ pub enum ResponseValue {
     InvalidParameter,
     /// 0x04 Operation Failed.
     OperationFailed,
-    /// Any other value (reserved).
-    Other(u8),
 }
 
 impl ResponseValue {
@@ -414,79 +342,7 @@ impl ResponseValue {
             Self::OpCodeNotSupported => 0x02,
             Self::InvalidParameter => 0x03,
             Self::OperationFailed => 0x04,
-            Self::Other(raw) => raw,
         }
-    }
-
-    /// The value for a raw octet.
-    #[must_use]
-    pub const fn from_raw(raw: u8) -> Self {
-        match raw {
-            0x01 => Self::Success,
-            0x02 => Self::OpCodeNotSupported,
-            0x03 => Self::InvalidParameter,
-            0x04 => Self::OperationFailed,
-            other => Self::Other(other),
-        }
-    }
-}
-
-/// An SC Control Point answer, sent as an indication.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ControlResponse {
-    /// Op code of the request answered.
-    pub request: u8,
-    /// How it went.
-    pub value: ResponseValue,
-    /// Response Parameter: the supported locations for a successful Request Supported Sensor
-    /// Locations, empty otherwise.
-    pub parameter: Vec<u8>,
-}
-
-impl ControlResponse {
-    /// The answer to `request` as the app's foot pod gives it: Set Cumulative Value succeeds,
-    /// every other procedure is not supported (the pod supports neither calibration nor
-    /// multiple locations).
-    #[must_use]
-    pub const fn foot_pod_answer(request: ControlRequest) -> Self {
-        let value = match request {
-            ControlRequest::SetCumulativeValue(_) => ResponseValue::Success,
-            ControlRequest::StartCalibration
-            | ControlRequest::UpdateSensorLocation(_)
-            | ControlRequest::RequestSupportedLocations
-            | ControlRequest::Other(_) => ResponseValue::OpCodeNotSupported,
-        };
-        Self {
-            request: request.op_code(),
-            value,
-            parameter: Vec::new(),
-        }
-    }
-
-    /// The indicated value: Response Code, request op code, response value, parameter.
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = vec![OP_RESPONSE_CODE, self.request, self.value.raw()];
-        out.extend_from_slice(&self.parameter);
-        out
-    }
-
-    /// Reads an indicated value. Whatever follows the response value is the parameter.
-    ///
-    /// # Errors
-    ///
-    /// [`DecodeError::Truncated`] for fewer than three octets, [`DecodeError::NotAResponse`]
-    /// when the first octet is not the Response Code op code.
-    pub fn decode(value: &[u8]) -> Result<Self, DecodeError> {
-        need(value, 3)?;
-        if value[0] != OP_RESPONSE_CODE {
-            return Err(DecodeError::NotAResponse(value[0]));
-        }
-        Ok(Self {
-            request: value[1],
-            value: ResponseValue::from_raw(value[2]),
-            parameter: value[3..].to_vec(),
-        })
     }
 }
 
@@ -750,96 +606,11 @@ mod tests {
     // --- control point
 
     #[test]
-    fn set_cumulative_value_round_trips() {
-        let request = ControlRequest::SetCumulativeValue(12_340);
-        assert_eq!(request.encode(), [0x01, 0x34, 0x30, 0x00, 0x00]);
-        assert_eq!(ControlRequest::decode(&request.encode()), Ok(request));
-        let zero = ControlRequest::SetCumulativeValue(0);
-        assert_eq!(ControlRequest::decode(&zero.encode()), Ok(zero));
-        let max = ControlRequest::SetCumulativeValue(u32::MAX);
-        assert_eq!(ControlRequest::decode(&max.encode()), Ok(max));
-    }
-
-    #[test]
-    fn the_other_requests_round_trip() {
-        for request in [
-            ControlRequest::StartCalibration,
-            ControlRequest::UpdateSensorLocation(LOCATION_IN_SHOE),
-            ControlRequest::RequestSupportedLocations,
-            ControlRequest::Other(0x00),
-            ControlRequest::Other(0x05),
-            ControlRequest::Other(OP_RESPONSE_CODE),
-            ControlRequest::Other(0xFF),
-        ] {
-            assert_eq!(ControlRequest::decode(&request.encode()), Ok(request));
-        }
-        assert_eq!(
-            ControlRequest::UpdateSensorLocation(2).encode(),
-            [0x03, 0x02]
-        );
-    }
-
-    #[test]
-    fn a_truncated_request_is_an_error() {
-        assert_eq!(
-            ControlRequest::decode(&[]),
-            Err(DecodeError::Truncated { needed: 1, got: 0 })
-        );
-        assert_eq!(
-            ControlRequest::decode(&[0x01, 1, 2, 3]),
-            Err(DecodeError::Truncated { needed: 5, got: 4 })
-        );
-        assert_eq!(
-            ControlRequest::decode(&[0x03]),
-            Err(DecodeError::Truncated { needed: 2, got: 1 })
-        );
-    }
-
-    #[test]
-    fn the_foot_pod_answers_set_cumulative_value_with_success() {
-        let answer = ControlResponse::foot_pod_answer(ControlRequest::SetCumulativeValue(0));
-        assert_eq!(answer.encode(), [0x10, 0x01, 0x01]);
-    }
-
-    #[test]
-    fn the_foot_pod_answers_everything_else_with_op_code_not_supported() {
-        for (request, op) in [
-            (ControlRequest::StartCalibration, 0x02),
-            (ControlRequest::UpdateSensorLocation(1), 0x03),
-            (ControlRequest::RequestSupportedLocations, 0x04),
-            (ControlRequest::Other(0x7F), 0x7F),
-        ] {
-            assert_eq!(
-                ControlResponse::foot_pod_answer(request).encode(),
-                [0x10, op, 0x02]
-            );
-        }
-    }
-
-    #[test]
-    fn responses_round_trip_with_their_parameter() {
-        let response = ControlResponse {
-            request: OP_REQUEST_SUPPORTED_LOCATIONS,
-            value: ResponseValue::Success,
-            parameter: vec![LOCATION_TOP_OF_SHOE, LOCATION_IN_SHOE],
-        };
-        assert_eq!(response.encode(), [0x10, 0x04, 0x01, 0x01, 0x02]);
-        assert_eq!(ControlResponse::decode(&response.encode()), Ok(response));
-        for raw in [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0xFF] {
-            assert_eq!(ResponseValue::from_raw(raw).raw(), raw);
-        }
-    }
-
-    #[test]
-    fn a_truncated_or_foreign_response_is_an_error() {
-        assert_eq!(
-            ControlResponse::decode(&[0x10, 0x01]),
-            Err(DecodeError::Truncated { needed: 3, got: 2 })
-        );
-        assert_eq!(
-            ControlResponse::decode(&[0x01, 0x01, 0x01]),
-            Err(DecodeError::NotAResponse(0x01))
-        );
+    fn the_response_values_are_the_services_own() {
+        assert_eq!(ResponseValue::Success.raw(), 0x01);
+        assert_eq!(ResponseValue::OpCodeNotSupported.raw(), 0x02);
+        assert_eq!(ResponseValue::InvalidParameter.raw(), 0x03);
+        assert_eq!(ResponseValue::OperationFailed.raw(), 0x04);
     }
 
     #[test]
@@ -853,10 +624,6 @@ mod tests {
         assert_eq!(
             DecodeError::Truncated { needed: 8, got: 7 }.to_string(),
             "value too short: 7 octets, 8 needed"
-        );
-        assert_eq!(
-            DecodeError::NotAResponse(0x01).to_string(),
-            "op code 0x01 is not a response"
         );
     }
 }

@@ -3,7 +3,7 @@
 //!
 //! Not FTMS: a separate service that chest straps, arm bands and watches that broadcast heart
 //! rate expose. It lives here because it shares the decoding rules of this module (never panic,
-//! little endian, strict lengths).
+//! little endian, complete fields).
 //!
 //! Heart Rate Measurement layout (Heart Rate Service 1.0, §3.1.1): a `uint8` flags field, then
 //!
@@ -14,7 +14,7 @@
 //! | 2 | Sensor Contact Support: 1 = the sensor reports contact |
 //! | 3 | Energy Expended present (`uint16`, kJ since the last reset) |
 //! | 4 | RR-Interval present: one or more `uint16` values to the end of the payload |
-//! | 5 to 7 | reserved |
+//! | 5 to 7 | reserved, ignored |
 //!
 //! Fields follow in that order: Heart Rate Value, Energy Expended, RR-Intervals.
 //!
@@ -28,7 +28,6 @@ const CONTACT_DETECTED: u8 = 1 << 1;
 const CONTACT_SUPPORTED: u8 = 1 << 2;
 const ENERGY_EXPENDED: u8 = 1 << 3;
 const RR_INTERVALS: u8 = 1 << 4;
-const RESERVED: u8 = 0xE0;
 
 /// One Heart Rate Measurement notification.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -54,17 +53,12 @@ impl HeartRateMeasurement {
     /// # Errors
     ///
     /// [`DecodeError::Truncated`] if the payload is empty or a field the flags announce is cut
-    /// short (also: the RR flag set but no interval follows), [`DecodeError::TrailingBytes`] if
-    /// octets follow the last announced field (an odd octet after the RR-intervals counts as
-    /// trailing), [`DecodeError::ReservedFlags`] if bits 5 to 7 are set.
+    /// short (also: the RR flag set but no interval follows). Octets after the last announced
+    /// field and the reserved flag bits are ignored, like in the other notified values: a sensor
+    /// that adds something of its own still has a heart rate to show.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut r = Reader::new(bytes);
         let flags = r.u8()?;
-        if flags & RESERVED != 0 {
-            return Err(DecodeError::ReservedFlags {
-                flags: u16::from(flags),
-            });
-        }
         let has = |bit: u8| flags & bit != 0;
         let bpm = if has(VALUE_UINT16) {
             r.u16()?
@@ -85,7 +79,6 @@ impl HeartRateMeasurement {
                 rr_intervals_1024.push(r.u16()?);
             }
         }
-        r.finish()?;
         Ok(Self {
             bpm,
             contact,
@@ -333,35 +326,25 @@ mod tests {
     }
 
     #[test]
-    fn rejects_trailing_bytes() {
-        assert_eq!(
-            decode(&[0x00, 60, 0x00]),
-            Err(DecodeError::TrailingBytes {
-                expected: 2,
-                actual: 3
-            })
-        );
+    fn ignores_trailing_bytes() {
+        assert_eq!(decode(&[0x00, 60, 0x00]), Ok(bpm_only(60)));
         // An odd octet after the RR-intervals.
         assert_eq!(
             decode(&[0x10, 60, 0x00, 0x04, 0x07]),
-            Err(DecodeError::TrailingBytes {
-                expected: 4,
-                actual: 5
+            Ok(HeartRateMeasurement {
+                rr_intervals_1024: vec![1024],
+                ..bpm_only(60)
             })
         );
     }
 
     #[test]
-    fn rejects_reserved_flags() {
+    fn ignores_reserved_flags() {
         for bit in 5..8 {
-            let flags = 1u8 << bit;
-            assert_eq!(
-                decode(&[flags, 60]),
-                Err(DecodeError::ReservedFlags {
-                    flags: u16::from(flags)
-                })
-            );
+            assert_eq!(decode(&[1u8 << bit, 60]), Ok(bpm_only(60)));
         }
+        // The known bits keep their meaning next to them.
+        assert_eq!(decode(&[0xE1, 0x2C, 0x01, 0xAA]), Ok(bpm_only(300)));
     }
 
     #[test]

@@ -14,9 +14,9 @@ use tokio::time::Instant;
 
 use super::{Engine, Operator, Source, WaitEnd, success};
 use crate::command::RawCommand;
-use crate::log::ms;
 use crate::num::{kmh, pct, secs};
 use crate::raw;
+use fennecpace_scan::time::millis;
 
 /// Longest wait for the belt to settle or reach a speed.
 pub const LEG_TIMEOUT: Duration = Duration::from_secs(120);
@@ -199,12 +199,12 @@ impl<T: Transport> Engine<T> {
             .samples
             .iter()
             .filter(|(at, _)| *at >= t0 && reached.is_none_or(|r| *at <= r))
-            .map(|(at, v)| json!({ "t_ms": ms(at.saturating_duration_since(t0)), "speed_raw": v }))
+            .map(|(at, v)| json!({ "t_ms": millis(at.saturating_duration_since(t0)), "speed_raw": v }))
             .collect();
         Ok(json!({
             "goal_raw": goal,
             "reached": reached.is_some(),
-            "time_ms": reached.map(|r| ms(r.saturating_duration_since(t0))),
+            "time_ms": reached.map(|r| millis(r.saturating_duration_since(t0))),
             "samples": samples,
         }))
     }

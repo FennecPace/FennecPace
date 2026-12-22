@@ -101,9 +101,8 @@ pub struct Picked<'a> {
 /// downloaded then. A release without a signature is never installed.
 #[must_use]
 pub fn pick(release: &Release, kind: Kind) -> Option<Picked<'_>> {
-    let label = release.tag.strip_prefix('v').unwrap_or(&release.tag);
     Some(Picked {
-        file: release.asset(&kind.file_name(label)?)?,
+        file: release.asset(&kind.file_name(release.label())?)?,
         sums: release.asset(crate::SUMS_NAME)?,
         signature: release.asset(crate::SIGNATURE_NAME)?,
     })

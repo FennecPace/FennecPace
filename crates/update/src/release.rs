@@ -48,6 +48,12 @@ impl Release {
     pub fn asset(&self, name: &str) -> Option<&Asset> {
         self.assets.iter().find(|a| a.name == name)
     }
+
+    /// The version as its file names carry it: the tag without its `v` (`0.7.2`).
+    #[must_use]
+    pub fn label(&self) -> &str {
+        self.tag.strip_prefix('v').unwrap_or(&self.tag)
+    }
 }
 
 /// Why the feed's answer was not taken.

@@ -12,6 +12,7 @@ use std::time::Duration;
 use fennecpace_ftms::session::Characteristic;
 use fennecpace_ftms::transport::{Notification, Transport, TransportError};
 use fennecpace_scan::abort::{Abort, AbortHandle};
+use fennecpace_scan::report::StepError;
 use fennecpace_scan::sim::SimTransport;
 use fennecpace_sim::{BeltState, SimConfig, SimulatedTreadmill};
 use serde_json::Value;
@@ -272,6 +273,47 @@ where
         writes,
         sim,
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_bluetooth_record_follows_the_end_of_the_session() {
+    let sim = Arc::new(SimulatedTreadmill::new(SimConfig::default()));
+    let (_tx, rx) = mpsc::unbounded_channel();
+    let (_handle, abort) = Abort::new();
+    let buf = SharedBuf::default();
+    let mut engine = Engine::new(
+        SimTransport::connect(Arc::clone(&sim)),
+        BeltConsent::granted_for_test(),
+        None,
+        Settings {
+            max_speed: 600,
+            max_incline: 30,
+            watchdog: Duration::from_secs(5),
+            response_timeout: Duration::from_secs(5),
+        },
+        Log::new(Box::new(buf.clone())),
+        Box::new(SharedBuf::default()),
+        abort,
+        serde_json::json!({}),
+    );
+    let mut ops = Operator::script(vec!["quit".to_owned()], rx);
+    assert_eq!(engine.run(&mut ops).await, End::Quit);
+    let (_transport, mut log) = engine.into_parts();
+    log.record_bluetooth(
+        &[StepError::new("link ended", "device went away")],
+        &["connected".to_owned()],
+    );
+    let records: Vec<Value> = buf
+        .text()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or(Value::Null))
+        .collect();
+    let (end, bluetooth) = (&records[records.len() - 2], &records[records.len() - 1]);
+    assert_eq!(end["type"], "session_end");
+    assert_eq!(bluetooth["type"], "bluetooth");
+    assert_eq!(bluetooth["notes"][0]["step"], "link ended");
+    assert_eq!(bluetooth["notes"][0]["message"], "device went away");
+    assert_eq!(bluetooth["trace"][0], "connected");
 }
 
 /// Starts the belt and lets it come up to the machine minimum.

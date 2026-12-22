@@ -16,13 +16,14 @@ use tokio::time::Instant;
 
 use crate::abort::Abort;
 use crate::classify::classify;
-use crate::control::{self, ControlConsent, millis};
+use crate::control::{self, ControlConsent};
 use crate::decode;
 use crate::names;
 use crate::report::{
     Classification, ControlSection, DecodedValue, FeatureClaims, FtmsSection, GattSection,
     ListenSection, Packet, ReadEntry, StepError, Subscription, UuidEntry,
 };
+use crate::time::millis;
 
 /// Default listen time.
 pub const DEFAULT_LISTEN: Duration = Duration::from_secs(20);

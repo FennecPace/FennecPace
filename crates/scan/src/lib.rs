@@ -112,6 +112,7 @@
 //! - [`blank_report`], [`record_device`], [`apply_inspection`]: the same [`report::Report`].
 //! - [`verdict`]: the key facts of an inspection and the verdict in plain words.
 //! - [`privacy::redact`]: removes the Bluetooth address before a report leaves the device.
+//! - [`link`]: what the Bluetooth layer knows about a link, for a report or a log.
 //! - [`runlog`]: the session log format (JSON Lines), its writer, reader and file helpers.
 //! - [`report::AppReport`]: the report plus one top-level key `app`:
 //!
@@ -144,9 +145,12 @@ pub mod abort;
 #[cfg(feature = "cli")]
 pub mod args;
 pub mod classify;
+#[cfg(feature = "cli")]
+pub mod cli;
 pub mod control;
 pub mod decode;
 pub mod inspect;
+pub mod link;
 pub mod names;
 pub mod privacy;
 pub mod report;
@@ -254,9 +258,9 @@ pub fn new_report(args: &Args, started_at_utc: String) -> Report {
             simulator_profile: args.simulate.map(|p| p.name().to_owned()),
             control: args.control,
             settings: Settings {
-                scan_ms: control::millis(args.scan),
-                listen_ms: control::millis(args.listen),
-                response_timeout_ms: control::millis(DEFAULT_RESPONSE_TIMEOUT),
+                scan_ms: time::millis(args.scan),
+                listen_ms: time::millis(args.listen),
+                response_timeout_ms: time::millis(DEFAULT_RESPONSE_TIMEOUT),
                 device_filter: args.device.clone(),
                 adapter_filter: args.adapter,
             },
@@ -282,32 +286,12 @@ pub fn record_scan(
 ) -> Option<usize> {
     report.scan.devices = devices.iter().map(DeviceEntry::new).collect();
     let read_only = report.mode == "read_only";
-    let why = match select::select(devices, filter) {
-        select::Selection::Chosen(i) => {
-            report.selected_device = devices.get(i).map(DeviceEntry::new);
-            return Some(i);
-        }
-        select::Selection::NoFtms => {
-            "no device advertises the Fitness Machine Service; pick one with --device".to_owned()
-        }
-        select::Selection::NotFound => {
-            format!(
-                "no device matches --device {:?}",
-                filter.unwrap_or_default()
-            )
-        }
-        select::Selection::Several(list) => {
-            let names: Vec<String> = list
-                .iter()
-                .filter_map(|&i| devices.get(i))
-                .map(|d| format!("{} ({})", d.name.as_deref().unwrap_or("no name"), d.address))
-                .collect();
-            format!(
-                "several candidates, pick one with --device: {}",
-                names.join(", ")
-            )
-        }
-    };
+    let selection = select::select(devices, filter);
+    if let select::Selection::Chosen(i) = selection {
+        report.selected_device = devices.get(i).map(DeviceEntry::new);
+        return Some(i);
+    }
+    let why = selection.refusal(devices, filter).unwrap_or_default();
     report.errors.push(StepError::new("select device", &why));
     report.classification = classify::not_inspected(&why, read_only);
     None

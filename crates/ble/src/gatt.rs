@@ -8,6 +8,8 @@
 use std::fmt;
 
 use fennecpace_ftms::uuid::BASE_UUID;
+// For the peripheral, whose own files may name nothing that reaches a treadmill (its tripwire test).
+pub(crate) use fennecpace_ftms::uuid::expand;
 
 /// The characteristic properties bit field (Core Specification, Vol 3, Part G, §3.3.1.1).
 ///

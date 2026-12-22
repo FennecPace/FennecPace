@@ -36,6 +36,7 @@ use crate::decode;
 use crate::inspect::{InspectOptions, Phase, Recorder, Wake, pump};
 use crate::names::hex;
 use crate::report::{ControlResponse, ControlSection, ControlStep};
+use crate::time::millis;
 
 const CONTROL_POINT: u128 = expand(FITNESS_MACHINE_CONTROL_POINT);
 
@@ -62,6 +63,11 @@ It never sends Start, Stop, Pause or Reset, so it cannot stop the belt for you:
 use the console or the safety key.
 ";
 
+/// The refusal of `--control` without a terminal.
+#[cfg(feature = "cli")]
+const NOT_A_TERMINAL: &str =
+    "--control needs an interactive terminal to type the confirmation; refusing";
+
 /// Permission to write to the control point. Only [`ask_consent`] makes one.
 #[derive(Debug)]
 pub struct ControlConsent(());
@@ -77,8 +83,9 @@ impl ControlConsent {
 /// Why control was not allowed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsentRefusal {
-    /// Standard input is not a terminal, so nobody can have typed the word.
-    NotATerminal,
+    /// Standard input is not a terminal, so nobody can have typed the word; with what the
+    /// tool says then.
+    NotATerminal(&'static str),
     /// The user typed something else, or nothing.
     Declined,
     /// Reading the answer failed.
@@ -88,9 +95,7 @@ pub enum ConsentRefusal {
 impl std::fmt::Display for ConsentRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotATerminal => f.write_str(
-                "--control needs an interactive terminal to type the confirmation; refusing",
-            ),
+            Self::NotATerminal(text) => f.write_str(text),
             Self::Declined => f.write_str("confirmation not given; nothing was sent"),
             Self::Io(e) => write!(f, "could not read the confirmation: {e}"),
         }
@@ -109,13 +114,21 @@ pub fn ask_consent(
     input: &mut impl BufRead,
     output: &mut impl Write,
 ) -> Result<ControlConsent, ConsentRefusal> {
-    ask_word(stdin_is_terminal, input, output, WARNING, CONFIRMATION_WORD)
-        .map(|()| ControlConsent(()))
+    ask_word(
+        stdin_is_terminal,
+        input,
+        output,
+        WARNING,
+        CONFIRMATION_WORD,
+        NOT_A_TERMINAL,
+    )
+    .map(|()| ControlConsent(()))
 }
 
 /// The typed confirmation shared by the tools that move a belt: shows `warning`, asks for
 /// `word` and reads one line. Nothing is shown or read when standard input is not a terminal.
-/// The answer must match exactly, apart from the line ending (see [`answer_matches`]).
+/// The refusal then reads `not_a_terminal`. The answer must match exactly, apart from the line
+/// ending (see [`answer_matches`]).
 ///
 /// # Errors
 ///
@@ -126,9 +139,10 @@ pub fn ask_word(
     output: &mut impl Write,
     warning: &str,
     word: &str,
+    not_a_terminal: &'static str,
 ) -> Result<(), ConsentRefusal> {
     if !stdin_is_terminal {
-        return Err(ConsentRefusal::NotATerminal);
+        return Err(ConsentRefusal::NotATerminal(not_a_terminal));
     }
     let io = |e: std::io::Error| ConsentRefusal::Io(e.to_string());
     write!(
@@ -588,11 +602,6 @@ async fn command<T: Transport>(
     }
 }
 
-/// Whole milliseconds of a duration, saturating at `u64::MAX`.
-pub fn millis(d: std::time::Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
@@ -611,7 +620,7 @@ mod tests {
             )
         );
         assert_eq!(
-            ConsentRefusal::NotATerminal.to_string(),
+            ConsentRefusal::NotATerminal(NOT_A_TERMINAL).to_string(),
             "--control needs an interactive terminal to type the confirmation; refusing"
         );
         assert_eq!(
@@ -630,7 +639,7 @@ mod tests {
         let mut yes = Cursor::new(format!("{CONFIRMATION_WORD}\n"));
         assert_eq!(
             ask_consent(false, &mut yes, &mut out).err(),
-            Some(ConsentRefusal::NotATerminal)
+            Some(ConsentRefusal::NotATerminal(NOT_A_TERMINAL))
         );
         assert!(out.is_empty(), "nothing asked without a terminal");
         let mut yes = Cursor::new(format!("{CONFIRMATION_WORD}\r\n"));

@@ -19,9 +19,9 @@ use super::{
 };
 use crate::command::{self, Command, HELP, RawCommand};
 use crate::consent::{HEX_WORD, answer_matches};
-use crate::log::ms;
 use crate::num::{kmh, pct, secs};
 use crate::raw::{self, RawLimits, RawPlan};
+use fennecpace_scan::time::millis;
 
 /// Whether the command loop goes on.
 pub(super) enum Flow {
@@ -248,7 +248,7 @@ impl<T: Transport> Engine<T> {
     fn status(&mut self) {
         let view = self.ctl.view();
         let machine = self.ctl.machine();
-        let data_age_ms = ms(Instant::now().saturating_duration_since(self.last_data_at));
+        let data_age_ms = millis(Instant::now().saturating_duration_since(self.last_data_at));
         let record = json!({
             "link_up": self.link_up,
             "session": format!("{:?}", self.ctl.session_state()),
@@ -321,7 +321,7 @@ impl<T: Transport> Engine<T> {
                 "caps: {} km/h, {} %; watchdog {} s",
                 kmh(self.caps.max_speed().centi_kmh()),
                 pct(self.caps.max_incline().deci_percent()),
-                secs(ms(self.settings.watchdog)),
+                secs(millis(self.settings.watchdog)),
             ),
         ];
         for line in lines {
@@ -563,12 +563,12 @@ impl<T: Transport> Engine<T> {
                 WaitEnd::Deadline => {
                     self.log.record(
                         "raw_timeout",
-                        json!({ "hex": names::hex(&plan.bytes), "timeout_ms": ms(self.settings.response_timeout) }),
+                        json!({ "hex": names::hex(&plan.bytes), "timeout_ms": millis(self.settings.response_timeout) }),
                     );
                     self.say(&format!(
                         "raw {}: no response within {} s",
                         names::hex(&plan.bytes),
-                        secs(ms(self.settings.response_timeout))
+                        secs(millis(self.settings.response_timeout))
                     ));
                 }
                 WaitEnd::Interrupted | WaitEnd::Fatal | WaitEnd::Done => {

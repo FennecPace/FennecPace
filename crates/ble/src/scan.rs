@@ -154,19 +154,38 @@ impl Adapter {
     ///
     /// [`BleError::Backend`] if the scan cannot be started or the results cannot be listed.
     pub async fn scan(&self, duration: Duration) -> Result<Vec<Advertisement>, BleError> {
+        self.scan_unless(duration, std::future::pending()).await
+    }
+
+    /// [`Self::scan`] that ends early when `cancel` completes: the scan is stopped, which
+    /// dropping the future alone does not do on every platform, and [`BleError::Cancelled`]
+    /// returned.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::scan`], and [`BleError::Cancelled`].
+    pub async fn scan_unless<C>(
+        &self,
+        duration: Duration,
+        cancel: C,
+    ) -> Result<Vec<Advertisement>, BleError>
+    where
+        C: Future<Output = ()>,
+    {
         self.inner
             .start_scan(ScanFilter::default())
             .await
             .map_err(BleError::backend("start scan"))?;
-        tokio::time::sleep(duration).await;
-        // A failed stop leaves the adapter scanning, which costs power but no correctness.
-        let stop = self.inner.stop_scan().await;
+        let cancelled = tokio::time::timeout(duration, cancel).await.is_ok();
+        self.stop_scan().await;
+        if cancelled {
+            return Err(BleError::Cancelled);
+        }
         let peripherals = self
             .inner
             .peripherals()
             .await
             .map_err(BleError::backend("list peripherals"))?;
-        stop.map_err(BleError::backend("stop scan"))?;
         let mut seen = Vec::with_capacity(peripherals.len());
         for peripheral in peripherals {
             remember(&peripheral);
@@ -233,11 +252,18 @@ impl Adapter {
             () = &mut cancel => Err(BleError::Cancelled),
             seen = look => seen,
         };
-        // As in `scan`: a failed stop costs power, not correctness.
-        let _ = self.inner.stop_scan().await;
+        self.stop_scan().await;
         match seen? {
             Some(peripheral) => Ok(Some(self.advertisement(&peripheral).await)),
             None => Ok(None),
+        }
+    }
+
+    /// Stops the scan. A failed stop leaves the adapter scanning, which costs power but no
+    /// correctness: what was found stands, so it only goes into the trace.
+    async fn stop_scan(&self) {
+        if let Err(error) = self.inner.stop_scan().await {
+            trace::note(format!("stopping the scan failed: {error}"));
         }
     }
 
@@ -426,7 +452,7 @@ impl Adapter {
                 answer(&peripheral.is_connected().await)
             ));
             // Best effort: do not leave a half-set-up link open.
-            let _ignored = peripheral.disconnect().await;
+            abandon(&peripheral).await;
             return Err(error);
         }
         let gatt = gatt_table(&peripheral);
@@ -489,7 +515,12 @@ fn matches(peripheral: &Peripheral, device: &str) -> bool {
             .eq_ignore_ascii_case(device)
 }
 
-/// Connects the link. On Android btleplug asks for a larger MTU right after connecting and
+/// Connects the link. The carried copy of btleplug (`vendor/btleplug/FENNECPACE.md`) no longer
+/// asks for a larger MTU, so the refusal below should not come up. It stays handled because
+/// nothing would tell if a later copy asked again: the connect would then fail on devices that
+/// refuse.
+///
+/// On Android the published btleplug asks for a larger MTU right after connecting and
 /// fails the whole connect when the device refuses it, although the link is up. That refusal is
 /// not fatal here: when the link is still connected, it goes on with the default MTU, and the
 /// platform's text is returned. Every other failure is.

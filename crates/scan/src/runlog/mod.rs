@@ -35,7 +35,9 @@ mod writer;
 #[cfg(test)]
 mod tests;
 
-pub use files::{FILE_PREFIX, FILE_SUFFIX, Limits, Retention, file_name, purge, started_at};
+pub use files::{
+    FILE_PREFIX, FILE_SUFFIX, Limits, LogFile, Retention, file_name, log_files, purge, started_at,
+};
 pub use reader::{Entry, ReadError, RunLogReader};
 pub use record::{
     Axis, CommandFailed, Context, ControlSettings, DeviceInfo, DeviceKind, Gap, Gate, GateAnswer,
@@ -81,7 +83,7 @@ pub fn envelope(t_ms: i64, kind: &str, fields: Value) -> String {
 /// else the full hyphenated UUID.
 #[must_use]
 pub fn char_text(uuid: u128) -> String {
-    crate::names::short_text(uuid).unwrap_or_else(|| crate::names::uuid_text(uuid))
+    fennecpace_ble::trace::short(uuid)
 }
 
 /// Reads back what [`char_text`] wrote. `None` for anything else.

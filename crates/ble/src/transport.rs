@@ -259,6 +259,14 @@ impl BleTransport {
             })
     }
 
+    /// The result of a platform call, its error mapped by [`Self::map_error`].
+    async fn mapped<R>(&mut self, result: btleplug::Result<R>) -> Result<R, TransportError> {
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => Err(self.map_error(error).await),
+        }
+    }
+
     /// Maps a btleplug error, asking the platform whether the link is still up first.
     async fn map_error(&mut self, error: btleplug::Error) -> TransportError {
         let connected = self.peripheral.is_connected().await;
@@ -286,10 +294,8 @@ impl Transport for BleTransport {
         let result = async {
             self.check_link().await?;
             let c = self.find(characteristic)?;
-            match self.peripheral.read(&c).await {
-                Ok(value) => Ok(value),
-                Err(error) => Err(self.map_error(error).await),
-            }
+            let answer = self.peripheral.read(&c).await;
+            self.mapped(answer).await
         }
         .await;
         self.traced(&what, started, &result, |v| {
@@ -313,14 +319,11 @@ impl Transport for BleTransport {
         let result = async {
             self.check_link().await?;
             let c = self.find(characteristic)?;
-            match self
+            let answer = self
                 .peripheral
                 .write(&c, value, WriteType::WithResponse)
-                .await
-            {
-                Ok(()) => Ok(()),
-                Err(error) => Err(self.map_error(error).await),
-            }
+                .await;
+            self.mapped(answer).await
         }
         .await;
         self.traced(&what, started, &result, |()| String::new());
@@ -333,10 +336,8 @@ impl Transport for BleTransport {
         let result = async {
             self.check_link().await?;
             let c = self.find(characteristic)?;
-            match self.peripheral.subscribe(&c).await {
-                Ok(()) => Ok(()),
-                Err(error) => Err(self.map_error(error).await),
-            }
+            let answer = self.peripheral.subscribe(&c).await;
+            self.mapped(answer).await
         }
         .await;
         self.traced(&what, started, &result, |()| String::new());

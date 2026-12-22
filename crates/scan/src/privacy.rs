@@ -4,18 +4,20 @@
 //! Removed: the Bluetooth address and the platform id (which is or contains the address) of
 //! every device, the device filter of the settings, and the values of the System ID (`0x2a23`,
 //! commonly derived from the address) and Serial Number String (`0x2a25`) characteristics.
-//! Error texts are scrubbed of the same strings.
+//! Error texts are scrubbed of the same strings and of everything shaped like an address
+//! ([`scrub_addresses`]), and so are the advertised name and the texts the device answers a read
+//! with: some devices put their address there.
 //!
-//! Kept: the advertised name, the model, manufacturer and firmware strings and everything
-//! else, because that is what identifies the *model*.
+//! Kept: the rest of the advertised name, the model, manufacturer and firmware strings and
+//! everything else, because that is what identifies the *model*.
+
+use fennecpace_ble::trace::names_one_device;
 
 use crate::report::{DeviceEntry, Report};
+use crate::runlog::char_uuid;
 
 /// What replaces a removed value.
 pub const REDACTED: &str = "redacted";
-
-/// 16-bit UUIDs of the characteristics whose value identifies one device.
-const DEVICE_UNIQUE: [&str; 2] = ["0x2a23", "0x2a25"];
 
 /// Shortest string that is scrubbed from error texts. Shorter ids (the simulator's is a plain
 /// word) would also match ordinary words.
@@ -37,6 +39,9 @@ pub fn redact(report: &mut Report) -> Vec<&'static str> {
                 }
                 REDACTED.clone_into(value);
             }
+        }
+        if let Some(name) = &mut d.name {
+            *name = scrub_addresses(name);
         }
     };
     let mut any_device = false;
@@ -60,11 +65,17 @@ pub fn redact(report: &mut Report) -> Vec<&'static str> {
         removed.push("device_filter");
     }
     for read in &mut report.reads {
-        let unique = read
-            .characteristic
-            .short
-            .as_deref()
-            .is_some_and(|short| DEVICE_UNIQUE.contains(&short));
+        if let Some(text) = &mut read.text {
+            let scrubbed = scrub_addresses(text);
+            if scrubbed != *text {
+                *text = scrubbed;
+                read.raw_hex = Some(REDACTED.to_owned());
+                if !removed.contains(&"bluetooth_address") {
+                    removed.push("bluetooth_address");
+                }
+            }
+        }
+        let unique = char_uuid(&read.characteristic.uuid).is_some_and(names_one_device);
         if unique && (read.raw_hex.is_some() || read.text.is_some()) {
             if read.raw_hex.is_some() {
                 read.raw_hex = Some(REDACTED.to_owned());
@@ -86,6 +97,8 @@ pub fn redact(report: &mut Report) -> Vec<&'static str> {
                 *text = text.replace(secret.as_str(), REDACTED);
             }
         }
+        // The platform may write the address in another case than it reports it in.
+        *text = scrub_addresses(text);
     };
     for error in &mut report.errors {
         scrub(&mut error.step);
@@ -123,6 +136,10 @@ pub fn redact(report: &mut Report) -> Vec<&'static str> {
         }
     }
     for line in &mut report.classification.evidence {
+        scrub(line);
+    }
+    for line in &mut report.link_trace {
+        *line = scrub_trace(line);
         scrub(line);
     }
     removed
@@ -255,6 +272,33 @@ fn bare_len(bytes: &[u8], i: usize) -> Option<usize> {
         .then_some(12)
 }
 
+/// Removes the addresses from a line of the Bluetooth trace, also one inside a value the line
+/// shows as hex: some devices answer a read of their name with it.
+#[must_use]
+pub fn scrub_trace(line: &str) -> String {
+    let words: Vec<&str> = line
+        .split(' ')
+        .map(|word| if hides_address(word) { REDACTED } else { word })
+        .collect();
+    scrub_addresses(&words.join(" "))
+}
+
+/// Whether `word` is the hex of a text with an address in it. A long line is cut, so a last
+/// single digit is ignored.
+fn hides_address(word: &str) -> bool {
+    let octets: Option<Vec<u8>> = word
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect();
+    octets.is_some_and(|octets| {
+        let text = String::from_utf8_lossy(&octets);
+        scrub_addresses(&text) != text
+    })
+}
+
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -364,6 +408,61 @@ mod tests {
         assert_eq!(report.errors[0].message, "device redacted went away");
         assert_eq!(report.errors[1].message, "redacted: not connected");
         assert_eq!(report.errors[2].message, "aa-unrelated");
+    }
+
+    #[test]
+    fn an_address_in_another_case_than_the_devices_goes_too() {
+        let mut report = report();
+        let lower = ADDRESS.to_lowercase();
+        report.errors = vec![StepError::new(
+            "connect",
+            format!("device {lower} went away"),
+        )];
+        redact(&mut report);
+        assert_eq!(report.errors[0].message, "device redacted went away");
+    }
+
+    #[test]
+    fn a_trace_line_loses_an_address_shown_as_hex() {
+        let hex = crate::names::hex(format!("T {ADDRESS} and more").as_bytes());
+        for line in [
+            format!("read 0x2a00: ok: {hex}"),
+            // Cut in the middle of an octet.
+            format!("read 0x2a00: ok: {}", &hex[..hex.len() - 3]),
+        ] {
+            assert_eq!(scrub_trace(&line), "read 0x2a00: ok: redacted");
+        }
+        let plain = "read 0x2acc: ok, 8 octet(s): 0852000003000000";
+        assert_eq!(scrub_trace(plain), plain);
+        assert_eq!(scrub_trace(&format!("lost {ADDRESS}")), "lost redacted");
+    }
+
+    #[test]
+    fn an_address_inside_a_name_goes_and_the_rest_of_the_name_stays() {
+        let mut report = report();
+        let name = format!("Treadmill {ADDRESS}");
+        let hex = crate::names::hex(name.as_bytes());
+        report.selected_device.as_mut().unwrap().name = Some(name.clone());
+        report.scan.devices[0].name = Some(name.clone());
+        report.reads = vec![
+            read(0x2A00, &hex, Some(&name)),
+            read(0x2A24, "4d31", Some("M1")),
+        ];
+        report.link_trace = vec![format!("read 0x2a00: ok, 27 octet(s): {hex}")];
+        redact(&mut report);
+        for device in [
+            &report.scan.devices[0],
+            report.selected_device.as_ref().unwrap(),
+        ] {
+            assert_eq!(device.name.as_deref(), Some("Treadmill redacted"));
+        }
+        assert_eq!(report.reads[0].text.as_deref(), Some("Treadmill redacted"));
+        assert_eq!(report.reads[0].raw_hex.as_deref(), Some(REDACTED));
+        assert_eq!(report.reads[1].raw_hex.as_deref(), Some("4d31"));
+        assert_eq!(
+            report.link_trace,
+            ["read 0x2a00: ok, 27 octet(s): redacted"]
+        );
     }
 
     #[test]

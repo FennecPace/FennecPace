@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::cli::Options;
 use crate::sim::Profile;
 
 /// Default scan time in seconds.
@@ -81,16 +82,6 @@ pub enum Command {
     Version,
 }
 
-fn seconds(name: &str, value: &str, max: u64) -> Result<Duration, String> {
-    let secs: u64 = value
-        .parse()
-        .map_err(|_| format!("{name} needs whole seconds, got {value:?}"))?;
-    if secs > max {
-        return Err(format!("{name} must be at most {max} seconds, got {secs}"));
-    }
-    Ok(Duration::from_secs(secs))
-}
-
 /// Parses the arguments after the program name. Accepts `--name value` and `--name=value`.
 ///
 /// # Errors
@@ -102,49 +93,19 @@ where
     S: Into<String>,
 {
     let mut out = Args::default();
-    let mut it = args.into_iter().map(Into::into).peekable();
-    while let Some(arg) = it.next() {
-        let (name, inline) = match arg.split_once('=') {
-            Some((n, v)) if n.starts_with("--") => (n.to_owned(), Some(v.to_owned())),
-            _ => (arg.clone(), None),
-        };
-        let value = |it: &mut std::iter::Peekable<_>| -> Result<String, String> {
-            match inline.clone() {
-                Some(v) => Ok(v),
-                None => it.next().ok_or_else(|| format!("{name} needs a value")),
-            }
-        };
+    let mut options = Options::new(args);
+    while let Some(name) = options.next_name() {
         match name.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "-V" | "--version" => return Ok(Command::Version),
-            "--scan" => out.scan = seconds("--scan", &value(&mut it)?, MAX_SCAN_SECS)?,
-            "--listen" => out.listen = seconds("--listen", &value(&mut it)?, MAX_LISTEN_SECS)?,
-            "--device" => out.device = Some(value(&mut it)?),
-            "--adapter" => {
-                let v = value(&mut it)?;
-                out.adapter = Some(
-                    v.parse()
-                        .map_err(|_| format!("--adapter needs an index, got {v:?}"))?,
-                );
-            }
-            "--output" => out.output = Some(PathBuf::from(value(&mut it)?)),
-            "--control" if inline.is_none() => out.control = true,
-            "--simulate" => {
-                let name = match inline {
-                    Some(v) => Some(v),
-                    None => it.next_if(|next: &String| !next.starts_with('-')),
-                };
-                out.simulate = Some(match name {
-                    None => Profile::FullControl,
-                    Some(n) => Profile::parse(&n).ok_or_else(|| {
-                        format!(
-                            "unknown simulator profile {n:?}; use one of: {}",
-                            Profile::ALL.map(Profile::name).join(", ")
-                        )
-                    })?,
-                });
-            }
-            _ => return Err(format!("unknown option {arg:?}")),
+            "--scan" => out.scan = options.seconds(0, MAX_SCAN_SECS)?,
+            "--listen" => out.listen = options.seconds(0, MAX_LISTEN_SECS)?,
+            "--device" => out.device = Some(options.value()?),
+            "--adapter" => out.adapter = Some(options.index()?),
+            "--output" => out.output = Some(PathBuf::from(options.value()?)),
+            "--control" if options.is_switch() => out.control = true,
+            "--simulate" => out.simulate = Some(options.profile()?),
+            _ => return Err(options.unknown()),
         }
     }
     Ok(Command::Run(out))

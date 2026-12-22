@@ -17,7 +17,7 @@ fennecpace-core.workspace = true
 fennecpace-ftms.workspace = true
 fennecpace-ble.workspace = true
 fennecpace-sim.workspace = true
-fennecpace-scan.workspace = true
+fennecpace-scan = { workspace = true, features = ["cli"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
 

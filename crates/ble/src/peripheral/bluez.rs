@@ -145,13 +145,7 @@ pub(super) async fn run(
             end
         }
     };
-    let mut server = shared.server();
-    server.end(end);
-    for effect in server.take() {
-        if let Effect::Signal(signal) = effect {
-            report(signal);
-        }
-    }
+    shared.server().finish(end, report);
 }
 
 /// The object paths of one start.
@@ -250,8 +244,7 @@ impl Session {
         self.watch(shared)
             .await
             .map_err(|e| fail(Step::Watch, &e))?;
-        let cr = objects_of(shared, &self.paths);
-        let mut cr = cr;
+        let mut cr = objects_of(shared, &self.paths);
         self.conn.start_receive(
             MatchRule::new_method_call(),
             Box::new(move |message, conn| {
@@ -259,13 +252,7 @@ impl Session {
                 true
             }),
         );
-        let manager = Proxy::new(
-            BLUEZ,
-            self.adapter.clone(),
-            CALL_TIMEOUT,
-            Arc::clone(&self.conn),
-        );
-        manager
+        self.manager()
             .method_call::<(), _, _, _>(
                 GATT_MANAGER,
                 "RegisterApplication",
@@ -280,13 +267,8 @@ impl Session {
 
     /// Registers the advertisement.
     async fn advertise(&mut self, shared: &Arc<Shared>) -> Result<(), PeripheralState> {
-        let manager = Proxy::new(
-            BLUEZ,
-            self.adapter.clone(),
-            CALL_TIMEOUT,
-            Arc::clone(&self.conn),
-        );
-        match manager
+        match self
+            .manager()
             .method_call::<(), _, _, _>(
                 ADVERTISING_MANAGER,
                 "RegisterAdvertisement",
@@ -308,55 +290,59 @@ impl Session {
         if !std::mem::replace(&mut self.advertisement, false) {
             return;
         }
-        let manager = Proxy::new(
-            BLUEZ,
-            self.adapter.clone(),
-            CALL_TIMEOUT,
-            Arc::clone(&self.conn),
-        );
-        let result = manager
-            .method_call::<(), _, _, _>(
-                ADVERTISING_MANAGER,
-                "UnregisterAdvertisement",
-                (self.paths.advertisement.clone(),),
-            )
-            .await;
-        let note = match result {
-            Ok(()) => "advertisement unregistered".to_owned(),
-            Err(e) => format!(
-                "unregistering the advertisement: {}",
-                errors::clean_name(name(&e))
-            ),
-        };
-        shared.server().note(&note);
+        self.unregister(
+            shared,
+            ADVERTISING_MANAGER,
+            "UnregisterAdvertisement",
+            &self.paths.advertisement,
+            "advertisement",
+        )
+        .await;
     }
 
     /// Unregisters what is registered.
     async fn close(&mut self, shared: &Arc<Shared>) {
         self.unadvertise(shared).await;
         if std::mem::replace(&mut self.application, false) {
-            let manager = Proxy::new(
-                BLUEZ,
-                self.adapter.clone(),
-                CALL_TIMEOUT,
-                Arc::clone(&self.conn),
-            );
-            let result = manager
-                .method_call::<(), _, _, _>(
-                    GATT_MANAGER,
-                    "UnregisterApplication",
-                    (self.paths.app.clone(),),
-                )
-                .await;
-            let note = match result {
-                Ok(()) => "application unregistered".to_owned(),
-                Err(e) => format!(
-                    "unregistering the application: {}",
-                    errors::clean_name(name(&e))
-                ),
-            };
-            shared.server().note(&note);
+            self.unregister(
+                shared,
+                GATT_MANAGER,
+                "UnregisterApplication",
+                &self.paths.app,
+                "application",
+            )
+            .await;
         }
+    }
+
+    /// The adapter object, which holds both managers.
+    fn manager(&self) -> Proxy<'static, Arc<SyncConnection>> {
+        Proxy::new(
+            BLUEZ,
+            self.adapter.clone(),
+            CALL_TIMEOUT,
+            Arc::clone(&self.conn),
+        )
+    }
+
+    /// Calls the unregistering `method` for `path` and notes how it went; `what` names it.
+    async fn unregister(
+        &self,
+        shared: &Arc<Shared>,
+        interface: &str,
+        method: &str,
+        path: &Path<'static>,
+        what: &str,
+    ) {
+        let result = self
+            .manager()
+            .method_call::<(), _, _, _>(interface, method, (path.clone(),))
+            .await;
+        let note = match result {
+            Ok(()) => format!("{what} unregistered"),
+            Err(e) => format!("unregistering the {what}: {}", errors::clean_name(name(&e))),
+        };
+        shared.server().note(&note);
     }
 
     /// Watches `bluetoothd` leaving the bus, the adapter's power and removal, and the
@@ -437,7 +423,9 @@ impl Session {
                     // `Release` (src/advertising.c, `client_remove()`).
                     Some(Event::Released) if self.advertisement => {
                         self.advertisement = false;
-                        let state = shared.server().advertisement_released();
+                        let state = shared
+                            .server()
+                            .advertisement_released("advertisement released by bluetoothd");
                         return (state, true);
                     }
                     None | Some(Event::Wake | Event::Powered(true) | Event::Released) => {}

@@ -7,20 +7,24 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use fennecpace_ble::{Advertisement, BleTransport};
+use fennecpace_ble::{Advertisement, Connection};
 use fennecpace_devtool::args::{self, Args, Parsed};
 use fennecpace_devtool::consent::{self, BeltConsent, RawConsent};
 use fennecpace_devtool::engine::{Engine, Operator, Settings};
 use fennecpace_devtool::foot_pod;
-use fennecpace_devtool::log::{Log, ms};
+use fennecpace_devtool::log::Log;
 use fennecpace_devtool::read_script;
 use fennecpace_ftms::transport::Transport;
 use fennecpace_scan::abort::{Abort, AbortHandle};
+use fennecpace_scan::cli::{self, start_runtime};
+use fennecpace_scan::link;
+use fennecpace_scan::privacy::scrub_addresses;
 use fennecpace_scan::select::{self, Selection};
 use fennecpace_scan::sim::{self, SimTransport};
 use fennecpace_scan::time;
 use fennecpace_sim::SimulatedTreadmill;
 use serde_json::{Value, json};
+use tokio::runtime::Builder;
 use tokio::sync::mpsc;
 
 /// Longest wait for a control point response to a raw write.
@@ -85,15 +89,9 @@ fn main() -> ExitCode {
     } else {
         None
     };
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            eprintln!("error: cannot start the async runtime: {e}");
-            return ExitCode::FAILURE;
-        }
+    let runtime = match start_runtime(&mut Builder::new_multi_thread()) {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
     };
     let code = runtime.block_on(run(args, script, belt, raw));
     // The stdin reader thread may still be blocked in a read; it must not keep the process.
@@ -162,7 +160,7 @@ async fn run(
         watchdog: args.watchdog,
         response_timeout: RESPONSE_TIMEOUT,
     };
-    let header = |source: &str, device: Value| {
+    let header = |source: &str, device: Value, link: Value| {
         json!({
             "tool": "fennecpace-dev",
             "version": env!("CARGO_PKG_VERSION"),
@@ -171,12 +169,13 @@ async fn run(
             "source": source,
             "simulator_profile": args.simulate.map(|p| p.name()),
             "device": device,
+            "link": link,
             "caps": { "max_speed_raw": args.max_speed, "max_incline_raw": args.max_incline },
             "flags": {
                 "raw": raw.is_some(),
                 "script": args.script.as_ref().map(|p| p.display().to_string()),
-                "watchdog_ms": ms(args.watchdog),
-                "response_timeout_ms": ms(RESPONSE_TIMEOUT),
+                "watchdog_ms": time::millis(args.watchdog),
+                "response_timeout_ms": time::millis(RESPONSE_TIMEOUT),
             },
             "log": log_path.display().to_string(),
             "started_at_utc": started.iso,
@@ -187,22 +186,38 @@ async fn run(
         let sim = Arc::new(SimulatedTreadmill::new(profile.config()));
         let device = sim::advertisement(profile);
         let transport = SimTransport::connect(sim);
-        let h = header("simulator", device_json(&device));
-        return session(transport, belt, raw, settings, log, abort, h, ops).await;
+        let h = header("simulator", device_json(&device), Value::Null);
+        return session(transport, belt, raw, settings, log, abort, h, ops)
+            .await
+            .0;
     }
-    match bluetooth(&args, &mut abort).await {
-        Ok((transport, device)) => {
-            let h = header("bluetooth", device_json(&device));
-            session(transport, belt, raw, settings, log, abort, h, ops).await
+    let mark = fennecpace_ble::trace::mark();
+    let mut scan_errors = Vec::new();
+    match bluetooth(&args, &mut abort, &mut scan_errors).await {
+        Ok((connection, device)) => {
+            let refused = connection.mtu_refused.as_deref().map(scrub_addresses);
+            let link = json!({
+                "mtu": connection.mtu,
+                "mtu_refused": refused,
+                "scan_errors": scan_errors,
+            });
+            let h = header("bluetooth", device_json(&device), link);
+            let transport = connection.transport;
+            let (code, transport, mut log) =
+                session(transport, belt, raw, settings, log, abort, h, ops).await;
+            log.record_bluetooth(&link::notes(&transport), &link::trace_lines(mark));
+            code
         }
         Err(e) => {
             eprintln!("error: {e}");
             let mut log = log;
-            log.record("session_start", header("bluetooth", Value::Null));
+            let link = json!({ "mtu": null, "mtu_refused": null, "scan_errors": scan_errors });
+            log.record("session_start", header("bluetooth", Value::Null, link));
             log.record(
                 "session_end",
                 json!({ "reason": "not_connected", "detail": e, "stop_outcome": "not_connected", "exit_code": 1 }),
             );
+            log.record_bluetooth(&[], &link::trace_lines(mark));
             1
         }
     }
@@ -222,7 +237,7 @@ async fn session<T: Transport>(
     abort: Abort,
     header: Value,
     mut ops: Operator,
-) -> u8 {
+) -> (u8, T, Log) {
     let mut engine = Engine::new(
         transport,
         belt,
@@ -233,14 +248,18 @@ async fn session<T: Transport>(
         abort,
         header,
     );
-    engine.run(&mut ops).await.exit_code()
+    let code = engine.run(&mut ops).await.exit_code();
+    let (transport, log) = engine.into_parts();
+    (code, transport, log)
 }
 
-/// Scans, picks the device like `fennecpace-scan`, and connects.
+/// Scans, picks the device like `fennecpace-scan`, and connects. An adapter whose scan fails goes
+/// into `scan_errors`, addresses removed.
 async fn bluetooth(
     args: &Args,
     abort: &mut Abort,
-) -> Result<(BleTransport, Advertisement), String> {
+    scan_errors: &mut Vec<String>,
+) -> Result<(Connection, Advertisement), String> {
     let mut adapters = tokio::select! {
         r = fennecpace_ble::adapters() => r.map_err(|e| e.to_string())?,
         () = abort.wait() => return Err("interrupted".to_owned()),
@@ -260,34 +279,17 @@ async fn bluetooth(
         };
         match found {
             Ok(list) => devices.extend(list),
-            Err(e) => eprintln!("scan on adapter {} failed: {e}", adapter.index()),
+            Err(e) => {
+                let error = format!("scan on adapter {} failed: {e}", adapter.index());
+                eprintln!("{error}");
+                scan_errors.push(scrub_addresses(&error));
+            }
         }
     }
-    let chosen = match select::select(&devices, args.device.as_deref()) {
-        Selection::Chosen(i) => i,
-        Selection::NoFtms => {
-            return Err(
-                "no device advertises the Fitness Machine Service; pick one with --device"
-                    .to_owned(),
-            );
-        }
-        Selection::NotFound => {
-            return Err(format!(
-                "no device matches --device {:?}",
-                args.device.as_deref().unwrap_or_default()
-            ));
-        }
-        Selection::Several(list) => {
-            let names: Vec<String> = list
-                .iter()
-                .filter_map(|&i| devices.get(i))
-                .map(|d| format!("{} ({})", d.name.as_deref().unwrap_or("no name"), d.address))
-                .collect();
-            return Err(format!(
-                "several candidates, pick one with --device: {}",
-                names.join(", ")
-            ));
-        }
+    let filter = args.device.as_deref();
+    let selection = select::select(&devices, filter);
+    let Selection::Chosen(chosen) = selection else {
+        return Err(selection.refusal(&devices, filter).unwrap_or_default());
     };
     let device = devices
         .get(chosen)
@@ -297,15 +299,8 @@ async fn bluetooth(
         .iter()
         .find(|a| a.index() == device.adapter_index)
         .ok_or_else(|| "the adapter of the device is gone".to_owned())?;
-    eprintln!(
-        "connecting to {} ...",
-        device.name.as_deref().unwrap_or(&device.address)
-    );
-    let connection = tokio::select! {
-        r = adapter.connect(&device.id) => r.map_err(|e| e.to_string())?,
-        () = abort.wait() => return Err("interrupted".to_owned()),
-    };
-    Ok((connection.transport, device))
+    let connection = cli::connect(adapter, &device, abort).await?;
+    Ok((connection, device))
 }
 
 /// `fennecpace-dev foot-pod`: see `fennecpace_devtool::foot_pod`.
@@ -337,15 +332,9 @@ fn run_foot_pod(speed: u16) -> ExitCode {
     use fennecpace_ble::peripheral::{Config, FootPodPeripheral, PeripheralState, Signal};
 
     let say = |text: &str| println!("{}", foot_pod::line(SystemTime::now(), text));
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            eprintln!("error: cannot start the async runtime: {e}");
-            return ExitCode::FAILURE;
-        }
+    let runtime = match start_runtime(&mut Builder::new_current_thread()) {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
     };
     let pod = FootPodPeripheral::new(Config {
         software_revision: env!("CARGO_PKG_VERSION").to_owned(),

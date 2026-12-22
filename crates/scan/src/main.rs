@@ -9,12 +9,14 @@ use std::time::SystemTime;
 use fennecpace_ble::Advertisement;
 use fennecpace_scan::abort::{Abort, AbortHandle};
 use fennecpace_scan::args::{self, Args, Command, USAGE};
+use fennecpace_scan::cli::{self, start_runtime};
 use fennecpace_scan::control::{self, ControlConsent};
 use fennecpace_scan::inspect::{self, DEFAULT_RESPONSE_TIMEOUT, InspectOptions};
 use fennecpace_scan::report::{AdapterEntry, Report, StepError};
 use fennecpace_scan::{
-    apply_inspection, classify, new_report, record_scan, run_simulated, summary, time,
+    apply_inspection, classify, link, new_report, record_scan, run_simulated, summary, time,
 };
+use tokio::runtime::Builder;
 
 fn main() -> ExitCode {
     let args = match args::parse(std::env::args().skip(1)) {
@@ -46,15 +48,9 @@ fn main() -> ExitCode {
     } else {
         None
     };
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            eprintln!("error: cannot start the async runtime: {e}");
-            return ExitCode::FAILURE;
-        }
+    let runtime = match start_runtime(&mut Builder::new_multi_thread()) {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
     };
     runtime.block_on(run(args, consent))
 }
@@ -85,7 +81,7 @@ async fn run(args: Args, consent: Option<ControlConsent>) -> ExitCode {
             let mut report = new_report(&args, started.iso.clone());
             let mark = fennecpace_ble::trace::mark();
             bluetooth(&args, consent, &mut abort, &mut report).await;
-            report.link_trace = link_trace(mark);
+            report.link_trace = link::trace_lines(mark);
             report
         }
     };
@@ -181,7 +177,7 @@ async fn bluetooth(
             Some(Err(e)) => report.errors.push(StepError::new("scan", e)),
         }
     }
-    report.scan.duration_ms = control::millis(scan_start.elapsed());
+    report.scan.duration_ms = time::millis(scan_start.elapsed());
     devices.sort_by_key(|d| d.adapter_index);
     if abort.is_set() {
         report.scan.devices = devices
@@ -200,15 +196,7 @@ async fn bluetooth(
     let Some(adapter) = adapters.iter().find(|a| a.index() == device.adapter_index) else {
         return give_up(report, "connect", "adapter of the device is gone");
     };
-    eprintln!(
-        "connecting to {} ...",
-        device.name.as_deref().unwrap_or(&device.address)
-    );
-    let connected = tokio::select! {
-        r = adapter.connect(&device.id) => r,
-        () = abort.wait() => return give_up(report, "connect", "interrupted"),
-    };
-    let mut connection = match connected {
+    let mut connection = match cli::connect(adapter, device, abort).await {
         Ok(c) => c,
         Err(e) => return give_up(report, "connect", e),
     };
@@ -241,17 +229,5 @@ async fn bluetooth(
     )
     .await;
     apply_inspection(report, inspection);
-    if let Some(why) = connection.transport.link_end() {
-        report
-            .errors
-            .push(fennecpace_scan::report::StepError::new("link ended", why));
-    }
-}
-
-/// The Bluetooth trace since `mark`, with addresses removed, for the report.
-fn link_trace(mark: u64) -> Vec<String> {
-    fennecpace_ble::trace::lines(&fennecpace_ble::trace::since(mark))
-        .iter()
-        .map(|line| fennecpace_scan::runlog::scrub(line))
-        .collect()
+    report.errors.extend(link::notes(&connection.transport));
 }

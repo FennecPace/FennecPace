@@ -2,8 +2,10 @@
 
 use std::io::Write;
 
+use fennecpace_scan::report::StepError;
 use fennecpace_scan::runlog::envelope;
-use serde_json::Value;
+use fennecpace_scan::time::millis;
+use serde_json::{Value, json};
 use tokio::time::Instant;
 
 /// Writes records. A failing writer is reported once on stderr and then ignored: losing the log
@@ -37,7 +39,14 @@ impl Log {
     /// Milliseconds since the log started, on the monotonic clock.
     #[must_use]
     pub fn now_ms(&self) -> u64 {
-        ms(self.start.elapsed())
+        millis(self.start.elapsed())
+    }
+
+    /// Writes the `bluetooth` record: what the Bluetooth layer saw of the link. Why a link was
+    /// lost is only there. Both parts come from [`fennecpace_scan::link`], which removes the
+    /// addresses.
+    pub fn record_bluetooth(&mut self, notes: &[StepError], trace: &[String]) {
+        self.record("bluetooth", json!({ "notes": notes, "trace": trace }));
     }
 
     /// Writes one record. `fields` should be an object; anything else is stored under `value`.
@@ -55,10 +64,4 @@ impl Log {
             eprintln!("warning: writing the log failed, logging stops: {e}");
         }
     }
-}
-
-/// Whole milliseconds, saturating.
-#[must_use]
-pub fn ms(d: std::time::Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }

@@ -360,14 +360,6 @@ impl Checker {
             .is_some_and(|offer| offer.asset(crate::SIGNATURE_NAME).is_none())
     }
 
-    fn label(release: &Release) -> String {
-        release
-            .tag
-            .strip_prefix('v')
-            .unwrap_or(&release.tag)
-            .to_owned()
-    }
-
     fn update_now(&mut self, blocked: bool) -> Option<Effect> {
         if blocked {
             return None;
@@ -375,18 +367,20 @@ impl Checker {
         if self.status == Status::Installed {
             return Some(Effect::Restart);
         }
-        if self.status == Status::Ready {
-            return self.apply(false);
-        }
         if !self.can_update(false) {
             return None;
+        }
+        // Also after a check that failed in between: what was downloaded and checked is still
+        // there, and gone (`None`) once it was applied or a newer release is out.
+        if self.staged.is_some() {
+            return self.apply(false);
         }
         let (release, picked) = self.files()?;
         let effect = Effect::Download {
             file: picked.file.clone(),
             sums: picked.sums.clone(),
             signature: picked.signature.clone(),
-            label: Self::label(release),
+            label: release.label().to_owned(),
         };
         self.status = Status::Downloading { percent: 0 };
         Some(effect)
@@ -401,7 +395,7 @@ impl Checker {
         let effect = Effect::Apply {
             staged,
             name: picked.file.name.clone(),
-            label: Self::label(release),
+            label: release.label().to_owned(),
         };
         self.status = Status::Installing;
         Some(effect)
@@ -809,6 +803,33 @@ mod tests {
             &c.handle(Input::UpdateNow { blocked: false })[..],
             [Effect::Download { label, .. }] if label == "0.7.3"
         ));
+    }
+
+    #[test]
+    fn a_waiting_download_outlives_a_check_that_fails() {
+        for answer in [Err(CheckError::Failed), Ok(None)] {
+            let mut c = found(Kind::LinuxArchive, "v0.7.2");
+            c.handle(Input::UpdateNow { blocked: false });
+            c.handle(Input::Downloaded {
+                result: Ok(PathBuf::from("/tmp/staged")),
+                blocked: true,
+            });
+            assert!(is_check(&c.handle(Input::CheckNow)));
+            // Not while the check runs.
+            assert!(c.handle(Input::UpdateNow { blocked: false }).is_empty());
+            c.handle(Input::Checked(answer));
+            assert_eq!(c.status(), Status::CouldNotCheck);
+            assert!(matches!(
+                &c.handle(Input::UpdateNow { blocked: false })[..],
+                [Effect::Apply { staged, .. }] if staged == &PathBuf::from("/tmp/staged")
+            ));
+            // Applying it failed: the next try downloads again instead of using the same file.
+            c.handle(Input::Applied(Err(Failure::Damaged)));
+            assert!(matches!(
+                &c.handle(Input::UpdateNow { blocked: false })[..],
+                [Effect::Download { .. }]
+            ));
+        }
     }
 
     #[test]

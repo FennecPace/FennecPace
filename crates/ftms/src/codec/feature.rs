@@ -9,6 +9,40 @@
 
 use super::{DecodeError, Reader};
 
+/// The operations of a feature field, the same for both.
+macro_rules! feature_bits {
+    ($name:ident) => {
+        impl $name {
+            /// Wraps a raw field value, reserved bits included.
+            #[must_use]
+            pub const fn from_bits(bits: u32) -> Self {
+                Self(bits)
+            }
+
+            /// The raw field value.
+            #[must_use]
+            pub const fn bits(self) -> u32 {
+                self.0
+            }
+
+            /// Whether every bit of `other` is set in `self`.
+            #[must_use]
+            pub const fn contains(self, other: Self) -> bool {
+                self.0 & other.0 == other.0
+            }
+
+            /// The bits set in either.
+            #[must_use]
+            pub const fn union(self, other: Self) -> Self {
+                Self(self.0 | other.0)
+            }
+        }
+    };
+}
+
+feature_bits!(MachineFeatures);
+feature_bits!(TargetSettingFeatures);
+
 /// The *Fitness Machine Features* field (FTMS §4.3.1.1, Table 4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct MachineFeatures(u32);
@@ -48,30 +82,6 @@ impl MachineFeatures {
     pub const FORCE_ON_BELT_AND_POWER_OUTPUT: Self = Self(1 << 15);
     /// Bit 16, User Data Retention Supported.
     pub const USER_DATA_RETENTION: Self = Self(1 << 16);
-
-    /// Wraps a raw field value, reserved bits included.
-    #[must_use]
-    pub const fn from_bits(bits: u32) -> Self {
-        Self(bits)
-    }
-
-    /// The raw field value.
-    #[must_use]
-    pub const fn bits(self) -> u32 {
-        self.0
-    }
-
-    /// Whether every bit of `other` is set in `self`.
-    #[must_use]
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    /// The bits set in either.
-    #[must_use]
-    pub const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
 }
 
 /// The *Target Setting Features* field (FTMS §4.3.1.2, Table 4.4).
@@ -113,30 +123,6 @@ impl TargetSettingFeatures {
     pub const SPIN_DOWN_CONTROL: Self = Self(1 << 15);
     /// Bit 16, Targeted Cadence Configuration Supported.
     pub const TARGETED_CADENCE: Self = Self(1 << 16);
-
-    /// Wraps a raw field value, reserved bits included.
-    #[must_use]
-    pub const fn from_bits(bits: u32) -> Self {
-        Self(bits)
-    }
-
-    /// The raw field value.
-    #[must_use]
-    pub const fn bits(self) -> u32 {
-        self.0
-    }
-
-    /// Whether every bit of `other` is set in `self`.
-    #[must_use]
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    /// The bits set in either.
-    #[must_use]
-    pub const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
 }
 
 /// The decoded Fitness Machine Feature value (FTMS §4.3).

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use super::errors::{AttError, Step, clean_name, state_for};
 use super::table::{Chr, Service, short};
-use super::{Config, PeripheralState, Signal};
+use super::{Config, PeripheralState, Report, Signal};
 use crate::rsc;
 
 /// Devices served at the same time; a further one is refused (`FootPodServer.kt`,
@@ -260,6 +260,17 @@ impl Server {
         self.report(state);
     }
 
+    /// [`Self::end`], and hands the last signals to `report`; nothing else of the effects can
+    /// be carried out any more.
+    pub fn finish(&mut self, state: PeripheralState, report: &Report) {
+        self.end(state);
+        for effect in self.take() {
+            if let Effect::Signal(signal) = effect {
+                report(signal);
+            }
+        }
+    }
+
     // --- set-up --------------------------------------------------------------------------
 
     /// The adapter chosen, by its label ("hci0").
@@ -303,10 +314,10 @@ impl Server {
         state_for(step, name)
     }
 
-    /// The platform withdrew the advertisement (BlueZ called `LEAdvertisement1.Release`).
-    /// Returns the state to end with.
-    pub fn advertisement_released(&mut self) -> PeripheralState {
-        self.note("advertisement released by bluetoothd");
+    /// The platform withdrew the advertisement (BlueZ called `LEAdvertisement1.Release`,
+    /// Windows stopped it), said in `note`. Returns the state to end with.
+    pub fn advertisement_released(&mut self, note: &str) -> PeripheralState {
+        self.note(note);
         self.advertising = false;
         PeripheralState::Unavailable(super::errors::ADVERTISING_REFUSED.to_owned())
     }
@@ -663,7 +674,9 @@ impl Server {
     }
 }
 
-fn yes_no(value: bool) -> &'static str {
+/// "yes" or "no" for a note.
+#[must_use]
+pub fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 

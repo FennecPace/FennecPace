@@ -4,8 +4,9 @@
 
 use std::io::{BufRead, Write};
 
+pub use fennecpace_scan::control::ConsentRefusal as Refusal;
 pub use fennecpace_scan::control::answer_matches;
-use fennecpace_scan::control::{ConsentRefusal, ask_word};
+use fennecpace_scan::control::ask_word;
 
 use crate::num::{kmh, pct};
 
@@ -17,6 +18,10 @@ pub const RAW_WORD: &str = "raw-control";
 
 /// The word that sends one raw hex write that does not decode as a known FTMS request.
 pub const HEX_WORD: &str = "send";
+
+/// The refusal without a terminal, for both layers.
+const NOT_A_TERMINAL: &str = "this tool moves the belt and needs an interactive terminal to type \
+                              the confirmation; refusing";
 
 /// Permission to move the belt. Only [`ask_belt`] makes one.
 #[derive(Debug)]
@@ -39,30 +44,6 @@ impl RawConsent {
     #[cfg(test)]
     pub(crate) const fn granted_for_test() -> Self {
         Self(())
-    }
-}
-
-/// Why a confirmation was not given.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Refusal {
-    /// Standard input is not a terminal, so nobody can have typed the word.
-    NotATerminal,
-    /// Something else, or nothing, was typed.
-    Declined,
-    /// Reading the answer failed.
-    Io(String),
-}
-
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotATerminal => f.write_str(
-                "this tool moves the belt and needs an interactive terminal to type the \
-                 confirmation; refusing",
-            ),
-            Self::Declined => f.write_str("confirmation not given; nothing was sent"),
-            Self::Io(e) => write!(f, "could not read the confirmation: {e}"),
-        }
     }
 }
 
@@ -103,11 +84,7 @@ fn ask(
     warning: &str,
     word: &str,
 ) -> Result<(), Refusal> {
-    ask_word(is_terminal, input, output, warning, word).map_err(|refusal| match refusal {
-        ConsentRefusal::NotATerminal => Refusal::NotATerminal,
-        ConsentRefusal::Declined => Refusal::Declined,
-        ConsentRefusal::Io(e) => Refusal::Io(e),
-    })
+    ask_word(is_terminal, input, output, warning, word, NOT_A_TERMINAL)
 }
 
 /// Shows [`belt_warning`] and asks for [`BELT_WORD`].
@@ -158,7 +135,7 @@ mod tests {
         let mut yes = Cursor::new(format!("{BELT_WORD}\n"));
         assert_eq!(
             ask_belt(false, &mut yes, &mut out, 600, 30).err(),
-            Some(Refusal::NotATerminal)
+            Some(Refusal::NotATerminal(NOT_A_TERMINAL))
         );
         assert!(out.is_empty());
         let mut yes = Cursor::new(format!("{BELT_WORD}\r\n"));
@@ -194,7 +171,7 @@ mod tests {
         let mut input = Cursor::new(format!("{RAW_WORD}\n"));
         assert_eq!(
             ask_raw(&belt, false, &mut input, &mut Vec::new()).err(),
-            Some(Refusal::NotATerminal)
+            Some(Refusal::NotATerminal(NOT_A_TERMINAL))
         );
         let mut input = Cursor::new(format!("{RAW_WORD}\n"));
         assert!(ask_raw(&belt, true, &mut input, &mut Vec::new()).is_ok());
@@ -223,7 +200,7 @@ mod tests {
             )
         );
         assert_eq!(
-            Refusal::NotATerminal.to_string(),
+            Refusal::NotATerminal(NOT_A_TERMINAL).to_string(),
             "this tool moves the belt and needs an interactive terminal to type the \
              confirmation; refusing"
         );

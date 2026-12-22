@@ -4,6 +4,7 @@
 //! every entry also carries the full UUID.
 
 use fennecpace_ble::gatt::{UuidText, short_uuid};
+pub use fennecpace_ble::trace::hex;
 use fennecpace_ftms::uuid as ftms;
 
 // Unverified against Assigned Numbers: the labels below that are not constants of
@@ -108,18 +109,6 @@ pub fn display(uuid: u128) -> String {
 #[must_use]
 pub fn is_text(uuid: u128) -> bool {
     short_uuid(uuid).is_some_and(|s| TEXT_VALUES.contains(&s))
-}
-
-/// Lower-case hex without separators. Empty input gives an empty string.
-#[must_use]
-pub fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
-    for b in bytes {
-        // Writing to a String cannot fail.
-        let _ = write!(out, "{b:02x}");
-    }
-    out
 }
 
 #[cfg(test)]

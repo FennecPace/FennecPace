@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use crate::gatt::{UuidText, short_uuid};
+
 /// Lines kept.
 pub const CAPACITY: usize = 4000;
 
@@ -233,12 +235,9 @@ pub fn hex(bytes: &[u8]) -> String {
 /// UUID otherwise.
 #[must_use]
 pub fn short(uuid: u128) -> String {
-    const BASE: u128 = 0x0000_0000_0000_1000_8000_0080_5f9b_34fb;
-    const MASK: u128 = 0xffff_0000_ffff_ffff_ffff_ffff_ffff_ffff;
-    if uuid & MASK == BASE {
-        format!("0x{:04x}", (uuid >> 96) & 0xffff)
-    } else {
-        uuid::Uuid::from_u128(uuid).to_string()
+    match short_uuid(uuid) {
+        Some(short) => format!("0x{short:04x}"),
+        None => UuidText(uuid).to_string(),
     }
 }
 
@@ -247,7 +246,7 @@ pub fn short(uuid: u128) -> String {
 /// check report does.
 #[must_use]
 pub fn names_one_device(uuid: u128) -> bool {
-    matches!(short(uuid).as_str(), "0x2a23" | "0x2a25")
+    matches!(short_uuid(uuid), Some(0x2A23 | 0x2A25))
 }
 
 #[cfg(test)]

@@ -16,6 +16,36 @@ pub enum Selection {
     Several(Vec<usize>),
 }
 
+impl Selection {
+    /// Why no device of `devices` was chosen, in words; `None` when one was. `filter` is the one
+    /// [`select`] was given.
+    #[must_use]
+    pub fn refusal(&self, devices: &[Advertisement], filter: Option<&str>) -> Option<String> {
+        match self {
+            Self::Chosen(_) => None,
+            Self::NoFtms => Some(
+                "no device advertises the Fitness Machine Service; pick one with --device"
+                    .to_owned(),
+            ),
+            Self::NotFound => Some(format!(
+                "no device matches --device {:?}",
+                filter.unwrap_or_default()
+            )),
+            Self::Several(list) => {
+                let names: Vec<String> = list
+                    .iter()
+                    .filter_map(|&i| devices.get(i))
+                    .map(|d| format!("{} ({})", d.name.as_deref().unwrap_or("no name"), d.address))
+                    .collect();
+                Some(format!(
+                    "several candidates, pick one with --device: {}",
+                    names.join(", ")
+                ))
+            }
+        }
+    }
+}
+
 /// Keeps one entry per address (several adapters may see the same device), the one with the
 /// strongest signal; order follows first appearance.
 fn dedupe(devices: &[Advertisement], candidates: impl Iterator<Item = usize>) -> Vec<usize> {
@@ -128,6 +158,28 @@ mod tests {
             dev(1, "AA:BB", None, true, Some(-50)),
         ];
         assert_eq!(select(&d, None), Selection::Chosen(1));
+    }
+
+    #[test]
+    fn a_refusal_says_why_and_lists_the_candidates() {
+        let d = [
+            dev(0, "A", Some("Belt"), true, None),
+            dev(0, "B", None, true, None),
+        ];
+        let refusal = |filter| select(&d, filter).refusal(&d, filter);
+        assert_eq!(refusal(Some("belt")), None);
+        assert_eq!(
+            refusal(None).as_deref(),
+            Some("several candidates, pick one with --device: Belt (A), no name (B)")
+        );
+        assert_eq!(
+            refusal(Some("x")).as_deref(),
+            Some("no device matches --device \"x\"")
+        );
+        assert_eq!(
+            Selection::NoFtms.refusal(&[], None).as_deref(),
+            Some("no device advertises the Fitness Machine Service; pick one with --device")
+        );
     }
 
     #[test]

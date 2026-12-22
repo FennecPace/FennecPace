@@ -1,6 +1,6 @@
 //! UTC timestamps from `SystemTime`, without a date library.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A UTC time in the two forms the tool uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -9,6 +9,12 @@ pub struct UtcTime {
     pub iso: String,
     /// `YYYYMMDD-HHMMSS`, for file names.
     pub compact: String,
+}
+
+/// Whole milliseconds of a duration, saturating at `u64::MAX`.
+#[must_use]
+pub fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Formats a system time as UTC. Times before 1970 are shown as 1970-01-01T00:00:00Z.
@@ -34,7 +40,8 @@ pub fn utc_secs(secs: u64) -> UtcTime {
 /// Days since 1970-01-01 to (year, month, day), proleptic Gregorian calendar. Uses the
 /// era-based method published by Howard Hinnant ("chrono-Compatible Low-Level Date
 /// Algorithms"), restricted to non-negative day counts.
-fn civil_from_days(days: u64) -> (u64, u64, u64) {
+#[must_use]
+pub fn civil_from_days(days: u64) -> (u64, u64, u64) {
     let z = days + 719_468;
     let era = z / 146_097;
     let doe = z - era * 146_097;

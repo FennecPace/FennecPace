@@ -6,6 +6,7 @@
 //! reads and writes per device; so unlike the Android table this one lists no descriptor.
 
 use super::Config;
+use crate::gatt::{UuidText, expand};
 use crate::rsc;
 
 /// Running Speed and Cadence service, assigned number.
@@ -146,14 +147,7 @@ impl Chr {
 /// A 16-bit assigned number as the 128-bit UUID string BlueZ takes.
 #[must_use]
 pub fn uuid_string(short: u16) -> String {
-    format!("0000{short:04x}-0000-1000-8000-00805f9b34fb")
-}
-
-/// A 16-bit assigned number as a 128-bit UUID on the Bluetooth base UUID
-/// `0000xxxx-0000-1000-8000-00805F9B34FB`.
-#[must_use]
-pub const fn uuid128(short: u16) -> u128 {
-    0x0000_0000_0000_1000_8000_0080_5F9B_34FB | ((short as u128) << 96)
+    UuidText(expand(short)).to_string()
 }
 
 /// "0x2A53" for a characteristic in notes.

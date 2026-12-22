@@ -17,6 +17,7 @@ use super::server::{
 };
 use super::table::{self, Chr, Service, uuid_string};
 use super::{Config, PeripheralState, Signal};
+use crate::gatt::expand;
 use crate::rsc;
 
 const WATCH: &str = "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_01";
@@ -27,6 +28,13 @@ fn config() -> Config {
     Config {
         software_revision: "0.1.0".to_owned(),
     }
+}
+
+/// The Set Cumulative Value request for this total, 1/10 m.
+fn set_cumulative_value(total: u32) -> Vec<u8> {
+    let mut request = vec![rsc::OP_SET_CUMULATIVE_VALUE];
+    request.extend_from_slice(&total.to_le_bytes());
+    request
 }
 
 fn started() -> Server {
@@ -134,10 +142,10 @@ fn uuids_are_written_in_full() {
     assert_eq!(uuid_string(0x1814), "00001814-0000-1000-8000-00805f9b34fb");
     assert_eq!(uuid_string(0x2A53), "00002a53-0000-1000-8000-00805f9b34fb");
     assert_eq!(table::short(Chr::ControlPoint), "0x2A55");
-    assert_eq!(table::uuid128(0x1814), rsc::SERVICE_UUID);
-    assert_eq!(table::uuid128(0x2A55), rsc::CONTROL_POINT_UUID);
+    assert_eq!(expand(0x1814), rsc::SERVICE_UUID);
+    assert_eq!(expand(0x2A55), rsc::CONTROL_POINT_UUID);
     assert_eq!(
-        format!("{:032x}", table::uuid128(0x180A)),
+        format!("{:032x}", expand(0x180A)),
         uuid_string(0x180A).replace('-', "")
     );
 }
@@ -323,7 +331,7 @@ fn set_cumulative_value_is_answered_and_applied() {
     let mut server = ready_for_control();
     let now = Instant::now();
     server.send(&[0x02, 0, 0, 0, 100, 0, 0, 0], now);
-    let request = rsc::ControlRequest::SetCumulativeValue(1000).encode();
+    let request = set_cumulative_value(1000);
     assert_eq!(
         server.write(Chr::ControlPoint, &request, at(WATCH), now),
         Ok(())
@@ -470,7 +478,7 @@ fn the_shifted_total_is_held_inside_uint32() {
     let now = Instant::now();
     // Set to the top, then a larger total: held at u32::MAX, no rollover.
     let mut server = ready_for_control();
-    let top = rsc::ControlRequest::SetCumulativeValue(u32::MAX).encode();
+    let top = set_cumulative_value(u32::MAX);
     assert_eq!(
         server.write(Chr::ControlPoint, &top, at(WATCH), now),
         Ok(())
@@ -482,7 +490,7 @@ fn the_shifted_total_is_held_inside_uint32() {
     // Set to 0 after a large total, then a smaller one: held at 0.
     let mut server = ready_for_control();
     server.send(&[0x02, 0, 0, 0, 0, 0, 0, 0x10], now);
-    let zero = rsc::ControlRequest::SetCumulativeValue(0).encode();
+    let zero = set_cumulative_value(0);
     assert_eq!(
         server.write(Chr::ControlPoint, &zero, at(WATCH), now),
         Ok(())
@@ -496,7 +504,7 @@ fn the_shifted_total_is_held_inside_uint32() {
 #[test]
 fn values_without_a_whole_total_pass_unchanged() {
     let mut server = ready_for_control();
-    let set = rsc::ControlRequest::SetCumulativeValue(500).encode();
+    let set = set_cumulative_value(500);
     assert_eq!(
         server.write(Chr::ControlPoint, &set, at(WATCH), Instant::now()),
         Ok(())

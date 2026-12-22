@@ -80,7 +80,8 @@
 //!
 //! ```text
 //! session_start   tool, version, os, arch, source "bluetooth"|"simulator", simulator_profile,
-//!                 device { name, address, id }, caps { max_speed_raw, max_incline_raw },
+//!                 device { name, address, id }, link { mtu, mtu_refused, scan_errors[] } or
+//!                 null for the simulator, caps { max_speed_raw, max_incline_raw },
 //!                 flags { raw, script, watchdog_ms, response_timeout_ms }, log, started_at_utc
 //! subscribe       characteristic, error                 connect sequence
 //! read            characteristic, hex, error            connect sequence
@@ -121,6 +122,9 @@
 //! stop_sequence   outcome "machine_stop_confirmed"|"stop_on_console"|"timed_out"|
 //!                 "link_lost"|"not_connected"
 //! session_end     reason, detail, stop_outcome, exit_code
+//! bluetooth       after session_end, not for the simulator: notes[] { step, message } on how
+//!                 the link ended, trace[] one line per step of the Bluetooth layer from the
+//!                 adapter scan on (the newest 500), addresses removed
 //! ```
 
 pub mod args;

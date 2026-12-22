@@ -57,9 +57,10 @@ use windows::core::{GUID, IInspectable, Ref};
 
 use super::errors::{self, Step, state_for_bluetooth_error, state_for_hresult};
 use super::handle::Command;
-use super::server::{Effect, Request, Server, WriteKind};
-use super::table::{Chr, Service, uuid128};
+use super::server::{Effect, Request, Server, WriteKind, yes_no};
+use super::table::{Chr, Service};
 use super::{Config, PeripheralState, Report};
+use crate::gatt::expand;
 
 /// How long after an "aborted" the pod reads the advertisement's status again. Windows reports
 /// "aborted" right after the request and "started" within a few hundred milliseconds (seen on
@@ -130,13 +131,7 @@ pub(super) async fn run(
     for (_, (session, token)) in lock(&shared.sessions).drain() {
         let _ = session.RemoveSessionStatusChanged(token);
     }
-    let mut server = shared.server();
-    server.end(end);
-    for effect in server.take() {
-        if let Effect::Signal(signal) = effect {
-            report(signal);
-        }
-    }
+    shared.server().finish(end, report);
 }
 
 /// A WinRT failure of `step`: noted, and the state to end with.
@@ -248,7 +243,7 @@ impl Pod {
         radio_token: i64,
     ) -> Result<Self, PeripheralState> {
         let created =
-            GattServiceProvider::CreateAsync(GUID::from_u128(uuid128(Service::Rsc.uuid16())))
+            GattServiceProvider::CreateAsync(GUID::from_u128(expand(Service::Rsc.uuid16())))
                 .map_err(|e| failed(shared, Step::Application, &e))?
                 .await
                 .map_err(|e| failed(shared, Step::Application, &e))?;
@@ -320,7 +315,7 @@ impl Pod {
                 .SetWriteProtectionLevel(GattProtectionLevel::Plain)
                 .map_err(|e| fail(&e))?;
             let result = service
-                .CreateCharacteristicAsync(GUID::from_u128(uuid128(chr.uuid16())), &parameters)
+                .CreateCharacteristicAsync(GUID::from_u128(expand(chr.uuid16())), &parameters)
                 .map_err(|e| fail(&e))?
                 .await
                 .map_err(|e| fail(&e))?;
@@ -541,10 +536,11 @@ impl Pod {
             // Stopped by the system, not by the pod (which clears `advertising` first).
             self.advertising = false;
             self.out = false;
-            shared.server().note("advertising stopped by the system");
-            return Some(PeripheralState::Unavailable(
-                errors::ADVERTISING_REFUSED.to_owned(),
-            ));
+            return Some(
+                shared
+                    .server()
+                    .advertisement_released("advertising stopped by the system"),
+            );
         }
         None
     }
@@ -808,8 +804,4 @@ fn bytes(buffer: &IBuffer) -> windows::core::Result<Vec<u8>> {
     let mut out = vec![0; length];
     reader.ReadBytes(&mut out)?;
     Ok(out)
-}
-
-fn yes_no(value: bool) -> &'static str {
-    if value { "yes" } else { "no" }
 }

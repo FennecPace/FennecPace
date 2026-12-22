@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use fennecpace_scan::cli::Options;
 use fennecpace_scan::sim::Profile;
 
 use crate::num::{kmh, parse_incline, parse_speed, pct};
@@ -113,16 +114,6 @@ pub enum Parsed {
     Version,
 }
 
-fn seconds(name: &str, value: &str, min: u64, max: u64) -> Result<Duration, String> {
-    let secs: u64 = value
-        .parse()
-        .map_err(|_| format!("{name} needs whole seconds, got {value:?}"))?;
-    if !(min..=max).contains(&secs) {
-        return Err(format!("{name} must be {min} to {max} seconds, got {secs}"));
-    }
-    Ok(Duration::from_secs(secs))
-}
-
 /// Parses the arguments after the program name. Accepts `--name value` and `--name=value`.
 ///
 /// # Errors
@@ -134,35 +125,19 @@ where
     S: Into<String>,
 {
     let mut out = Args::default();
-    let mut it = args.into_iter().map(Into::into).peekable();
-    while let Some(arg) = it.next() {
-        let (name, inline) = match arg.split_once('=') {
-            Some((n, v)) if n.starts_with("--") => (n.to_owned(), Some(v.to_owned())),
-            _ => (arg.clone(), None),
-        };
-        let value = |it: &mut std::iter::Peekable<_>| -> Result<String, String> {
-            match inline.clone() {
-                Some(v) => Ok(v),
-                None => it.next().ok_or_else(|| format!("{name} needs a value")),
-            }
-        };
+    let mut options = Options::new(args);
+    while let Some(name) = options.next_name() {
         match name.as_str() {
             "-h" | "--help" => return Ok(Parsed::Help),
             "-V" | "--version" => return Ok(Parsed::Version),
-            "--device" => out.device = Some(value(&mut it)?),
-            "--adapter" => {
-                let v = value(&mut it)?;
-                out.adapter = Some(
-                    v.parse()
-                        .map_err(|_| format!("--adapter needs an index, got {v:?}"))?,
-                );
-            }
-            "--scan" => out.scan = seconds("--scan", &value(&mut it)?, 1, MAX_SCAN_SECS)?,
+            "--device" => out.device = Some(options.value()?),
+            "--adapter" => out.adapter = Some(options.index()?),
+            "--scan" => out.scan = options.seconds(1, MAX_SCAN_SECS)?,
             "--watchdog" => {
-                out.watchdog = seconds("--watchdog", &value(&mut it)?, 1, MAX_WATCHDOG_SECS)?;
+                out.watchdog = options.seconds(1, MAX_WATCHDOG_SECS)?;
             }
             "--max-speed" => {
-                let v = parse_speed(&value(&mut it)?).map_err(|e| format!("--max-speed: {e}"))?;
+                let v = parse_speed(&options.value()?).map_err(|e| format!("--max-speed: {e}"))?;
                 if v > LIMIT_MAX_SPEED {
                     return Err(format!(
                         "--max-speed is at most {} km/h",
@@ -173,7 +148,7 @@ where
             }
             "--max-incline" => {
                 let v =
-                    parse_incline(&value(&mut it)?).map_err(|e| format!("--max-incline: {e}"))?;
+                    parse_incline(&options.value()?).map_err(|e| format!("--max-incline: {e}"))?;
                 if v > LIMIT_MAX_INCLINE {
                     return Err(format!(
                         "--max-incline is at most {} %",
@@ -182,25 +157,11 @@ where
                 }
                 out.max_incline = v;
             }
-            "--raw" if inline.is_none() => out.raw = true,
-            "--script" => out.script = Some(PathBuf::from(value(&mut it)?)),
-            "--log" => out.log = Some(PathBuf::from(value(&mut it)?)),
-            "--simulate" => {
-                let name = match inline {
-                    Some(v) => Some(v),
-                    None => it.next_if(|next: &String| !next.starts_with('-')),
-                };
-                out.simulate = Some(match name {
-                    None => Profile::FullControl,
-                    Some(n) => Profile::parse(&n).ok_or_else(|| {
-                        format!(
-                            "unknown simulator profile {n:?}; use one of: {}",
-                            Profile::ALL.map(Profile::name).join(", ")
-                        )
-                    })?,
-                });
-            }
-            _ => return Err(format!("unknown option {arg:?}")),
+            "--raw" if options.is_switch() => out.raw = true,
+            "--script" => out.script = Some(PathBuf::from(options.value()?)),
+            "--log" => out.log = Some(PathBuf::from(options.value()?)),
+            "--simulate" => out.simulate = Some(options.profile()?),
+            _ => return Err(options.unknown()),
         }
     }
     Ok(Parsed::Run(out))

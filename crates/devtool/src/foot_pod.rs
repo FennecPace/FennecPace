@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fennecpace_ble::peripheral::{PeripheralState, Signal};
 use fennecpace_ble::rsc::{self, Measurement};
+use fennecpace_scan::cli::Options;
 use fennecpace_scan::time::utc_secs;
 
 use crate::num::{kmh, parse_speed};
@@ -71,20 +72,12 @@ where
     S: Into<String>,
 {
     let mut speed = DEFAULT_SPEED;
-    let mut it = args.into_iter().map(Into::into);
-    while let Some(arg) = it.next() {
-        let (name, inline) = match arg.split_once('=') {
-            Some((n, v)) if n.starts_with("--") => (n.to_owned(), Some(v.to_owned())),
-            _ => (arg.clone(), None),
-        };
+    let mut options = Options::new(args);
+    while let Some(name) = options.next_name() {
         match name.as_str() {
             "-h" | "--help" => return Ok(Parsed::Help),
             "--speed" => {
-                let text = match inline {
-                    Some(v) => v,
-                    None => it.next().ok_or("--speed needs a value")?,
-                };
-                let value = parse_speed(&text).map_err(|e| format!("--speed: {e}"))?;
+                let value = parse_speed(&options.value()?).map_err(|e| format!("--speed: {e}"))?;
                 if !(MIN_SPEED..=MAX_SPEED).contains(&value) {
                     return Err(format!(
                         "--speed must be {} to {} km/h, got {}",
@@ -95,7 +88,7 @@ where
                 }
                 speed = value;
             }
-            _ => return Err(format!("unknown option {arg:?}")),
+            _ => return Err(options.unknown()),
         }
     }
     Ok(Parsed::Run(speed))
