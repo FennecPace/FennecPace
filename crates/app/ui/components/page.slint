@@ -80,7 +80,11 @@ export component ScrollColumn {
     in property <length> inner-spacing: Theme.space-md;
     in property <length> inner-padding: 0;
     in-out property <length> content-y <=> flick.content-y;
+    // The content takes the whole height where there is room to spare (an item that stretches
+    // grows), and scrolls only once it is at its smallest.
+    in property <bool> fill;
     out property <length> content-height: column.preferred-height;
+    property <length> laid-out-height: root.fill ? max(column.min-height, root.height) : column.preferred-height;
 
     min-width: 0;
     min-height: 0;
@@ -96,12 +100,13 @@ export component ScrollColumn {
         y: 0;
         width: root.width + Theme.space-sm;
         height: root.height;
-        content-height: column.preferred-height;
+        content-height: root.laid-out-height;
         content-width: self.width;
 
         column := VerticalLayout {
             x: 0;
             width: root.width;
+            height: root.laid-out-height;
             padding: root.inner-padding;
             spacing: root.inner-spacing;
             @children

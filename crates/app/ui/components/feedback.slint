@@ -148,7 +148,8 @@ export component Sheet inherits Rectangle {
 
 // A sheet over a page: the dimmed cover, the sheet's place (at the bottom of a phone, centred on
 // a desktop) and the keyboard. The child is the `Sheet`, or a component with one in it. It
-// covers its parent and stands under an `if`: opening is creating.
+// covers its parent and stands under an `if`: opening is creating. The phone's on-screen
+// keyboard lifts the sheet, so the field being typed into stays in view.
 //
 // Keyboard (only while `Theme.keyboard-nav`, so never during a run, where the shortcut scope
 // keeps the focus): the focus goes into the sheet when it opens, Tab and Shift+Tab stay in it,
@@ -168,6 +169,9 @@ export component SheetOverlay inherits Rectangle {
     in property <length> margin: Theme.space-page;
     in property <bool> fill-height;
     in property <bool> covered;
+    // How much of the overlay the on-screen keyboard covers: the sheet stands above it.
+    property <length> under-keyboard: Theme.keyboard-top <= 0px ? 0px
+        : clamp(root.absolute-position.y + root.height - Theme.keyboard-top, 0px, root.height);
     out property <length> sheet-width: min(root.width - 2 * root.margin, root.max-sheet-width);
     callback escaped();
 
@@ -219,7 +223,7 @@ export component SheetOverlay inherits Rectangle {
             x: 0;
             y: 0;
             width: root.width;
-            height: root.height;
+            height: root.height - root.under-keyboard;
             alignment: root.fill-height ? stretch : root.compact ? end : center;
             padding: root.margin;
             padding-left: (root.width - root.sheet-width) / 2;

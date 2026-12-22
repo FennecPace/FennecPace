@@ -576,90 +576,91 @@ export component DetailColumn inherits ScrollColumn {
 }
 
 // Run detail on a wide window: summary in one row, a large chart taking the free height, and
-// under it the laps next to the time in zones. The lap list scrolls beyond `lap-rows` rows.
-export component DetailWide {
+// under it the laps next to the time in zones. The lap list scrolls beyond `lap-rows` rows, the
+// whole column where the window is too low for all of it.
+export component DetailWide inherits ScrollColumn {
     callback replay-open();
     in property <RunDetail> detail;
     in property <[HrZone]> hr-zones;
     in property <bool> hr-zones-enabled;
-    in property <int> lap-rows: 8;
+    // Fewer on a lower window, so that all of it fits without scrolling the column.
+    property <int> lap-rows: Theme.window-height / Theme.zoom >= 1100px ? 8 : 5;
 
     property <bool> zones: root.detail.zone-times.length > 0;
     callback delete();
     callback export();
 
-    VerticalLayout {
+    fill: true;
+    inner-spacing: Theme.gap;
+
+    DetailTitle {
+        title: root.detail.title;
+        detail: root.detail;
+        times: true;
+        delete => {
+            root.delete();
+        }
+        export => {
+            root.export();
+        }
+        replay => {
+            root.replay-open();
+        }
+    }
+
+    RunStats {
+        detail: root.detail;
+        columns: 8;
+    }
+
+    RunDetailChart {
+        vertical-stretch: 1;
+        min-height: 5 * Theme.row-height;
+        font-size: Theme.font-body;
+        detail: root.detail;
+        zone-bounds: root.hr-zones;
+        zones-enabled: root.hr-zones-enabled;
+    }
+
+    if root.detail.plan.length > 0: RunPlan {
+        vertical-stretch: 0;
+        detail: root.detail;
+    }
+
+    HorizontalLayout {
         spacing: Theme.gap;
+        vertical-stretch: 0;
 
-        DetailTitle {
-            title: root.detail.title;
-            detail: root.detail;
-            times: true;
-            delete => {
-                root.delete();
-            }
-            export => {
-                root.export();
-            }
-            replay => {
-                root.replay-open();
-            }
-        }
+        Panel {
+            title: "Laps";
+            note: "\{root.detail.laps.length}";
+            horizontal-stretch: 1;
 
-        RunStats {
-            detail: root.detail;
-            columns: 8;
-        }
+            ScrollColumn {
+                inner-spacing: 0;
+                // Header and up to `lap-rows` laps; more laps scroll.
+                height: (min(root.lap-rows, max(1, root.detail.laps.length)) + 1) * LapColumns.row;
 
-        RunDetailChart {
-            vertical-stretch: 1;
-            min-height: 8 * Theme.row-height;
-            font-size: Theme.font-body;
-            detail: root.detail;
-            zone-bounds: root.hr-zones;
-            zones-enabled: root.hr-zones-enabled;
-        }
-
-        if root.detail.plan.length > 0: RunPlan {
-            vertical-stretch: 0;
-            detail: root.detail;
-        }
-
-        HorizontalLayout {
-            spacing: Theme.gap;
-            vertical-stretch: 0;
-
-            Panel {
-                title: "Laps";
-                note: "\{root.detail.laps.length}";
-                horizontal-stretch: 1;
-
-                ScrollColumn {
-                    inner-spacing: 0;
-                    // Header and up to `lap-rows` laps; more laps scroll.
-                    height: (min(root.lap-rows, max(1, root.detail.laps.length)) + 1) * LapColumns.row;
-
-                    LapTable {
-                        laps: root.detail.laps;
-                    }
-                }
-
-                Rectangle {
-                    vertical-stretch: 1;
+                LapTable {
+                    laps: root.detail.laps;
                 }
             }
 
-            if root.zones: Panel {
-                title: "Time in zones";
-                horizontal-stretch: 1;
+            Rectangle {
+                vertical-stretch: 1;
+            }
+        }
 
-                ZoneSummary {
-                    zones: root.detail.zone-times;
-                }
+        if root.zones: Panel {
+            title: "Time in zones";
+            horizontal-stretch: 1;
 
-                Rectangle {
-                    vertical-stretch: 1;
-                }
+            ZoneSummary {
+                zones: root.detail.zone-times;
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
             }
         }
     }

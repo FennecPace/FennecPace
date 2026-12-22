@@ -73,6 +73,12 @@ export component AppWindow inherits Window {
         app.go-back()
     }
 
+    // The keyboard lies over the window, which keeps its size.
+    property <length> keyboard-top: root.virtual-keyboard-size.height > 0 ? root.virtual-keyboard-position.y : 0px;
+    changed keyboard-top => {
+        Theme.keyboard-top = root.keyboard-top;
+    }
+
     changed width => {
         Theme.phone-layout = self.width < Theme.phone-breakpoint;
     }
