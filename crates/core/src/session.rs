@@ -259,6 +259,35 @@ pub fn average_pace(time: Duration, distance: Distance) -> Option<Pace> {
     ))
 }
 
+/// What a machine's running total rose by while it was watched. Backwards is a new baseline, as
+/// for the distance of a [`Recorder`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rise {
+    last: Option<u32>,
+    sum: u32,
+}
+
+impl Rise {
+    /// The machine reports `total` now; `None`: it does not say.
+    pub const fn report(&mut self, total: Option<u32>) {
+        if let Some(now) = total {
+            if let Some(before) = self.last {
+                self.sum = self.sum.saturating_add(now.saturating_sub(before));
+            }
+            self.last = total;
+        }
+    }
+
+    /// The sum so far; `None` if the machine never reported a total.
+    #[must_use]
+    pub const fn total(&self) -> Option<u32> {
+        match self.last {
+            Some(_) => Some(self.sum),
+            None => None,
+        }
+    }
+}
+
 /// Records one run. See the module docs.
 #[derive(Debug, Clone)]
 pub struct Recorder {
@@ -374,8 +403,22 @@ impl Recorder {
 
     /// Closes the current lap now (Lap button, or a workout step ended). Returns `None` when the
     /// lap would be empty (no time and no distance), for example on a double press.
+    ///
+    /// A step that ends in the tick auto lap closed a lap in is that lap: it becomes the step's,
+    /// with the metres that were over.
     pub fn lap(&mut self, trigger: LapTrigger) -> Option<Lap> {
         let distance = self.config.correction.apply(self.raw_distance);
+        if trigger == LapTrigger::Step
+            && self.active_time == self.lap_start_time
+            && let Some(last) = self.laps.last_mut()
+            && last.trigger == LapTrigger::Auto
+        {
+            let over = distance.saturating_sub(self.lap_start_distance);
+            last.trigger = trigger;
+            last.distance = Distance::from_metres(last.distance.metres().saturating_add(over));
+            self.lap_start_distance = distance;
+            return Some(*last);
+        }
         if self.active_time == self.lap_start_time && distance == self.lap_start_distance {
             return None;
         }
@@ -543,6 +586,38 @@ mod tests {
             auto.first().map(|l| (l.distance.metres(), l.time)),
             Some((1000, Duration::from_secs(250)))
         );
+    }
+
+    #[test]
+    fn a_step_that_ends_with_an_auto_lap_is_one_lap() {
+        for end in [1000, 1002] {
+            let mut r = free_run();
+            r.tick(SEC, &at(0));
+            r.tick(SEC, &at(998));
+            assert!(r.tick(SEC, &at(end)).is_some());
+            let step = r.lap(LapTrigger::Step);
+            assert_eq!(
+                step.map(|l| (l.index, l.trigger, l.distance.metres())),
+                Some((0, LapTrigger::Step, end))
+            );
+            assert_eq!(r.laps().len(), 1);
+            // The next lap starts where the step ended.
+            let next = r.tick(SEC, &at(end + 1000));
+            assert_eq!(next.map(|l| l.distance.metres()), Some(1000));
+        }
+    }
+
+    #[test]
+    fn a_rise_counts_from_the_first_report_and_through_a_reset() {
+        let mut rise = Rise::default();
+        rise.report(None);
+        assert_eq!(rise.total(), None);
+        for (report, total) in [(300, 0), (310, 10), (0, 10), (5, 15), (u32::MAX, u32::MAX)] {
+            rise.report(Some(report));
+            assert_eq!(rise.total(), Some(total), "{report}");
+        }
+        rise.report(None);
+        assert_eq!(rise.total(), Some(u32::MAX));
     }
 
     #[test]

@@ -596,7 +596,12 @@ impl Engine {
         if self.plan.repeat_position(cursor).is_none() {
             return Err(CommandError::NotInRepeat);
         }
+        let next = self.plan.next(cursor);
         if self.plan.add_round(cursor) {
+            if self.plan.next(cursor) != next {
+                // Another step comes now than the one announced.
+                self.progress.announced = false;
+            }
             Ok(())
         } else {
             Err(CommandError::Overflow)

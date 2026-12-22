@@ -130,6 +130,33 @@ pub struct TreadmillData {
 }
 
 impl TreadmillData {
+    /// This record with everything `later` holds, `later` winning: how the parts of one record
+    /// split over several notifications are put together.
+    #[must_use]
+    pub fn with(self, later: Self) -> Self {
+        Self {
+            instantaneous_speed: later.instantaneous_speed.or(self.instantaneous_speed),
+            average_speed: later.average_speed.or(self.average_speed),
+            total_distance: later.total_distance.or(self.total_distance),
+            inclination: later.inclination.or(self.inclination),
+            elevation_gain: later.elevation_gain.or(self.elevation_gain),
+            instantaneous_pace: later.instantaneous_pace.or(self.instantaneous_pace),
+            average_pace: later.average_pace.or(self.average_pace),
+            energy: later.energy.or(self.energy),
+            heart_rate: later.heart_rate.or(self.heart_rate),
+            metabolic_equivalent: later.metabolic_equivalent.or(self.metabolic_equivalent),
+            elapsed_time: later.elapsed_time.or(self.elapsed_time),
+            remaining_time: later.remaining_time.or(self.remaining_time),
+            force_and_power: later.force_and_power.or(self.force_and_power),
+        }
+    }
+
+    /// Whether more parts of this record follow (*More Data*): the speed comes with the last.
+    #[must_use]
+    pub const fn more_follows(&self) -> bool {
+        self.instantaneous_speed.is_none()
+    }
+
     /// Decodes one notification, fields strictly in specification order. Octets after the last
     /// announced field are ignored.
     ///
