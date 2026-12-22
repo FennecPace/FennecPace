@@ -78,7 +78,6 @@ export global Connection {
     // Where `heart-rate` comes from, plain words ("chest strap", "treadmill"); empty when 0.
     in property <string> heart-rate-source: "chest strap";
     // One sentence on the heart-rate source for the Devices details.
-    in property <string> heart-rate-detail: "Chest strap: connected.";
 
     in property <Capabilities> capabilities: {
         known: true,
@@ -98,7 +97,6 @@ export global Connection {
     in property <string> last-machine-note;
     in property <ControlResult> control-result: ControlResult.granted;
     // Extra line under the control result, preformatted ("granted · 80 00 01").
-    in property <string> control-detail: "Response 80 00 01";
     // Commands to the connected treadmill although it refuses control.
     in property <DespiteRefusal> despite-refusal: DespiteRefusal.no;
 
@@ -166,6 +164,9 @@ export global Run {
     // screen then turns those controls off and says the value is set on the console.
     in property <bool> speed-writable: true;
     in property <bool> incline-writable: true;
+    // The target is as high as the limits allow; plus is then off.
+    in property <bool> speed-at-limit: false;
+    in property <bool> incline-at-limit: false;
     // Stop was held while the treadmill could not be reached. The host sends it as soon as it
     // can, before the reconnect confirmation (the one exception to the rule that nothing is written after a
     // reconnect until the user confirms), if that is
@@ -748,6 +749,8 @@ export global Settings {
     in property <UnitSystem> units: UnitSystem.metric;
     in property <AutoLap> auto-lap: AutoLap.one-km;
     in property <int> auto-lap-custom-m: 400;
+    in property <bool> auto-lap-can-lower: true;
+    in property <bool> auto-lap-can-raise: true;
     in property <bool> lap-sound: true;
     in property <bool> auto-lap-in-workouts: false;
     in property <bool> countdown-beeps: true;
@@ -849,6 +852,7 @@ export global Settings {
 
     callback set-units(UnitSystem);
     callback set-auto-lap(AutoLap);
+    callback change-custom-lap(/* metres */ int);
     callback set-option(SettingOption, bool);
     // Requests a change by a step; the core clamps to the machine range.
     callback change-cap-speed(/* 0.01 km/h */ int);
@@ -1302,7 +1306,6 @@ export global Check {
 export global Troubleshooting {
     // "Record session logs" is on.
     in property <bool> recording: false;
-    callback set-recording(bool);
     // What the run screen's chip shows.
     in property <LogStatus> status: LogStatus.off;
     in property <bool> exporting: false;

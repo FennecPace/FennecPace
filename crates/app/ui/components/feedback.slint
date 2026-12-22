@@ -85,7 +85,12 @@ export component Scrim inherits Rectangle {
     background: Theme.scrim;
     accessible-role: none;
 
-    TouchArea { }
+    // The wheel stops here too, so nothing behind scrolls.
+    TouchArea {
+        scroll-event(event) => {
+            accept
+        }
+    }
 
     if root.takes-focus: FocusScope {
         focus-on-click: false;
@@ -138,6 +143,109 @@ export component Sheet inherits Rectangle {
         }
 
         @children
+    }
+}
+
+// A sheet over a page: the dimmed cover, the sheet's place (at the bottom of a phone, centred on
+// a desktop) and the keyboard. The child is the `Sheet`, or a component with one in it. It
+// covers its parent and stands under an `if`: opening is creating.
+//
+// Keyboard (only while `Theme.keyboard-nav`, so never during a run, where the shortcut scope
+// keeps the focus): the focus goes into the sheet when it opens, Tab and Shift+Tab stay in it,
+// Escape asks for `escaped`, and no key reaches what lies behind.
+//   compact          at the bottom, as on a phone
+//   max-sheet-width  the sheet's width where the window has room; `sheet-width` (out) is in use
+//   margin           kept free around the sheet
+//   fill-height      the sheet takes the whole height it is given
+//   covered          another sheet lies over this one; the focus comes back when it goes
+//   escaped()        what the sheet's Cancel, Keep or Close does
+//
+//     if root.asking: SheetOverlay { compact: root.compact; escaped => { root.keep(); }
+//         Sheet { title: "Delete all runs?"; ... } }
+export component SheetOverlay inherits Rectangle {
+    in property <bool> compact;
+    in property <length> max-sheet-width: 520px * Theme.zoom;
+    in property <length> margin: Theme.space-page;
+    in property <bool> fill-height;
+    in property <bool> covered;
+    out property <length> sheet-width: min(root.width - 2 * root.margin, root.max-sheet-width);
+    callback escaped();
+
+    changed covered => {
+        if (!root.covered && Theme.keyboard-nav) {
+            first.focus();
+        }
+    }
+
+    Scrim { }
+
+    FocusScope {
+        x: 0;
+        y: 0;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+
+        key-pressed(event) => {
+            // Tab moves on; the phone's Back goes to the window.
+            if (event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.Back) {
+                return reject;
+            }
+            if (event.text == Key.Escape) {
+                root.escaped();
+            }
+            accept
+        }
+
+        // Two stops without a look, before and after the sheet's controls, close the ring.
+        first := FocusScope {
+            width: 0px;
+            height: 0px;
+            enabled: Theme.keyboard-nav;
+            focus-on-click: false;
+            init => {
+                self.focus();
+            }
+            key-pressed(event) => {
+                if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) {
+                    last.focus();
+                    return accept;
+                }
+                reject
+            }
+        }
+
+        // At a place of its own, so the sheet never sizes the page under it.
+        VerticalLayout {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            alignment: root.fill-height ? stretch : root.compact ? end : center;
+            padding: root.margin;
+            padding-left: (root.width - root.sheet-width) / 2;
+            padding-right: self.padding-left;
+
+            @children
+        }
+
+        last := FocusScope {
+            width: 0px;
+            height: 0px;
+            enabled: Theme.keyboard-nav;
+            focus-on-click: false;
+            focus-gained(reason) => {
+                if (reason == FocusReason.tab-navigation) {
+                    first.focus();
+                }
+            }
+            key-pressed(event) => {
+                if (event.text == Key.Tab && !event.modifiers.shift) {
+                    first.focus();
+                    return accept;
+                }
+                reject
+            }
+        }
     }
 }
 

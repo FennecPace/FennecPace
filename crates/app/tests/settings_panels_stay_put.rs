@@ -62,6 +62,7 @@ const TABS: [&[(&str, usize)]; 7] = [
         ("quick-speeds", 1),
         ("quick-inclines", 1),
         ("auto-lap", 1),
+        ("custom-lap-row", 1),
         ("auto-lap-in-workouts", 1),
         ("keep-screen-on", 1),
         // Where the platform can pin the app (the test switches that on).

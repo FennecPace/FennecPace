@@ -3411,12 +3411,7 @@ impl App {
             }
             UiIntent::RequestSpeedDelta(delta) => {
                 if self.can_request() {
-                    let base = self
-                        .targets
-                        .speed_goal
-                        .or(self.targets.speed)
-                        .or(self.belt.machine().measured_speed())
-                        .map_or(0, Speed::centi_kmh);
+                    let base = self.speed_step_base().map_or(0, Speed::centi_kmh);
                     let next = if self.counts_in_miles() {
                         miles::stepped(base, delta)
                     } else if self.settings.units == Units::Imperial {
@@ -3435,12 +3430,7 @@ impl App {
             }
             UiIntent::RequestInclineDelta(delta) => {
                 if self.can_request() {
-                    let base = self
-                        .targets
-                        .incline_goal
-                        .or(self.targets.incline)
-                        .or(self.belt.machine().measured_incline())
-                        .map_or(0, Incline::deci_percent);
+                    let base = self.incline_step_base().map_or(0, Incline::deci_percent);
                     let next = i64::from(base).saturating_add(i64::from(delta));
                     self.intent_to_belt(Intent::SetIncline(incline_of(next)));
                 }
@@ -3580,6 +3570,7 @@ impl App {
                 self.settings.units = units;
                 self.save();
             }
+            UiIntent::ChangeCustomLap(delta) => self.change_custom_lap(delta),
             UiIntent::SetAutoLap(choice) => {
                 self.settings.auto_lap = choice;
                 self.save();

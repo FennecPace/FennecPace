@@ -88,6 +88,8 @@ export component HeroTile inherits Panel {
     // The treadmill takes this target; false: it is set on the console only.
     in property <bool> writable: true;
     in property <bool> enabled: true;
+    // The target is the highest value the limits allow: only plus is off, minus never is.
+    in property <bool> at-limit;
     in property <int> ramp-rate;
     // Cue state of the speed (speed tile only): replaces the target part of the detail line.
     in property <SpeedNote> speed-note: SpeedNote.none;
@@ -174,7 +176,7 @@ export component HeroTile inherits Panel {
                 icon: IconName.plus;
                 kind: ButtonKind.primary;
                 tint: root.incline ? ButtonTint.incline : ButtonTint.speed;
-                enabled: root.enabled && root.writable;
+                enabled: root.enabled && root.writable && !root.at-limit;
                 label: root.incline ? "Incline up 0.5" : "Speed up 0.1";
                 clicked => { root.nudge(root.step); }
             }
@@ -819,6 +821,8 @@ export component RunNotices {
     in property <bool> stop-latched;
     // Run screen scale (desktop `kc`, 1 on the phone).
     in property <float> scale: 1;
+    // At least this high (the place the notice fills).
+    in property <length> fill-height;
     callback retry-link();
     callback end-run-and-save();
     callback keep-console-value();
@@ -852,12 +856,14 @@ export component RunNotices {
 
     VerticalLayout {
         if root.closing: Banner {
+            min-height: max(self.preferred-height, root.fill-height);
             scale: root.scale;
             title: "Ending the run" + root.more;
             text: "The belt is being stopped. FennecPace closes when that is done; Stop stays available until then.";
         }
 
         if root.show-link: Banner {
+            min-height: max(self.preferred-height, root.fill-height);
             scale: root.scale;
             tone: Tone.danger;
             title: "Connection lost. The belt may still be moving." + root.more;
@@ -939,11 +945,12 @@ component StartConfirmSheet inherits Sheet {
         wrap: word-wrap;
     }
 
-    SectionLabel { scale: root.scale; text: "Today"; }
+    SectionLabel { scale: root.scale; text: "Today"; note: "5 s per km"; }
 
     Segmented {
         label: "Today's pace offset";
-        options: ["Easier +5 s", "As planned", "Harder −5 s"];
+        // On a phone the words alone: the amount stands in the line above.
+        options: Theme.small ? ["Easier", "As planned", "Harder"] : ["Easier +5 s", "As planned", "Harder −5 s"];
         selected: root.data.today-offset-s > 0 ? 0 : root.data.today-offset-s < 0 ? 2 : 1;
         activated(i) => { root.set-today-offset(i == 0 ? 5 : i == 2 ? -5 : 0); }
     }

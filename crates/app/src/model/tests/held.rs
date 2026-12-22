@@ -291,3 +291,33 @@ fn nothing_is_written_before_the_confirmation_of_a_held_workout() {
     assert!(rig.view().notices.start_confirm.visible);
     assert!(rig.moving_writes_since(before).is_empty());
 }
+
+#[test]
+fn plus_is_off_at_the_limit_and_minus_brings_it_back() {
+    let mut rig = rig_with(Settings {
+        cap_speed: 1000,
+        cap_incline: 40,
+        ..super::rig_settings()
+    });
+    rig.ui(UiIntent::StartFreeRun);
+    rig.ui(UiIntent::RequestSpeed(990));
+    rig.ui(UiIntent::RequestIncline(35));
+    rig.advance(secs(30));
+    let run = rig.view().run;
+    assert!(!run.speed_at_limit, "one step is left");
+    assert!(!run.incline_at_limit, "one step is left");
+    rig.ui(UiIntent::RequestSpeedDelta(10));
+    rig.ui(UiIntent::RequestInclineDelta(5));
+    rig.advance(secs(10));
+    let run = rig.view().run;
+    assert_eq!((run.targets.speed, run.targets.incline), (1000, 40));
+    assert!(run.speed_at_limit);
+    assert!(run.incline_at_limit);
+    rig.ui(UiIntent::RequestSpeedDelta(-10));
+    rig.ui(UiIntent::RequestInclineDelta(-5));
+    rig.advance(secs(10));
+    let run = rig.view().run;
+    assert_eq!((run.targets.speed, run.targets.incline), (990, 35));
+    assert!(!run.speed_at_limit);
+    assert!(!run.incline_at_limit);
+}

@@ -1,0 +1,164 @@
+// The editor of the quick speed or incline buttons: pick a button, set its value, add, remove
+// or reset. It keeps no state of its own; the host answers every step with a new list.
+import { Theme } from "../../theme/tokens.slint";
+import { Format } from "../../format.slint";
+import { QuickButton, QuickEdit } from "../../types.slint";
+import { Button, ButtonKind, ButtonMetrics, ButtonSize, ButtonTint, IconName, Sheet, Stepper } from "../../components/kit.slint";
+
+export component QuickButtonsSheet inherits Sheet {
+    in property <bool> incline;
+    in property <[QuickButton]> buttons;
+    in property <QuickEdit> edit;
+    // Width of the sheet, from the window (not read from the layout).
+    in property <length> sheet-width;
+    callback select(int);
+    callback add();
+    // Steps of 0.1 km/h or mph, or 0.5 %.
+    callback step(int);
+    callback typed(string);
+    callback remove();
+    callback reset();
+    callback done();
+
+    property <int> value: root.buttons.length > root.edit.selected ? root.buttons[root.edit.selected].value : 0;
+    // Steps in "1" of the shown unit: 0.1 km/h or mph, 0.5 %.
+    property <int> coarse: root.incline ? 2 : 10;
+    property <length> coarse-w: (Theme.small ? 1 : 1.3) * Theme.height-sm;
+    // Left out on a phone, where the two pairs of buttons leave room for the number only (the
+    // sheet's text names the unit).
+    property <string> unit: Theme.small ? "" : root.incline ? " %" : " " + Format.speed-unit();
+
+    title: root.incline ? "Quick incline buttons" : "Quick speed buttons";
+    text: root.incline ? "Pick a button, then set its incline in %. Tap the value to type it." : "Pick a button, then set its speed in " + Format.speed-unit() + ". Tap the value to type it.";
+
+    // Two rows of four slots, whatever the count: the sheet keeps its size. The first
+    // free slot adds a button.
+    GridLayout {
+        spacing: Theme.space-sm * Theme.zoom;
+
+        for b[i] in root.buttons: Button {
+            row: floor(i / 4);
+            col: mod(i, 4);
+            size: ButtonSize.small;
+            fill: true;
+            tint: root.incline ? ButtonTint.incline : ButtonTint.speed;
+            text: root.incline ? Format.incline-short(b.value) : Format.speed-short(b.value);
+            icon: b.locked ? IconName.lock : IconName.none;
+            selected: i == root.edit.selected;
+            label: (root.incline ? "Incline " + Format.incline-short(b.value) + " percent" : "Speed " + Format.speed-short(b.value) + " " + Format.speed-unit()) + (b.locked ? ", over your limit" : "");
+            clicked => {
+                // What is typed belongs to the button chosen before.
+                stepper.commit();
+                root.select(i);
+            }
+        }
+
+        for k in (8 - root.buttons.length): Rectangle {
+            row: floor((root.buttons.length + k) / 4);
+            col: mod(root.buttons.length + k, 4);
+            height: ButtonMetrics.height(ButtonSize.small);
+            border-radius: ButtonMetrics.radius(ButtonSize.small);
+            border-width: k == 0 ? 0 : Theme.border-width;
+            border-color: Theme.border;
+
+            if k == 0: Button {
+                width: 100%;
+                size: ButtonSize.small;
+                fill: true;
+                icon: IconName.plus;
+                label: "Add a button";
+                enabled: root.edit.can-add;
+                clicked => {
+                    root.add();
+                }
+            }
+        }
+    }
+
+    // Coarse steps outside, fine ones inside: any value is a few presses away.
+    HorizontalLayout {
+        spacing: Theme.gap;
+
+        Button {
+            width: root.coarse-w;
+            size: ButtonSize.small;
+            text: "−1";
+            label: "Decrease by 1";
+            enabled: root.edit.can-lower;
+            clicked => {
+                stepper.commit();
+                root.step(-root.coarse);
+            }
+        }
+
+        stepper := Stepper {
+            size: ButtonSize.small;
+            label: root.incline ? "Selected incline" : "Selected speed";
+            editable: true;
+            framed: true;
+            value: root.incline ? Format.incline(root.value) + root.unit : Format.speed(root.value) + root.unit;
+            edit-text: root.incline ? Format.incline(root.value) : Format.speed(root.value);
+            unit: root.unit;
+            signed: root.incline;
+            value-color: root.incline ? Theme.incline-text : Theme.speed-text;
+            value-width: root.sheet-width - 2 * (Theme.small ? Theme.space-lg : Theme.space-2xl) - 2 * Theme.height-sm - 2 * root.coarse-w - 4 * Theme.gap;
+            can-decrease: root.edit.can-lower;
+            can-increase: root.edit.can-raise;
+            decrement => {
+                root.step(-1);
+            }
+            increment => {
+                root.step(1);
+            }
+            typed(t) => {
+                root.typed(t);
+            }
+        }
+
+        Button {
+            width: root.coarse-w;
+            size: ButtonSize.small;
+            text: "+1";
+            label: "Increase by 1";
+            enabled: root.edit.can-raise;
+            clicked => {
+                stepper.commit();
+                root.step(root.coarse);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.gap;
+
+        Button {
+            text: "Remove";
+            label: "Remove the selected button";
+            fill: true;
+            enabled: root.edit.can-remove;
+            clicked => {
+                root.remove();
+            }
+        }
+
+        Button {
+            text: "Reset";
+            label: "Reset to defaults";
+            fill: true;
+            enabled: !root.edit.is-default;
+            clicked => {
+                root.reset();
+            }
+        }
+
+        Button {
+            text: "Done";
+            kind: ButtonKind.primary;
+            fill: true;
+            clicked => {
+                stepper.commit();
+                root.done();
+            }
+        }
+    }
+}

@@ -342,6 +342,8 @@ pub enum UiIntent {
     SetUnits(Units),
     /// Auto lap.
     SetAutoLap(AutoLapChoice),
+    /// The custom auto lap distance by this many metres.
+    ChangeCustomLap(i32),
     /// One of the on/off settings.
     SetOption(SettingKey, bool),
     /// One voice cue category on or off, by its place in `VoiceCategory::ALL`; a place outside

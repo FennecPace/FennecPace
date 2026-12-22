@@ -68,10 +68,6 @@ fn data_only_profile_shows_both_unavailable() {
     let view = rig.view();
     assert_eq!(view.connection.link, LinkState::Connected);
     assert_eq!(view.connection.control_result, ControlResult::NotRequested);
-    assert_eq!(
-        view.connection.control_detail,
-        "no control point: data only"
-    );
     assert!(!view.run.speed_writable);
     assert!(!view.run.incline_writable);
     rig.ui(UiIntent::StartFreeRun);

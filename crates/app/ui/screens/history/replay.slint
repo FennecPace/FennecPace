@@ -4,7 +4,7 @@
 import { Format } from "../../format.slint";
 import { HrZone, ReplayView, RunDetail } from "../../types.slint";
 import {
-    Theme, Body, Button, ButtonKind, ButtonSize, IconName, Panel, ProgressBar, Scrim, Sheet, Slider, StatTile, StepColors, Title, WorkoutProfile,
+    Theme, Body, Button, ButtonKind, ButtonSize, IconName, Panel, ProgressBar, SheetOverlay, Sheet, Slider, StatTile, StepColors, Title, WorkoutProfile,
 } from "../../components/kit.slint";
 import { HistoryFormat, RunDetailChart } from "parts.slint";
 
@@ -215,24 +215,12 @@ export component ReplayScreen inherits Rectangle {
     }
 
     // The speed, over the replay: it plays on behind the sheet.
-    if root.speed-open: Scrim {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
-
-    if root.speed-open: VerticalLayout {
-        property <length> sheet-width: min(root.width - 2 * Theme.space-page, 480px * Theme.zoom);
-
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: root.compact ? end : center;
-        padding-left: (root.width - self.sheet-width) / 2;
-        padding-right: self.padding-left;
-        padding-bottom: root.compact ? Theme.space-page : 0;
+    if root.speed-open: SheetOverlay {
+        compact: root.compact;
+        max-sheet-width: 480px * Theme.zoom;
+        escaped => {
+            root.speed-open = false;
+        }
 
         Sheet {
             title: "Replay speed";
@@ -265,9 +253,10 @@ export component ReplayScreen inherits Rectangle {
                         minimum: 25;
                         maximum: 300;
                         value: root.replay.rate;
+                        step: 5;
                         label: "Replay speed";
                         changed-to(rate) => {
-                            root.rate(round(rate / 5) * 5);
+                            root.rate(rate);
                         }
                     }
 

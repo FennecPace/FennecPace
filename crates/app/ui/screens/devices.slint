@@ -785,7 +785,6 @@ export component DevicesPage inherits Rectangle {
     in property <bool> hr-sensors-enabled: true;
     in property <int> heart-rate;
     in property <string> heart-rate-source;
-    in property <string> heart-rate-detail;
     in property <bool> simulator-enabled;
     in property <DeviceStatus> simulator-status;
     in property <LinkState> link;
@@ -795,7 +794,6 @@ export component DevicesPage inherits Rectangle {
     in property <Capabilities> last-machine;
     in property <string> last-machine-note;
     in property <ControlResult> control-result;
-    in property <string> control-detail;
     in property <DespiteRefusal> despite-refusal;
     callback withdraw-despite-refusal();
     // Feature `machine-check`: offer "Check my treadmill".

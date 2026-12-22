@@ -16,7 +16,6 @@ export component Preview inherits Window {
         Connection.scan-state = ScanState.idle;
         Connection.link = LinkState.disconnected;
         Connection.control-result = ControlResult.not-requested;
-        Connection.control-detail = "";
         Connection.treadmill-name = "";
         Connection.capabilities = { known: false };
         Connection.last-machine = {
@@ -32,7 +31,6 @@ export component Preview inherits Window {
         ];
         Connection.heart-rate = 0;
         Connection.heart-rate-source = "";
-        Connection.heart-rate-detail = "No heart rate. Connect a sensor, or wear the treadmill's strap.";
     }
 
     AppRoot {

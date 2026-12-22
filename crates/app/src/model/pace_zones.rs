@@ -26,7 +26,7 @@
 //! only ever becomes a desired speed, clamped like any other. The threshold heart rate is
 //! used for the heart-rate zones' suggestion alone and never for the belt.
 
-use fennecpace_core::units::{Pace, Speed};
+use fennecpace_core::units::{Pace, Speed, div_km_per_mile, times_km_per_mile};
 use fennecpace_core::workout::zones::{
     PACE_BOUNDS, PaceRange, THRESHOLD_BOUNDS, ZoneId, ZoneKey, ZoneRef, default_range, suggest,
 };
@@ -42,8 +42,40 @@ pub const MAX_CUSTOM_ZONES: usize = 8;
 /// Most characters of a zone's name.
 pub const MAX_ZONE_NAME_CHARS: usize = 24;
 
-/// One press of a pace stepper, in seconds per kilometre.
+/// One press of a pace stepper, in seconds of the unit shown (per kilometre or per mile).
 pub const PACE_STEP_S: i32 = 5;
+
+/// The pace `steps` presses of a stepper away from `from`, in seconds per kilometre and not
+/// bounded yet; plus is slower.
+///
+/// Paces are kept in whole seconds per kilometre, which are 1.6 s per mile: a pace per mile can
+/// be shown up to a second beside the one meant. One that near to a multiple of the step
+/// counts as that multiple, so that presses do not drift off it.
+#[must_use]
+pub fn stepped(from: Pace, steps: i32, units: Units) -> i64 {
+    let step = i64::from(PACE_STEP_S);
+    let per_km = i64::from(from.secs_per_km());
+    let delta = i64::from(steps).saturating_mul(step);
+    match units {
+        Units::Metric => per_km.saturating_add(delta),
+        Units::Imperial => {
+            let to_mile = times_km_per_mile(u64::from(from.secs_per_km()));
+            let shown = to_mile
+                .and_then(|secs| i64::try_from(secs).ok())
+                .unwrap_or(per_km);
+            let grid = shown.saturating_add(step / 2) / step * step;
+            let shown = if (grid - shown).abs() <= 1 {
+                grid
+            } else {
+                shown
+            };
+            let wanted = u64::try_from(shown.saturating_add(delta)).unwrap_or(0);
+            div_km_per_mile(wanted)
+                .and_then(|secs| i64::try_from(secs).ok())
+                .unwrap_or(i64::MAX)
+        }
+    }
+}
 
 /// Lowest and highest threshold heart rate the settings accept, bpm.
 pub const THRESHOLD_HR_RANGE: (u16, u16) = (80, 220);
@@ -384,19 +416,19 @@ impl PaceZones {
         zone.range = PaceRange::new(slow, fast).unwrap_or(zone.range);
     }
 
-    /// Moves the slow end by `delta` seconds per kilometre.
-    pub fn change_slow(&mut self, index: usize, delta: i32) {
+    /// Moves the slow end by `steps` presses of its stepper ([`stepped`]).
+    pub fn change_slow(&mut self, index: usize, steps: i32, units: Units) {
         if let Some((_, zone)) = self.get(index) {
-            let now = i64::from(zone.range.slow().secs_per_km());
-            self.set_slow(index, now + i64::from(delta));
+            let secs = stepped(zone.range.slow(), steps, units);
+            self.set_slow(index, secs);
         }
     }
 
-    /// Moves the fast end by `delta` seconds per kilometre.
-    pub fn change_fast(&mut self, index: usize, delta: i32) {
+    /// Moves the fast end by `steps` presses of its stepper ([`stepped`]).
+    pub fn change_fast(&mut self, index: usize, steps: i32, units: Units) {
         if let Some((_, zone)) = self.get(index) {
-            let now = i64::from(zone.range.fast().secs_per_km());
-            self.set_fast(index, now + i64::from(delta));
+            let secs = stepped(zone.range.fast(), steps, units);
+            self.set_fast(index, secs);
         }
     }
 
@@ -468,13 +500,12 @@ impl PaceZones {
         Ok(())
     }
 
-    /// One press of the threshold pace stepper: `delta` seconds per kilometre from the pace
-    /// set, stopped at the ends of the accepted range. With none set, the first press sets
-    /// 7:00 /km.
-    pub fn change_threshold_pace(&mut self, delta: i32) {
+    /// Presses of the threshold pace stepper: [`stepped`] from the pace set, stopped at the
+    /// ends of the accepted range. With none set, the first press sets 7:00 /km.
+    pub fn change_threshold_pace(&mut self, steps: i32, units: Units) {
         let secs = match self.threshold_pace {
             Some(pace) => clamp_u16(
-                i64::from(pace.secs_per_km()) + i64::from(delta),
+                stepped(pace, steps, units),
                 THRESHOLD_BOUNDS.0,
                 THRESHOLD_BOUNDS.1,
             ),
@@ -667,13 +698,42 @@ mod tests {
         assert_eq!(secs(&zones, 3), (1800, 90));
         // Steps of the stepper.
         zones.reset(3);
-        zones.change_slow(3, PACE_STEP_S);
-        zones.change_fast(3, -PACE_STEP_S);
+        zones.change_slow(3, 1, Units::Metric);
+        zones.change_fast(3, -1, Units::Metric);
         assert_eq!(secs(&zones, 3), (425, 355));
         assert!(zones.can_reset(3));
         // No such zone: nothing happens.
-        zones.change_slow(99, 5);
+        zones.change_slow(99, 1, Units::Metric);
         zones.set_fast(99, 300);
+    }
+
+    #[test]
+    fn a_press_moves_the_shown_pace_by_five_seconds_in_either_unit() {
+        let pace = |secs| Pace::from_secs_per_km(secs);
+        assert_eq!(stepped(pace(300), 1, Units::Metric), 305);
+        assert_eq!(stepped(pace(301), -2, Units::Metric), 291);
+        // 8:00 a mile, down to 7:00 and back: each press within a second of its five.
+        let mut now = fields::parse_pace("8:00", Units::Imperial).expect("a pace");
+        let shown = |pace: Pace| {
+            i64::try_from(times_km_per_mile(u64::from(pace.secs_per_km())).expect("fits"))
+                .expect("fits")
+        };
+        let mut meant = 480;
+        for step in [-1; 12].into_iter().chain([1; 12]) {
+            let secs = stepped(now, step, Units::Imperial);
+            now = pace(u16::try_from(secs).expect("in range"));
+            meant += i64::from(step) * i64::from(PACE_STEP_S);
+            assert!(
+                (shown(now) - meant).abs() <= 1,
+                "{} for {meant}",
+                shown(now)
+            );
+        }
+        assert_eq!(fields::pace_text(now, Units::Imperial), "8:00");
+        // Several presses at once are as many single ones; the ends do not overflow.
+        assert_eq!(stepped(pace(298), -4, Units::Imperial), 286);
+        assert_eq!(stepped(pace(10), i32::MIN, Units::Imperial), 0);
+        assert!(stepped(pace(u16::MAX), i32::MAX, Units::Imperial) > 1_000_000);
     }
 
     #[test]
@@ -762,7 +822,7 @@ mod tests {
         assert_eq!(zones.suggestion(), None);
         assert!(!zones.apply_suggestion());
         // The first press of the stepper starts slow.
-        zones.change_threshold_pace(-PACE_STEP_S);
+        zones.change_threshold_pace(-1, Units::Metric);
         assert_eq!(zones.threshold_pace(), Some(Pace::from_secs_per_km(420)));
         // The bounds are accepted; one past each is refused with a sentence and changes
         // nothing.
@@ -781,13 +841,13 @@ mod tests {
             assert_eq!(zones.threshold_pace(), Some(Pace::from_secs_per_km(900)));
         }
         // The stepper stops at the bounds.
-        zones.change_threshold_pace(PACE_STEP_S);
+        zones.change_threshold_pace(1, Units::Metric);
         assert_eq!(zones.threshold_pace(), Some(Pace::from_secs_per_km(900)));
         assert_eq!(
             zones.set_threshold_pace(Some(Pace::from_secs_per_km(150))),
             Ok(())
         );
-        zones.change_threshold_pace(-PACE_STEP_S);
+        zones.change_threshold_pace(-1, Units::Metric);
         assert_eq!(zones.threshold_pace(), Some(Pace::from_secs_per_km(150)));
         // Cleared again.
         assert_eq!(zones.set_threshold_pace(None), Ok(()));
@@ -822,7 +882,7 @@ mod tests {
         assert_eq!(secs(&zones, own), (540, 250));
         // Afterwards every value is still editable, and nothing is left to change.
         assert!(zones.rows(Units::Metric).iter().all(|r| !r.changes));
-        zones.change_fast(5, -PACE_STEP_S);
+        zones.change_fast(5, -1, Units::Metric);
         assert_eq!(secs(&zones, 5), (250, 225));
     }
 

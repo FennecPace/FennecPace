@@ -17,7 +17,7 @@ use std::borrow::Cow;
 use fennecpace_core::features::Feature;
 use fennecpace_core::workout::model::{StepRef, Target};
 
-use super::pace_zones::{PACE_STEP_S, PaceZones};
+use super::pace_zones::PaceZones;
 use super::types::PaceAction;
 use super::view::HrSuggestion;
 use super::zones::ZONE_NAMES;
@@ -65,14 +65,13 @@ impl App {
         let before = self.settings.pace_zones.clone();
         let hr_before = self.settings.hr_zones;
         let at = usize::try_from(index).unwrap_or(usize::MAX);
-        let delta = steps.saturating_mul(PACE_STEP_S);
         self.pace_error.clear();
         let zones = &mut self.settings.pace_zones;
         let mut deleted = None;
         match action {
             PaceAction::Rename => zones.rename(at, text),
-            PaceAction::SlowStep => zones.change_slow(at, delta),
-            PaceAction::FastStep => zones.change_fast(at, delta),
+            PaceAction::SlowStep => zones.change_slow(at, steps, units),
+            PaceAction::FastStep => zones.change_fast(at, steps, units),
             PaceAction::SlowTyped | PaceAction::FastTyped => {
                 match fields::parse_pace(text, units) {
                     Ok(pace) if action == PaceAction::SlowTyped => {
@@ -87,7 +86,7 @@ impl App {
                 zones.add();
             }
             PaceAction::Delete => deleted = zones.delete(at),
-            PaceAction::ThresholdPaceStep => zones.change_threshold_pace(delta),
+            PaceAction::ThresholdPaceStep => zones.change_threshold_pace(steps, units),
             PaceAction::ThresholdPaceTyped if text.trim().is_empty() => {
                 let _cleared = zones.set_threshold_pace(None);
             }

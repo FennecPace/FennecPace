@@ -42,9 +42,10 @@ import { HrSuggestion, PaceAction, PaceZoneRow } from "../types.slint";
 import { HrSuggestSheet, PaceSuggestSheet, PaceZoneSheet, ThresholdActions } from "pace-zones.slint";
 import { LicencesSheet } from "licences.slint";
 import { SafetyNoticeSheet } from "safety-notice.slint";
+import { QuickButtonsSheet } from "settings/quick-buttons.slint";
 import { ImportChooserSheet } from "import-chooser.slint";
 import { ImportFileRow } from "../globals.slint";
-import { Banner, Body, Button, ButtonKind, ButtonMetrics, ButtonSize, ButtonTint, Chip, Choice, IconName, ListRow, PageHeader, Panel, Scrim, ScrollThumb, SearchField, Segmented, Sheet, Small, Stepper, Switch, Tabs, Tone, ToneStyle, Caption } from "../components/kit.slint";
+import { Banner, Body, Button, ButtonKind, ButtonSize, Chip, Choice, IconName, ListRow, PageHeader, Panel, SheetOverlay, ScrollThumb, SearchField, Segmented, Sheet, Small, Stepper, Switch, Tabs, Tone, ToneStyle, Caption } from "../components/kit.slint";
 
 // What the search reads of a row, and the tab it lives in.
 struct SettingText {
@@ -121,6 +122,8 @@ export component SettingsPage inherits Rectangle {
     in property <UnitSystem> units;
     in property <AutoLap> auto-lap;
     in property <int> auto-lap-custom-m;
+    in property <bool> auto-lap-can-lower: true;
+    in property <bool> auto-lap-can-raise: true;
     in property <bool> lap-sound;
     in property <bool> auto-lap-in-workouts;
     in property <bool> countdown-beeps;
@@ -253,6 +256,7 @@ export component SettingsPage inherits Rectangle {
 
     callback set-units(UnitSystem);
     callback set-auto-lap(AutoLap);
+    callback change-custom-lap(int);
     callback set-option(SettingOption, bool);
     callback set-density(Density);
     callback set-volume(Volume);
@@ -409,11 +413,7 @@ export component SettingsPage inherits Rectangle {
         { tab: 0, title: "Units", sub: "Display only. The treadmill always gets km/h." },
         { tab: 0, title: "Quick speed buttons", sub: "Speed in " + Format.speed-unit() + ". A lock marks a value above your limit." },
         { tab: 0, title: "Quick incline buttons", sub: "Incline in %. A lock marks a value above your limit." },
-        {
-            tab: 0,
-            title: "Auto lap",
-            sub: root.auto-lap == AutoLap.custom ? "Custom distance: " + Format.length(root.auto-lap-custom-m) + "." : "Marks a lap every this distance.",
-        },
+        { tab: 0, title: "Auto lap", sub: "Marks a lap every this distance." },
         { tab: 0, title: "Auto lap in workouts", sub: "Every step is a lap already. Manual Lap (L) always works." },
         {
             tab: 0,
@@ -497,6 +497,8 @@ export component SettingsPage inherits Rectangle {
         // 40 Zwift workouts, 41 their 10 km pace: rows of the Data tab, above Export debug info.
         { tab: 4, title: "Zwift workouts", sub: "Export and import workouts as .zwo files." },
         { tab: 4, title: "10 km pace in Zwift", sub: "The one in your Zwift profile. Speeds in .zwo files count from it." },
+        // 42 Custom lap distance, shown under "Auto lap".
+        { tab: 0, title: "Custom lap distance", sub: "Used when Auto lap is set to Custom." },
     ];
     property <string> pin-sub: "Blocks Home and the recent apps. Android asks each time, and may lock the screen after the run (its settings: App pinning).";
     property <string> safety-sub: "What you agreed to before your first run.";
@@ -560,7 +562,7 @@ export component SettingsPage inherits Rectangle {
     // A tab's panel: the open tab, or a group of results.
     pure function group(t: int) -> bool {
         t == 6 ? root.pace-zones-on && (root.searching ? root.found-between(34, 37) : root.tab == 6)
-            : root.searching ? root.found-in(t) || (t == 0 && root.shown(37)) || (t == 1 && root.voice-found) || (t == 3 && root.shown(38)) || (t == 4 && (root.shown(32) || root.shown(33) || root.shown(40) || root.shown(41))) || (t == 5 && root.shown(39)) : root.tab == t
+            : root.searching ? root.found-in(t) || (t == 0 && (root.shown(37) || root.shown(42))) || (t == 1 && root.voice-found) || (t == 3 && root.shown(38)) || (t == 4 && (root.shown(32) || root.shown(33) || root.shown(40) || root.shown(41))) || (t == 5 && root.shown(39)) : root.tab == t
     }
     property <bool> experimental-group: root.has-experimental && (root.searching ? root.experimental-found : root.tab == 5);
     property <bool> developer-group: root.searching ? root.developer-found : root.tab == 5;
@@ -718,6 +720,38 @@ export component SettingsPage inherits Rectangle {
                             selected: root.auto-lap == AutoLap.one-km ? 1 : root.auto-lap == AutoLap.one-mile ? 2 : root.auto-lap == AutoLap.custom ? 3 : 0;
                             activated(i) => {
                                 root.set-auto-lap(i == 1 ? AutoLap.one-km : i == 2 ? AutoLap.one-mile : i == 3 ? AutoLap.custom : AutoLap.off);
+                            }
+                        }
+                    }
+
+                    // Always there, so nothing moves with the choice above.
+                    if root.shown(42): custom-lap-row := ListRow {
+                        title: root.rows[42].title;
+                        subtitle: root.rows[42].sub;
+                        subtitle-lines: 0;
+                        trailing-width: root.slot;
+                        stacked: root.stack;
+
+                        Stepper {
+                            enabled: root.auto-lap == AutoLap.custom;
+                            size: ButtonSize.small;
+                            label: "Custom lap distance";
+                            editable: true;
+                            whole: true;
+                            value: root.auto-lap-custom-m + " m";
+                            edit-text: root.auto-lap-custom-m;
+                            unit: "m";
+                            value-width: root.stepper-value;
+                            can-decrease: root.auto-lap-can-lower;
+                            can-increase: root.auto-lap-can-raise;
+                            decrement => {
+                                root.change-custom-lap(-100);
+                            }
+                            increment => {
+                                root.change-custom-lap(100);
+                            }
+                            typed(t) => {
+                                root.type-value(SteppedValue.custom-lap, 0, t);
                             }
                         }
                     }
@@ -1886,26 +1920,11 @@ export component SettingsPage inherits Rectangle {
     // ---------------------------------------------------- sheets of "Your data"
     property <length> sheet-width: min(root.width - 2 * Theme.space-page, 520px * Theme.zoom);
 
-    if root.data-export-open || root.data-confirm-open || root.data-choose-open || root.quick-sheet-open || root.mute-confirm.visible || root.licences-open || root.safety-open
-        || (root.pace-edit >= 0 && root.pace-edit < root.pace-zones.length) || root.pace-suggest-open || root.hr-suggest-open: Scrim {
-        // A value being typed under the sheet is closed, and the keyboard with it. Not during
-        // a run: the run screen's shortcuts keep the focus.
-        takes-focus: Theme.keyboard-nav;
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
-
-    if root.data-export-open: VerticalLayout {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: root.compact ? end : center;
-        padding-left: (root.width - root.sheet-width) / 2;
-        padding-right: self.padding-left;
-        padding-bottom: root.compact ? Theme.space-page : 0;
+    if root.data-export-open: SheetOverlay {
+        compact: root.compact;
+        escaped => {
+            root.data-export-open = false;
+        }
 
         Sheet {
             title: "Export your data?";
@@ -1935,15 +1954,11 @@ export component SettingsPage inherits Rectangle {
         }
     }
 
-    if root.data-confirm-open: VerticalLayout {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: root.compact ? end : center;
-        padding-left: (root.width - root.sheet-width) / 2;
-        padding-right: self.padding-left;
-        padding-bottom: root.compact ? Theme.space-page : 0;
+    if root.data-confirm-open: SheetOverlay {
+        compact: root.compact;
+        escaped => {
+            root.cancel-import();
+        }
 
         Sheet {
             title: "Import this data?";
@@ -1980,15 +1995,11 @@ export component SettingsPage inherits Rectangle {
         }
     }
 
-    if root.data-choose-open: VerticalLayout {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: root.compact ? end : center;
-        padding-left: (root.width - root.sheet-width) / 2;
-        padding-right: self.padding-left;
-        padding-bottom: root.compact ? Theme.space-page : 0;
+    if root.data-choose-open: SheetOverlay {
+        compact: root.compact;
+        escaped => {
+            root.cancel-import-choice();
+        }
 
         ImportChooserSheet {
             files: root.data-choose-files;
@@ -2009,16 +2020,11 @@ export component SettingsPage inherits Rectangle {
     property <int> licences-part: 0;
     property <string> licence-query;
 
-    if root.licences-open: VerticalLayout {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: root.compact ? end : center;
-        padding-left: (root.width - root.sheet-width) / 2;
-        padding-right: self.padding-left;
-        padding-bottom: root.compact ? Theme.space-page : 0;
-        padding-top: Theme.space-page;
+    if root.licences-open: SheetOverlay {
+        compact: root.compact;
+        escaped => {
+            root.licences-open = false;
+        }
 
         licences-sheet := LicencesSheet {
             body-height: max(160px, min(root.height * 0.6, root.height - 330px * Theme.zoom));
@@ -2044,16 +2050,11 @@ export component SettingsPage inherits Rectangle {
 
     // ---------------------------------------------------- About, "Safety notice"
     // The notice of the first start, to read again: the same text, Close alone.
-    if root.safety-open: VerticalLayout {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: root.compact ? end : center;
-        padding-left: (root.width - root.sheet-width) / 2;
-        padding-right: self.padding-left;
-        padding-bottom: Theme.space-page;
-        padding-top: Theme.space-page;
+    if root.safety-open: SheetOverlay {
+        compact: root.compact;
+        escaped => {
+            root.safety-open = false;
+        }
 
         safety-sheet := SafetyNoticeSheet {
             title: root.safety-title;
@@ -2069,15 +2070,11 @@ export component SettingsPage inherits Rectangle {
     }
 
     // ---------------------------------------------------- before a safety cue goes off
-    if root.mute-confirm.visible: VerticalLayout {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: root.compact ? end : center;
-        padding-left: (root.width - root.sheet-width) / 2;
-        padding-right: self.padding-left;
-        padding-bottom: root.compact ? Theme.space-page : 0;
+    if root.mute-confirm.visible: SheetOverlay {
+        compact: root.compact;
+        escaped => {
+            root.keep-cue();
+        }
 
         Sheet {
             title: root.mute-confirm.title;
@@ -2108,15 +2105,11 @@ export component SettingsPage inherits Rectangle {
     }
 
     // ---------------------------------------------------- Pace: zone and suggestions
-    if root.pace-edit >= 0 && root.pace-edit < root.pace-zones.length: VerticalLayout {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: root.compact ? end : center;
-        padding-left: (root.width - root.sheet-width) / 2;
-        padding-right: self.padding-left;
-        padding-bottom: root.compact ? Theme.space-page : 0;
+    if root.pace-edit >= 0 && root.pace-edit < root.pace-zones.length: SheetOverlay {
+        compact: root.compact;
+        escaped => {
+            root.pace-edit = -1;
+        }
 
         pace-zone-sheet := PaceZoneSheet {
             zone: root.pace-zones[root.pace-edit];
@@ -2150,15 +2143,11 @@ export component SettingsPage inherits Rectangle {
         }
     }
 
-    if root.pace-suggest-open: VerticalLayout {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: root.compact ? end : center;
-        padding-left: (root.width - root.sheet-width) / 2;
-        padding-right: self.padding-left;
-        padding-bottom: root.compact ? Theme.space-page : 0;
+    if root.pace-suggest-open: SheetOverlay {
+        compact: root.compact;
+        escaped => {
+            root.pace-suggest-open = false;
+        }
 
         pace-suggest-sheet := PaceSuggestSheet {
             zones: root.pace-zones;
@@ -2174,15 +2163,11 @@ export component SettingsPage inherits Rectangle {
         }
     }
 
-    if root.hr-suggest-open: VerticalLayout {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: root.compact ? end : center;
-        padding-left: (root.width - root.sheet-width) / 2;
-        padding-right: self.padding-left;
-        padding-bottom: root.compact ? Theme.space-page : 0;
+    if root.hr-suggest-open: SheetOverlay {
+        compact: root.compact;
+        escaped => {
+            root.hr-suggest-open = false;
+        }
 
         hr-suggest-sheet := HrSuggestSheet {
             rows: root.hr-suggestion;
@@ -2200,155 +2185,38 @@ export component SettingsPage inherits Rectangle {
 
     // ---------------------------------------------------- quick button editor
     property <bool> quick-incline: root.quick-sheet-axis == QuickAxis.incline;
-    property <[QuickButton]> quick-list: root.quick-incline ? root.quick-inclines : root.quick-speeds;
-    property <QuickEdit> quick-edit: root.quick-incline ? root.quick-incline-edit : root.quick-speed-edit;
-    property <int> quick-value: root.quick-list.length > root.quick-edit.selected ? root.quick-list[root.quick-edit.selected].value : 0;
 
-    // Steps in "1" of the shown unit: 0.1 km/h or mph, 0.5 %.
-    property <int> quick-coarse: root.quick-incline ? 2 : 10;
-    property <length> quick-coarse-w: (Theme.small ? 1 : 1.3) * Theme.height-sm;
-    // Left out on a phone, where the two pairs of buttons leave room for the number only (the
-    // sheet's text names the unit).
-    property <string> quick-unit: Theme.small ? "" : root.quick-incline ? " %" : " " + Format.speed-unit();
+    if root.quick-sheet-open: SheetOverlay {
+        compact: root.compact;
+        escaped => {
+            root.quick-sheet-open = false;
+        }
 
-    if root.quick-sheet-open: VerticalLayout {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: root.compact ? end : center;
-        padding-left: (root.width - root.sheet-width) / 2;
-        padding-right: self.padding-left;
-        padding-bottom: root.compact ? Theme.space-page : 0;
-
-        Sheet {
-            title: root.quick-incline ? "Quick incline buttons" : "Quick speed buttons";
-            text: root.quick-incline ? "Pick a button, then set its incline in %. Tap the value to type it." : "Pick a button, then set its speed in " + Format.speed-unit() + ". Tap the value to type it.";
-
-            // Two rows of four slots, whatever the count: the sheet keeps its size. The first
-            // free slot adds a button.
-            GridLayout {
-                spacing: Theme.space-sm * Theme.zoom;
-
-                for b[i] in root.quick-list: Button {
-                    row: floor(i / 4);
-                    col: mod(i, 4);
-                    size: ButtonSize.small;
-                    fill: true;
-                    tint: root.quick-incline ? ButtonTint.incline : ButtonTint.speed;
-                    text: root.quick-incline ? Format.incline-short(b.value) : Format.speed-short(b.value);
-                    icon: b.locked ? IconName.lock : IconName.none;
-                    selected: i == root.quick-edit.selected;
-                    label: (root.quick-incline ? "Incline " + Format.incline-short(b.value) + " percent" : "Speed " + Format.speed-short(b.value) + " " + Format.speed-unit()) + (b.locked ? ", over your limit" : "");
-                    clicked => {
-                        root.quick-select(root.quick-sheet-axis, i);
-                    }
-                }
-
-                for k in (8 - root.quick-list.length): Rectangle {
-                    row: floor((root.quick-list.length + k) / 4);
-                    col: mod(root.quick-list.length + k, 4);
-                    height: ButtonMetrics.height(ButtonSize.small);
-                    border-radius: ButtonMetrics.radius(ButtonSize.small);
-                    border-width: k == 0 ? 0 : Theme.border-width;
-                    border-color: Theme.border;
-
-                    if k == 0: Button {
-                        width: 100%;
-                        size: ButtonSize.small;
-                        fill: true;
-                        icon: IconName.plus;
-                        label: "Add a button";
-                        enabled: root.quick-edit.can-add;
-                        clicked => {
-                            root.quick-add(root.quick-sheet-axis);
-                        }
-                    }
-                }
+        QuickButtonsSheet {
+            incline: root.quick-incline;
+            buttons: root.quick-incline ? root.quick-inclines : root.quick-speeds;
+            edit: root.quick-incline ? root.quick-incline-edit : root.quick-speed-edit;
+            sheet-width: root.sheet-width;
+            select(i) => {
+                root.quick-select(root.quick-sheet-axis, i);
             }
-
-            // Coarse steps outside, fine ones inside: any value is a few presses away.
-            HorizontalLayout {
-                spacing: Theme.gap;
-
-                Button {
-                    width: root.quick-coarse-w;
-                    size: ButtonSize.small;
-                    text: "−1";
-                    label: "Decrease by 1";
-                    enabled: root.quick-edit.can-lower;
-                    clicked => {
-                        root.quick-step(root.quick-sheet-axis, -root.quick-coarse);
-                    }
-                }
-
-                Stepper {
-                    size: ButtonSize.small;
-                    label: root.quick-incline ? "Selected incline" : "Selected speed";
-                    editable: true;
-                    framed: true;
-                    value: root.quick-incline ? Format.incline(root.quick-value) + root.quick-unit : Format.speed(root.quick-value) + root.quick-unit;
-                    edit-text: root.quick-incline ? Format.incline(root.quick-value) : Format.speed(root.quick-value);
-                    unit: root.quick-unit;
-                    signed: root.quick-incline;
-                    value-color: root.quick-incline ? Theme.incline-text : Theme.speed-text;
-                    value-width: root.sheet-width - 2 * (Theme.small ? Theme.space-lg : Theme.space-2xl) - 2 * Theme.height-sm - 2 * root.quick-coarse-w - 4 * Theme.gap;
-                    can-decrease: root.quick-edit.can-lower;
-                    can-increase: root.quick-edit.can-raise;
-                    decrement => {
-                        root.quick-step(root.quick-sheet-axis, -1);
-                    }
-                    increment => {
-                        root.quick-step(root.quick-sheet-axis, 1);
-                    }
-                    typed(t) => {
-                        root.type-value(root.quick-incline ? SteppedValue.quick-incline : SteppedValue.quick-speed, 0, t);
-                    }
-                }
-
-                Button {
-                    width: root.quick-coarse-w;
-                    size: ButtonSize.small;
-                    text: "+1";
-                    label: "Increase by 1";
-                    enabled: root.quick-edit.can-raise;
-                    clicked => {
-                        root.quick-step(root.quick-sheet-axis, root.quick-coarse);
-                    }
-                }
+            add => {
+                root.quick-add(root.quick-sheet-axis);
             }
-
-            HorizontalLayout {
-                spacing: Theme.gap;
-
-                Button {
-                    text: "Remove";
-                    label: "Remove the selected button";
-                    fill: true;
-                    enabled: root.quick-edit.can-remove;
-                    clicked => {
-                        root.quick-remove(root.quick-sheet-axis);
-                    }
-                }
-
-                Button {
-                    text: "Reset";
-                    label: "Reset to defaults";
-                    fill: true;
-                    enabled: !root.quick-edit.is-default;
-                    clicked => {
-                        root.quick-reset(root.quick-sheet-axis);
-                    }
-                }
-
-                Button {
-                    text: "Done";
-                    kind: ButtonKind.primary;
-                    fill: true;
-                    clicked => {
-                        root.quick-sheet-open = false;
-                    }
-                }
+            step(d) => {
+                root.quick-step(root.quick-sheet-axis, d);
+            }
+            typed(t) => {
+                root.type-value(root.quick-incline ? SteppedValue.quick-incline : SteppedValue.quick-speed, 0, t);
+            }
+            remove => {
+                root.quick-remove(root.quick-sheet-axis);
+            }
+            reset => {
+                root.quick-reset(root.quick-sheet-axis);
+            }
+            done => {
+                root.quick-sheet-open = false;
             }
         }
     }

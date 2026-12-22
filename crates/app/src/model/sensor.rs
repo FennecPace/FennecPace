@@ -320,23 +320,6 @@ impl HrSensor {
     pub fn source_word(&self) -> &'static str {
         location_word(self.location)
     }
-
-    /// One line for the Devices details: what the sensor link is doing.
-    #[must_use]
-    pub fn detail(&self) -> String {
-        match self.link {
-            Link::Idle => String::new(),
-            Link::Connecting { attempt: 0 } => format!("Connecting to {}", self.name),
-            Link::Connecting { .. } | Link::Lost { .. } => {
-                format!("{}: link lost, reconnecting", self.name)
-            }
-            Link::Up if self.contact_lost() => {
-                format!("{}: no skin contact", self.name)
-            }
-            Link::Up if self.bpm().is_some() => format!("{}: connected", self.name),
-            Link::Up => format!("{}: connected, waiting for a reading", self.name),
-        }
-    }
 }
 
 /// "chest strap", "wrist sensor" ... for a Body Sensor Location, or "sensor".
@@ -404,7 +387,6 @@ mod tests {
         s.measurement(&NO_CONTACT);
         assert_eq!(s.bpm(), None);
         assert!(s.contact_lost());
-        assert!(s.detail().contains("no skin contact"));
     }
 
     #[test]

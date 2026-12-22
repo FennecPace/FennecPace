@@ -6,14 +6,12 @@ use fennecpace_core::control::belt::StopState;
 use fennecpace_core::cues::SpeedNote as CueNote;
 use fennecpace_core::features::{Feature, Stage};
 use fennecpace_core::safety::link::GateState;
-use fennecpace_core::units::Incline;
+use fennecpace_core::units::{Incline, Speed};
 use fennecpace_core::workout::engine::{Phase as EnginePhase, Remaining};
 use fennecpace_core::workout::model::StepEnd;
 use fennecpace_ftms::codec::feature::TargetSettingFeatures;
 use fennecpace_ftms::codec::treadmill_data::SINT16_NOT_AVAILABLE;
-use fennecpace_ftms::session::{
-    CommandOutcome, ControlState, GattFailure, NoControl, SessionState,
-};
+use fennecpace_ftms::session::{CommandOutcome, ControlState, NoControl, SessionState};
 
 /// Experiments for developers only: listed in the collapsed "Developer" section of Settings,
 /// not under "Experimental".
@@ -23,7 +21,7 @@ use super::editor::{self, RowContext};
 use super::quick::{self, QuickAxis};
 use super::saved::{self, LOOKING};
 use super::sensor::{SIM_SENSOR_KEY, SensorId, location_word};
-use super::settings::{GENTLE_STOP_SPEED_RANGE, RAMP_RATE_RANGE, RampPreset};
+use super::settings::{CUSTOM_LAP_RANGE, GENTLE_STOP_SPEED_RANGE, RAMP_RATE_RANGE, RampPreset};
 use super::toasts::Axis;
 use super::types::{Found, FoundKind};
 use super::view::{
@@ -125,7 +123,7 @@ impl App {
     }
 
     fn connection_view(&self) -> ConnectionView {
-        let (control_result, control_detail) = self.control_view();
+        let control_result = self.control_result();
         ConnectionView {
             scan_state: if self.scanning {
                 view::ScanState::Scanning
@@ -160,7 +158,6 @@ impl App {
             },
             heart_rate: self.heart_rate().map_or(0, i32::from),
             heart_rate_source: self.heart_rate_source().unwrap_or_default().to_owned(),
-            heart_rate_detail: self.heart_rate_detail(),
             capabilities: self.capabilities_view(),
             last_machine: self
                 .saved
@@ -173,7 +170,6 @@ impl App {
                 .map(saved::last_machine_note)
                 .unwrap_or_default(),
             control_result,
-            control_detail,
             despite_refusal: self.despite_view(),
             watch: self.watch_view(),
         }
@@ -306,20 +302,6 @@ impl App {
         }
     }
 
-    /// One line on where the heart rate comes from, for the Devices details.
-    fn heart_rate_detail(&self) -> String {
-        let sensor = self.sensor.detail();
-        match (self.heart_rate_source(), sensor.is_empty()) {
-            (Some("treadmill"), true) => "From the treadmill.".to_owned(),
-            (Some("treadmill"), false) => format!("{sensor}. Showing the treadmill's value."),
-            (Some(_), _) => format!("{sensor}."),
-            (None, true) => {
-                "No heart rate. Connect a sensor, or wear the treadmill's strap.".to_owned()
-            }
-            (None, false) => format!("{sensor}."),
-        }
-    }
-
     /// What the linked machine reports. Not known without a link: after a disconnect the
     /// page shows the saved treadmill's facts, marked as from the last connection, instead.
     pub(super) fn capabilities_view(&self) -> Capabilities {
@@ -378,72 +360,43 @@ impl App {
         }
     }
 
-    fn control_view(&self) -> (ControlResult, String) {
+    fn control_result(&self) -> ControlResult {
         match self.link_state() {
-            LinkState::Disconnected => return (ControlResult::NotRequested, String::new()),
-            LinkState::Connecting | LinkState::Lost => {
-                return (
-                    ControlResult::Pending,
-                    "waiting for the treadmill…".to_owned(),
-                );
-            }
+            LinkState::Disconnected => return ControlResult::NotRequested,
+            LinkState::Connecting | LinkState::Lost => return ControlResult::Pending,
             LinkState::Connected | LinkState::InControl => {}
         }
         match self.belt.control() {
-            ControlState::Granted => (ControlResult::Granted, "granted".to_owned()),
-            ControlState::Assumed => (
-                ControlResult::Granted,
-                "no answer to Request Control; commands are sent all the same".to_owned(),
-            ),
+            ControlState::Granted | ControlState::Assumed => ControlResult::Granted,
             ControlState::Denied(reason) => match reason {
-                NoControl::Refused(CommandOutcome::Timeout) => (
-                    ControlResult::TimedOut,
-                    "no answer to Request Control".to_owned(),
-                ),
-                NoControl::Refused(_) if self.belt.commands_despite_refusal() => (
-                    ControlResult::Refused,
-                    "the treadmill refuses control; commands are sent all the same, as you \
-                     allowed"
-                        .to_owned(),
-                ),
+                NoControl::Refused(CommandOutcome::Timeout) => ControlResult::TimedOut,
                 NoControl::Refused(_)
-                    if self
-                        .facts()
-                        .is_some_and(|facts| facts.needs_running_belt == Some(true)) =>
-                {
-                    (
-                        ControlResult::Refused,
-                        "the treadmill gives control only while the belt runs; it is asked again \
-                         when you start the belt on the console"
-                            .to_owned(),
-                    )
-                }
-                NoControl::Refused(_) | NoControl::NotPermitted => (
-                    ControlResult::Refused,
-                    "the treadmill refused control".to_owned(),
-                ),
-                NoControl::PermissionLost => (
-                    ControlResult::Refused,
-                    "the treadmill took control back".to_owned(),
-                ),
-                NoControl::MachineReset | NoControl::ClientReset => {
-                    (ControlResult::Refused, "the treadmill was reset".to_owned())
-                }
-                NoControl::ControlPointAbsent => (
-                    ControlResult::NotRequested,
-                    "no control point: data only".to_owned(),
-                ),
-                NoControl::IndicationsUnavailable(failure) => (
-                    ControlResult::NotRequested,
-                    format!("control point unusable ({})", gatt_failure(failure)),
-                ),
-                NoControl::StatusUnavailable(failure) => (
-                    ControlResult::NotRequested,
-                    format!("status events unusable ({})", gatt_failure(failure)),
-                ),
-                NoControl::NotConnected => (ControlResult::NotRequested, String::new()),
+                | NoControl::NotPermitted
+                | NoControl::PermissionLost
+                | NoControl::MachineReset
+                | NoControl::ClientReset => ControlResult::Refused,
+                NoControl::ControlPointAbsent
+                | NoControl::IndicationsUnavailable(_)
+                | NoControl::StatusUnavailable(_)
+                | NoControl::NotConnected => ControlResult::NotRequested,
             },
         }
+    }
+
+    /// The speed a plus or minus starts from: what was asked for last, else the measured speed.
+    pub(super) fn speed_step_base(&self) -> Option<Speed> {
+        self.targets
+            .speed_goal
+            .or(self.targets.speed)
+            .or(self.belt.machine().measured_speed())
+    }
+
+    /// As `speed_step_base`, for the incline.
+    pub(super) fn incline_step_base(&self) -> Option<Incline> {
+        self.targets
+            .incline_goal
+            .or(self.targets.incline)
+            .or(self.belt.machine().measured_incline())
     }
 
     /// Highest writable speed for the quick buttons: the cap, or the machine maximum if lower.
@@ -510,6 +463,12 @@ impl App {
         let mut view = RunView {
             speed_writable: self.belt.speed_bounds().is_ok(),
             incline_writable: self.belt.incline_bounds().is_ok(),
+            speed_at_limit: self
+                .speed_step_base()
+                .is_some_and(|speed| speed.centi_kmh() >= speed_ceiling),
+            incline_at_limit: self
+                .incline_step_base()
+                .is_some_and(|incline| incline.deci_percent() >= incline_ceiling),
             // The stored lists, whatever the editor's flag. The figure is formatted in the
             // user's units by the UI; the word under a speed follows from its value.
             quick_speeds: self
@@ -1059,6 +1018,8 @@ impl App {
             units: s.units,
             auto_lap: s.auto_lap,
             auto_lap_custom_m: int(s.auto_lap_custom_m),
+            auto_lap_can_lower: s.auto_lap_custom_m > CUSTOM_LAP_RANGE.0,
+            auto_lap_can_raise: s.auto_lap_custom_m < CUSTOM_LAP_RANGE.1,
             lap_sound: s.lap_sound,
             auto_lap_in_workouts: s.auto_lap_in_workouts,
             countdown_beeps: s.countdown_beeps,
@@ -1238,16 +1199,6 @@ fn sentence(text: &str) -> String {
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
     })
-}
-
-fn gatt_failure(failure: GattFailure) -> String {
-    match failure {
-        GattFailure::NotFound => "not found".to_owned(),
-        GattFailure::Att(code) => format!("ATT 0x{code:02x}"),
-        GattFailure::Disconnected => "disconnected".to_owned(),
-        GattFailure::Timeout => "no answer".to_owned(),
-        GattFailure::Other => "error".to_owned(),
-    }
 }
 
 /// A speed goal counts as reached when the measured speed is less than this far off, in

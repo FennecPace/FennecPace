@@ -146,6 +146,8 @@ export component PaceZoneSheet inherits Sheet {
             kind: ButtonKind.primary;
             fill: true;
             clicked => {
+                slow.commit();
+                fast.commit();
                 root.rename(name.text);
                 root.done();
             }

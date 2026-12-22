@@ -356,8 +356,12 @@ export component ReceiveSheet {
 
     property <bool> scanning: root.can-scan && root.stage == TransferReceive.open;
 
-    // What is in the link field.
+    // What is in the link field. Emptied when its code is taken; a refused link stays, to be
+    // looked at next to the message.
     property <string> typed;
+    changed have => {
+        root.typed = "";
+    }
     changed stage => {
         if (root.stage != TransferReceive.open) {
             root.typed = "";
@@ -400,6 +404,7 @@ export component ReceiveSheet {
 
             TextField {
                 label: "Or paste the link of a code";
+                value: root.typed;
                 placeholder: "fennecpace://data?…";
                 size: ButtonSize.regular;
                 horizontal-stretch: 1;

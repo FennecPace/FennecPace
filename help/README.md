@@ -37,8 +37,12 @@ with. The app never sends more than this. Start low; you can raise them later.
 
 ### 4. Test your treadmill
 
-Switch the treadmill on. On the **Devices** page press **Scan for devices**, then **Test** under
-"Check my treadmill". For about half a minute the app only reads what the treadmill reports.
+Switch the treadmill on. On the **Devices** page press **Scan** (on a computer **Scan for devices**),
+then **Test** under "Check my treadmill". For about half a minute the app only reads what the treadmill
+reports.
+
+Treadmill not in the list? On some models Bluetooth or "FTMS" has to be switched on in the treadmill's
+own menu first. Also close other training apps: many treadmills talk to one app at a time.
 
 <img alt="The Devices page with a treadmill found by the scan" src="images/devices.png" width="200">
 

@@ -150,6 +150,7 @@ const fn typed_target(kind: ui::SteppedValue, zone: i32) -> typed::Target {
         ui::SteppedValue::CapIncline => typed::Target::CapIncline,
         ui::SteppedValue::RampRate => typed::Target::RampRate,
         ui::SteppedValue::GentleStopSpeed => typed::Target::GentleStopSpeed,
+        ui::SteppedValue::CustomLap => typed::Target::CustomLap,
         ui::SteppedValue::HrMax => typed::Target::HrMax,
         ui::SteppedValue::HrZoneUpper => typed::Target::HrZoneUpper(zone),
         ui::SteppedValue::QuickSpeed => typed::Target::Quick(QuickAxis::Speed),
@@ -236,12 +237,10 @@ fn connection(w: &ui::AppWindow, n: &view::ConnectionView, p: Option<&view::Conn
         treadmill_name => set_treadmill_name,
         heart_rate => set_heart_rate,
         heart_rate_source => set_heart_rate_source via s,
-        heart_rate_detail => set_heart_rate_detail via s,
         capabilities => set_capabilities via capabilities,
         last_machine => set_last_machine via capabilities,
         last_machine_note => set_last_machine_note via s,
         control_result => set_control_result,
-        control_detail => set_control_detail,
         despite_refusal => set_despite_refusal,
         watch => set_watch via watch,
     });
@@ -296,6 +295,8 @@ fn run(w: &ui::AppWindow, n: &view::RunView, p: Option<&view::RunView>) {
         },
         speed_writable => set_speed_writable,
         incline_writable => set_incline_writable,
+        speed_at_limit => set_speed_at_limit,
+        incline_at_limit => set_incline_at_limit,
         stop_latched => set_stop_latched,
         stopping => set_stopping,
         can_start => set_can_start,
@@ -644,6 +645,8 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
         units => set_units,
         auto_lap => set_auto_lap,
         auto_lap_custom_m => set_auto_lap_custom_m,
+        auto_lap_can_lower => set_auto_lap_can_lower,
+        auto_lap_can_raise => set_auto_lap_can_raise,
         lap_sound => set_lap_sound,
         auto_lap_in_workouts => set_auto_lap_in_workouts,
         countdown_beeps => set_countdown_beeps,
@@ -1316,6 +1319,9 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(Settings, on_set_auto_lap, |a| UiIntent::SetAutoLap(
         a.into()
     ));
+    on!(Settings, on_change_custom_lap, |d| {
+        UiIntent::ChangeCustomLap(d)
+    });
     on!(Settings, on_set_option, |o, on| UiIntent::SetOption(
         o.into(),
         on
@@ -1404,9 +1410,6 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     });
     on!(Check, on_set_sim_profile, |i| UiIntent::SetCheckProfile(i));
 
-    on!(Troubleshooting, on_set_recording, |on| {
-        UiIntent::SetRecordLogs(on)
-    });
     on!(Troubleshooting, on_export_debug, || UiIntent::ExportDebug);
 
     on!(Updates, on_set_enabled, |on| UiIntent::SetCheckUpdates(on));

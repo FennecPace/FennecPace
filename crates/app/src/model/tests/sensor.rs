@@ -72,11 +72,6 @@ fn a_connected_sensor_shows_its_heart_rate_without_a_treadmill() {
     assert_eq!(sensor_status(&rig), Some(DeviceStatus::Connected));
     assert!(view.heart_rate > 0);
     assert_eq!(view.heart_rate_source, "chest strap");
-    assert!(
-        view.heart_rate_detail.contains("connected"),
-        "{}",
-        view.heart_rate_detail
-    );
 }
 
 #[test]
@@ -105,11 +100,6 @@ fn contact_lost_is_a_dash_and_a_gap() {
     let view = rig.view();
     assert_eq!(view.run.telemetry.heart_rate, 0);
     assert_eq!(view.connection.heart_rate_source, "");
-    assert!(
-        view.connection
-            .heart_rate_detail
-            .contains("no skin contact")
-    );
     assert_eq!(view.run.chart.last().map(|p| p.heart_rate), Some(0));
     rig.ui(UiIntent::Sim(SimOp::SensorContact(true)));
     rig.advance(secs(2));
@@ -127,11 +117,6 @@ fn without_contact_the_treadmill_value_is_shown() {
     let view = rig.view().connection;
     assert!(view.heart_rate > 0);
     assert_eq!(view.heart_rate_source, "treadmill");
-    assert!(
-        view.heart_rate_detail.contains("treadmill"),
-        "{}",
-        view.heart_rate_detail
-    );
 }
 
 #[test]

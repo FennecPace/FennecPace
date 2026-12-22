@@ -24,7 +24,7 @@ import { TransferReceive, TransferSend } from "types.slint";
 import { ReceiveSheet, SendChoiceSheet, SendToPhoneSheet } from "screens/phone-transfer.slint";
 import { CameraScan } from "globals.slint";
 import { CameraScanSheet } from "screens/camera-scan.slint";
-import { Scrim } from "components/kit.slint";
+import { SheetOverlay } from "components/kit.slint";
 import { Updates } from "globals.slint";
 import { SafetyNotice } from "globals.slint";
 import { SafetyNoticeOverlay } from "screens/safety-notice.slint";
@@ -58,11 +58,20 @@ export component AppRoot inherits Rectangle {
 
     // The Settings page is on screen (pages are not shown during a run or its summary). When
     // it goes, its search is emptied: opened again, it shows its tabs (the open tab is kept).
+    // A page left with a sheet open closes the sheet: it would stand there on the return.
     property <bool> settings-shown: Nav.page == Page.settings && !root.in-run && !root.finished;
     changed settings-shown => {
         if (!root.settings-shown) {
             Settings.search = "";
             Nav.quick-buttons = false;
+            YourData.export-open = false;
+            Settings.licences-open = false;
+            // The sheet's filter field goes with the page, the rows would stay filtered.
+            Settings.licence-filter("");
+            SafetyNotice.reading = false;
+            Settings.pace-suggest-open = false;
+            Settings.hr-suggest-open = false;
+            Settings.pace-edit = -1;
         }
     }
 
@@ -71,6 +80,11 @@ export component AppRoot inherits Rectangle {
         if (!root.history-shown) {
             Nav.history-detail = false;
             Nav.replay-speed = false;
+            History.confirm-all = false;
+            if (History.export-open) {
+                History.export-open = false;
+                History.dismiss-export();
+            }
             History.replay-close();
         }
     }
@@ -324,17 +338,13 @@ export component AppRoot inherits Rectangle {
         starting: Run.starting;
         speed-writable: Run.speed-writable;
         incline-writable: Run.incline-writable;
+        speed-at-limit: Run.speed-at-limit;
+        incline-at-limit: Run.incline-at-limit;
         full-screen <=> Nav.run-full-screen;
         phone-page <=> Nav.run-phone-page;
 
-        request-speed(v) => {
-            Run.request-speed(v);
-        }
         request-speed-delta(d) => {
             Run.request-speed-delta(d);
-        }
-        request-incline(v) => {
-            Run.request-incline(v);
         }
         request-incline-delta(d) => {
             Run.request-incline-delta(d);
@@ -451,7 +461,6 @@ export component AppRoot inherits Rectangle {
                     hr-sensors-enabled: Connection.hr-sensors-enabled;
                     heart-rate: Connection.heart-rate;
                     heart-rate-source: Connection.heart-rate-source;
-                    heart-rate-detail: Connection.heart-rate-detail;
                     simulator-enabled: Connection.simulator-enabled;
                     simulator-status: Connection.simulator-status;
                     link: Connection.link;
@@ -459,7 +468,6 @@ export component AppRoot inherits Rectangle {
                     last-machine: Connection.last-machine;
                     last-machine-note: Connection.last-machine-note;
                     control-result: Connection.control-result;
-                    control-detail: Connection.control-detail;
                     despite-refusal: Connection.despite-refusal;
                     withdraw-despite-refusal => {
                         Check.allow-despite-refusal(false);
@@ -731,6 +739,11 @@ export component AppRoot inherits Rectangle {
                     units: Settings.units;
                     auto-lap: Settings.auto-lap;
                     auto-lap-custom-m: Settings.auto-lap-custom-m;
+                    auto-lap-can-lower: Settings.auto-lap-can-lower;
+                    auto-lap-can-raise: Settings.auto-lap-can-raise;
+                    change-custom-lap(d) => {
+                        Settings.change-custom-lap(d);
+                    }
                     lap-sound: Settings.lap-sound;
                     auto-lap-in-workouts: Settings.auto-lap-in-workouts;
                     countdown-beeps: Settings.countdown-beeps;
@@ -1023,24 +1036,12 @@ export component AppRoot inherits Rectangle {
     property <bool> transfer-sending: root.transfer-allowed && PhoneTransfer.send != TransferSend.closed;
     property <bool> transfer-receiving: root.transfer-allowed && PhoneTransfer.receive != TransferReceive.closed;
 
-    if root.transfer-sending || root.transfer-receiving: Scrim {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
-
     // The choice of what to send: narrower, its list as high as the window allows.
-    if root.transfer-sending && PhoneTransfer.send == TransferSend.choose: VerticalLayout {
-        property <length> sheet-width: min(root.width - 2 * Theme.space-page, 560px * Theme.zoom);
-
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: center;
-        padding-left: (root.width - self.sheet-width) / 2;
-        padding-right: self.padding-left;
+    if root.transfer-sending && PhoneTransfer.send == TransferSend.choose: SheetOverlay {
+        max-sheet-width: 560px * Theme.zoom;
+        escaped => {
+            PhoneTransfer.close-send();
+        }
 
         choice-sheet := SendChoiceSheet {
             workouts-only: PhoneTransfer.send-workouts-only;
@@ -1070,16 +1071,11 @@ export component AppRoot inherits Rectangle {
         }
     }
 
-    if root.transfer-sending && PhoneTransfer.send != TransferSend.choose: VerticalLayout {
-        property <length> sheet-width: min(root.width - 2 * Theme.space-page, 860px * Theme.zoom);
-
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: center;
-        padding-left: (root.width - self.sheet-width) / 2;
-        padding-right: self.padding-left;
+    if root.transfer-sending && PhoneTransfer.send != TransferSend.choose: SheetOverlay {
+        max-sheet-width: 860px * Theme.zoom;
+        escaped => {
+            PhoneTransfer.close-send();
+        }
 
         send-sheet := SendToPhoneSheet {
             stage: PhoneTransfer.send;
@@ -1112,17 +1108,12 @@ export component AppRoot inherits Rectangle {
         }
     }
 
-    if root.transfer-receiving: VerticalLayout {
-        property <length> sheet-width: min(root.width - 2 * Theme.space-page, 520px * Theme.zoom);
-
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: root.phone ? end : center;
-        padding-left: (root.width - self.sheet-width) / 2;
-        padding-right: self.padding-left;
-        padding-bottom: root.phone ? Theme.space-page : 0;
+    if root.transfer-receiving: SheetOverlay {
+        compact: root.phone;
+        covered: CameraScan.open;
+        escaped => {
+            PhoneTransfer.close-receive();
+        }
 
         receive-sheet := ReceiveSheet {
             stage: PhoneTransfer.receive;
@@ -1145,23 +1136,11 @@ export component AppRoot inherits Rectangle {
 
     // The computer's code scanner, over everything the receive sheet is over (and over it):
     // opened only by "Scan codes", which the model allows only outside a run and a check.
-    if CameraScan.open: Scrim {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
-
-    if CameraScan.open: VerticalLayout {
-        property <length> sheet-width: min(root.width - 2 * Theme.space-page, 560px * Theme.zoom);
-
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: center;
-        padding-left: (root.width - self.sheet-width) / 2;
-        padding-right: self.padding-left;
+    if CameraScan.open: camera-overlay := SheetOverlay {
+        max-sheet-width: 560px * Theme.zoom;
+        escaped => {
+            CameraScan.escape();
+        }
 
         camera-sheet := CameraScanSheet {
             picture: CameraScan.picture;
@@ -1172,7 +1151,7 @@ export component AppRoot inherits Rectangle {
             camera: CameraScan.camera;
             // As wide as the sheet allows, as high as the window leaves room beside the
             // title, the status line, the chooser and Cancel.
-            picture-width: max(200px, min(parent.sheet-width - 2 * Theme.space-2xl, (root.height - 360px * Theme.zoom) * 4 / 3));
+            picture-width: max(200px, min(camera-overlay.sheet-width - 2 * Theme.space-2xl, (root.height - 360px * Theme.zoom) * 4 / 3));
             cancel => {
                 CameraScan.cancel();
             }

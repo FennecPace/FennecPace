@@ -112,6 +112,8 @@ pub const SETTINGS_VERSION: u32 = 3;
 
 /// Custom auto lap range, metres.
 pub const CUSTOM_LAP_RANGE: (u32, u32) = (100, 100_000);
+/// A typed custom auto lap distance is put on this grid, metres.
+pub const CUSTOM_LAP_STEP: i32 = 10;
 
 /// Everything the app stores. Unknown or missing fields load as their default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

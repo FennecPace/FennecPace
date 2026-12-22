@@ -18,41 +18,10 @@ import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
 import { ImportFileRow, ShareRow } from "../globals.slint";
 import {
-    Button, ButtonKind, ButtonSize, CheckBox, ListRow, ListView, Panel, Scrim, ScrollColumn, Segmented, Sheet,
-    Small, Stepper, TextField,
+    Button, ButtonKind, ButtonSize, CheckBox, ListRow, ListView, Panel, ScrollColumn, Segmented, Sheet,
+    SheetOverlay, Small, Stepper, TextField,
 } from "../components/kit.slint";
 import { EditorText } from "workouts/editor-line.slint";
-
-// The cover behind a sheet and the sheet's place: centred on the desktop, filling a phone.
-component SheetPlace {
-    in property <bool> compact;
-    in property <length> max-sheet-width: 640px * Theme.zoom;
-    // The sheet takes the whole height it is given (the import list), or only what it needs.
-    in property <bool> fill-height;
-
-    property <length> margin: root.compact ? Theme.space-md : Theme.space-page;
-    property <length> sheet-width: min(root.width - 2 * root.margin, root.max-sheet-width);
-
-    Scrim {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
-
-    VerticalLayout {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: root.fill-height ? stretch : root.compact ? end : center;
-        padding: root.margin;
-        padding-left: (root.width - root.sheet-width) / 2;
-        padding-right: self.padding-left;
-
-        @children
-    }
-}
 
 // The runner's 10 km pace, which the speeds of a `.zwo` file count in: the stepper, and under
 // it a line that keeps two lines of height, so a changed text moves nothing.
@@ -65,6 +34,8 @@ component TenKmPace {
     in property <bool> compact;
     callback step(int);
     callback typed(string);
+    // What stands in the open field, "" when it is closed (see `Stepper.edited`).
+    callback edited(string);
 
     // Never squeezed by the list below it.
     min-height: content.preferred-height;
@@ -98,6 +69,9 @@ component TenKmPace {
                 typed(t) => {
                     root.typed(t);
                 }
+                edited(t) => {
+                    root.edited(t);
+                }
             }
         }
 
@@ -130,14 +104,22 @@ export component WorkoutFormatSheet inherits Rectangle {
     callback confirm();
     callback cancel();
 
-    // A tap outside never closes it.
-    TouchArea { }
+    // A pace still being typed: the button that ends the sheet takes it along.
+    property <string> open-pace;
+    function finish() {
+        if (root.open-pace != "") {
+            root.type-ten-km(root.open-pace);
+        }
+        root.confirm();
+    }
 
-    SheetPlace {
-        width: root.width;
-        height: root.height;
+    SheetOverlay {
         compact: root.compact;
+        margin: root.compact ? Theme.space-md : Theme.space-page;
         max-sheet-width: 520px * Theme.zoom;
+        escaped => {
+            root.cancel();
+        }
 
         Sheet {
             title: "Export " + root.what;
@@ -172,6 +154,9 @@ export component WorkoutFormatSheet inherits Rectangle {
                 typed(t) => {
                     root.type-ten-km(t);
                 }
+                edited(t) => {
+                    root.open-pace = t;
+                }
             }
 
             HorizontalLayout {
@@ -189,9 +174,9 @@ export component WorkoutFormatSheet inherits Rectangle {
                     text: "Export";
                     kind: ButtonKind.primary;
                     fill: true;
-                    enabled: root.can-export;
+                    enabled: root.can-export || (root.can-zwo && root.zwo && root.open-pace != "");
                     clicked => {
-                        root.confirm();
+                        root.finish();
                     }
                 }
             }
@@ -221,14 +206,23 @@ export component WorkoutImportSheet inherits Rectangle {
     callback confirm();
     callback cancel();
 
-    // A tap outside never closes it.
-    TouchArea { }
+    // A pace still being typed: the button that ends the sheet takes it along.
+    property <string> open-pace;
+    function finish() {
+        if (root.open-pace != "") {
+            root.type-ten-km(root.open-pace);
+        }
+        root.confirm();
+    }
 
-    SheetPlace {
-        width: root.width;
-        height: root.height;
+    SheetOverlay {
         compact: root.compact;
+        margin: root.compact ? Theme.space-md : Theme.space-page;
+        max-sheet-width: 640px * Theme.zoom;
         fill-height: root.compact || root.rows.length > 2;
+        escaped => {
+            root.cancel();
+        }
 
         Sheet {
             title: "Import workouts";
@@ -245,6 +239,9 @@ export component WorkoutImportSheet inherits Rectangle {
                 }
                 typed(t) => {
                     root.type-ten-km(t);
+                }
+                edited(t) => {
+                    root.open-pace = t;
                 }
             }
 
@@ -328,9 +325,9 @@ export component WorkoutImportSheet inherits Rectangle {
                     text: root.confirm-text;
                     kind: ButtonKind.primary;
                     fill: true;
-                    enabled: root.can-confirm;
+                    enabled: root.can-confirm || (root.zwo && root.open-pace != "");
                     clicked => {
-                        root.confirm();
+                        root.finish();
                     }
                 }
             }
@@ -339,9 +336,9 @@ export component WorkoutImportSheet inherits Rectangle {
                 text: root.confirm-text;
                 kind: ButtonKind.primary;
                 fill: true;
-                enabled: root.can-confirm;
+                enabled: root.can-confirm || (root.zwo && root.open-pace != "");
                 clicked => {
-                    root.confirm();
+                    root.finish();
                 }
             }
 
@@ -368,13 +365,13 @@ export component WorkoutFileChooser inherits Rectangle {
 
     property <length> row-h: Theme.row-height + Theme.space-md;
 
-    TouchArea { }
-
-    SheetPlace {
-        width: root.width;
-        height: root.height;
+    SheetOverlay {
         compact: root.compact;
+        margin: root.compact ? Theme.space-md : Theme.space-page;
         max-sheet-width: 520px * Theme.zoom;
+        escaped => {
+            root.cancel();
+        }
 
         Sheet {
             title: "Choose a workout file";
@@ -419,12 +416,9 @@ export component WorkoutFileBusy inherits Rectangle {
     in property <bool> compact;
     in property <string> text;
 
-    TouchArea { }
-
-    SheetPlace {
-        width: root.width;
-        height: root.height;
+    SheetOverlay {
         compact: root.compact;
+        margin: root.compact ? Theme.space-md : Theme.space-page;
         max-sheet-width: 420px * Theme.zoom;
 
         Sheet {

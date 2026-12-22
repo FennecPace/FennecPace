@@ -263,7 +263,8 @@ fn pictures_of_the_help_page() {
     app.global::<Settings>().set_developer_open(true);
     app.global::<Settings>()
         .invoke_set_feature("run-log".into(), true);
-    camera.take("settings-session-log", PHONE);
+    // Higher than the phone, so the row under Developer is in the picture.
+    camera.take("settings-session-log", (PHONE.0, 1040, PHONE.2));
     app.global::<Settings>()
         .invoke_set_feature("run-log".into(), false);
     app.global::<Settings>().set_developer_open(false);

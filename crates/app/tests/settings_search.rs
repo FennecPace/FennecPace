@@ -32,11 +32,12 @@ const SIZES: [(f32, f32); 2] = [(360.0, 9000.0), (1536.0, 9000.0)];
 const TAB: i32 = 3;
 
 /// Every row id of the page (see `SettingsPage`), and the page's other parts the search swaps.
-const IDS: [&str; 51] = [
+const IDS: [&str; 52] = [
     "units",
     "quick-speeds",
     "quick-inclines",
     "auto-lap",
+    "custom-lap-row",
     "auto-lap-in-workouts",
     "keep-screen-on",
     "pin-app-row",
@@ -128,6 +129,7 @@ const CASES: [Case; 39] = [
         shows: &[
             ("run-panel", 1),
             ("auto-lap", 1),
+            ("custom-lap-row", 1),
             ("auto-lap-in-workouts", 1),
             ("sound-panel", 1),
             ("lap-sound", 1),

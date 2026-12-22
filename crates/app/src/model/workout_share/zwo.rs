@@ -15,7 +15,7 @@ use fennecpace_core::units::Pace;
 use fennecpace_core::workout::model::Workout;
 
 use crate::model::fields;
-use crate::model::pace_zones::PACE_STEP_S;
+use crate::model::pace_zones::stepped;
 use crate::model::types::Units;
 use crate::workout_file::{Incoming, WorkoutFile};
 use crate::zwo::{self, PACE_BOUNDS, Zwo};
@@ -76,9 +76,7 @@ impl TenKm {
         let (low, high) = PACE_BOUNDS;
         let next = match edit {
             PaceEdit::Step(steps) => Some(self.pace.map_or(START, |pace| {
-                let next = i32::from(pace.secs_per_km())
-                    .saturating_add(steps.saturating_mul(PACE_STEP_S))
-                    .clamp(low.into(), high.into());
+                let next = stepped(pace, *steps, units).clamp(low.into(), high.into());
                 u16::try_from(next).unwrap_or(START)
             })),
             PaceEdit::Typed(text) if text.trim().is_empty() => None,

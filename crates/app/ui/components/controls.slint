@@ -256,6 +256,10 @@ export component CheckBox {
 //   can-decrease, can-increase, enabled
 //   editing (out) the field is open.
 //   decrement(), increment(), typed(text)
+//   edited(text)  the text of the open field after every key; "" when the field closes. For a
+//                 sheet whose buttons cannot reach the stepper's id (it stands under an `if`).
+//   commit()      hands over what is typed, as Enter would. A click on a button leaves the
+//                 field open, so a sheet's Done, Export or Import calls this first.
 //
 //     Stepper { label: "Max speed"; value: "12.0 km/h"; edit-text: "12.0"; unit: "km/h";
 //               editable: true; value-color: Theme.speed-text;
@@ -279,6 +283,11 @@ export component Stepper {
     callback decrement();
     callback increment();
     callback typed(string);
+    callback edited(string);
+
+    public function commit() {
+        root.end-edit(true, false);
+    }
 
     property <bool> can-edit: root.enabled && root.editable;
     property <length> font-size: root.size == ButtonSize.small ? Theme.font-body : Theme.font-lead;
@@ -308,6 +317,7 @@ export component Stepper {
         if (keep) {
             root.typed(input.text);
         }
+        root.edited("");
     }
 
     // A + / − press while the field is open: the typed text is dropped first (see above).
@@ -465,6 +475,9 @@ export component Stepper {
                     selection-foreground-color: Theme.on-primary;
                     // The spin box around it speaks for it, with the typed text as its value.
                     accessible-role: AccessibleRole.none;
+                    edited => {
+                        root.edited(self.text);
+                    }
                     accepted => {
                         root.end-edit(true, true);
                     }
@@ -507,6 +520,7 @@ export component Stepper {
 // A value picked along a line: a press or a drag anywhere on it. For a rough choice in a range;
 // a value that has to be exact is a `Stepper`.
 //   minimum, maximum, value   whole numbers
+//   step                      the values lie this far apart, from `minimum` on; default 1
 //   label                     what it sets, for screen readers
 //   changed-to(int)           the value asked for, only when it differs from `value`
 //
@@ -515,6 +529,7 @@ export component Slider inherits Rectangle {
     in property <int> minimum: 0;
     in property <int> maximum: 100;
     in property <int> value;
+    in property <int> step: 1;
     in property <string> label;
     callback changed-to(int);
 
@@ -538,12 +553,12 @@ export component Slider inherits Rectangle {
     accessible-value: "\{root.value}";
     accessible-value-minimum: root.minimum;
     accessible-value-maximum: root.maximum;
-    accessible-value-step: 1;
+    accessible-value-step: root.step;
     accessible-action-increment => {
-        root.ask(root.value + 1);
+        root.ask(root.value + root.step);
     }
     accessible-action-decrement => {
-        root.ask(root.value - 1);
+        root.ask(root.value - root.step);
     }
 
     Rectangle {
@@ -572,7 +587,7 @@ export component Slider inherits Rectangle {
 
     touch := TouchArea {
         function pick() {
-            root.ask(root.minimum + round((root.maximum - root.minimum) * clamp((self.mouse-x - root.knob / 2) / root.track-w, 0, 1)));
+            root.ask(root.minimum + round((root.maximum - root.minimum) * clamp((self.mouse-x - root.knob / 2) / root.track-w, 0, 1) / root.step) * root.step);
         }
 
         pointer-event(event) => {

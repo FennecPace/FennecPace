@@ -10,6 +10,7 @@
 //! At most [`MAX_RUNS`] runs are kept: when a new run would be one more, the oldest one is
 //! dropped (the store deletes its file after saving the new run).
 
+use std::cell::RefCell;
 use std::time::Duration;
 
 use fennecpace_core::session::{
@@ -352,9 +353,50 @@ pub struct History {
     export: Export,
     /// The replay of a run, if one is open.
     replay: Option<Replay>,
+    /// The detail last built. The view is made several times a second, the detail walks the
+    /// whole recording.
+    shown: RefCell<Option<Shown>>,
+}
+
+/// A built detail with everything it was made from.
+#[derive(Debug, Clone)]
+struct Shown {
+    info: RunInfo,
+    /// `None` while the series is not there.
+    samples: Option<usize>,
+    loading: bool,
+    zones: Option<HrZones>,
+    detail: RunDetail,
 }
 
 impl History {
+    /// The detail of `entry`, built again only when something it shows has changed.
+    fn detail(&self, entry: &Entry, zones: Option<&HrZones>) -> RunDetail {
+        let samples = match &entry.series {
+            Series::Loaded(samples) => Some(samples.len()),
+            Series::NotLoaded | Series::Loading | Series::Missing => None,
+        };
+        let loading = matches!(entry.series, Series::NotLoaded | Series::Loading);
+        let mut shown = self.shown.borrow_mut();
+        if let Some(shown) = shown.as_ref()
+            && shown.samples == samples
+            && shown.loading == loading
+            && shown.zones.as_ref() == zones
+            && shown.info == entry.info
+        {
+            return shown.detail.clone();
+        }
+        let detail = detail(entry, zones);
+        *shown = Some(Shown {
+            info: entry.info.clone(),
+            samples,
+            loading,
+            zones: zones.copied(),
+            detail: detail.clone(),
+        });
+        detail
+    }
+
     /// Adds a run just recorded at the top and selects it. Returns the run dropped to stay
     /// within [`MAX_RUNS`], if any.
     pub fn add(&mut self, run: StoredRun) -> Option<RunId> {
@@ -674,7 +716,7 @@ impl History {
     pub fn detail_of(&self, id: RunId, zones: Option<&HrZones>) -> Option<RunDetail> {
         self.position(id)
             .and_then(|i| self.runs.get(i))
-            .map(|e| detail(e, zones))
+            .map(|e| self.detail(e, zones))
     }
 
     /// Selects a run; an index outside the list is ignored. The series of other runs that were
@@ -780,7 +822,7 @@ impl History {
         let detail = self
             .runs
             .get(self.selected)
-            .map(|e| detail(e, zones))
+            .map(|e| self.detail(e, zones))
             .unwrap_or_default();
         HistoryView {
             replay: self.replay_view(),
@@ -1003,6 +1045,40 @@ mod store_tests {
         history.loaded((0..=MAX_RUNS as u64).map(info).collect());
         assert_eq!(history.len(), MAX_RUNS);
         assert!(history.runs().iter().all(|r| r.id != RunId::from_u128(0)));
+    }
+
+    #[test]
+    fn the_kept_detail_follows_the_run_its_series_and_the_zones() {
+        let mut history = History::default();
+        history.loaded(vec![info(1), info(2)]);
+        let first = history.view(None).detail;
+        assert!(first.loading);
+        assert_eq!(history.view(None).detail, first, "asked again");
+
+        history.select(1);
+        let second = history.view(None).detail;
+        assert_ne!(second.title, first.title);
+
+        let id = RunId::from_u128(if first.title.contains("Run 1") { 2 } else { 1 });
+        assert_eq!(history.want_series(), Some(id), "not loaded yet");
+        let samples = (1..=60u16)
+            .map(|n| Sample {
+                time: Duration::from_secs(u64::from(n)),
+                distance: Distance::ZERO,
+                speed: Speed::ZERO,
+                incline: None,
+                heart_rate: Some(150),
+            })
+            .collect();
+        history.series_loaded(id, Some(samples));
+        let loaded = history.view(None).detail;
+        assert!(!loaded.loading);
+        assert!(!loaded.chart.is_empty());
+        assert!(loaded.zone_times.is_empty());
+
+        let zones = HrZones::default();
+        assert!(!history.view(Some(&zones)).detail.zone_times.is_empty());
+        assert!(history.view(None).detail.zone_times.is_empty());
     }
 
     #[test]

@@ -19,7 +19,7 @@
 //   it (desktop: sheets in the left column, the flash over the stats band or the lap table,
 //   notices over the top bar; phone: all above the control row).
 // - Hero numbers are measured values; targets appear only when the host marks them accepted.
-// - The UI emits requests only (`request-speed(1200)`); it never clamps or ramps.
+// - The UI emits requests only (`request-speed-delta(10)`); it never clamps or ramps.
 // - While the reconnect, start or close sheet is up, `controls-enabled` is false and every
 //   target control is off. Stop stays usable in every state: with the link down the host
 //   latches it for one minute and sends it if the treadmill can be reached again in time.
@@ -127,14 +127,14 @@ export component RunScreen inherits Rectangle {
     // False when the treadmill cannot take that target (no control point, or no support for it).
     in property <bool> speed-writable: true;
     in property <bool> incline-writable: true;
+    in property <bool> speed-at-limit;
+    in property <bool> incline-at-limit;
 
     in-out property <bool> full-screen: true;
     // Phone: page of the stats box (0 stats, 1 chart).
     in-out property <int> phone-page: 0;
 
-    callback request-speed(int);
     callback request-speed-delta(int);
-    callback request-incline(int);
     callback request-incline-delta(int);
     // A quick tile was tapped (the host drops a locked one).
     callback quick-speed(int);
@@ -469,6 +469,7 @@ export component RunScreen inherits Rectangle {
                         ramp-rate: root.ramp-rate;
                         speed-note: root.speed-note;
                         writable: root.speed-writable;
+                        at-limit: root.speed-at-limit;
                         enabled: root.controls-enabled;
                         value-size: min(Theme.font-hero * root.k, (root.speed-w - root.button-room) / 2.1, root.figure-h);
                         detail-size: root.detail-size;
@@ -484,6 +485,7 @@ export component RunScreen inherits Rectangle {
                         telemetry: root.telemetry;
                         targets: root.targets;
                         writable: root.incline-writable;
+                        at-limit: root.incline-at-limit;
                         enabled: root.controls-enabled;
                         value-size: min(Theme.font-hero-secondary * root.k, (root.incline-w - root.button-room) / 2.6, root.figure-h);
                         detail-size: root.detail-size;
@@ -493,17 +495,46 @@ export component RunScreen inherits Rectangle {
                     }
                 }
 
-                QuickPanel {
-                    scale: root.kc;
-                    tile-scale: root.kc;
-                    speeds: root.quick-speeds;
-                    inclines: root.quick-inclines;
-                    cap-speed: root.cap-speed;
-                    cap-incline: root.cap-incline;
-                    speed-enabled: root.controls-enabled && root.speed-writable;
-                    incline-enabled: root.controls-enabled && root.incline-writable;
-                    speed(v) => { root.quick-speed(v); }
-                    incline(v) => { root.quick-incline(v); }
+                // The quick tiles; while they are off for want of a link, the notice that says so
+                // takes exactly their place.
+                Rectangle {
+                    QuickPanel {
+                        scale: root.kc;
+                        tile-scale: root.kc;
+                        speeds: root.quick-speeds;
+                        inclines: root.quick-inclines;
+                        cap-speed: root.cap-speed;
+                        cap-incline: root.cap-incline;
+                        speed-enabled: root.controls-enabled && root.speed-writable;
+                        incline-enabled: root.controls-enabled && root.incline-writable;
+                        speed(v) => { root.quick-speed(v); }
+                        incline(v) => { root.quick-incline(v); }
+                    }
+
+                    if root.notice-on-tiles: Rectangle {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        background: Theme.background;
+
+                        // What lies under the notice takes no clicks.
+                        TouchArea { }
+
+                        RunNotices {
+                            width: parent.width;
+                            height: parent.height;
+                            fill-height: self.height;
+                            scale: root.kc;
+                            link-lost: root.link-lost;
+                            console-override: root.console-override;
+                            failure: root.command-failure;
+                            closing: root.close.stopping;
+                            stop-latched: root.stop-latched;
+                            retry-link => { root.retry-link(); }
+                            end-run-and-save => { root.end-run-and-save(); }
+                        }
+                    }
                 }
 
                 // Band of stats and chart. Nothing in it is a control, so in a workout the lap
@@ -820,6 +851,7 @@ export component RunScreen inherits Rectangle {
                 ramp-rate: root.phone-no-stats ? 0 : root.ramp-rate;
                 speed-note: root.speed-note;
                 writable: root.speed-writable;
+                at-limit: root.speed-at-limit;
                 enabled: root.controls-enabled;
                 nudge(d) => { root.request-speed-delta(d); }
             }
@@ -832,6 +864,7 @@ export component RunScreen inherits Rectangle {
                 telemetry: root.telemetry;
                 targets: root.targets;
                 writable: root.incline-writable;
+                at-limit: root.incline-at-limit;
                 enabled: root.controls-enabled;
                 button-size: Theme.height-md;
                 nudge(d) => { root.request-incline-delta(d); }
@@ -1017,10 +1050,13 @@ export component RunScreen inherits Rectangle {
         hold(id, on) => { root.hold-toast(id, on); }
     }
 
-    // Blocking notices over the header: never in the flow, never over Stop (desktop: over the
-    // top bar, far above Stop at the bottom of the right column; phone, waiting for the belt:
-    // above the control row). The phone run lays them over its plan band (see above).
-    if root.any-notice && (!root.compact || root.waiting): RunNotices {
+    // Blocking notices: never in the flow, never over Stop. Desktop: while the link is lost or
+    // the app is closing nothing can be sent, so the notice takes the quick tiles' place (they are
+    // off then), and the clock, the link and the last values stay in sight; the others lie over
+    // the top bar, the tiles still work. Phone, waiting for the belt: over the header. The
+    // phone run lays them over its plan band (see above).
+    property <bool> notice-on-tiles: !root.compact && !root.waiting && (root.link-lost.visible || root.close.stopping);
+    if root.any-notice && !root.notice-on-tiles && (!root.compact || root.waiting): RunNotices {
         scale: root.compact ? 1 : root.kc;
         x: root.compact ? Theme.space-page : root.pad;
         y: Theme.space-sm;

@@ -24,7 +24,7 @@ import { Format } from "../format.slint";
 import { EditorDraft, EditorField, LeavePrompt, EditorRow, EditorRowKind, StepEnd, StepKind, TargetMode, WorkoutSummary } from "../types.slint";
 import {
     Banner, Body, Button, ButtonKind, ButtonSize, CheckBox, Chip, Heading, Icon, IconName, ListRow, ListRowStyle, Mono, Overline, PageHeader,
-    Panel, Scrim, ScrollColumn, SectionLabel, Sheet, Small, StatTile, TextField, Tone, WorkoutProfile,
+    Panel, SheetOverlay, ScrollColumn, SectionLabel, Sheet, Small, StatTile, TextField, Tone, WorkoutProfile,
 } from "../components/kit.slint";
 import { Columns, EditorStatus, EditorText, PasteBox, RowMode, StepRows } from "workouts/editor-line.slint";
 
@@ -1271,22 +1271,12 @@ export component WorkoutsPage inherits Rectangle {
     property <bool> asking: root.leave-prompt != LeavePrompt.none;
     property <length> sheet-width: min(root.width - 2 * Theme.space-page, 480px * Theme.zoom);
 
-    if root.asking: Scrim {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
-
-    if root.asking: VerticalLayout {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: root.compact ? end : center;
-        padding-left: (root.width - root.sheet-width) / 2;
-        padding-right: self.padding-left;
-        padding-bottom: root.compact ? Theme.space-page : 0;
+    if root.asking: SheetOverlay {
+        compact: root.compact;
+        max-sheet-width: 480px * Theme.zoom;
+        escaped => {
+            root.keep-editing();
+        }
 
         Sheet {
             title: "Unsaved workout";

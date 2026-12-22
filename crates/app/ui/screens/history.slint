@@ -11,7 +11,7 @@
 
 import { HrZone, ReplayView, RunDetail, RunSummary } from "../types.slint";
 import {
-    Theme, IconName, Banner, Button, ButtonKind, ButtonSize, PageHeader, Panel, Scrim, Sheet, Title, Tone,
+    Theme, IconName, Banner, Button, ButtonKind, ButtonSize, PageHeader, Panel, SheetOverlay, Sheet, Title, Tone,
 } from "../components/kit.slint";
 import { DeleteRunButton, DetailColumn, DetailWide, ExportRunButton, HistoryEmpty, ReplayRunButton, RunList } from "history/parts.slint";
 import { ReplayScreen } from "history/replay.slint";
@@ -361,22 +361,12 @@ export component HistoryPage inherits Rectangle {
 
     // ---------------------------------------------------------------- export
 
-    if root.export-open && !root.empty: Scrim {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
-
-    if root.export-open && !root.empty: VerticalLayout {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: root.compact ? end : center;
-        padding-left: (root.width - root.sheet-width) / 2;
-        padding-right: self.padding-left;
-        padding-bottom: root.compact ? Theme.space-page : 0;
+    if root.export-open && !root.empty: SheetOverlay {
+        compact: root.compact;
+        max-sheet-width: 480px * Theme.zoom;
+        escaped => {
+            root.close-export();
+        }
 
         Sheet {
             title: "Export this run";
@@ -435,22 +425,12 @@ export component HistoryPage inherits Rectangle {
 
     // ---------------------------------------------------------------- delete all
 
-    if root.confirm-all: Scrim {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
-
-    if root.confirm-all: VerticalLayout {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        alignment: root.compact ? end : center;
-        padding-left: (root.width - root.sheet-width) / 2;
-        padding-right: self.padding-left;
-        padding-bottom: root.compact ? Theme.space-page : 0;
+    if root.confirm-all: SheetOverlay {
+        compact: root.compact;
+        max-sheet-width: 480px * Theme.zoom;
+        escaped => {
+            root.confirm-all = false;
+        }
 
         Sheet {
             title: "Delete all runs?";

@@ -2,8 +2,9 @@
 //! rate, gentle stop speed and the user's limits.
 
 use super::settings::{
-    CAP_INCLINE_RANGE, CAP_INCLINE_STEP, CAP_SPEED_RANGE, CAP_SPEED_STEP, GENTLE_STOP_SPEED_RANGE,
-    GENTLE_STOP_SPEED_STEP, RAMP_RATE_RANGE, RAMP_RATE_STEP, step_i16, step_u16,
+    CAP_INCLINE_RANGE, CAP_INCLINE_STEP, CAP_SPEED_RANGE, CAP_SPEED_STEP, CUSTOM_LAP_RANGE,
+    CUSTOM_LAP_STEP, GENTLE_STOP_SPEED_RANGE, GENTLE_STOP_SPEED_STEP, RAMP_RATE_RANGE,
+    RAMP_RATE_STEP, step_i16, step_u16,
 };
 use super::types::UiIntent;
 use super::{App, quick, typed, zones};
@@ -153,6 +154,21 @@ impl App {
         self.save();
     }
 
+    /// The custom auto lap distance: by `delta` metres, held in [`CUSTOM_LAP_RANGE`]. A run
+    /// in progress keeps the distance it started with, as with the other auto lap choices.
+    pub(super) fn change_custom_lap(&mut self, delta: i32) {
+        let (low, high) = CUSTOM_LAP_RANGE;
+        let next = self
+            .settings
+            .auto_lap_custom_m
+            .saturating_add_signed(delta)
+            .clamp(low, high);
+        if next != self.settings.auto_lap_custom_m {
+            self.settings.auto_lap_custom_m = next;
+            self.save();
+        }
+    }
+
     /// The whole of [`CAP_SPEED_RANGE`] can be set, with or without a machine and whatever
     /// range it reports: the same person may run on a slower and on a faster treadmill.
     pub(super) fn change_cap_speed(&mut self, delta: i32) {
@@ -200,6 +216,15 @@ impl App {
                 let scale = Scale::speed(units);
                 if let Some(v) = stepper_value(text, scale, step, low.into(), high.into()) {
                     self.change_gentle_stop_speed(v - i32::from(self.settings.gentle_stop_speed));
+                }
+            }
+            Target::CustomLap => {
+                let int = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
+                let (low, high) = CUSTOM_LAP_RANGE;
+                if let Some(v) =
+                    stepper_value(text, Scale::ONE, CUSTOM_LAP_STEP, int(low), int(high))
+                {
+                    self.change_custom_lap(v - int(self.settings.auto_lap_custom_m));
                 }
             }
             Target::HrMax => {

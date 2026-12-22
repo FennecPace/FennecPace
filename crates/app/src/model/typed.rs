@@ -30,6 +30,8 @@ pub enum Target {
     RampRate,
     /// The speed the gentle stop slows to, in the display unit.
     GentleStopSpeed,
+    /// The custom auto lap distance, metres.
+    CustomLap,
     /// The maximum heart rate, bpm.
     HrMax,
     /// The upper boundary of heart-rate zone `number` (1 to 4), bpm.

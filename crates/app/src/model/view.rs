@@ -310,8 +310,6 @@ pub struct ConnectionView {
     /// Where `heart_rate` comes from in plain words ("chest strap", "treadmill"); empty without
     /// a value.
     pub heart_rate_source: String,
-    /// One sentence on the heart-rate source for the Devices details.
-    pub heart_rate_detail: String,
     pub capabilities: Capabilities,
     /// What the saved treadmill used last reported at its last connection: shown, marked as
     /// such, while `capabilities` is not known. `known` false: nothing stored.
@@ -321,7 +319,6 @@ pub struct ConnectionView {
     /// nothing is stored.
     pub last_machine_note: String,
     pub control_result: ControlResult,
-    pub control_detail: String,
     /// Commands to the connected treadmill although it refuses control.
     pub despite_refusal: DespiteRefusal,
     /// Feature `foot-pod`: the Watch section.
@@ -473,6 +470,10 @@ pub struct RunView {
     pub speed_writable: bool,
     /// As `speed_writable`, for incline.
     pub incline_writable: bool,
+    /// The speed target is as high as the limits allow: a step up would change nothing.
+    pub speed_at_limit: bool,
+    /// As `speed_at_limit`, for incline.
+    pub incline_at_limit: bool,
     pub quick_speeds: Vec<QuickButton>,
     pub quick_inclines: Vec<QuickButton>,
     pub laps: Vec<Lap>,
@@ -1015,6 +1016,8 @@ pub struct SettingsView {
     pub units: Units,
     pub auto_lap: AutoLapChoice,
     pub auto_lap_custom_m: i32,
+    pub auto_lap_can_lower: bool,
+    pub auto_lap_can_raise: bool,
     pub lap_sound: bool,
     pub auto_lap_in_workouts: bool,
     pub countdown_beeps: bool,

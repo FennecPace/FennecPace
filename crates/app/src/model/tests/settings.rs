@@ -762,3 +762,45 @@ fn folding_the_profile_again_stores_nothing() {
             .any(|c| matches!(c, Command::SaveSettings(_)))
     );
 }
+
+// --- custom auto lap ----------------------------------------------------------------------
+
+#[test]
+fn custom_lap_distance_steps_to_both_limits_and_holds_there() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    let start = rig.view().settings.auto_lap_custom_m;
+    rig.ui(UiIntent::ChangeCustomLap(100));
+    assert_eq!(rig.view().settings.auto_lap_custom_m, start + 100);
+    rig.ui(UiIntent::ChangeCustomLap(i32::MIN));
+    let view = rig.view().settings;
+    assert_eq!(view.auto_lap_custom_m, 100);
+    assert!(!view.auto_lap_can_lower && view.auto_lap_can_raise);
+    let saves = rig.commands.len();
+    rig.ui(UiIntent::ChangeCustomLap(-100));
+    assert_eq!(rig.commands.len(), saves, "nothing stored at the limit");
+    rig.ui(UiIntent::ChangeCustomLap(i32::MAX));
+    let view = rig.view().settings;
+    assert_eq!(view.auto_lap_custom_m, 100_000);
+    assert!(view.auto_lap_can_lower && !view.auto_lap_can_raise);
+}
+
+#[test]
+fn a_typed_custom_lap_distance_lands_on_ten_metres_and_in_range() {
+    for (text, metres) in [
+        ("1234", 1230),
+        ("99", 100),
+        ("100001", 100_000),
+        ("x", 400),
+        ("", 400),
+    ] {
+        let mut rig = Rig::new(SimConfig::full_control());
+        rig.ui(UiIntent::ChangeCustomLap(
+            400 - rig.view().settings.auto_lap_custom_m,
+        ));
+        rig.ui(UiIntent::TypeValue(
+            crate::model::typed::Target::CustomLap,
+            text.to_owned(),
+        ));
+        assert_eq!(rig.view().settings.auto_lap_custom_m, metres, "{text}");
+    }
+}
