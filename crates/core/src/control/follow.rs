@@ -97,6 +97,10 @@ pub struct Follower {
     /// Count of machine-side changes to the speed target. Wrapping: only equality matters.
     speed_epoch: u64,
     incline_epoch: u64,
+    /// An incline write of the app was left without an answer, and the machine has neither
+    /// accepted nor announced an incline target since: it may hold the old target or the new
+    /// one, so the incline it reports does not say where the deck is heading.
+    incline_uncertain: bool,
 }
 
 impl Follower {
@@ -111,6 +115,7 @@ impl Follower {
             motion: Motion::Unknown,
             speed_epoch: 0,
             incline_epoch: 0,
+            incline_uncertain: false,
         }
     }
 
@@ -151,6 +156,14 @@ impl Follower {
         }
     }
 
+    /// Whether an incline write was left unanswered and the machine has not said since which
+    /// incline target it holds. While that is so, neither [`Self::incline_target`] nor
+    /// [`Self::measured_incline`] says where the deck is heading.
+    #[must_use]
+    pub const fn incline_uncertain(&self) -> bool {
+        self.incline_uncertain
+    }
+
     /// What the belt is doing, from status events and confirmed commands.
     #[must_use]
     pub const fn motion(&self) -> Motion {
@@ -181,6 +194,7 @@ impl Follower {
             }
             Status::TargetInclineChanged(incline) => {
                 self.incline_target = Some(incline);
+                self.incline_uncertain = false;
                 self.incline_epoch = self.incline_epoch.wrapping_add(1);
                 Some(MachineChange::Incline(Incline::from_deci_percent(incline)))
             }
@@ -282,7 +296,18 @@ impl Follower {
             return false;
         }
         self.incline_target = Some(incline.deci_percent());
+        self.incline_uncertain = false;
         true
+    }
+
+    /// The app's incline write was not answered: what target the machine holds is not known.
+    /// As [`Self::speed_unanswered`], and remembered ([`Self::incline_uncertain`]): unlike the
+    /// belt, a deck may still report the incline it is leaving.
+    pub const fn incline_unanswered(&mut self, ticket: WriteTicket) {
+        if ticket.epoch == self.incline_epoch {
+            self.incline_target = None;
+            self.incline_uncertain = true;
+        }
     }
 
     /// The machine confirmed the app's Stop command.
@@ -569,6 +594,52 @@ mod tests {
         follower.status(&Status::StartedOrResumedByUser);
         assert_eq!(follower.measured_speed(), Some(Speed::from_centi_kmh(803)));
         assert_eq!(follower.speed_target(), Some(Speed::from_centi_kmh(800)));
+    }
+
+    #[test]
+    fn unanswered_incline_write_leaves_the_target_unknown_until_the_machine_says_one() {
+        let level = Some(Incline::ZERO);
+        let mut follower = Follower::new();
+        let ticket = follower.incline_ticket();
+        assert!(follower.incline_accepted(ticket, bounded_incline(0)));
+        assert!(!follower.incline_uncertain());
+
+        // Not answered: the old target is not known to hold any more.
+        follower.incline_unanswered(follower.incline_ticket());
+        assert_eq!(follower.incline_target(), None);
+        assert!(follower.incline_uncertain());
+        // What the deck reports meanwhile does not settle it.
+        follower.data(&TreadmillData {
+            inclination: Some(Inclination {
+                inclination: 0,
+                ramp_angle: 0,
+            }),
+            ..TreadmillData::default()
+        });
+        assert_eq!(follower.measured_incline(), level);
+        assert!(follower.incline_uncertain());
+
+        // An accepted write settles it.
+        let ticket = follower.incline_ticket();
+        assert!(follower.incline_accepted(ticket, bounded_incline(10)));
+        assert!(!follower.incline_uncertain());
+        // So does an announcement, and so does a new link.
+        follower.incline_unanswered(follower.incline_ticket());
+        follower.status(&Status::TargetInclineChanged(30));
+        assert!(!follower.incline_uncertain());
+        follower.incline_unanswered(follower.incline_ticket());
+        follower.link_lost();
+        assert!(!follower.incline_uncertain());
+
+        // A write the console overtook says nothing: the machine's own target stands (rule 4).
+        let stale = follower.incline_ticket();
+        follower.status(&Status::TargetInclineChanged(30));
+        follower.incline_unanswered(stale);
+        assert_eq!(
+            follower.incline_target(),
+            Some(Incline::from_deci_percent(30))
+        );
+        assert!(!follower.incline_uncertain());
     }
 
     #[test]

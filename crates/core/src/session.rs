@@ -28,23 +28,10 @@ use std::time::Duration;
 use crate::units::{Distance, Incline, Pace, Speed};
 use crate::workout::model::WorkoutId;
 
-/// Identifier of a recorded run: a 128-bit UUID value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RunId(u128);
-
-impl RunId {
-    /// Wraps a UUID value.
-    #[must_use]
-    pub const fn from_u128(uuid: u128) -> Self {
-        Self(uuid)
-    }
-
-    /// Returns the UUID value.
-    #[must_use]
-    pub const fn as_u128(self) -> u128 {
-        self.0
-    }
-}
+uuid_id!(
+    /// Identifier of a recorded run: a 128-bit UUID value.
+    RunId
+);
 
 /// A wall-clock time supplied by the caller, in milliseconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -259,8 +246,8 @@ pub fn average_pace(time: Duration, distance: Distance) -> Option<Pace> {
     ))
 }
 
-/// What a machine's running total rose by while it was watched. Backwards is a new baseline, as
-/// for the distance of a [`Recorder`].
+/// What a machine's running total rose by while it was watched: the sum of its forward steps.
+/// Backwards is a new baseline (no progress, no regress).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Rise {
     last: Option<u32>,
@@ -276,6 +263,20 @@ impl Rise {
             }
             self.last = total;
         }
+    }
+
+    /// The machine reports `total` now, but what it rose by does not count (paused): the next
+    /// report counts from here.
+    pub const fn rebase(&mut self, total: Option<u32>) {
+        if total.is_some() {
+            self.last = total;
+        }
+    }
+
+    /// The sum so far, 0 if the machine never reported a total.
+    #[must_use]
+    pub const fn sum(&self) -> u32 {
+        self.sum
     }
 
     /// The sum so far; `None` if the machine never reported a total.
@@ -295,9 +296,8 @@ pub struct Recorder {
     paused: bool,
     active_time: Duration,
     paused_time: Duration,
-    /// Sum of forward deltas of the reported distance while recording, uncorrected.
-    raw_distance: u32,
-    last_reported: Option<u32>,
+    /// The reported distance covered while recording, uncorrected.
+    raw_distance: Rise,
     next_sample: Duration,
     samples: Vec<Sample>,
     laps: Vec<Lap>,
@@ -314,8 +314,7 @@ impl Recorder {
             paused: false,
             active_time: Duration::ZERO,
             paused_time: Duration::ZERO,
-            raw_distance: 0,
-            last_reported: None,
+            raw_distance: Rise { last: None, sum: 0 },
             next_sample: Duration::ZERO,
             samples: Vec::new(),
             laps: Vec::new(),
@@ -343,7 +342,7 @@ impl Recorder {
     /// Corrected distance since start.
     #[must_use]
     pub fn distance(&self) -> Distance {
-        Distance::from_metres(self.config.correction.apply(self.raw_distance))
+        Distance::from_metres(self.config.correction.apply(self.raw_distance.sum()))
     }
 
     /// Samples so far.
@@ -363,20 +362,12 @@ impl Recorder {
         let reported = reading.total_distance.map(Distance::metres);
         if self.paused {
             self.paused_time = self.paused_time.saturating_add(elapsed);
-            if reported.is_some() {
-                self.last_reported = reported;
-            }
+            self.raw_distance.rebase(reported);
             return None;
         }
         self.active_time = self.active_time.saturating_add(elapsed);
-        if let (Some(now), Some(before)) = (reported, self.last_reported) {
-            // Backwards is a new baseline: saturating_sub gives no progress.
-            self.raw_distance = self.raw_distance.saturating_add(now.saturating_sub(before));
-        }
-        if reported.is_some() {
-            self.last_reported = reported;
-        }
-        let distance = self.config.correction.apply(self.raw_distance);
+        self.raw_distance.report(reported);
+        let distance = self.config.correction.apply(self.raw_distance.sum());
         if self.active_time >= self.next_sample {
             self.samples.push(Sample {
                 time: self.active_time,
@@ -407,7 +398,7 @@ impl Recorder {
     /// A step that ends in the tick auto lap closed a lap in is that lap: it becomes the step's,
     /// with the metres that were over.
     pub fn lap(&mut self, trigger: LapTrigger) -> Option<Lap> {
-        let distance = self.config.correction.apply(self.raw_distance);
+        let distance = self.config.correction.apply(self.raw_distance.sum());
         if trigger == LapTrigger::Step
             && self.active_time == self.lap_start_time
             && let Some(last) = self.laps.last_mut()

@@ -318,6 +318,11 @@ impl SpeedPlan {
     }
 }
 
+/// How long an incline target that failed on the way or was not answered waits before it is
+/// written again.
+// A choice, not a measurement: as long as a step of the default speed ramp.
+pub const INCLINE_RETRY_PAUSE: Duration = Duration::from_secs(1);
+
 /// The app's one pending incline goal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InclinePlan {
@@ -356,6 +361,13 @@ impl InclinePlan {
     pub const fn cancel(&mut self) {
         self.goal = None;
         self.settle = Duration::ZERO;
+    }
+
+    /// The write was not confirmed and the goal stays: the next try waits
+    /// [`INCLINE_RETRY_PAUSE`], so a machine that is busy for a moment does not use up every
+    /// attempt at once.
+    pub const fn retry_later(&mut self) {
+        self.settle = INCLINE_RETRY_PAUSE;
     }
 
     /// Time passed. Any span is fine.
@@ -644,6 +656,33 @@ mod tests {
         );
         plan.cancel();
         assert_eq!(plan.next(&bounds, None), Next::Idle);
+    }
+
+    #[test]
+    fn incline_retry_waits_a_second_and_not_a_tick_less() {
+        let caps = UserCaps::new(Speed::ZERO, Incline::from_deci_percent(100));
+        let bounds = InclineLimits::new(0, 150, 5)
+            .ok()
+            .and_then(|limits| InclineBounds::new(limits, &caps).ok());
+        let Some(bounds) = bounds else {
+            unreachable!("test bounds are valid")
+        };
+        let mut plan = InclinePlan::new(TargetConfig::default());
+        plan.request(Incline::from_deci_percent(20));
+        plan.elapsed(Duration::from_millis(200));
+        assert!(matches!(plan.next(&bounds, None), Next::Write(_)));
+        plan.retry_later();
+        assert_eq!(plan.next(&bounds, None), Next::Wait);
+        plan.elapsed(Duration::from_millis(999));
+        assert_eq!(plan.next(&bounds, None), Next::Wait);
+        plan.elapsed(Duration::from_millis(1));
+        assert!(matches!(plan.next(&bounds, None), Next::Write(_)));
+        // A dropped goal leaves no pause behind for the next one, which has its settle time.
+        plan.retry_later();
+        plan.cancel();
+        plan.request(Incline::from_deci_percent(30));
+        plan.elapsed(Duration::from_millis(200));
+        assert!(matches!(plan.next(&bounds, None), Next::Write(_)));
     }
 
     #[test]

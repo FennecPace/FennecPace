@@ -81,6 +81,9 @@ struct Rig {
     /// reports on the new link are compared with them.
     runs_on: Option<(u16, u16)>,
     known_target: Option<u16>,
+    /// `known_target` was not said by the machine: the rig took it from a belt seen at the
+    /// speed written last, on a machine that does not answer.
+    target_inferred: bool,
     /// What the machine announced last, where the rig took it for the echo of a write.
     announced: Option<u16>,
     measured: Option<u16>,
@@ -128,6 +131,7 @@ impl Rig {
             unconfirmed: false,
             runs_on: None,
             known_target: None,
+            target_inferred: false,
             announced: None,
             measured: None,
             measured_age: Duration::ZERO,
@@ -198,6 +202,7 @@ impl Rig {
 
     fn forget_machine(&mut self) {
         self.known_target = None;
+        self.target_inferred = false;
         self.announced = None;
         self.measured = None;
         self.last_speed_write = None;
@@ -210,7 +215,13 @@ impl Rig {
             Intent::SetSpeed(_) | Intent::Start if self.belt.stop_state() == StopState::Idle => {
                 self.stop_open = false;
             }
-            Intent::ConfirmReconnect { .. } if self.link.is_some() => self.unconfirmed = false,
+            // Only a confirmation the controller can take: on a link whose connect sequence
+            // is not through it refuses the answer, and the question stays open.
+            Intent::ConfirmReconnect { .. }
+                if self.link.is_some() && self.belt.gate() != GateState::Down =>
+            {
+                self.unconfirmed = false;
+            }
             Intent::Stop | Intent::StopNow => {
                 self.stop_asked = true;
                 self.stop_open = true;
@@ -400,7 +411,18 @@ impl Rig {
                     self.write_seen = true;
                     if self.unanswering() {
                         self.known_target = self.last_speed_write;
+                        self.target_inferred = true;
                     }
+                }
+                // A belt that only passed that speed on its way elsewhere shows that the
+                // machine does not hold it: what the rig inferred is taken back.
+                if self.target_inferred
+                    && self
+                        .known_target
+                        .is_some_and(|known| known.abs_diff(measured) > tolerance)
+                {
+                    self.known_target = None;
+                    self.target_inferred = false;
                 }
                 if measured <= self.config.speed_range.minimum() {
                     self.stop_open = false;
@@ -434,10 +456,12 @@ impl Rig {
                     // Which of the two the machine holds, the rig cannot tell: a console is
                     // one increment away from an echo.
                     self.known_target = self.last_speed_write;
+                    self.target_inferred = false;
                     self.announced = Some(announced);
                     self.write_seen = true;
                 } else {
                     self.known_target = Some(announced);
+                    self.target_inferred = false;
                     self.last_speed_write = None;
                     self.runs_on = None;
                 }
@@ -445,13 +469,17 @@ impl Rig {
             // Reset, stopped or paused, stopped by safety key.
             (Characteristic::Status, [0x01..=0x03, ..]) => {
                 self.known_target = None;
+                self.target_inferred = false;
                 self.runs_on = None;
             }
             (Characteristic::ControlPoint, [0x80, 0x02, 0x01, ..]) => {
                 self.known_target = self.last_speed_write;
+                self.target_inferred = false;
+                self.announced = None;
             }
             (Characteristic::ControlPoint, [0x80, 0x08, 0x01, ..]) => {
                 self.known_target = None;
+                self.target_inferred = false;
                 self.stop_open = false;
             }
             (Characteristic::Status, [0x04, ..]) => self.stop_open = false,
@@ -513,7 +541,10 @@ impl Rig {
             Request::StartOrResume => true,
             _ => false,
         };
-        if rises {
+        // A Stop under way writes nothing but its own ramp, whose ceiling is asserted below:
+        // the machine's lowest speed, written to a belt it reports slower, is that Stop still.
+        let stops = self.belt.stop_state() != StopState::Idle && request != Request::StartOrResume;
+        if rises && !stops {
             // Someone pursues a higher speed again: the earlier Stop is over.
             self.stop_asked = false;
             self.stop_open = false;
@@ -555,8 +586,12 @@ impl Rig {
                 let from_target = known.is_some_and(near);
                 let from_belt = self.measured.is_some_and(near);
                 // An announcement the rig took for an echo may have been a press on the
-                // console, one increment away.
-                let from_announced = self.announced.take().is_some_and(near);
+                // console, one increment away. That holds for one write, and for the next one
+                // if the machine refused it: only an accepted write replaces what it announced.
+                let from_announced = self.announced.is_some_and(near);
+                if self.unanswering() {
+                    self.announced = None;
+                }
                 // On a machine that does not answer, the target written last is repeated, and
                 // it is the machine's target once the belt runs at it.
                 let stopping = self.belt.stop_state() != StopState::Idle;
@@ -1757,6 +1792,25 @@ fn rules_2_3_and_6_hold_for_every_write_under_random_use_of_every_simulator_prof
     assert!(incline_writes > 100, "only {incline_writes} incline writes");
 }
 
+/// Seeds that once failed in the rig's own bookkeeping, not in the controller: a belt that
+/// passed the speed written last on its way up was taken to hold it; the lowest speed a Stop
+/// wrote to a belt reported slower was taken for the end of that Stop; and a target set on the
+/// console was forgotten when the write that followed it was refused; and an answer to the
+/// reconnect question was counted on a link that was not ready to take it.
+#[test]
+fn seeds_that_misled_the_rig_hold_the_rules() {
+    let profiles = profiles();
+    for (profile, seed) in [
+        (6, 0x016e_91da_3638_6932),
+        (3, 0x0b4a_e0fb_3d81_4781),
+        (5, 0x5c5c_05c8_51f9_2a59),
+        (6, 0x2ccf_6a68_6b67_4076),
+    ] {
+        let rig = fuzz(profiles[profile], seed);
+        assert!(!rig.speed_writes().is_empty());
+    }
+}
+
 /// The same rules over many more seeds than the test above has time for. Not part of the normal
 /// run: `cargo test -p fennecpace-core --lib many_other_seeds -- --ignored`, with the number
 /// of seeds per profile in `FENNECPACE_FUZZ_SEEDS` (2000 if unset). Lists every kind of failure
@@ -1823,6 +1877,10 @@ struct Script {
     answer: Answer,
     /// The answer to Set Target Inclination, if it differs from `answer`.
     incline_answer: Option<Answer>,
+    /// The answer to Request Control.
+    control_answer: Answer,
+    /// Set Target Inclination fails on the way: the write itself ends with this.
+    incline_write: Option<GattFailure>,
     writes: Vec<Vec<u8>>,
     effects: Vec<Effect>,
 }
@@ -1847,6 +1905,8 @@ impl Script {
             incline_range,
             answer: Answer::Result(0x01),
             incline_answer: None,
+            control_answer: Answer::Result(0x01),
+            incline_write: None,
             writes: Vec::new(),
             effects: Vec::new(),
         };
@@ -1890,24 +1950,24 @@ impl Script {
             }
             Action::Write { id, value } => {
                 self.writes.push(value.clone());
+                let op = value.first().copied().unwrap_or(0);
+                if let (0x03, Some(failure)) = (op, self.incline_write) {
+                    self.feed(Input::Session(Event::Written {
+                        id: *id,
+                        result: Err(failure),
+                    }));
+                    return;
+                }
                 self.feed(Input::Session(Event::Written {
                     id: *id,
                     result: Ok(()),
                 }));
-                let op = value.first().copied().unwrap_or(0);
-                let result = if op == 0x00 {
-                    Some(0x01)
-                } else {
-                    let answer = match (op, self.incline_answer) {
-                        (0x03, Some(answer)) => answer,
-                        _ => self.answer,
-                    };
-                    match answer {
-                        Answer::Result(code) => Some(code),
-                        Answer::Silence => None,
-                    }
+                let answer = match (op, self.incline_answer) {
+                    (0x00, _) => self.control_answer,
+                    (0x03, Some(answer)) => answer,
+                    _ => self.answer,
                 };
-                if let Some(result) = result {
+                if let Answer::Result(result) = answer {
                     self.notify(Characteristic::ControlPoint, &[0x80, op, result]);
                 }
             }
@@ -1962,6 +2022,200 @@ impl Script {
             })
             .collect()
     }
+
+    fn incline_writes(&self) -> Vec<i16> {
+        self.writes
+            .iter()
+            .filter_map(|value| match value.as_slice() {
+                [0x03, low, high] => Some(i16::from_le_bytes([*low, *high])),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+// --- an incline target of unknown fate ------------------------------------------------------
+
+/// A scripted machine at 5.00 km/h that holds the incline target 0.0 %, accepted from the app.
+fn script_on_a_level_deck() -> Script {
+    let mut script = Script::running();
+    script.intent(Intent::SetIncline(percent(0)));
+    script.elapse(200);
+    assert_eq!(script.belt.view().incline, Some(percent(0)));
+    script.writes.clear();
+    script.effects.clear();
+    script
+}
+
+#[test]
+fn incline_write_overtaken_by_a_stop_does_not_leave_the_deck_taken_for_level() {
+    let mut script = script_on_a_level_deck();
+    script.incline_answer = Some(Answer::Silence);
+    script.intent(Intent::SetIncline(percent(50)));
+    script.elapse(200);
+    assert_eq!(script.incline_writes(), vec![50]);
+    script.incline_answer = None;
+    // The deck still reports 0.0 %: that is where it stood, not where it is heading.
+    script.notify(
+        Characteristic::TreadmillData,
+        &[0x08, 0, 0xF4, 0x01, 0, 0, 0, 0],
+    );
+    assert_eq!(script.belt.machine().measured_incline(), Some(percent(0)));
+    // The Stop goes ahead of the answer. The machine may have taken the 5.0 %.
+    script.intent(Intent::StopNow);
+    assert!(script.effects.contains(&Effect::Stopped));
+    // So the deck is set level, although the last target the machine confirmed was 0.0 %.
+    assert_eq!(
+        script.writes,
+        [vec![0x03, 50, 0], vec![0x08, 0x01], vec![0x03, 0, 0]]
+    );
+    assert_eq!(script.belt.view().incline, Some(percent(0)));
+    assert_eq!(command_failures(&script.effects), 0);
+    // Settled by that answer: the next Stop finds the deck level and writes no incline.
+    script.notify(Characteristic::Status, &[0x04]);
+    script.data(500);
+    script.writes.clear();
+    script.intent(Intent::StopNow);
+    script.elapse(5000);
+    assert_eq!(script.writes, [vec![0x08, 0x01]]);
+}
+
+#[test]
+fn incline_given_up_unanswered_is_not_taken_for_the_old_target() {
+    let mut script = script_on_a_level_deck();
+    script.incline_answer = Some(Answer::Silence);
+    script.intent(Intent::SetIncline(percent(50)));
+    for _ in 0..10 {
+        script.elapse(1000);
+    }
+    assert!(script.effects.contains(&Effect::CommandFailed {
+        command: BeltCommand::Incline(percent(50)),
+        outcome: CommandOutcome::Timeout,
+    }));
+    assert_eq!(script.incline_writes(), vec![50; 3]);
+    // The machine may hold either target: none is shown (rule 7).
+    assert_eq!(script.belt.view().incline, None);
+    // Asked back to 0.0 %: written, not taken for reached.
+    script.incline_answer = None;
+    script.writes.clear();
+    script.intent(Intent::SetIncline(percent(0)));
+    script.elapse(200);
+    assert_eq!(script.writes, [vec![0x03, 0, 0]]);
+    assert_eq!(script.belt.view().incline, Some(percent(0)));
+}
+
+#[test]
+fn incline_announced_by_the_machine_settles_an_unanswered_write() {
+    let mut script = script_on_a_level_deck();
+    script.incline_answer = Some(Answer::Silence);
+    script.intent(Intent::SetIncline(percent(50)));
+    for _ in 0..10 {
+        script.elapse(1000);
+    }
+    assert_eq!(script.belt.view().incline, None);
+    // Set on the console to 0.0 %: the machine's word, and the deck is level again.
+    script.notify(Characteristic::Status, &[0x06, 0, 0]);
+    assert_eq!(script.belt.view().incline, Some(percent(0)));
+    script.writes.clear();
+    script.intent(Intent::StopNow);
+    script.elapse(5000);
+    assert_eq!(script.writes, [vec![0x08, 0x01]]);
+}
+
+#[test]
+fn incline_write_that_fails_on_the_way_is_tried_again_a_second_later_not_at_once() {
+    for (failure, outcome) in [
+        (GattFailure::Other, CommandOutcome::WriteFailed),
+        (GattFailure::Att(0x0E), CommandOutcome::AttError(0x0E)),
+    ] {
+        let mut script = Script::running();
+        script.incline_write = Some(failure);
+        script.intent(Intent::SetIncline(percent(20)));
+        script.elapse(200);
+        assert_eq!(script.incline_writes(), vec![20]);
+        script.elapse(999);
+        assert_eq!(script.incline_writes(), vec![20]);
+        assert_eq!(command_failures(&script.effects), 0);
+        // The machine is over it: the second try gets through.
+        script.incline_write = None;
+        script.elapse(1);
+        assert_eq!(script.incline_writes(), vec![20; 2]);
+        assert_eq!(script.belt.view().incline, Some(percent(20)));
+        assert_eq!(command_failures(&script.effects), 0);
+
+        // One that keeps failing is given up after three tries, a second apart.
+        let mut script = Script::running();
+        script.incline_write = Some(failure);
+        script.intent(Intent::SetIncline(percent(20)));
+        script.elapse(200);
+        script.elapse(1000);
+        assert_eq!(script.incline_writes(), vec![20; 2]);
+        assert_eq!(command_failures(&script.effects), 0);
+        script.elapse(1000);
+        assert_eq!(script.incline_writes(), vec![20; 3]);
+        assert!(script.effects.contains(&Effect::CommandFailed {
+            command: BeltCommand::Incline(percent(20)),
+            outcome,
+        }));
+        script.elapse(10_000);
+        assert_eq!(script.incline_writes(), vec![20; 3]);
+    }
+}
+
+#[test]
+fn stop_latched_by_a_link_loss_gets_its_retry_for_control_again_on_the_new_link() {
+    let mut script = Script::running();
+    // Stop is refused for want of control, and control does not come.
+    script.answer = Answer::Result(0x05);
+    script.control_answer = Answer::Silence;
+    script.intent(Intent::StopNow);
+    assert_eq!(script.stop_writes(), 1);
+    assert_eq!(script.belt.stop_state(), StopState::InProgress);
+    script.link_down();
+    assert_eq!(script.belt.stop_state(), StopState::Latched);
+    // The new link: the latched Stop is refused once more, for the first time on this link.
+    script.control_answer = Answer::Result(0x01);
+    script.writes.clear();
+    script.effects.clear();
+    script.link_up();
+    script.data(500);
+    // Control is asked for and the Stop is sent again, as on any link.
+    assert!(
+        script
+            .effects
+            .contains(&Effect::Adapted(Adaptation::AskedForControl {
+                command: BeltCommand::Stop,
+                outcome: CommandOutcome::ControlNotPermitted,
+            }))
+    );
+    assert_eq!(script.stop_writes(), 2);
+    // Never more than that one retry, and no speed target before the confirmation.
+    script.elapse(10_000);
+    assert_eq!(script.stop_writes(), 2);
+    assert_eq!(script.speed_writes(), Vec::<u16>::new());
+}
+
+#[test]
+fn lowest_speed_after_start_refused_as_unsupported_ends_speed_control() {
+    let mut script = Script::new(Some(SPEED_1_TO_20), Some(INCLINE_0_TO_15));
+    script.data(0);
+    script.intent(Intent::Start);
+    assert_eq!(script.writes.last(), Some(&vec![0x07]));
+    // The belt still stands six seconds later, and the machine takes no speed target.
+    script.answer = Answer::Result(0x02);
+    for _ in 0..6 {
+        script.elapse(1000);
+        script.data(0);
+    }
+    assert_eq!(script.speed_writes(), vec![100]);
+    assert_eq!(script.belt.speed_bounds(), Err(Unavailable::NotSupported));
+    assert!(
+        script
+            .effects
+            .contains(&Effect::Mode(ProductMode::InclineControl))
+    );
+    assert_eq!(command_failures(&script.effects), 1);
+    assert!(script.effects.contains(&Effect::StartOnConsole));
 }
 
 #[test]
@@ -3164,6 +3418,8 @@ fn incline_write_unanswered_after_the_stop_times_out_quietly() {
         level_failures(&script.effects),
         vec![CommandOutcome::Timeout]
     );
+    // The deck may be on its way to level or not: the incline of the run is not shown any more.
+    assert_eq!(script.belt.view().incline, None);
     script.elapse(30_000);
     assert_eq!(script.writes, [vec![0x08, 0x01], vec![0x03, 0, 0]]);
     assert_eq!(command_failures(&script.effects), 0);
@@ -3235,7 +3491,7 @@ fn rule_4_console_incline_change_after_the_stop_is_not_overwritten_by_the_levell
 
 #[test]
 fn levelling_goes_through_the_gate_and_never_through_the_reduce_only_path() {
-    let controller = include_str!("mod.rs");
+    let controller = CONTROLLER;
     let level = controller
         .split("fn level_deck(&mut self) -> bool {")
         .nth(1)
@@ -3656,7 +3912,7 @@ fn no_incline_is_written_before_the_confirmation_whatever_is_offered_or_asked_fo
 #[test]
 fn levelling_after_a_latched_stop_is_armed_only_by_the_confirmation_and_due_only_with_the_gate_open()
  {
-    let controller = include_str!("mod.rs");
+    let controller = CONTROLLER;
     // One place arms the levelling outright, and it lies behind the gate's `confirm`, in the
     // arm that handles the user's answer.
     assert_eq!(controller.matches("self.level_armed = true;").count(), 1);
@@ -3691,6 +3947,60 @@ fn levelling_after_a_latched_stop_is_armed_only_by_the_confirmation_and_due_only
 
 // --- the write gate cannot be bypassed ----------------------------------------------------
 
+/// The files that make up the controller, without its tests and without `adapt.rs`, which
+/// the tests below read by itself.
+const CONTROLLER_FILES: [&str; 6] = [
+    "mod.rs",
+    "answers.rs",
+    "goals.rs",
+    "link.rs",
+    "start.rs",
+    "stop.rs",
+];
+
+/// The source of the controller: all of those files. The tests that read the source for a
+/// guard read this, so a guard holds wherever in the module the code stands.
+const CONTROLLER: &str = concat!(
+    include_str!("mod.rs"),
+    include_str!("answers.rs"),
+    include_str!("goals.rs"),
+    include_str!("link.rs"),
+    include_str!("start.rs"),
+    include_str!("stop.rs"),
+);
+
+#[test]
+fn source_guards_read_every_file_of_the_controller() {
+    // A file added to the module and not to the list above would be out of sight of the
+    // guards below.
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/src/control/belt");
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        unreachable!("the sources of this crate are where it was built from")
+    };
+    let mut found: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".rs") && name != "tests.rs" && name != "adapt.rs")
+        .collect();
+    found.sort();
+    let mut listed = CONTROLLER_FILES.map(str::to_owned).to_vec();
+    listed.sort();
+    assert_eq!(found, listed);
+    // And the text the guards read is those files, each in full.
+    let total: usize = [
+        include_str!("mod.rs"),
+        include_str!("answers.rs"),
+        include_str!("goals.rs"),
+        include_str!("link.rs"),
+        include_str!("start.rs"),
+        include_str!("stop.rs"),
+    ]
+    .iter()
+    .map(|source| source.len())
+    .sum();
+    assert_eq!(CONTROLLER.len(), total);
+}
+
 #[test]
 fn rule_3_belt_moving_requests_are_built_only_behind_the_gate() {
     // The part of each source file before its tests.
@@ -3700,7 +4010,7 @@ fn rule_3_belt_moving_requests_are_built_only_behind_the_gate() {
             .next()
             .unwrap_or("")
     }
-    let controller = include_str!("mod.rs");
+    let controller = CONTROLLER;
     let gate = code(include_str!("../../safety/link.rs"));
     let others = [
         code(include_str!("adapt.rs")),
@@ -3766,7 +4076,7 @@ fn heart_rate_has_no_path_into_the_belt_controller() {
     // no engine tick and no target can carry a heart rate. A heart-rate-driven feature would
     // have to change one of these files, and this test with it, on purpose.
     for (file, source) in [
-        ("control/belt/mod.rs", include_str!("mod.rs")),
+        ("control/belt, the controller", CONTROLLER),
         ("control/belt/adapt.rs", include_str!("adapt.rs")),
         ("control/targets.rs", include_str!("../targets.rs")),
         ("control/follow.rs", include_str!("../follow.rs")),

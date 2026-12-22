@@ -106,23 +106,10 @@ impl ZoneKey {
     }
 }
 
-/// Identifier of a zone the user made: a 128-bit value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ZoneId(u128);
-
-impl ZoneId {
-    /// Wraps a value.
-    #[must_use]
-    pub const fn from_u128(id: u128) -> Self {
-        Self(id)
-    }
-
-    /// Returns the value.
-    #[must_use]
-    pub const fn as_u128(self) -> u128 {
-        self.0
-    }
-}
+uuid_id!(
+    /// Identifier of a zone the user made: a 128-bit value.
+    ZoneId
+);
 
 /// Which zone a step asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

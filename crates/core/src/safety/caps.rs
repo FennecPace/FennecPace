@@ -105,7 +105,7 @@ impl std::error::Error for CapBelowMachineMinimum {}
 /// The increment used when a machine reports zero: one unit of the characteristic's resolution.
 const ASSUMED_INCREMENT: NonZeroU16 = NonZeroU16::MIN;
 
-fn increment_or_assumed(increment: u16) -> (NonZeroU16, bool) {
+const fn increment_or_assumed(increment: u16) -> (NonZeroU16, bool) {
     match NonZeroU16::new(increment) {
         Some(increment) => (increment, false),
         None => (ASSUMED_INCREMENT, true),
@@ -135,10 +135,7 @@ impl SpeedLimits {
         if minimum > maximum {
             return Err(LimitsError::Inverted);
         }
-        let (increment, increment_assumed) = match NonZeroU16::new(increment) {
-            Some(increment) => (increment, false),
-            None => (ASSUMED_INCREMENT, true),
-        };
+        let (increment, increment_assumed) = increment_or_assumed(increment);
         Ok(Self {
             minimum,
             maximum,

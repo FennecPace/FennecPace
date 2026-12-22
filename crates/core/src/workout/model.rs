@@ -20,41 +20,15 @@ use std::time::Duration;
 use super::zones::ZoneRef;
 use crate::units::{Distance, Incline, Pace, Speed};
 
-/// Identifier of a stored workout: a 128-bit UUID value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct WorkoutId(u128);
+uuid_id!(
+    /// Identifier of a stored workout: a 128-bit UUID value.
+    WorkoutId
+);
 
-impl WorkoutId {
-    /// Wraps a UUID value.
-    #[must_use]
-    pub const fn from_u128(uuid: u128) -> Self {
-        Self(uuid)
-    }
-
-    /// Returns the UUID value.
-    #[must_use]
-    pub const fn as_u128(self) -> u128 {
-        self.0
-    }
-}
-
-/// Identifier of a named pace (Easy, Steady, Tempo, ...): a 128-bit UUID value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PaceId(u128);
-
-impl PaceId {
-    /// Wraps a UUID value.
-    #[must_use]
-    pub const fn from_u128(uuid: u128) -> Self {
-        Self(uuid)
-    }
-
-    /// Returns the UUID value.
-    #[must_use]
-    pub const fn as_u128(self) -> u128 {
-        self.0
-    }
-}
+uuid_id!(
+    /// Identifier of a named pace (Easy, Steady, Tempo, ...): a 128-bit UUID value.
+    PaceId
+);
 
 /// A complete workout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +137,18 @@ pub enum StepEnd {
     Distance(Distance),
     /// When the user presses Skip.
     Open,
+}
+
+impl StepEnd {
+    /// Whether the step has no length: it ends as soon as it starts.
+    #[must_use]
+    pub const fn is_zero(self) -> bool {
+        match self {
+            Self::Time(time) => time.is_zero(),
+            Self::Distance(distance) => distance.metres() == 0,
+            Self::Open => false,
+        }
+    }
 }
 
 /// What a step asks the belt to do.
@@ -366,12 +352,7 @@ fn block_problems(blocks: &[Block], outer: Option<usize>, out: &mut Vec<WorkoutE
 }
 
 fn step_problems(step: &Step, at: StepRef, out: &mut Vec<WorkoutError>) {
-    let zero_length = match step.end {
-        StepEnd::Time(time) => time.is_zero(),
-        StepEnd::Distance(distance) => distance == Distance::ZERO,
-        StepEnd::Open => false,
-    };
-    if zero_length {
+    if step.end.is_zero() {
         out.push(WorkoutError::ZeroLengthStep(at));
     }
     if step.target == Target::Pace(Pace::from_secs_per_km(0)) {

@@ -74,6 +74,7 @@ use super::model::{Step, StepEnd, StepKind, Target, Workout};
 use super::plan::{Cursor, Plan, RepeatPosition};
 use super::target::{PaceTable, TargetSpeed, TodayOffset, resolve};
 use crate::control::targets::{DEFAULT_SETTLE, RampRate};
+use crate::session::Rise;
 use crate::units::{Distance, Incline, Speed};
 
 /// Upper bound on step transitions handled in one call.
@@ -221,7 +222,9 @@ pub struct StepInfo {
     pub repeat: Option<RepeatPosition>,
 }
 
-/// Result of a finished step: what the recording turns into a lap.
+/// Result of a finished step. The lap the recording closes for it is its own
+/// ([`crate::session::Recorder::lap`]): that one holds the distance up to the tick that ended
+/// the step, this one stops at the step's length and carries the rest into the next step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepResult {
     /// Zero-based position in the expanded step list.
@@ -414,9 +417,8 @@ pub struct Engine {
     phase: Phase,
     current: Option<Cursor>,
     progress: StepProgress,
-    /// Sum of forward deltas of the reported distance while running, in metres.
-    odometer: u32,
-    last_reported: Option<u32>,
+    /// The reported distance covered while running, in metres.
+    odometer: Rise,
     last_speed: Option<Speed>,
     active_time: Duration,
     paused_time: Duration,
@@ -446,8 +448,7 @@ impl Engine {
             phase: Phase::Ready,
             current: Some(current),
             progress: StepProgress::new(0, config.countdown_from),
-            odometer: 0,
-            last_reported: None,
+            odometer: Rise::default(),
             last_speed: None,
             active_time: Duration::ZERO,
             paused_time: Duration::ZERO,
@@ -527,7 +528,7 @@ impl Engine {
     pub fn skip(&mut self) -> Result<Vec<Event>, CommandError> {
         self.expect_active()?;
         let mut events = Vec::new();
-        self.end_step(StepEndReason::Skipped, self.odometer, &mut events);
+        self.end_step(StepEndReason::Skipped, self.odometer.sum(), &mut events);
         self.settle(&mut events);
         Ok(events)
     }
@@ -548,7 +549,7 @@ impl Engine {
             events.push(Event::StepEnded(self.result(
                 cursor,
                 StepEndReason::Stopped,
-                self.odometer,
+                self.odometer.sum(),
             )));
             self.steps_done = self.steps_done.saturating_add(1);
         }
@@ -677,22 +678,16 @@ impl Engine {
         let reported = input.total_distance.map(Distance::metres);
         match self.phase {
             Phase::Running => {
-                if let (Some(now), Some(before)) = (reported, self.last_reported) {
-                    // Backwards is a new baseline: saturating_sub gives no progress.
-                    let delta = now.saturating_sub(before);
-                    self.odometer = self.odometer.saturating_add(delta);
-                }
+                self.odometer.report(reported);
                 self.active_time = self.active_time.saturating_add(input.elapsed);
                 let pending = self.backlog.saturating_add(input.elapsed);
                 self.advance(pending, &mut events);
             }
             Phase::Paused => {
                 self.paused_time = self.paused_time.saturating_add(input.elapsed);
+                self.odometer.rebase(reported);
             }
-            Phase::Ready | Phase::Finished(_) => {}
-        }
-        if reported.is_some() {
-            self.last_reported = reported;
+            Phase::Ready | Phase::Finished(_) => self.odometer.rebase(reported),
         }
         events
     }
@@ -702,24 +697,19 @@ impl Engine {
     /// During a ramp lead the speed is the next step's.
     #[must_use]
     pub fn desired(&self) -> Desired {
-        let (Phase::Running | Phase::Paused) = self.phase else {
-            return Desired::default();
-        };
-        let Some(step) = self.current_step() else {
-            return Desired::default();
-        };
-        let speed = if self.progress.speed_overridden {
-            None
-        } else {
-            self.lead_speed()
-                .or_else(|| self.resolve(step.target).speed())
-        };
-        let incline = if self.progress.incline_overridden {
-            None
-        } else {
-            step.incline
-        };
-        Desired { speed, incline }
+        let planned = self.planned();
+        Desired {
+            speed: if self.progress.speed_overridden {
+                None
+            } else {
+                self.lead_speed().or(planned.speed)
+            },
+            incline: if self.progress.incline_overridden {
+                None
+            } else {
+                planned.incline
+            },
+        }
     }
 
     /// What the current step plans for the belt, whether or not a console change overrides it
@@ -743,10 +733,7 @@ impl Engine {
     #[must_use]
     pub fn snapshot(&self) -> Snapshot {
         let current = self.current.and_then(|c| self.info(c));
-        let next = self
-            .current
-            .and_then(|c| self.plan.next(c))
-            .and_then(|c| self.info(c));
+        let next = self.next_info();
         let step_remaining = self.remaining();
         let after = self
             .current
@@ -770,7 +757,7 @@ impl Engine {
             active_time: self.active_time,
             paused_time: self.paused_time,
             planned_time_left,
-            distance: Distance::from_metres(self.odometer),
+            distance: Distance::from_metres(self.odometer.sum()),
             today_offset: self.offset,
         }
     }
@@ -812,8 +799,20 @@ impl Engine {
         })
     }
 
+    /// The step after the current one; `None` on the last.
+    fn next_info(&self) -> Option<StepInfo> {
+        self.info(self.plan.next(self.current?)?)
+    }
+
+    /// Announces the next step, once per step.
+    fn announce_next(&mut self, events: &mut Vec<Event>) {
+        if !std::mem::replace(&mut self.progress.announced, true) {
+            events.push(Event::NextStep(self.next_info()));
+        }
+    }
+
     fn covered(&self) -> u32 {
-        self.odometer.saturating_sub(self.progress.start)
+        self.odometer.sum().saturating_sub(self.progress.start)
     }
 
     fn remaining(&self) -> Remaining {
@@ -871,9 +870,7 @@ impl Engine {
         self.config.ramp_lead?;
         let next = self.plan.step(self.plan.next(self.current?)?)?;
         // A step without length never runs at its speed.
-        if matches!(next.end, StepEnd::Time(Duration::ZERO))
-            || matches!(next.end, StepEnd::Distance(d) if d.metres() == 0)
-        {
+        if next.end.is_zero() {
             return None;
         }
         let target = self.resolve(next.target).speed()?;
@@ -927,14 +924,7 @@ impl Engine {
             return;
         }
         self.progress.lead = LeadState::Active;
-        if !self.progress.announced {
-            self.progress.announced = true;
-            let next = self
-                .current
-                .and_then(|c| self.plan.next(c))
-                .and_then(|c| self.info(c));
-            events.push(Event::NextStep(next));
-        }
+        self.announce_next(events);
     }
 
     /// Passes zero-length steps after a command, using up any backlog when running.
@@ -966,7 +956,7 @@ impl Engine {
                     }
                     pending = pending.saturating_sub(left);
                     self.progress.elapsed = total;
-                    self.odometer
+                    self.odometer.sum()
                 }
                 StepEnd::Distance(d) => {
                     self.progress.elapsed = self.progress.elapsed.saturating_add(pending);
@@ -1036,13 +1026,8 @@ impl Engine {
         if left.is_zero() {
             return;
         }
-        if !self.progress.announced && left <= self.config.announce_before {
-            self.progress.announced = true;
-            let next = self
-                .current
-                .and_then(|c| self.plan.next(c))
-                .and_then(|c| self.info(c));
-            events.push(Event::NextStep(next));
+        if left <= self.config.announce_before {
+            self.announce_next(events);
         }
         // Smallest whole second that is still >= the time left.
         let ceil_secs = left

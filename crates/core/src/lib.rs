@@ -18,6 +18,29 @@
 //! machine reports comes in as its events, and what the app sends goes out as its requests. No
 //! transport is used here.
 
+/// Declares the identifier of a stored thing: a 128-bit value (a UUID).
+macro_rules! uuid_id {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(u128);
+
+        impl $name {
+            /// Wraps the value.
+            #[must_use]
+            pub const fn from_u128(value: u128) -> Self {
+                Self(value)
+            }
+
+            /// Returns the value.
+            #[must_use]
+            pub const fn as_u128(self) -> u128 {
+                self.0
+            }
+        }
+    };
+}
+
 pub mod control;
 pub mod cues;
 pub mod features;
