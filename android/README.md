@@ -68,6 +68,18 @@ The Gradle build runs `cargo ndk ... build --release --locked -p fennecpace-andr
 library. Properties: `fennecpace.versionName`, `fennecpace.versionCode`, `fennecpace.cargo`. Every
 build is the same app (`io.fennecpace.app`): a phone holds one FennecPace, whatever built it.
 
+### Google Play
+
+```sh
+./gradlew bundlePlay
+# AAB: android/app/build/outputs/bundle/play/app-play.aab
+```
+
+Build type `play` is the release build without the app's own updater: Google Play forbids an app
+to update itself. The native library gets the feature `store` (About shows the version alone, no
+release feed is asked) and `app/src/play/AndroidManifest.xml` removes `REQUEST_INSTALL_PACKAGES`.
+Google Play takes every versionCode once, so each upload needs a new X.Y.Z (see "Versions").
+
 ## Versions
 
 `packaging/version.sh` prints `android_name` (the versionName, as the Windows installer version:

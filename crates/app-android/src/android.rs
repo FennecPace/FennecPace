@@ -172,7 +172,7 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
                 as Arc<dyn fennecpace::transfer::scan::CodeScanner>
         }),
     };
-    // Updates: the APK goes to the system installer (see `update`).
+    // Updates: the APK goes to the system installer, or the store does it all (see `update`).
     let installer = crate::update::ApkInstaller::new(app.clone());
     let controller = fennecpace::attach_with_updates(&window, options, Some(Arc::new(installer)))
         .map_err(|e| slint::PlatformError::Other(e.to_string()))?;

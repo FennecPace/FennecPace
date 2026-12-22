@@ -40,7 +40,7 @@ Service (FTMS).
 - **Heart rate** from a Bluetooth sensor or the treadmill, with zones.
 - **History** stored on your device, with FIT export for other running services.
 - **Your data stays yours:** no account. Export everything to one file, or move settings and workouts
-  to another device with QR codes.
+  to another device with QR codes. [Privacy policy](https://fennecpace.github.io/privacy/).
 
 ## Safety
 

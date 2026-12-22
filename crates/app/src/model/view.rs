@@ -1521,6 +1521,8 @@ pub struct UpdateView {
     pub can_update: bool,
     /// The update is in place: the button says "Restart".
     pub restart: bool,
+    /// An app store updates this copy: no update controls.
+    pub from_store: bool,
 }
 
 /// `YourData`: export and import of the user's data (Settings, "Your data").

@@ -48,6 +48,7 @@ import {
     Banner, Body, ButtonKind, ButtonSize, Chip, Choice, IconName, ListRow, PaceStepper, PageHeader, Panel, RaceNames,
     ScrollThumb, SearchField, Segmented, SheetOverlay, Small, Stepper, SwitchRow, Tabs, Tone, ToneStyle, Caption,
     FileChooser, QuestionSheet, SmallButton,
+    Sheet, ScrollText, ConfirmButton,
 } from "../components/kit.slint";
 
 // What the search reads of a row, and the tab it lives in.
@@ -319,6 +320,7 @@ export component SettingsPage inherits Rectangle {
     in property <bool> update-has-page;
     in property <bool> update-can-update;
     in property <bool> update-restart;
+    in property <bool> from-store;
     callback set-update-checks(bool);
     callback check-updates();
     callback open-release-page();
@@ -327,6 +329,9 @@ export component SettingsPage inherits Rectangle {
     // About, "Licences": the notice text, and its sheet open.
     in property <string> licences;
     in-out property <bool> licences-open;
+    // About, "Privacy": the policy's text, and its sheet open.
+    in property <string> privacy;
+    in-out property <bool> privacy-open;
     // About, "Safety notice": its text (see `SafetyNotice`), and its sheet open to read again.
     in property <string> safety-title: "Before you run";
     in property <string> safety-lead;
@@ -471,7 +476,7 @@ export component SettingsPage inherits Rectangle {
         { tab: 4, title: "Export my data", sub: "Settings, workouts, saved devices and every run in one file." },
         { tab: 4, title: "Import data", sub: root.data-import-hint },
         { tab: 4, title: "Export debug info", sub: "One zip file to send to us." },
-        { tab: 5, title: "Version", sub: root.app-version + " Release page Update now" },
+        { tab: 5, title: "Version", sub: root.app-version + (root.from-store ? "" : " Release page Update now") },
         { tab: 5, title: "Check for updates", sub: "Asks GitHub for the newest release every two hours." },
         // The row shows `licences-sub`; the search also reads the other spelling and the words
         // people look for it by.
@@ -502,6 +507,8 @@ export component SettingsPage inherits Rectangle {
         { tab: 4, title: "Zwift pace", sub: "A race distance and its pace, as in your Zwift profile." },
         // 42 Custom lap distance, shown under "Auto lap".
         { tab: 0, title: "Custom lap distance", sub: "Used when Auto lap is set to Custom." },
+        // 43 Privacy, shown in About under "Discord".
+        { tab: 5, title: "Privacy", sub: "What stays on this device and what goes online." },
     ];
     property <string> pin-sub: "Blocks Home and the recent apps. Android asks each time, and may lock the screen after the run (its settings: App pinning).";
     property <string> safety-sub: "What you agreed to before your first run.";
@@ -522,7 +529,7 @@ export component SettingsPage inherits Rectangle {
     }
     // Whether row `i` exists on this platform and in this state.
     pure function present(i: int) -> bool {
-        i >= 38 ? true : i == 37 ? root.pin-app-supported : i >= 34 ? root.pace-zones-on : i == 7 ? !root.compact : i == 13 ? root.voices-shown : i == 17 || i == 18 ? root.hr : i == 26 ? root.data-import-available : i == 32 ? root.transfer-send : i == 33 ? root.transfer-receive : true
+        i >= 38 ? true : i == 37 ? root.pin-app-supported : i >= 34 ? root.pace-zones-on : i == 7 ? !root.compact : i == 13 ? root.voices-shown : i == 17 || i == 18 ? root.hr : i == 26 ? root.data-import-available : i == 29 ? !root.from-store : i == 32 ? root.transfer-send : i == 33 ? root.transfer-receive : true
     }
     // Row `i` is on screen: in its open tab, or found by the search.
     pure function shown(i: int) -> bool {
@@ -565,7 +572,7 @@ export component SettingsPage inherits Rectangle {
     // A tab's panel: the open tab, or a group of results.
     pure function group(t: int) -> bool {
         t == 6 ? root.pace-zones-on && (root.searching ? root.found-between(34, 37) : root.tab == 6)
-            : root.searching ? root.found-in(t) || (t == 0 && (root.shown(37) || root.shown(42))) || (t == 1 && root.voice-found) || (t == 3 && root.shown(38)) || (t == 4 && (root.shown(32) || root.shown(33) || root.shown(40) || root.shown(41))) || (t == 5 && root.shown(39)) : root.tab == t
+            : root.searching ? root.found-in(t) || (t == 0 && (root.shown(37) || root.shown(42))) || (t == 1 && root.voice-found) || (t == 3 && root.shown(38)) || (t == 4 && (root.shown(32) || root.shown(33) || root.shown(40) || root.shown(41))) || (t == 5 && (root.shown(39) || root.shown(43))) : root.tab == t
     }
     property <bool> experimental-group: root.has-experimental && (root.searching ? root.experimental-found : root.tab == 5);
     property <bool> developer-group: root.searching ? root.developer-found : root.tab == 5;
@@ -1630,7 +1637,7 @@ export component SettingsPage inherits Rectangle {
                             subtitle: root.app-version;
                             subtitle-lines: 1;
 
-                            SmallButton {
+                            if !root.from-store: SmallButton {
                                 width: root.action;
                                 text: "Check now";
                                 enabled: root.update-can-check;
@@ -1641,21 +1648,21 @@ export component SettingsPage inherits Rectangle {
                         }
 
                         // Two fixed lines: the state, and what stands in the way or comes next.
-                        update-line := Small {
+                        if !root.from-store: update-line := Small {
                             text: root.update-line;
                             overflow: elide;
                             wrap: no-wrap;
                             accessible-role: text;
                         }
 
-                        update-note := Small {
+                        if !root.from-store: update-note := Small {
                             text: root.update-note;
                             color: Theme.text-muted;
                             overflow: elide;
                             wrap: no-wrap;
                         }
 
-                        HorizontalLayout {
+                        if !root.from-store: HorizontalLayout {
                             spacing: Theme.gap;
 
                             SmallButton {
@@ -1699,6 +1706,21 @@ export component SettingsPage inherits Rectangle {
                             label: "Join the Discord server";
                             clicked => {
                                 root.open-discord();
+                            }
+                        }
+                    }
+
+                    if root.shown(43): privacy := ListRow {
+                        title: root.rows[43].title;
+                        subtitle: root.rows[43].sub;
+                        subtitle-lines: 0;
+
+                        SmallButton {
+                            width: root.action;
+                            text: "Show";
+                            label: "Show the privacy policy";
+                            clicked => {
+                                root.privacy-open = true;
                             }
                         }
                     }
@@ -1908,6 +1930,30 @@ export component SettingsPage inherits Rectangle {
             }
             close => {
                 root.licences-open = false;
+            }
+        }
+    }
+
+    // ---------------------------------------------------- About, "Privacy"
+    if root.privacy-open: SheetOverlay {
+        escaped => {
+            root.privacy-open = false;
+        }
+
+        Sheet {
+            title: "Privacy policy";
+
+            ScrollText {
+                height: max(160px, min(root.height * 0.6, root.height - 330px * Theme.zoom));
+                text: root.privacy;
+                label: "Privacy policy text";
+            }
+
+            ConfirmButton {
+                text: "Close";
+                clicked => {
+                    root.privacy-open = false;
+                }
             }
         }
     }

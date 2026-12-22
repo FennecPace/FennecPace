@@ -793,6 +793,7 @@ fn updates(w: &ui::AppWindow, n: &view::UpdateView, p: Option<&view::UpdateView>
         has_page => set_has_page,
         can_update => set_can_update,
         restart => set_restart,
+        from_store => set_from_store,
     });
 }
 

@@ -186,4 +186,7 @@ look inside first if you are unsure.
 
 You can switch the session log off again afterwards.
 
+What the app stores and what goes online is in the privacy policy under
+**Settings, About, Privacy**.
+
 For questions and ideas there is also a [Discord server](https://discord.gg/kYWrNeAkaa).

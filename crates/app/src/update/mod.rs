@@ -96,6 +96,12 @@ pub trait Installer: Send + Sync + std::fmt::Debug {
     ///
     /// Why it could not be started.
     fn restart(&self) -> Result<(), String>;
+
+    /// An app store installed this copy and updates it: the app asks no release feed and offers
+    /// no update itself. Only [`Self::open_page`] is used then.
+    fn store_updates(&self) -> bool {
+        false
+    }
 }
 
 /// What the updater thread reports back to the driver.
@@ -162,6 +168,12 @@ impl Updates {
     #[must_use]
     pub fn kind(&self) -> Kind {
         self.installer.kind()
+    }
+
+    /// An app store updates this copy (see [`Installer::store_updates`]).
+    #[must_use]
+    pub fn store_updates(&self) -> bool {
+        self.installer.store_updates()
     }
 
     /// The feed's policy.

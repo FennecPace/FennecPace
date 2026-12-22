@@ -32,6 +32,13 @@ impl App {
         self
     }
 
+    /// The same model for a copy an app store updates: no checker, no update controls.
+    #[must_use]
+    pub fn updated_by_store(mut self) -> Self {
+        self.from_store = true;
+        self
+    }
+
     /// Nothing may be installed and the app may not restart: a run is open (also its
     /// summary's stop sequence), a treadmill is being checked, the window is closing, or a
     /// treadmill is connected and its belt moves or has not said that it stands.
@@ -141,6 +148,7 @@ impl App {
             return UpdateView {
                 version,
                 enabled: self.settings.check_updates,
+                from_store: self.from_store,
                 ..UpdateView::default()
             };
         };
@@ -154,6 +162,7 @@ impl App {
             has_page: checker.page().is_some(),
             can_update: checker.can_update(blocked),
             restart: checker.restart_offered(),
+            from_store: false,
         }
     }
 }

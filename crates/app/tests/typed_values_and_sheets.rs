@@ -101,6 +101,7 @@ fn a_typed_value_goes_with_the_sheet_and_a_left_page_closes_its_sheets() {
     settings.set_pace_suggest_open(true);
     settings.set_hr_suggest_open(true);
     settings.set_licences_open(true);
+    settings.set_privacy_open(true);
     w.global::<YourData>().set_export_open(true);
     w.global::<SafetyNotice>().set_reading(true);
     slint::platform::update_timers_and_animations();
@@ -109,7 +110,7 @@ fn a_typed_value_goes_with_the_sheet_and_a_left_page_closes_its_sheets() {
     assert!(!nav.get_quick_buttons());
     assert_eq!(settings.get_pace_edit(), -1);
     assert!(!settings.get_pace_suggest_open() && !settings.get_hr_suggest_open());
-    assert!(!settings.get_licences_open());
+    assert!(!settings.get_licences_open() && !settings.get_privacy_open());
     assert!(!w.global::<YourData>().get_export_open());
     assert!(!w.global::<SafetyNotice>().get_reading());
 

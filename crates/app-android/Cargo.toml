@@ -15,6 +15,11 @@ publish.workspace = true
 crate-type = ["cdylib"]
 path = "src/lib.rs"
 
+[features]
+# The build for an app store (Gradle build type `play`): the store updates the app, so it asks
+# no release feed and installs nothing itself.
+store = []
+
 [target.'cfg(target_os = "android")'.dependencies]
 # `sound`: cue tones through AAudio (Android 8.0, API 26, the app's minimum). `voice`: the
 # built-in voice, heard through the same output; its runtime library ships in the APK.

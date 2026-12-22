@@ -274,6 +274,8 @@ pub struct App {
     foot_pod: foot_pod::FootPod,
     /// The update checker (Settings, "About"); `None`: this platform has none.
     updates: Option<fennecpace_update::Checker>,
+    /// An app store updates this copy: About shows the version without the update controls.
+    from_store: bool,
     /// Time since the model started, for the update checker's schedule.
     uptime: Duration,
     /// The safety notice: up from the start until the user agrees ([`safety_notice`]).
@@ -356,6 +358,7 @@ impl App {
             speaking: voices::VoiceChoice::System,
             foot_pod: foot_pod::FootPod::default(),
             updates: None,
+            from_store: false,
             uptime: Duration::ZERO,
         };
         app.sync_zones();

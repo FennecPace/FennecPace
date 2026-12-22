@@ -1,7 +1,7 @@
 //! The Licences sheet of Settings, About, with the third-party list the program carries:
 //! each of its three parts fits the window with its buttons on a phone and on a desktop, the
 //! sheet keeps its size between the parts, the list of hundreds of libraries makes only the
-//! rows in view, and the filter field narrows it. Headless with the software renderer; with
+//! rows in view, and the filter field narrows it. The privacy policy's sheet beside it fits too. Headless with the software renderer; with
 //! `FENNECPACE_RENDER_DIR` set it also writes a PNG of every part and size there, to look at.
 //!
 //! One test: one platform per process.
@@ -66,6 +66,7 @@ fn every_part_fits_and_the_list_is_lazy_and_filters() {
     let settings = app.global::<Settings>();
     settings.set_licences(fennecpace::licences::reflow(fennecpace::licences::EMBEDDED).into());
     fennecpace::third_party::show(&app);
+    fennecpace::privacy::show(&app);
     let total = settings.get_licence_rows().row_count();
     assert!(total > 100, "only {total} libraries");
     settings.set_page_tab(5);
@@ -141,5 +142,28 @@ fn every_part_fits_and_the_list_is_lazy_and_filters() {
         one(&app, "Close", AccessibleRole::Button).invoke_accessible_default_action();
         settle();
         assert!(!settings.get_licences_open());
+
+        // The privacy policy, from its row in About: the whole text, and Close in the window.
+        settings.set_search("privacy".into());
+        settle();
+        one(&app, "Show the privacy policy", AccessibleRole::Button)
+            .invoke_accessible_default_action();
+        settle();
+        assert!(settings.get_privacy_open());
+        let policy = settings.get_privacy();
+        assert!(policy.contains("no account, no ads") && policy.contains("fennecpace@gmail.com"));
+        let close = one(&app, "Close", AccessibleRole::Button);
+        assert!(close.absolute_position().y + close.size().height <= height as f32);
+        if let Some(out) = &out {
+            draw(
+                &window,
+                &out.join(format!("privacy-{width}x{height}.png")),
+                (width, height),
+            );
+        }
+        close.invoke_accessible_default_action();
+        settings.set_search("".into());
+        settle();
+        assert!(!settings.get_privacy_open());
     }
 }

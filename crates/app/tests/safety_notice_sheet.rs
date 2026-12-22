@@ -238,8 +238,8 @@ fn the_notice_fits_covers_the_pages_and_keeps_the_keyboard() {
         // Read again from Settings, About: the same text, Close alone.
         nav.set_page(Page::Settings);
         let settings = app.global::<Settings>();
-        settings.set_search("".into());
-        settings.set_page_tab(5);
+        // Found by the search: in a low window the row is below the visible part of About.
+        settings.set_search("safety notice".into());
         settle();
         one(&app, "Show the safety notice", AccessibleRole::Button)
             .invoke_accessible_default_action();

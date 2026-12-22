@@ -76,6 +76,9 @@ fn back_closes_one_thing_at_a_time_and_leaves_only_from_the_first_page() {
     w.global::<Settings>().set_licences_open(true);
     assert!(w.invoke_go_back());
     assert!(!w.global::<Settings>().get_licences_open());
+    w.global::<Settings>().set_privacy_open(true);
+    assert!(w.invoke_go_back());
+    assert!(!w.global::<Settings>().get_privacy_open());
     assert!(w.invoke_go_back());
     assert_eq!(nav.get_page(), Page::Devices);
 

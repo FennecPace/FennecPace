@@ -9,6 +9,9 @@
 //! app (`REQUEST_INSTALL_PACKAGES`); the activity opens that setting instead, and the next tap
 //! on "Update now" goes on.
 //!
+//! The build for an app store (feature `store`) does none of this: the store updates the app,
+//! its manifest has no `REQUEST_INSTALL_PACKAGES`, and only pages are opened here.
+//!
 //! "Release page" opens the page through `MainActivity.openUrl` in the system's browser.
 
 use std::path::{Path, PathBuf};
@@ -65,7 +68,7 @@ impl Installer for ApkInstaller {
     }
 
     fn apply(&self, staged: &Path, name: &str, _label: &str) -> Result<(), Failure> {
-        if self.kind != Kind::Android || !name.ends_with(".apk") {
+        if self.store_updates() || self.kind != Kind::Android || !name.ends_with(".apk") {
             return Err(Failure::Failed);
         }
         let path = staged.to_str().ok_or(Failure::Failed)?;
@@ -82,5 +85,9 @@ impl Installer for ApkInstaller {
 
     fn restart(&self) -> Result<(), String> {
         Err("the system installer restarts the app".to_owned())
+    }
+
+    fn store_updates(&self) -> bool {
+        cfg!(feature = "store")
     }
 }

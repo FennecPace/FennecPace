@@ -68,6 +68,7 @@ export component AppRoot inherits Rectangle {
             Nav.quick-buttons = false;
             YourData.export-open = false;
             Settings.licences-open = false;
+            Settings.privacy-open = false;
             // The sheet's filter field goes with the page, the rows would stay filtered.
             Settings.licence-filter("");
             SafetyNotice.reading = false;
@@ -261,6 +262,8 @@ export component AppRoot inherits Rectangle {
             YourData.export-open = false;
         } else if (Settings.licences-open) {
             Settings.licences-open = false;
+        } else if (Settings.privacy-open) {
+            Settings.privacy-open = false;
         } else if (SafetyNotice.reading) {
             SafetyNotice.reading = false;
         } else if (Settings.pace-suggest-open) {
@@ -779,6 +782,8 @@ export component AppRoot inherits Rectangle {
                     voice-names: Settings.voice-names;
                     licences: Settings.licences;
                     licences-open <=> Settings.licences-open;
+                    privacy: Settings.privacy;
+                    privacy-open <=> Settings.privacy-open;
                     quick-sheet-open <=> Nav.quick-buttons;
                     safety-title: SafetyNotice.title;
                     safety-lead: SafetyNotice.lead;
@@ -997,6 +1002,7 @@ export component AppRoot inherits Rectangle {
                     update-has-page: Updates.has-page;
                     update-can-update: Updates.can-update;
                     update-restart: Updates.restart;
+                    from-store: Updates.from-store;
                     set-update-checks(on) => {
                         Updates.set-enabled(on);
                     }

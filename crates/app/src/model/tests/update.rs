@@ -70,6 +70,28 @@ fn without_an_updater_nothing_is_asked() {
 }
 
 #[test]
+fn a_copy_from_a_store_never_asks_for_updates() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.app = std::mem::replace(
+        &mut rig.app,
+        crate::model::App::new(super::agreed(Settings::default()), None),
+    )
+    .updated_by_store();
+    rig.tick_model(secs(10 * 3600));
+    rig.ui(UiIntent::SetCheckUpdates(true));
+    rig.ui(UiIntent::CheckForUpdates);
+    rig.ui(UiIntent::UpdateNow);
+    rig.ui(UiIntent::OpenReleasePage);
+    assert!(updates(&rig, 0).is_empty());
+    assert!(
+        !rig.commands
+            .iter()
+            .any(|c| matches!(c, Command::OpenReleasePage(_)))
+    );
+    assert!(rig.view().update.from_store);
+}
+
+#[test]
 fn the_start_check_offers_a_newer_release() {
     let rig = offered(Rig::new(SimConfig::full_control()));
     let view = rig.view().update;

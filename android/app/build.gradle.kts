@@ -98,6 +98,12 @@ android {
             )
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
+        // The same app for Google Play (`bundlePlay`): the store updates it, so the native
+        // library is built without the app's own updater (feature `store` of crates/app-android)
+        // and src/play/AndroidManifest.xml takes the permission to install packages out.
+        create("play") {
+            initWith(getByName("release"))
+        }
     }
 
     packaging {
@@ -176,6 +182,10 @@ abstract class CargoNdk : DefaultTask() {
     @get:Input
     abstract val cargo: Property<String>
 
+    /** Cargo features of the native library, on top of its defaults. */
+    @get:Input
+    abstract val features: ListProperty<String>
+
     @get:Inject
     abstract val execOperations: ExecOperations
 
@@ -195,6 +205,7 @@ abstract class CargoNdk : DefaultTask() {
             executable = cargo.get()
             args(listOf("ndk") + targets + listOf("-P", minSdkLevel.get().toString(), "-o", out.path))
             args("build", "--release", "--locked", "-p", "fennecpace-android")
+            args(features.get().flatMap { listOf("--features", it) })
             environment("ANDROID_HOME", sdk.path)
             environment("ANDROID_NDK_HOME", sdk.resolve("ndk/${ndkVersion.get()}").path)
             // The Slint Android backend compiles a small Java helper against this platform.
@@ -327,6 +338,7 @@ androidComponents {
             minSdkLevel.set(appMinSdkLevel)
             abis.set(appAbis)
             cargo.set(cargoExecutable)
+            features.set(if (variant.buildType == "play") listOf("store") else emptyList())
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(build, CargoNdk::outputDir)
         val runtime = tasks.register<VoiceRuntime>("voiceRuntime$name") {

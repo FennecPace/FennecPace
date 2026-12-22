@@ -122,6 +122,7 @@ pub mod model;
 pub mod open_with;
 pub mod persist;
 pub mod pin;
+pub mod privacy;
 pub mod run_export;
 pub mod run_file;
 pub mod runlog;
@@ -540,7 +541,11 @@ pub fn attach_with_updates(
         speaker.prepare();
     }
     if let Some(updates) = &updates {
-        app = app.with_updates(updates.kind(), updates.policy().clone());
+        app = if updates.store_updates() {
+            app.updated_by_store()
+        } else {
+            app.with_updates(updates.kind(), updates.policy().clone())
+        };
     }
 
     let (messages, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -548,6 +553,7 @@ pub fn attach_with_updates(
     // The safety notice is up from the first frame, before the driver's first view.
     bind::safety_notice(window, &app.view().safety_notice, None);
     licences::show(window, &licences::installed());
+    privacy::show(window);
     third_party::show(window);
     let mut show = bind::pusher(window.as_weak());
     // The display is kept on from the view the window gets; the keeper's own thread does the

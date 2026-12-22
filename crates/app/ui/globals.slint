@@ -905,6 +905,10 @@ export global Settings {
     // in a sheet while `licences-open`. Set once by the host.
     in property <string> licences;
     in-out property <bool> licences-open: false;
+    // About, "Privacy": the privacy policy, shown in a sheet while `privacy-open`. Set once by
+    // the host.
+    in property <string> privacy;
+    in-out property <bool> privacy-open: false;
 
     // Heart rate. `heart-rate-sensors`: external sensors are listed on the Devices page.
     // `heart-rate-zones`: the zones switch as set; zones are in use (`hr-zones-enabled`) only
@@ -1368,6 +1372,8 @@ export global Updates {
     in property <bool> has-page: false;
     in property <bool> can-update: false;
     in property <bool> restart: false;
+    // An app store updates this copy: About shows the version alone.
+    in property <bool> from-store: false;
 
     callback set-enabled(bool);
     callback check-now();
