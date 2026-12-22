@@ -603,7 +603,7 @@ pub fn read(path: &Path) -> Result<WorkoutFile, String> {
     parse(&text)
 }
 
-/// Every `*.fpworkouts` file in `folders` (not their subfolders), in no particular order. A
+/// Every `*.fpworkouts` and `*.zwo` file in `folders` (not their subfolders), in no particular order. A
 /// folder that cannot be read is skipped. Nothing is opened.
 #[must_use]
 pub fn list_files(folders: &[PathBuf]) -> Vec<Found> {
@@ -611,7 +611,11 @@ pub fn list_files(folders: &[PathBuf]) -> Vec<Found> {
         .iter()
         .filter_map(|folder| fs::read_dir(folder).ok())
         .flat_map(|entries| entries.filter_map(Result::ok))
-        .filter(|entry| is_workout_file_name(&entry.file_name().to_string_lossy()))
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            is_workout_file_name(&name) || crate::zwo::is_zwo_file_name(&name)
+        })
         .filter_map(|entry| {
             let meta = entry.metadata().ok()?;
             meta.is_file().then(|| Found {

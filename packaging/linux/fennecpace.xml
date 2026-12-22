@@ -13,4 +13,9 @@
     <icon name="fennecpace"/>
     <glob pattern="*.fprun"/>
   </mime-type>
+  <mime-type type="application/x-zwo">
+    <comment>Zwift workout</comment>
+    <sub-class-of type="application/xml"/>
+    <glob pattern="*.zwo"/>
+  </mime-type>
 </mime-info>

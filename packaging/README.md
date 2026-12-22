@@ -53,6 +53,10 @@ Run files (`*.fprun`, a run for another FennecPace to open) go the same way: typ
 `application/x-fennecpace-run` in the same `linux/fennecpace.xml` and in the desktop entry's
 `MimeType`, ProgID `FennecPace.RunFile` on Windows.
 
+`*.zwo` workout files too: type `application/x-zwo` (a sub-class of `application/xml`), ProgID
+`FennecPace.ZwoFile`. On Windows a program that has the extension already keeps it, and
+FennecPace is offered under "Open with".
+
 ## Signature of a release
 
 The release job writes `SHA256SUMS` and signs it: `SHA256SUMS.asc`, a detached OpenPGP

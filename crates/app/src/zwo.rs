@@ -185,6 +185,8 @@ struct Writer {
     ten_km: Pace,
     /// The speed of the step before, for a step that keeps it.
     speed: Option<Speed>,
+    /// The incline the steps before leave the deck at, if they set one.
+    incline: Option<Incline>,
 }
 
 /// The file of `workout` for a runner whose 10 km pace is `ten_km`.
@@ -197,15 +199,27 @@ pub fn export(workout: &Workout, ten_km: Pace) -> Result<Vec<u8>, String> {
     let refused = |why: String| format!("“{}” cannot be exported: {why}", workout.name);
     check_blocks(&workout.blocks).map_err(refused)?;
     let mut written = 0u64;
+    let mut incline = None;
     let parts: Vec<Part<'_>> = workout
         .blocks
         .iter()
         .map(|block| {
-            let part = part(block);
-            written = written.saturating_add(match &part {
-                Part::OnOff { .. } => 1,
-                Part::Steps(plan) => plan.total_steps(),
-            });
+            let part = part(block, incline);
+            let steps = match &part {
+                Part::OnOff { on, off, .. } => {
+                    incline = off.incline.or(on.incline).or(incline);
+                    1
+                }
+                Part::Steps(plan) => {
+                    // More steps than that are refused below.
+                    if plan.total_steps() <= MAX_STEPS_WRITTEN {
+                        let last = plan.steps().filter_map(|p| p.step.incline).last();
+                        incline = last.or(incline);
+                    }
+                    plan.total_steps()
+                }
+            };
+            written = written.saturating_add(steps);
             part
         })
         .collect();
@@ -226,6 +240,7 @@ pub fn export(workout: &Workout, ten_km: Pace) -> Result<Vec<u8>, String> {
         by_time,
         ten_km,
         speed: None,
+        incline: None,
     };
     for part in &parts {
         match part {
@@ -253,16 +268,22 @@ enum Part<'a> {
     Steps(Plan),
 }
 
-fn part(block: &Block) -> Part<'_> {
+/// `before` is the incline the steps before the block leave the deck at. A group on a hill is
+/// written step by step: the one element for a group holds no incline.
+fn part(block: &Block, before: Option<Incline>) -> Part<'_> {
+    let flat = |step: &Step, before: Option<Incline>| match step.incline {
+        None => before.is_none_or(is_flat),
+        // Flat is what a missing incline says, but only after a step that had one.
+        Some(own) => is_flat(own) && before.is_some(),
+    };
     if let Block::Repeat(repeat) = block
         && let [on, off] = repeat.steps.as_slice()
         && !(repeat.skip_last_recovery && off.kind == StepKind::Recover)
-        && [on, off].into_iter().all(|step| {
-            step.note.is_none()
-                && step.incline.is_none()
-                && step.end != StepEnd::Open
-                && asked(step).is_some()
-        })
+        && flat(on, before)
+        && flat(off, on.incline.or(before))
+        && [on, off]
+            .into_iter()
+            .all(|step| step.note.is_none() && step.end != StepEnd::Open && asked(step).is_some())
     {
         return Part::OnOff {
             count: repeat.count,
@@ -322,17 +343,24 @@ impl Writer {
             self.share(off_speed),
         );
         self.speed = Some(off_speed);
+        self.incline = off.incline.or(on.incline).or(self.incline);
     }
 
     fn step(&mut self, step: &Step) {
         self.speed = asked(step).or(self.speed);
         let length = self.length(step.end, self.speed);
-        let incline = step.incline.filter(|i| i.deci_percent() != 0);
+        // A step without an incline keeps the deck where it is; in the file it would be flat,
+        // so the incline it runs at is written.
+        self.incline = step.incline.or(self.incline);
+        let incline = self
+            .incline
+            .filter(|i| !is_flat(*i) || step.incline.is_some());
+        let hill = incline.is_some_and(|i| !is_flat(i));
         let element = match (self.speed, step.kind) {
             (None, _) => "FreeRide",
             // A warm-up and a cool-down are known to hold no incline.
-            (Some(_), StepKind::Warmup) if incline.is_none() => "Warmup",
-            (Some(_), StepKind::Cooldown) if incline.is_none() => "Cooldown",
+            (Some(_), StepKind::Warmup) if !hill => "Warmup",
+            (Some(_), StepKind::Cooldown) if !hill => "Cooldown",
             (Some(_), _) => "SteadyState",
         };
         let _ = write!(self.out, "        <{element} Duration=\"{length}\"");
@@ -347,7 +375,9 @@ impl Writer {
         } else {
             self.out.push_str(" FlatRoad=\"0\"");
         }
-        if let Some(incline) = incline {
+        if let Some(incline) = incline
+            && element == "SteadyState"
+        {
             let deci = incline.deci_percent();
             let sign = if deci < 0 { "-" } else { "" };
             let deci = deci.unsigned_abs();
@@ -646,11 +676,22 @@ fn element(node: &Node<'_, '_>) -> Result<Element, String> {
     })
 }
 
-/// `Incline`, a share that may be negative; `None` when it is missing, zero or no number.
+fn is_flat(incline: Incline) -> bool {
+    incline.deci_percent() == 0
+}
+
+/// `Incline`, a share that may be negative; `None` when it is missing or no number.
 fn incline(node: &Node<'_, '_>) -> Option<Incline> {
     let share = attribute(node, "Incline")?.parse::<f64>().ok()?;
+    if share.is_nan() {
+        return None;
+    }
     let deci = i16::try_from(whole(share.abs() * 1000.0, i16::MAX.unsigned_abs().into())).ok()?;
-    (deci != 0).then(|| Incline::from_deci_percent(if share < 0.0 { -deci } else { deci }))
+    Some(Incline::from_deci_percent(if share < 0.0 {
+        -deci
+    } else {
+        deci
+    }))
 }
 
 impl Zwo {
@@ -661,6 +702,14 @@ impl Zwo {
     /// They break a bound every imported workout has to keep ([`check_blocks`]).
     pub fn blocks(&self, ten_km: Pace) -> Result<Vec<Block>, String> {
         let mut blocks = Vec::new();
+        // Whether the step before left the deck up or down. In the app a step without an incline
+        // keeps the deck there, in the file it is flat.
+        let mut hill = false;
+        let mut incline_of = |own: Option<Incline>| {
+            let asked = own.or_else(|| hill.then(|| Incline::from_deci_percent(0)));
+            hill = asked.is_some_and(|i| !is_flat(i));
+            asked
+        };
         for element in &self.elements {
             match element {
                 Element::OnOff {
@@ -671,6 +720,7 @@ impl Zwo {
                 } => {
                     let mut work = Step::new(StepKind::Work, self.end(on.0), target(on.1, ten_km));
                     work.note.clone_from(note);
+                    work.incline = incline_of(None);
                     let rest = Step::new(StepKind::Recover, self.end(off.0), target(off.1, ten_km));
                     blocks.push(Block::Repeat(Repeat {
                         count: *count,
@@ -686,6 +736,7 @@ impl Zwo {
                     note,
                 } => {
                     let first = blocks.len();
+                    let incline = incline_of(*incline);
                     match ask {
                         Ask::Free => {
                             blocks.push(Block::Step(Step::new(
@@ -705,7 +756,7 @@ impl Zwo {
                     }
                     for (i, block) in blocks.iter_mut().skip(first).enumerate() {
                         for step in block.steps_mut() {
-                            step.incline = *incline;
+                            step.incline = incline;
                             if i == 0 {
                                 step.note.clone_from(note);
                             }

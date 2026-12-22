@@ -113,7 +113,7 @@ fn places(rig: &Rig) -> (i32, i32) {
 }
 
 #[test]
-fn without_the_zwift_setting_an_export_asks_nothing_and_a_zwo_file_is_refused() {
+fn without_the_zwift_setting_an_export_asks_nothing_and_a_zwo_file_still_opens() {
     let mut rig = with_workouts(Rig::new(SimConfig::full_control()), mine());
     rig.ui(UiIntent::SetOption(SettingKey::ZwoWorkouts, false));
     let (hills, _) = places(&rig);
@@ -126,13 +126,20 @@ fn without_the_zwift_setting_an_export_asks_nothing_and_a_zwo_file_is_refused() 
     let file = zwo::parse(ZWO).expect("a workout");
     rig.workout_pick = Some(FileAnswer::Zwo("race.zwo".to_owned(), file));
     share(&mut rig, ShareIntent::Import);
-    assert!(!rig.view().share.review_open);
-    let (_, text, tone) = last_toast(&rig);
-    assert!(text.contains("Settings"), "{text}");
-    assert_eq!(tone, ToastTone::Warning);
-    // The pace belongs to the setting.
+    // The import sheet asks for the pace itself; the setting stays as it is.
+    let view = rig.view().share;
+    assert!(view.review_open && view.review_zwo);
+    let before = rig.view().workouts.workouts.len();
+    share(
+        &mut rig,
+        ShareIntent::TenKm(PaceEdit::Typed("5:00".to_owned())),
+    );
+    share(&mut rig, ShareIntent::Confirm);
+    assert_eq!(rig.view().workouts.workouts.len(), before + 1);
+    assert!(!rig.app.settings().zwo_workouts);
+    // The pace on the Settings page belongs to the setting.
     rig.ui(UiIntent::ZwoPace(PaceEdit::Typed("4:20".to_owned())));
-    assert_eq!(rig.view().settings.zwo_pace, "");
+    assert_eq!(rig.app.settings().zwo_pace, Some(300));
 }
 
 #[test]

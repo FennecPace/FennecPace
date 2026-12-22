@@ -452,8 +452,10 @@ fn files_are_listed_by_extension() {
     let dir = scratch(line!());
     std::fs::write(dir.join("coach.fpworkouts"), "{}").expect("written");
     std::fs::write(dir.join("fennecpace-data-1.json"), "{}").expect("written");
+    std::fs::write(dir.join("Race.ZWO"), "").expect("written");
+    std::fs::write(dir.join("run.fprun"), "{}").expect("written");
     let found = list_files(&[dir.clone(), dir.join("missing")]);
-    let names: Vec<_> = found
+    let mut names: Vec<_> = found
         .iter()
         .map(|f| {
             f.path
@@ -463,7 +465,8 @@ fn files_are_listed_by_extension() {
                 .into_owned()
         })
         .collect();
-    assert_eq!(names, ["coach.fpworkouts"]);
+    names.sort();
+    assert_eq!(names, ["Race.ZWO", "coach.fpworkouts"]);
 }
 
 #[test]

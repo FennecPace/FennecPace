@@ -1,5 +1,7 @@
 //! `.zwo` workout files in the library (setting [`Settings::zwo_workouts`], off at first): the
-//! runner's 10 km pace they need, and the export sheet that asks for the format.
+//! runner's 10 km pace they need, and the export sheet that asks for the format. The setting
+//! is about the export and the pace on the Settings page: a `.zwo` file the user opens is
+//! imported either way, as the import sheet asks for the pace itself.
 //!
 //! The pace has one stored value ([`Settings::zwo_pace`]). The Settings page, the export sheet
 //! and the import sheet all show and change it: a sheet starts from the stored value, or from
@@ -21,10 +23,6 @@ use crate::zwo::{self, PACE_BOUNDS, Zwo};
 /// The pace the stepper starts from when there is neither a stored one nor an estimate:
 /// 7:00 /km, slow on purpose as the threshold pace's.
 const START: u16 = 420;
-
-/// Shown when a file arrives while the setting is off.
-pub const ZWO_OFF: &str =
-    "This is a Zwift workout file. Switch on “Zwift workouts” in Settings, Data, to import it.";
 
 /// Said when a typed pace lies outside the accepted range.
 pub const PACE_REFUSED: &str = "A 10 km pace lies between 2:30 and 15:00 per kilometre.";

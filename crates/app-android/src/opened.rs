@@ -12,7 +12,9 @@
 //! A run file (`*.fprun`, `fennecpace::run_file`) comes the same way and is told apart by its
 //! name in the model.
 //!
-//! A document whose name ends in neither `.fpworkouts` nor `.fprun` is not copied: the
+//! A `*.zwo` workout file (`fennecpace::zwo`) does too.
+//!
+//! A document whose name ends in none of `.fpworkouts`, `.zwo` and `.fprun` is not copied: the
 //! activity hands over its name with an empty path, and the model says it is not a workout file. Nothing here
 //! reads the file or trusts its name. Nothing here reaches a treadmill.
 

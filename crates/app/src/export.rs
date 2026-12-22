@@ -182,12 +182,14 @@ impl FileKind {
         }
     }
 
-    /// The kind of the file `file_name`; `None` for a name no exporter of the app writes.
+    /// The kind of the file `file_name`; `None` for a name no exporter of the app writes. A
+    /// workout for another program carries the workout's own name, so its extension tells.
     #[must_use]
     pub fn of(file_name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|kind| file_name.starts_with(kind.prefix()))
+            .or_else(|| crate::zwo::is_zwo_file_name(file_name).then_some(Self::Workouts))
     }
 }
 
@@ -558,6 +560,7 @@ mod tests {
                 &crate::workout_file::file_name(at, None),
                 FileKind::Workouts,
             ),
+            (&crate::zwo::file_name("Hill repeats"), FileKind::Workouts),
         ] {
             assert_eq!(FileKind::of(name), Some(kind), "{name}");
         }

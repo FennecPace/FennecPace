@@ -914,10 +914,13 @@ class MainActivity : NativeActivity() {
         /** A run file's extension: `EXTENSION` in `crates/app/src/run_file.rs`. */
         const val RUN_EXTENSION = "fprun"
 
+        /** A Zwift workout file's extension: `EXTENSION` in `crates/app/src/zwo.rs`. */
+        const val ZWO_EXTENSION = "zwo"
+
         /**
          * The extension of a file the app takes from outside, if [name] ends in one (any case)
          * after a name of at least one character: a workout file's or a run file's. `null`:
-         * neither, the document is not copied.
+         * none of them, the document is not copied.
          */
         fun openedExtension(name: String): String? {
             val dot = name.lastIndexOf('.')
@@ -925,7 +928,7 @@ class MainActivity : NativeActivity() {
                 return null
             }
             val extension = name.substring(dot + 1)
-            return listOf(WORKOUT_EXTENSION, RUN_EXTENSION)
+            return listOf(WORKOUT_EXTENSION, ZWO_EXTENSION, RUN_EXTENSION)
                 .firstOrNull { it.equals(extension, ignoreCase = true) }
         }
 

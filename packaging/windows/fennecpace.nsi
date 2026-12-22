@@ -8,7 +8,7 @@
 ; to <install dir>\voice, where the app looks for it.
 ;
 ; Installs the app and the two command line tools into one directory, adds a Start menu entry
-; for the app, opens workout files (*.fpworkouts) with the app, registers an uninstaller and, if the user picks the component, adds the directory
+; for the app, opens workout files (*.fpworkouts, *.zwo) with the app, registers an uninstaller and, if the user picks the component, adds the directory
 ; to PATH. Always installs for the current user (%LOCALAPPDATA%\Programs\FennecPace): no
 ; administrator rights and no elevation prompt.
 ;
@@ -46,6 +46,8 @@ SetCompressor /SOLID lzma
 !define WorkoutProgId "FennecPace.WorkoutFile"
 !define RunExt ".fprun"
 !define RunProgId "FennecPace.RunFile"
+!define ZwoExt ".zwo"
+!define ZwoProgId "FennecPace.ZwoFile"
 ; SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST): Explorer reads the file types again.
 !define AssocChanged 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 ; The app's updater recognises an installed copy by this file name: keep it.
@@ -155,6 +157,16 @@ Section "${Product}" SectionApp
   WriteRegStr HKCU "${ClassesKey}\${RunProgId}" "" "${Product} run"
   WriteRegStr HKCU "${ClassesKey}\${RunProgId}\DefaultIcon" "" "$INSTDIR\fennecpace.ico"
   WriteRegStr HKCU "${ClassesKey}\${RunProgId}\shell\open\command" "" '"$INSTDIR\fennecpace.exe" "%1"'
+  ; And for a .zwo workout file. The extension is not the app's own: a program that has it
+  ; already keeps it, and the app is one of "Open with".
+  WriteRegStr HKCU "${ClassesKey}\${ZwoProgId}" "" "Zwift workout"
+  WriteRegStr HKCU "${ClassesKey}\${ZwoProgId}\DefaultIcon" "" "$INSTDIR\fennecpace.ico"
+  WriteRegStr HKCU "${ClassesKey}\${ZwoProgId}\shell\open\command" "" '"$INSTDIR\fennecpace.exe" "%1"'
+  WriteRegStr HKCU "${ClassesKey}\${ZwoExt}\OpenWithProgids" "${ZwoProgId}" ""
+  ReadRegStr $0 HKCR "${ZwoExt}" ""
+  ${If} $0 == ""
+    WriteRegStr HKCU "${ClassesKey}\${ZwoExt}" "" "${ZwoProgId}"
+  ${EndIf}
   System::Call '${AssocChanged}'
 
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
@@ -215,5 +227,13 @@ Section "Uninstall"
     DeleteRegValue HKCU "${ClassesKey}\${RunExt}" ""
   ${EndIf}
   DeleteRegKey /ifempty HKCU "${ClassesKey}\${RunExt}"
+  DeleteRegKey HKCU "${ClassesKey}\${ZwoProgId}"
+  DeleteRegValue HKCU "${ClassesKey}\${ZwoExt}\OpenWithProgids" "${ZwoProgId}"
+  DeleteRegKey /ifempty HKCU "${ClassesKey}\${ZwoExt}\OpenWithProgids"
+  ReadRegStr $0 HKCU "${ClassesKey}\${ZwoExt}" ""
+  ${If} $0 == "${ZwoProgId}"
+    DeleteRegValue HKCU "${ClassesKey}\${ZwoExt}" ""
+  ${EndIf}
+  DeleteRegKey /ifempty HKCU "${ClassesKey}\${ZwoExt}"
   System::Call '${AssocChanged}'
 SectionEnd

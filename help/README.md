@@ -132,7 +132,8 @@ the next step, **+30 s** makes the current step longer, **Easier** and **Harder*
 
 ### Zwift workout files
 
-Switch on **Settings, Data, Zwift workouts** to export and import workouts as Zwift workout files (`.zwo`).
+Switch on **Settings, Data, Zwift workouts** to export workouts as Zwift workout files (`.zwo`). Importing
+one works without it: open the file with FennecPace, or choose it with **Import workouts**.
 
 - These files hold no speeds, only shares of your race pace. Set **10 km pace in Zwift** to the 10 km pace
   of your Zwift profile, or every speed is off. The export and the import show it again, and you can

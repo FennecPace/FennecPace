@@ -7,7 +7,7 @@ use super::super::App;
 use super::super::toasts::ToastKey;
 use super::super::types::Command;
 use super::super::view::{ToastTone, WorkoutShareView};
-use super::zwo::{FormatSheet, PaceEdit, TenKm, ZWO_OFF};
+use super::zwo::{FormatSheet, PaceEdit, TenKm};
 use super::{
     BUSY, Context, FileAnswer, MachineRange, NOT_A_WORKOUT_FILE, REFUSED, SWITCHED_OFF, ShareIntent,
 };
@@ -294,17 +294,12 @@ impl App {
     pub(in crate::model) fn share_answer(&mut self, answer: FileAnswer) {
         let zones = self.zone_table().into_owned();
         let toast = match answer {
-            FileAnswer::Zwo(name, file) if self.settings.zwo_workouts => {
+            FileAnswer::Zwo(name, file) => {
                 let ten_km = self.ten_km();
                 self.share
                     .offer_zwo(name, file, ten_km, self.catalogue.saved(), &zones);
                 None
             }
-            FileAnswer::Zwo(..) => self.share.answer(
-                FileAnswer::Read(Err(ZWO_OFF.to_owned())),
-                self.catalogue.saved(),
-                &zones,
-            ),
             other => self.share.answer(other, self.catalogue.saved(), &zones),
         };
         if self.run.is_some() && self.share.reviewing() {

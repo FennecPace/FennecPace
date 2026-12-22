@@ -39,6 +39,9 @@ pub const MIME_TYPE: &str = "application/x-fennecpace-workouts";
 /// The type of a run file ([`crate::run_file`]), in the same [`MIME`] file.
 pub const RUN_MIME_TYPE: &str = "application/x-fennecpace-run";
 
+/// The type of a `.zwo` workout file ([`crate::zwo`]), in the same [`MIME`] file.
+pub const ZWO_MIME_TYPE: &str = "application/x-zwo";
+
 /// Where the directories come from; the environment in the app, fixed values in tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Places {
@@ -115,7 +118,7 @@ fn entry_text(program: &Path) -> Option<String> {
          Keywords=treadmill;running;walking;fitness;workout;Bluetooth;FTMS;\n\
          StartupNotify=true\n\
          StartupWMClass=fennecpace\n\
-         MimeType={MIME_TYPE};{RUN_MIME_TYPE};\n\
+         MimeType={MIME_TYPE};{RUN_MIME_TYPE};{ZWO_MIME_TYPE};\n\
          {MARK}\n"
     ))
 }
@@ -239,8 +242,16 @@ mod tests {
         let text = std::fs::read_to_string(entry(&places)).expect("entry");
         assert!(text.contains(&format!("Exec=\"{}\" %f\n", places.program.display())));
         assert!(text.contains(
-            "MimeType=application/x-fennecpace-workouts;application/x-fennecpace-run;\n"
+            "MimeType=application/x-fennecpace-workouts;application/x-fennecpace-run;application/x-zwo;\n"
         ));
+        // The packages' entry opens the same types.
+        let packaged = include_str!("../../../packaging/linux/fennecpace.desktop");
+        let types = |text: &str| {
+            text.lines()
+                .find(|line| line.starts_with("MimeType="))
+                .map(str::to_owned)
+        };
+        assert_eq!(types(packaged), types(&text));
         assert!(text.contains("Icon=fennecpace\n"));
         assert!(text.contains("StartupWMClass=fennecpace\n"));
         assert_eq!(
@@ -373,9 +384,13 @@ mod tests {
         assert!(MIME.contains("<glob pattern=\"*.fpworkouts\"/>"));
         assert!(MIME.contains(&format!("<mime-type type=\"{RUN_MIME_TYPE}\">")));
         assert!(MIME.contains("<glob pattern=\"*.fprun\"/>"));
+        assert!(MIME.contains(&format!("<mime-type type=\"{ZWO_MIME_TYPE}\">")));
+        assert!(MIME.contains("<glob pattern=\"*.zwo\"/>"));
         assert!(MIME.contains("<sub-class-of type=\"application/json\"/>"));
         let packaged = include_str!("../../../packaging/linux/fennecpace.desktop");
-        assert!(packaged.contains(&format!("MimeType={MIME_TYPE};{RUN_MIME_TYPE};\n")));
+        assert!(packaged.contains(&format!(
+            "MimeType={MIME_TYPE};{RUN_MIME_TYPE};{ZWO_MIME_TYPE};\n"
+        )));
         assert!(packaged.contains("Exec=fennecpace %f\n"));
     }
 

@@ -323,3 +323,67 @@ fn texts_are_made_safe_and_a_share_of_nothing_still_moves() {
     assert!(note.starts_with("a bx"));
     assert_eq!(note.chars().count(), MAX_NOTE_CHARS);
 }
+
+/// The inclines the deck has during the steps, repeats written out.
+fn deck(blocks: &[Block]) -> Vec<Option<i16>> {
+    let mut at = None;
+    Plan::new(&workout(blocks.to_vec()))
+        .steps()
+        .map(|planned| {
+            at = planned.step.incline.or(at);
+            at.map(Incline::deci_percent)
+        })
+        .collect()
+}
+
+#[test]
+fn the_deck_comes_down_again_after_a_hill() {
+    let up = Step::new(StepKind::Work, mins(3), kmh(1000));
+    let easy = Step::new(StepKind::Recover, mins(3), kmh(700));
+    let hill = |deci| up.clone().with_incline(Incline::from_deci_percent(deci));
+    let flat = easy.clone().with_incline(Incline::from_deci_percent(0));
+    let end = step(StepKind::Cooldown, mins(5), kmh(700));
+    for blocks in [
+        vec![
+            Block::Repeat(times(2, vec![hill(50), flat.clone()], false)),
+            end.clone(),
+        ],
+        // The last recovery is left out: the deck stays up in the cool-down.
+        vec![
+            Block::Repeat(times(2, vec![hill(50), flat.clone()], true)),
+            end.clone(),
+        ],
+        // A step and a group that keep the incline of the hill.
+        vec![
+            Block::Step(hill(30)),
+            end.clone(),
+            Block::Repeat(times(2, vec![up.clone(), easy.clone()], false)),
+            Block::Step(flat.clone()),
+            Block::Repeat(times(2, vec![up.clone(), easy.clone()], false)),
+        ],
+    ] {
+        let read = parse(&written(blocks.clone(), FIVE))
+            .expect("read")
+            .blocks(FIVE)
+            .expect("steps");
+        assert_eq!(deck(&read), deck(&blocks));
+    }
+}
+
+#[test]
+fn a_step_without_an_incline_is_flat_after_a_hill_only() {
+    let steady =
+        |more: &str| format!("<SteadyState Duration=\"60\" Power=\"1\" pace=\"2\"{more}/>");
+    let group = "<IntervalsT Repeat=\"2\" OnDuration=\"60\" OffDuration=\"60\" OnPower=\"1\" \
+                 OffPower=\"0.5\" pace=\"2\"/>";
+    let hill = steady(" Incline=\"0.04\"");
+    let read = |steps: &str| deck(&read_blocks("time", steps).expect("steps"));
+    assert_eq!(read(&steady("")), [None]);
+    assert_eq!(read(&steady(" Incline=\"0\"")), [Some(0)]);
+    assert_eq!(read(&steady(" Incline=\"NaN\"")), [None]);
+    assert_eq!(read(&(hill.clone() + &steady(""))), [Some(40), Some(0)]);
+    assert_eq!(
+        read(&(hill + group)),
+        [Some(40), Some(0), Some(0), Some(0), Some(0)]
+    );
+}
