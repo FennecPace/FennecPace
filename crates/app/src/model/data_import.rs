@@ -6,9 +6,10 @@ use super::{App, Link, data};
 
 impl App {
     /// An import is refused while a treadmill is connected or connecting, or a run is open:
-    /// it replaces the caps and the ramp rate the belt controller of that link works with.
+    /// it replaces the caps and the ramp rate the belt controller of that link works with. A
+    /// treadmill whose connect failed is neither.
     pub(super) fn import_refused(&self) -> bool {
-        self.link != Link::Idle || self.device.is_some() || self.run.is_some()
+        self.link != Link::Idle || self.run.is_some()
     }
 
     /// The driver read and checked a data file (picked, chosen or fetched), or says why
@@ -40,6 +41,7 @@ impl App {
         // Repaired again as every settings value that enters the model (see `App::new`); the
         // belt controller is rebuilt from them, as after a settings change with no link.
         // The agreement to the safety notice belongs to this device: the file's is ignored.
+        let voice_was_on = self.voice_on();
         let agreed = self.settings.safety_notice;
         let sensor = self.settings.hr_sensor.clone();
         let pin_app = self.settings.pin_app;
@@ -61,6 +63,10 @@ impl App {
         self.belt
             .set_gentle_stop(self.settings.gentle_stop_config());
         self.update_ramp_lead();
+        self.follow_voice_switch(voice_was_on);
+        self.follow_voice();
+        // Stores the settings as well.
+        self.set_check_updates(self.settings.check_updates);
         self.save();
         self.catalogue = Catalogue::new().with_saved(imported.workouts);
         self.sync_zones();

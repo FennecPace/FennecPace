@@ -501,6 +501,10 @@ fn a_run_the_store_could_not_save_is_said() {
             ToastTone::Warning
         )
     );
+    rig.input(Input::HeldRunsSaved(1));
+    let (title, text, tone) = last_toast(&rig);
+    assert_eq!((title.as_str(), tone), ("Run saved", ToastTone::Info));
+    assert!(text.contains("is saved now"), "{text}");
 }
 
 #[test]

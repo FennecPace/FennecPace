@@ -673,6 +673,17 @@ pub enum Input {
         /// The system's reason.
         why: String,
     },
+    /// This many runs cut off in an earlier session were found at the start and are stored.
+    RunsRecovered(usize),
+    /// This many runs that could not be saved at their end are stored now.
+    HeldRunsSaved(usize),
+    /// The settings or the saved devices could not be stored: what did not happen, and why.
+    NotStored {
+        /// The toast's title.
+        title: &'static str,
+        /// The system's reason.
+        why: String,
+    },
     /// The stored runs, read at start: totals and laps, without their series.
     RunsLoaded(Vec<RunInfo>),
     /// The offset of local time from UTC now, as the platform tells it; `None`: it cannot.
@@ -813,6 +824,11 @@ pub enum Command {
     /// Store this finished run (a file of its own) and keep at most
     /// [`super::history::MAX_RUNS`] runs, dropping the oldest.
     SaveRun(Box<StoredRun>),
+    /// Keep this copy of the open run, in place of the one before, until the run is saved or
+    /// forgotten: the next start finds it if this session is cut off.
+    KeepRun(Box<StoredRun>),
+    /// The open run ended and is not to be saved: drop its copy.
+    ForgetKeptRun(RunId),
     /// Read the sample series of this stored run and report [`Input::RunSeries`].
     LoadRunSeries(RunId),
     /// Delete this stored run, keeping it for one [`Command::RestoreRun`]; a run kept from

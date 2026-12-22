@@ -480,10 +480,8 @@ impl App {
             elapsed_s: secs(summary.active_time),
             heart_rate: self.heart_rate().map_or(0, i32::from),
             hr_zone: self.hr_zone().map_or(0, int),
-            kcal: int(data.and_then(|d| d.energy).map_or(0, |e| e.total)),
-            climb_m: int(data
-                .and_then(|d| d.elevation_gain)
-                .map_or(0, |e| e.positive / 10)),
+            kcal: int(run.kcal.total().unwrap_or(0)),
+            climb_m: int(run.climb.total().unwrap_or(0) / 10),
             lap_number: int(laps.len()).saturating_add(1),
             lap_distance_m: int(summary.distance.metres().saturating_sub(lap_distance)),
             lap_elapsed_s: secs(summary.active_time.saturating_sub(lap_time)),

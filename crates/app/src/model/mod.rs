@@ -161,7 +161,7 @@ use fennecpace_core::cues::{Cue, CueInput, CueTracker};
 use fennecpace_core::features::{Feature, FeatureFlags};
 use fennecpace_core::safety::caps::Adjustment;
 use fennecpace_core::safety::link::{GateState, RUN_RECONNECT_DELAY, ReconnectBackoff};
-use fennecpace_core::session::{LapTrigger, Reading, Recorder, RunId, UnixMillis};
+use fennecpace_core::session::{LapTrigger, Reading, Recorder, Rise, RunId, UnixMillis};
 use fennecpace_core::units::{Distance, Incline, Speed};
 use fennecpace_core::workout::engine::{
     CommandError, ConsoleChange, Engine, EngineConfig, Event as EngineEvent, FinishReason,
@@ -407,7 +407,52 @@ struct RunState {
     voice: voice::Voice,
     /// When the recorder stood still, for the exported file.
     pauses: Vec<history::Pause>,
+    /// Energy and climb of this run, from the machine's totals.
+    kcal: Rise,
+    climb: Rise,
+    /// The run's identifier in the store.
+    id: RunId,
+    /// Running time when the store last got a copy of the open run; zero: none yet.
+    kept_at: Duration,
 }
+
+/// `run` as the store keeps it, ended at `now`.
+fn stored(run: &RunState, now: UnixMillis) -> StoredRun {
+    let workout = run.workout.as_ref();
+    let record = run
+        .recorder
+        .clone()
+        .finish(run.id, now, workout.map(|w| w.workout.id));
+    StoredRun::new(
+        record,
+        RunFacts {
+            start: run.started_at,
+            utc_offset: run.utc_offset,
+            name: workout.map_or_else(|| "Free run".to_owned(), |w| w.workout.name.clone()),
+            simulated: run.simulated,
+            ascent_m: run.climb.total().map(|deci| deci / 10),
+            kcal: run.kcal.total(),
+            link_lost: run.link_lost,
+            pauses: run.pauses.clone(),
+            plan: workout.map(|w| {
+                let snapshot = w.engine.snapshot();
+                history::RunPlan {
+                    blocks: w.workout.blocks.clone(),
+                    steps_done: snapshot.steps_done,
+                    steps: snapshot.total_steps,
+                    completed: w.engine.phase() == EnginePhase::Finished(FinishReason::Completed),
+                }
+            }),
+        },
+    )
+}
+
+/// The "data not available" value of an unsigned 16-bit field of Treadmill Data.
+const UINT16_NOT_AVAILABLE: u16 = 0xFFFF;
+
+/// Running time between two copies of an open run in the store: the most that a crash or an
+/// empty battery costs.
+const KEEP_RUN_EVERY: Duration = Duration::from_secs(30);
 
 /// The grid of a workout's speeds: every 0.01 km/h. The belt controller writes speeds exactly and
 /// rounds them, downwards, only for a machine that refuses them; rounding here as well would move
@@ -463,6 +508,8 @@ pub struct App {
     offer: Option<ReconnectOffer>,
     targets: TargetView,
     last_data: Option<TreadmillData>,
+    /// The parts so far of a record the machine splits over several notifications.
+    data_parts: Option<TreadmillData>,
     since_data: Option<Duration>,
     run: Option<RunState>,
     /// The blocking notice of the command banner.
@@ -499,6 +546,8 @@ pub struct App {
     runs_saved: u64,
     /// The run whose summary is on screen.
     finished: Option<FinishedRun>,
+    /// What could not be read at the start, not said yet: title and reason.
+    startup: Vec<(&'static str, String)>,
     /// The FIT export asked for by finishing a run is under way: its result is a toast.
     finish_export: bool,
     closing: Closing,
@@ -579,6 +628,8 @@ impl App {
             offer: None,
             targets: TargetView::default(),
             last_data: None,
+            data_parts: None,
+            startup: Vec::new(),
             since_data: None,
             run: None,
             notice: None,
@@ -973,6 +1024,28 @@ impl App {
                 self.toasts
                     .push(ToastKey::RunFile, title, &why, ToastTone::Warning);
             }
+            Input::NotStored { title, why } => {
+                self.toasts
+                    .push(ToastKey::SettingsNotSaved, title, &why, ToastTone::Warning)
+            }
+            Input::RunsRecovered(count) => {
+                let what = if count == 1 {
+                    "A run that was cut off is in the history, up to its last half minute."
+                } else {
+                    "Runs that were cut off are in the history, up to their last half minute."
+                };
+                self.toasts
+                    .push(ToastKey::RunFile, "Run recovered", what, ToastTone::Info);
+            }
+            Input::HeldRunsSaved(count) => {
+                let what = if count == 1 {
+                    "The run that could not be saved before is saved now."
+                } else {
+                    "The runs that could not be saved before are saved now."
+                };
+                self.toasts
+                    .push(ToastKey::RunFile, "Run saved", what, ToastTone::Info);
+            }
             Input::RunsLoaded(list) => {
                 self.history.loaded(list);
                 self.want_series();
@@ -981,6 +1054,17 @@ impl App {
             Input::UtcOffset(offset) => self.utc_offset = offset,
             Input::DebugExported(result) => self.debug_export.finished(result),
             Input::WorkoutsSaved(result) => {
+                // The editor says itself why its workout was not saved.
+                if let Err(why) = &result
+                    && !self.catalogue.answers_draft()
+                {
+                    self.toasts.push(
+                        ToastKey::SettingsNotSaved,
+                        "Workouts not saved",
+                        why,
+                        ToastTone::Warning,
+                    );
+                }
                 if let Some(leave) = self.catalogue.write_done(result) {
                     self.do_leave(leave);
                 }
@@ -1126,7 +1210,7 @@ impl App {
                 .check
                 .belt_event(&BeltEvent::Adapted(text::adapted(&adaptation))),
             Effect::Data(data) => {
-                self.last_data = Some(data);
+                self.take_data(data);
                 self.since_data = Some(Duration::ZERO);
             }
             Effect::MachineChanged(change) => self.machine_changed(change),
@@ -1408,6 +1492,12 @@ impl App {
 
     fn save(&mut self) {
         self.out.push(Command::SaveSettings(self.settings.clone()));
+    }
+
+    /// Whether a run is open.
+    #[must_use]
+    pub const fn run_is_open(&self) -> bool {
+        self.run.is_some()
     }
 
     /// Whether the safety notice is up: due from the start and not agreed to in this session.
@@ -1713,6 +1803,7 @@ impl App {
         self.offer = None;
         self.targets = TargetView::default();
         self.last_data = None;
+        self.data_parts = None;
         self.since_data = None;
     }
 
@@ -1990,8 +2081,38 @@ impl App {
 
     // --- time -----------------------------------------------------------------------------
 
+    /// Treadmill Data came. The parts of a split record are put together: the last of them
+    /// carries the speed and ends it. What a whole record leaves out is not known any more.
+    fn take_data(&mut self, data: TreadmillData) {
+        let record = self.data_parts.take().unwrap_or_default().with(data);
+        if data.more_follows() {
+            self.data_parts = Some(record);
+            self.last_data = Some(self.last_data.unwrap_or_default().with(data));
+        } else {
+            self.last_data = Some(record);
+        }
+    }
+
+    /// Something could not be read at the start: said once the safety notice, which covers the
+    /// app, is agreed to.
+    #[must_use]
+    pub fn with_startup_problem(mut self, title: &'static str, why: &str) -> Self {
+        self.startup.push((title, why.to_owned()));
+        self
+    }
+
+    fn tell_startup_problems(&mut self) {
+        if !self.safety.due {
+            for (title, why) in std::mem::take(&mut self.startup) {
+                self.toasts
+                    .push(ToastKey::Startup(title), title, &why, ToastTone::Warning);
+            }
+        }
+    }
+
     fn tick(&mut self, elapsed: Duration, now: UnixMillis) {
         self.now = now;
+        self.tell_startup_problems();
         self.toasts.tick(elapsed);
         self.transfer_tick(elapsed);
         self.history.replay_tick(elapsed);
@@ -2030,6 +2151,7 @@ impl App {
         let reading = self.reading();
         let (speed, incline) = self.measured();
         let heart_rate = self.heart_rate();
+        let (kcal, climb) = self.machine_totals();
         let mut events = Vec::new();
         let mut laps = Vec::new();
         if let Some(run) = &mut self.run {
@@ -2052,6 +2174,8 @@ impl App {
             if let Some(lap) = run.recorder.tick(elapsed, &reading) {
                 laps.push(lap);
             }
+            run.kcal.report(kcal);
+            run.climb.report(climb);
             if run.timers_running {
                 let active = run.recorder.summary().active_time;
                 run.chart.sample(active, speed, incline, heart_rate);
@@ -2069,6 +2193,19 @@ impl App {
         }
         self.engine_events(events);
         self.foot_pod_tick(elapsed);
+        self.keep_run();
+    }
+
+    /// Energy in kcal and climb in 0.1 m as the machine counts them, which need not have begun
+    /// with the run; `None` where it does not say.
+    fn machine_totals(&self) -> (Option<u32>, Option<u32>) {
+        let known = |v: u16| (v != UINT16_NOT_AVAILABLE).then(|| u32::from(v));
+        let data = self.last_data.as_ref();
+        (
+            data.and_then(|d| d.energy).and_then(|e| known(e.total)),
+            data.and_then(|d| d.elevation_gain)
+                .and_then(|e| known(e.positive)),
+        )
     }
 
     /// The machine's latest values for the recorder and the engine.
@@ -2751,8 +2888,8 @@ impl App {
             };
         } else if acknowledged {
             // Nothing can be sent and the user said twice that they know.
-            self.finish_run(true);
             self.closing = Closing::Done(CloseOutcome::NothingSent);
+            self.finish_run(true);
         } else {
             self.closing = Closing::Asking { acknowledged: true };
         }
@@ -2940,7 +3077,31 @@ impl App {
             voice: voice::Voice::new(),
             cue_elapsed: Duration::ZERO,
             pauses: Vec::new(),
+            kcal: Rise::default(),
+            climb: Rise::default(),
+            id: RunId::from_u128(
+                (u128::from(self.now.0) << 64) | u128::from(self.runs_saved.saturating_add(1)),
+            ),
+            kept_at: Duration::ZERO,
         }
+    }
+
+    /// Hands the store a copy of the open run every [`KEEP_RUN_EVERY`].
+    fn keep_run(&mut self) {
+        // The run of a control test is not a run of the user's.
+        if self.check.is_testing() {
+            return;
+        }
+        let Some(run) = &mut self.run else {
+            return;
+        };
+        let active = run.recorder.summary().active_time;
+        if active < run.kept_at.saturating_add(KEEP_RUN_EVERY) {
+            return;
+        }
+        run.kept_at = active;
+        let copy = stored(run, self.now);
+        self.out.push(Command::KeepRun(Box::new(copy)));
     }
 
     fn start_free_run(&mut self) {
@@ -3130,15 +3291,13 @@ impl App {
         // The run of a control test is not a run of the user's: it is in the report instead.
         let save = save && !self.check.is_testing();
         if !save || (summary.active_time.is_zero() && summary.distance.metres() == 0) {
+            if !run.kept_at.is_zero() {
+                self.out.push(Command::ForgetKeptRun(run.id));
+            }
             return;
         }
         self.runs_saved = self.runs_saved.saturating_add(1);
-        let id = RunId::from_u128((u128::from(self.now.0) << 64) | u128::from(self.runs_saved));
-        let name = run
-            .workout
-            .as_ref()
-            .map_or_else(|| "Free run".to_owned(), |w| w.workout.name.clone());
-        let workout_id = run.workout.as_ref().map(|w| w.workout.id);
+        let id = run.id;
         let plan = run.workout.as_ref().map(|w| {
             let bars = workouts::profile(&w.workout, EXACT_SPEED);
             let snapshot = w.engine.snapshot();
@@ -3150,39 +3309,12 @@ impl App {
                 completed: w.engine.phase() == EnginePhase::Finished(FinishReason::Completed),
             }
         });
-        let stored_plan = run.workout.as_ref().map(|w| {
-            let snapshot = w.engine.snapshot();
-            history::RunPlan {
-                blocks: w.workout.blocks.clone(),
-                steps_done: snapshot.steps_done,
-                steps: snapshot.total_steps,
-                completed: w.engine.phase() == EnginePhase::Finished(FinishReason::Completed),
-            }
-        });
-        let data = self.last_data.as_ref();
-        let kcal = data.and_then(|d| d.energy).map(|e| u32::from(e.total));
-        let ascent_m = data
-            .and_then(|d| d.elevation_gain)
-            .map(|e| u32::from(e.positive) / 10);
-        let record = run.recorder.finish(id, self.now, workout_id);
-        let stored = StoredRun::new(
-            record,
-            RunFacts {
-                start: run.started_at,
-                utc_offset: run.utc_offset,
-                name,
-                simulated: run.simulated,
-                ascent_m,
-                kcal,
-                link_lost: run.link_lost,
-                pauses: run.pauses,
-                plan: stored_plan,
-            },
-        );
+        let stored = stored(&run, self.now);
         self.out.push(Command::SaveRun(Box::new(stored.clone())));
         // The store drops the oldest file beyond the bound itself, after saving.
         let _dropped = self.history.add(stored);
-        if self.closing == Closing::No {
+        if matches!(self.closing, Closing::No | Closing::Asking { .. }) {
+            // Ended by itself while the sheet asked: the window stays open, the sheet goes.
             // The run is saved; its summary stays on screen until Finish or Discard. Being
             // closed or killed there loses nothing.
             self.finished = Some(FinishedRun {

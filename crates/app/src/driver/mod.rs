@@ -27,6 +27,8 @@ pub(crate) mod check;
 mod link;
 mod sensor;
 pub(crate) mod share;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -171,7 +173,16 @@ struct Driver<P> {
     scanner: Option<std::sync::Arc<dyn crate::transfer::scan::CodeScanner>>,
     /// A copy is with every task that holds a Bluetooth link, until the link is closed.
     open_links: mpsc::Sender<()>,
+    /// When the runs that could not be saved are tried again.
+    save_again_at: Instant,
 }
+
+/// How long the driver waits before it tries again to save a run.
+const SAVE_AGAIN: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(30)
+};
 
 /// How long the end of the program waits for its Bluetooth links to close. A link left open
 /// keeps the treadmill from being found again.
@@ -314,12 +325,22 @@ pub fn run<P: FnMut(View)>(
         offset_checked_s: None,
         scanner,
         open_links,
+        save_again_at: Instant::now(),
     };
-    runtime.block_on(async {
-        driver.main(messages, event_rx).await;
+    let mut store = runtime.block_on(async {
+        let store = driver.main(messages, event_rx).await;
         // The driver is gone, and its senders with it: the link tasks close their links now.
         wait_for_links(links_closed).await;
+        store
     });
+    // The last try, once the treadmill is let go. What fails here has its copy for the next
+    // start (`persist::runs`).
+    if store.runs().holds_unsaved() {
+        store.runs().save_held();
+        if store.runs().holds_unsaved() {
+            eprintln!("fennecpace: closed with a run that could not be saved");
+        }
+    }
     Ok(())
 }
 
@@ -363,7 +384,7 @@ impl<P: FnMut(View)> Driver<P> {
         mut self,
         mut messages: UnboundedReceiver<Message>,
         mut events: UnboundedReceiver<Event>,
-    ) {
+    ) -> Store {
         let mut ticker = tokio::time::interval(TICK);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last = Instant::now();
@@ -375,8 +396,12 @@ impl<P: FnMut(View)> Driver<P> {
         self.check_offset(wall_clock(), true);
         // The window is up; the run list is read here, on this thread, and shows when it is
         // read (see `persist::runs`).
+        let recovered = self.store.runs().recover();
         let runs = self.load_runs();
         self.queue.push_back(Input::RunsLoaded(runs));
+        if recovered > 0 {
+            self.queue.push_back(Input::RunsRecovered(recovered));
+        }
         loop {
             tokio::select! {
                 message = messages.recv() => match message {
@@ -402,6 +427,7 @@ impl<P: FnMut(View)> Driver<P> {
                     self.sim_sensor.advance(elapsed, effort);
                     let wall = wall_clock();
                     self.check_offset(wall, false);
+                    self.save_again(now);
                     self.queue.push_back(Input::Tick { elapsed, now: wall });
                 }
             }
@@ -440,6 +466,21 @@ impl<P: FnMut(View)> Driver<P> {
         }
         // Last of all: the log file is finished, with a bounded wait for its writer.
         self.tap.close(self.log_ms());
+        self.store
+    }
+
+    /// Tries again to save the runs that could not be saved, every [`SAVE_AGAIN`]. Not while a
+    /// run is open: a failing disk can take its time, and a Stop goes through this thread.
+    fn save_again(&mut self, now: Instant) {
+        if now < self.save_again_at || !self.store.runs().holds_unsaved() || self.app.run_is_open()
+        {
+            return;
+        }
+        self.save_again_at = now + SAVE_AGAIN;
+        let saved = self.store.runs().save_held();
+        if saved > 0 {
+            self.queue.push_back(Input::HeldRunsSaved(saved));
+        }
     }
 
     /// Milliseconds on the session log's clock.
@@ -745,7 +786,7 @@ impl<P: FnMut(View)> Driver<P> {
             }
             Command::SaveSettings(settings) => {
                 if let Err(error) = self.store.save(&settings) {
-                    eprintln!("fennecpace: settings not saved: {error}");
+                    self.not_stored("Settings not saved", &error);
                 }
             }
             Command::SaveAgreement(settings) => {
@@ -766,14 +807,25 @@ impl<P: FnMut(View)> Driver<P> {
             }
             Command::SaveDevices(list) => {
                 if let Err(error) = self.store.save_devices(&list) {
-                    eprintln!("fennecpace: saved devices not stored: {error}");
+                    self.not_stored("Devices not saved", &error);
                 }
             }
             Command::SaveRun(run) => {
-                if let Err(error) = self.store.runs().save(&run) {
-                    self.run_store_failed("Run not saved", &error);
+                if let Err(error) = self.store.runs().save_or_hold(&run) {
+                    self.save_again_at = Instant::now() + SAVE_AGAIN;
+                    self.run_store_failed(
+                        "Run not saved yet",
+                        &format!("{error}. Keep the app open: it tries again every half minute."),
+                    );
                 }
             }
+            // The run itself goes on: at its end the save says it if the disk is still full.
+            Command::KeepRun(run) => {
+                if let Err(error) = self.store.runs().keep(&run) {
+                    eprintln!("fennecpace: no copy of the open run: {error}");
+                }
+            }
+            Command::ForgetKeptRun(id) => self.store.runs().forget_kept(id),
             Command::LoadRunSeries(id) => {
                 let samples = self.store.runs().load_series(id);
                 self.queue.push_back(Input::RunSeries(id, samples));
@@ -993,7 +1045,10 @@ impl<P: FnMut(View)> Driver<P> {
                     Some(data) => crate::backup::apply(&mut self.store, *data).map(Box::new),
                     None => Err("the file is no longer there; import it again".to_owned()),
                 };
-                let applied = result.is_ok();
+                // Codes bring no runs: the list stays, and with it the undo of a deleted run.
+                let applied = result
+                    .as_ref()
+                    .is_ok_and(|done| done.scope == crate::backup::Scope::Everything);
                 self.queue.push_back(Input::Imported(result));
                 if applied {
                     let runs = self.load_runs();
@@ -1129,6 +1184,15 @@ impl<P: FnMut(View)> Driver<P> {
     fn run_store_failed(&mut self, title: &'static str, error: &dyn std::fmt::Display) {
         eprintln!("fennecpace: {title}: {error}");
         self.queue.push_back(Input::RunStoreFailed {
+            title,
+            why: error.to_string(),
+        });
+    }
+
+    /// Tells the user that something was not written.
+    fn not_stored(&mut self, title: &'static str, error: &dyn std::fmt::Display) {
+        eprintln!("fennecpace: {title}: {error}");
+        self.queue.push_back(Input::NotStored {
             title,
             why: error.to_string(),
         });

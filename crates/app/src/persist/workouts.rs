@@ -351,6 +351,23 @@ fn block_at(dto: BlockDto, inside: bool) -> Result<Block, String> {
     }
 }
 
+/// Whether two versions of a workout are the same to the user: name and blocks as the file
+/// holds them. The speed a pace zone step last had does not count, it follows the zone.
+#[must_use]
+pub fn same(a: &Workout, b: &Workout) -> bool {
+    let content = |workout: &Workout| {
+        let mut workout = workout.clone();
+        for step in workout.steps_mut() {
+            if let Target::Zone { speed, .. } = &mut step.target {
+                *speed = Speed::ZERO;
+            }
+        }
+        let blocks: Vec<BlockDto> = workout.blocks.iter().map(block_dto).collect();
+        serde_json::to_string(&blocks).ok()
+    };
+    a.name == b.name && (a.blocks == b.blocks || content(a) == content(b))
+}
+
 fn to_dto(workouts: &[Workout]) -> FileDto {
     let version = version_for(workouts.iter().map(|w| w.blocks.as_slice()));
     FileDto {

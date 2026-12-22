@@ -406,6 +406,12 @@ impl Catalogue {
         self.writes_in_flight = self.writes_in_flight.saturating_add(1);
     }
 
+    /// Whether the store's next answer is about the save of the draft.
+    #[must_use]
+    pub fn answers_draft(&self) -> bool {
+        self.saving.as_ref().is_some_and(|saving| saving.ahead == 0)
+    }
+
     /// The store answered the oldest write sent. When that was the draft's save: on success
     /// the draft becomes the saved workout and the held leave is returned to be done now; on
     /// failure the draft stays, the leave is dropped and [`Self::save_error`] says why.
@@ -1125,6 +1131,11 @@ pub fn figures(plan: &Plan, offset: TodayOffset, increment: Speed) -> Figures {
                 distance = None;
             }
         }
+    }
+    if plan.total_steps() > MAX_STEPS as u64 {
+        // The steps beyond the cut count too: the plan knows its time, nobody its distance.
+        duration = duration.map(|_| plan.planned_time());
+        distance = None;
     }
     Figures {
         duration,

@@ -27,6 +27,7 @@ mod heart_rate;
 mod held;
 mod history;
 mod journal;
+mod kept_run;
 mod level;
 mod limits;
 mod mute;
@@ -369,6 +370,7 @@ impl Rig {
                 self.stored_runs.push(*run);
                 Vec::new()
             }
+            Command::KeepRun(_) | Command::ForgetKeptRun(_) => Vec::new(),
             Command::LoadRunSeries(id) => vec![Input::RunSeries(
                 id,
                 self.stored_runs

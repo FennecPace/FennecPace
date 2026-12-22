@@ -482,10 +482,27 @@ pub fn attach_with_updates(
              saving this session"
         ),
     }
+    let settings_problem = match &loaded {
+        Loaded::Read(_) | Loaded::Missing => None,
+        Loaded::Corrupt { .. } => Some(
+            "The settings file was damaged. All settings are at their defaults, also your speed and incline limits.",
+        ),
+        Loaded::Unreadable(_) => Some(
+            "The settings file could not be read. All settings are at their defaults for now, also your speed and incline limits.",
+        ),
+    };
     let (saved, loaded) = store.load_workouts();
     report_workouts(&loaded);
+    let workouts_lost = !matches!(
+        loaded,
+        persist::workouts::Loaded::Read(_) | persist::workouts::Loaded::Missing
+    );
     let (devices, loaded) = store.load_devices();
     report_devices(&loaded);
+    let devices_lost = !matches!(
+        loaded,
+        persist::devices::Loaded::Read(_) | persist::devices::Loaded::Missing
+    );
     let keeper = options.screen.or_else(screen::platform);
     let speaker = options
         .speaker
@@ -517,6 +534,21 @@ pub fn attach_with_updates(
             model::voices::VoiceChoice::BUNDLED,
             &downloaded,
         );
+    if let Some(why) = settings_problem {
+        app = app.with_startup_problem("Settings lost", why);
+    }
+    if workouts_lost {
+        app = app.with_startup_problem(
+            "Workouts not loaded",
+            "The file with your saved workouts could not be read. It was kept.",
+        );
+    }
+    if devices_lost {
+        app = app.with_startup_problem(
+            "Devices not loaded",
+            "The file with your saved devices could not be read. It was kept.",
+        );
+    }
     speaker.use_voice(app.speaking_voice());
     // The built-in voice loads its model in the background now, so the first cue is not late.
     if voice_cues {

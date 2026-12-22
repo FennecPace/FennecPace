@@ -636,6 +636,17 @@ fn without_an_open_dialog_the_apps_own_chooser_lists_the_files() {
 }
 
 #[test]
+fn an_import_after_a_failed_connect_is_not_refused() {
+    let mut rig = idle_rig(Settings::default());
+    rig.device.link_blocked = true;
+    rig.ui(UiIntent::ConnectSimulator);
+    rig.advance(secs(120));
+    rig.ui(UiIntent::ImportData);
+    rig.ui(UiIntent::ConfirmImport);
+    assert_eq!(count(&rig, |c| matches!(c, Command::ApplyImport)), 1);
+}
+
+#[test]
 fn an_import_ends_the_undo_of_a_deleted_run() {
     let mut rig = idle_rig(Settings::default());
     rig.input(Input::RunsLoaded(vec![super::history::listed(1)]));

@@ -17,10 +17,16 @@
 //! overwritten this session either. Writes go to a temporary file that is then renamed over the old one.
 //! Each file is guarded on its own: a corrupt settings file does not stop workouts or devices
 //! from being saved.
+//!
+//! Two windows of the app may be open on the same files. Every save therefore reads the file
+//! again, under a lock ([`WRITE_LOCK`]), and merges what another window wrote since
+//! ([`merge`]). A file that turned newer or unreadable since the start is left alone, one that
+//! turned corrupt is moved aside as at the start.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use fennecpace_core::workout::model::Workout;
 
@@ -28,6 +34,7 @@ use crate::model::saved::{SavedDevice, SavedDevices};
 use crate::model::settings::Settings;
 
 pub mod devices;
+pub mod merge;
 pub mod runs;
 pub mod workouts;
 
@@ -36,6 +43,14 @@ pub const DIR_ENV: &str = "FENNECPACE_CONFIG_DIR";
 
 /// File name inside the directory.
 pub const FILE_NAME: &str = "settings.json";
+
+/// Held while a window reads, merges and writes one of the files.
+pub const WRITE_LOCK: &str = ".write.lock";
+
+/// How often a save asks for [`WRITE_LOCK`], and how long it waits in between. Short: the
+/// caller is the thread that also passes on a Stop.
+const LOCK_TRIES: u32 = 20;
+const LOCK_WAIT: Duration = Duration::from_millis(5);
 
 /// The settings file path for this platform, or `None` if no home or config directory is set.
 #[must_use]
@@ -98,6 +113,47 @@ pub struct Store {
     devices_writable: bool,
     /// The finished runs, one file each, in [`runs::DIR_NAME`] next to the settings file.
     runs: runs::Runs,
+    /// What this window last read from or wrote to each file, to tell its own changes from
+    /// another window's. `None`: not read; a save then replaces the file.
+    known: Known,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Known {
+    settings: Option<Settings>,
+    workouts: Option<Vec<Workout>>,
+    devices: Option<SavedDevices>,
+}
+
+/// The error of a save that would overwrite a file this version must leave alone.
+fn refused(why: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, why)
+}
+
+/// Takes [`WRITE_LOCK`] in the folder of `path`; it is let go with the file returned. `None`
+/// where files cannot be locked at all.
+///
+/// # Errors
+///
+/// The folder cannot be made, or another window kept the lock for the whole wait.
+fn write_lock(path: &Path) -> io::Result<Option<fs::File>> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let Ok(file) = fs::File::create(path.with_file_name(WRITE_LOCK)) else {
+        return Ok(None);
+    };
+    for _ in 0..LOCK_TRIES {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(fs::TryLockError::WouldBlock) => std::thread::sleep(LOCK_WAIT),
+            Err(fs::TryLockError::Error(_)) => return Ok(None),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "another FennecPace window is saving at the moment",
+    ))
 }
 
 impl Store {
@@ -115,6 +171,7 @@ impl Store {
             workouts_writable: true,
             devices_writable: true,
             runs,
+            known: Known::default(),
         }
     }
 
@@ -137,8 +194,12 @@ impl Store {
             return (SavedDevices::default(), devices::Loaded::Missing);
         };
         let loaded = devices::load(&path);
+        self.known.devices = Some(SavedDevices::default());
         match &loaded {
-            devices::Loaded::Read(list) => return (list.clone(), loaded),
+            devices::Loaded::Read(list) => {
+                self.known.devices = Some(list.clone());
+                return (list.clone(), loaded);
+            }
             devices::Loaded::Corrupt { backup: None, .. }
             | devices::Loaded::Newer { .. }
             | devices::Loaded::Unreadable(_) => self.devices_writable = false,
@@ -147,13 +208,13 @@ impl Store {
         (SavedDevices::default(), loaded)
     }
 
-    /// Saves the devices.
+    /// Saves the devices, merged with what another window wrote since ([`merge::devices`]).
     ///
     /// # Errors
     ///
     /// The I/O error, or `PermissionDenied` when saving is blocked to protect a file that
     /// could not be read or moved aside, or that comes from a newer version.
-    pub fn save_devices(&self, list: &[SavedDevice]) -> io::Result<()> {
+    pub fn save_devices(&mut self, list: &[SavedDevice]) -> io::Result<()> {
         let Some(path) = self.devices_path() else {
             return Ok(());
         };
@@ -163,7 +224,28 @@ impl Store {
                 "the devices file could not be used; not overwriting it",
             ));
         }
-        devices::save(&path, list)
+        let _lock = write_lock(&path)?;
+        // As the file will hold it: compared with what is read back.
+        let mine = devices::to_text(list)
+            .ok()
+            .and_then(|text| devices::from_text(&text).ok()?.ok())
+            .unwrap_or_else(|| SavedDevices::from_list(list.to_vec()));
+        let merged = match (&self.known.devices, devices::load(&path)) {
+            (_, devices::Loaded::Newer { .. }) => {
+                return Err(refused("a newer FennecPace wrote the devices file"));
+            }
+            (_, devices::Loaded::Corrupt { backup: None, .. }) => {
+                return Err(refused("the devices file is damaged"));
+            }
+            (_, devices::Loaded::Unreadable(error)) => return Err(error),
+            (Some(known), devices::Loaded::Read(theirs)) => {
+                merge::devices(known.list(), mine.list(), theirs.list())
+            }
+            _ => mine.clone(),
+        };
+        devices::save(&path, merged.list())?;
+        self.known.devices = Some(mine);
+        Ok(())
     }
 
     /// The workouts file: [`workouts::FILE_NAME`] in the settings file's directory.
@@ -180,8 +262,12 @@ impl Store {
             return (Vec::new(), workouts::Loaded::Missing);
         };
         let loaded = workouts::load(&path);
+        self.known.workouts = Some(Vec::new());
         match &loaded {
-            workouts::Loaded::Read(list) => return (list.clone(), loaded),
+            workouts::Loaded::Read(list) => {
+                self.known.workouts = Some(list.clone());
+                return (list.clone(), loaded);
+            }
             workouts::Loaded::Corrupt { backup: None, .. }
             | workouts::Loaded::Newer { .. }
             | workouts::Loaded::Unreadable(_) => self.workouts_writable = false,
@@ -190,13 +276,13 @@ impl Store {
         (Vec::new(), loaded)
     }
 
-    /// Saves the workouts.
+    /// Saves the workouts, merged with what another window wrote since ([`merge::workouts`]).
     ///
     /// # Errors
     ///
     /// The I/O error, or `PermissionDenied` when saving is blocked to protect a file that
     /// could not be read or moved aside, or that comes from a newer version.
-    pub fn save_workouts(&self, list: &[Workout]) -> io::Result<()> {
+    pub fn save_workouts(&mut self, list: &[Workout]) -> io::Result<()> {
         let Some(path) = self.workouts_path() else {
             return Ok(());
         };
@@ -206,7 +292,22 @@ impl Store {
                 "the workouts file could not be used; not overwriting it",
             ));
         }
-        workouts::save(&path, list)
+        let _lock = write_lock(&path)?;
+        match (&self.known.workouts, workouts::load(&path)) {
+            (_, workouts::Loaded::Newer { .. }) => {
+                return Err(refused("a newer FennecPace wrote the workouts file"));
+            }
+            (_, workouts::Loaded::Corrupt { backup: None, .. }) => {
+                return Err(refused("the workouts file is damaged"));
+            }
+            (_, workouts::Loaded::Unreadable(error)) => return Err(error),
+            (Some(known), workouts::Loaded::Read(theirs)) => {
+                workouts::save(&path, &merge::workouts(known, list, &theirs))?;
+            }
+            _ => workouts::save(&path, list)?,
+        }
+        self.known.workouts = Some(list.to_vec());
+        Ok(())
     }
 
     /// The file path.
@@ -231,17 +332,18 @@ impl Store {
             Loaded::Read(settings) => settings.clone(),
             Loaded::Missing | Loaded::Corrupt { .. } | Loaded::Unreadable(_) => Settings::default(),
         };
+        self.known.settings = Some(settings.clone());
         (settings, loaded)
     }
 
-    /// Saves the settings.
+    /// Saves the settings, merged with what another window wrote since ([`merge::settings`]).
     ///
     /// # Errors
     ///
     /// The I/O error, or `PermissionDenied` when saving is blocked to protect an unreadable or
     /// corrupt file that could not be moved aside.
-    pub fn save(&self, settings: &Settings) -> io::Result<()> {
-        let Some(path) = &self.path else {
+    pub fn save(&mut self, settings: &Settings) -> io::Result<()> {
+        let Some(path) = self.path.clone() else {
             return Ok(());
         };
         if !self.writable {
@@ -250,7 +352,20 @@ impl Store {
                 "the settings file could not be read or moved aside; not overwriting it",
             ));
         }
-        save(path, settings)
+        let _lock = write_lock(&path)?;
+        match (&self.known.settings, load(&path)) {
+            (_, Loaded::Corrupt { backup: None, .. }) => {
+                return Err(refused("the settings file is damaged"));
+            }
+            (_, Loaded::Unreadable(error)) => return Err(error),
+            (Some(known), Loaded::Read(theirs)) => {
+                let merged = merge::settings(known, settings, &theirs).map_err(io::Error::other)?;
+                save(&path, &merged)?;
+            }
+            _ => save(&path, settings)?,
+        }
+        self.known.settings = Some(settings.clone());
+        Ok(())
     }
 }
 
@@ -353,8 +468,16 @@ fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
         fs::create_dir_all(dir)?;
     }
     let temp = path.with_extension("json.tmp");
-    fs::write(&temp, text)?;
+    write_synced(&temp, text)?;
     fs::rename(&temp, path)
+}
+
+/// Writes `text` to `path` and waits until it is on the disk: without that a power cut soon after
+/// the rename can leave an empty file under the new name.
+fn write_synced(path: &Path, text: &str) -> io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
 }
 
 /// Writes the settings: temporary file, then rename.
@@ -1221,6 +1344,114 @@ mod tests {
         ));
         store.save_devices(&[]).expect("saved");
         assert!(dir.join("devices.json.corrupt").exists());
+    }
+
+    fn named(id: u128, name: &str) -> Workout {
+        Workout {
+            id: fennecpace_core::workout::model::WorkoutId::from_u128(id),
+            name: name.to_owned(),
+            blocks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn two_windows_keep_each_others_workouts() {
+        let path = temp_dir().join(FILE_NAME);
+        let (mut a, mut b) = (
+            Store::new(Some(path.clone())),
+            Store::new(Some(path.clone())),
+        );
+        a.load_workouts();
+        b.load_workouts();
+        // Both count their new workouts from the same id.
+        a.save_workouts(&[named(1, "A")]).expect("saved");
+        b.save_workouts(&[named(1, "B")]).expect("saved");
+        a.save_workouts(&[named(1, "A"), named(2, "A2")])
+            .expect("saved");
+        b.save_workouts(&[named(1, "B")]).expect("saved");
+        let names = |path: &Path| {
+            let mut names: Vec<String> = Store::new(Some(path.to_owned()))
+                .load_workouts()
+                .0
+                .into_iter()
+                .map(|w| w.name)
+                .collect();
+            names.sort();
+            names
+        };
+        let kept = names(&path);
+        assert!(kept.contains(&"B".to_owned()), "{kept:?}");
+        assert!(kept.contains(&"A (other window)".to_owned()), "{kept:?}");
+        assert!(kept.iter().any(|n| n.starts_with("A2")), "{kept:?}");
+        // Saving the same again adds nothing.
+        a.save_workouts(&[named(1, "A"), named(2, "A2")])
+            .expect("saved");
+        b.save_workouts(&[named(1, "B")]).expect("saved");
+        assert_eq!(names(&path), kept);
+    }
+
+    #[test]
+    fn two_windows_keep_each_others_settings_and_devices() {
+        use crate::model::types::FoundKind;
+        use fennecpace_core::session::UnixMillis;
+        let path = temp_dir().join(FILE_NAME);
+        let (mut a, mut b) = (
+            Store::new(Some(path.clone())),
+            Store::new(Some(path.clone())),
+        );
+        let (mut in_a, _) = a.load();
+        let (mut in_b, _) = b.load();
+        in_a.cap_speed = 900;
+        a.save(&in_a).expect("saved");
+        in_b.units = Units::Imperial;
+        b.save(&in_b).expect("saved");
+        assert!(matches!(
+            load(&path),
+            Loaded::Read(s) if s.cap_speed == 900 && s.units == Units::Imperial
+        ));
+
+        let (mut of_a, _) = a.load_devices();
+        let (mut of_b, _) = b.load_devices();
+        of_a.remember("a", FoundKind::Treadmill, Some("Belt"), UnixMillis(1));
+        a.save_devices(of_a.list()).expect("saved");
+        of_b.remember("b", FoundKind::HeartRateSensor, None, UnixMillis(2));
+        b.save_devices(of_b.list()).expect("saved");
+        a.save_devices(of_a.list()).expect("saved");
+        let (list, _) = Store::new(Some(path)).load_devices();
+        assert!(list.get("a").is_some() && list.get("b").is_some());
+    }
+
+    #[test]
+    fn a_file_that_turned_newer_or_corrupt_since_the_start_is_not_lost() {
+        let dir = temp_dir();
+        let path = dir.join("workouts.json");
+        let mut store = Store::new(Some(dir.join(FILE_NAME)));
+        store.load_workouts();
+        let newer = r#"{"version":7,"workouts":[]}"#;
+        fs::write(&path, newer).expect("written");
+        let error = store.save_workouts(&[named(1, "A")]).expect_err("refused");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_to_string(&path).expect("kept"), newer);
+        fs::write(&path, "[").expect("written");
+        store.save_workouts(&[named(1, "A")]).expect("saved");
+        assert!(dir.join("workouts.json.corrupt").exists());
+        // Gone altogether: written anew, with everything this window knows.
+        fs::remove_file(&path).expect("removed");
+        store.save_workouts(&[named(1, "A")]).expect("saved");
+        assert_eq!(store.load_workouts().0, [named(1, "A")]);
+    }
+
+    #[test]
+    fn a_save_waits_only_briefly_for_the_other_window() {
+        let path = temp_dir().join(FILE_NAME);
+        let mut store = Store::new(Some(path.clone()));
+        let (settings, _) = store.load();
+        let held = write_lock(&path).expect("lock");
+        assert!(held.is_some());
+        let error = store.save(&settings).expect_err("busy");
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        drop(held);
+        store.save(&settings).expect("saved");
     }
 
     #[test]

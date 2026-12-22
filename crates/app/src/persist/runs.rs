@@ -48,13 +48,21 @@
 //! takes an existing name). A run is written to `<name>.tmp` and renamed, so a run cut off by a
 //! kill leaves at most a `.tmp` file, which the next start removes. A deleted run is renamed to
 //! `<name>.deleted` until the next delete or until its undo is dismissed (one step of undo);
-//! the next start removes it too. Nothing here ever stops the app.
+//! the next start removes it too. While a run is open, `<id>.open` holds a copy of it in the same
+//! format, written anew every half minute and removed when the run is saved or thrown away; a copy
+//! found at the start is saved as a run ([`Runs::recover`]). `.lock` is held by the app that is
+//! open on the folder. Nothing here ever stops the app.
+//!
+//! A run that could not be saved at its end stays in memory, counts as a stored run and is
+//! tried again ([`Runs::save_or_hold`], [`Runs::save_held`]); its `<id>.open` copy, if there is
+//! one, stays too, so the next start finds it if it never could be saved.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use fennecpace_core::session::{Correction, Lap, LapTrigger, RunId, Sample, UnixMillis};
@@ -64,7 +72,7 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use super::workouts::{BlockDto, block, block_dto};
-use super::{Unread, read_text};
+use super::{Unread, read_text, write_synced};
 use crate::model::history::{MAX_RUNS, Pause, RunInfo, RunPlan, StoredRun};
 use crate::model::local_time::{self, UtcOffset};
 use crate::workout_file::check_blocks;
@@ -79,6 +87,11 @@ pub const FORMAT_VERSION: u32 = 1;
 const DELETED: &str = ".deleted";
 /// Suffix of a run being written.
 const TEMP: &str = ".tmp";
+
+/// Suffix of the copy of a run that is still open, named by the run's id.
+const OPEN: &str = ".open";
+/// Held by the running app: another window neither recovers its open run nor cleans up after it.
+const LOCK: &str = ".lock";
 
 /// The columns of `series`, in order.
 const COLUMNS: [&str; 5] = [
@@ -465,6 +478,12 @@ pub struct Runs {
     /// The run of the last delete, renamed to `<name>.deleted`: (run, original path, start,
     /// deleted path).
     deleted: Option<(RunId, PathBuf, UnixMillis, PathBuf)>,
+    /// The lock file while this instance holds it; the system lets go of it with the process.
+    lock: Option<Arc<fs::File>>,
+    /// Runs that could not be saved yet.
+    held: Vec<StoredRun>,
+    /// The run of the last delete, if it was one of them.
+    deleted_held: Option<StoredRun>,
 }
 
 impl Runs {
@@ -475,6 +494,9 @@ impl Runs {
             dir,
             files: HashMap::new(),
             deleted: None,
+            lock: None,
+            held: Vec::new(),
+            deleted_held: None,
         }
     }
 
@@ -484,8 +506,99 @@ impl Runs {
         self.dir.as_deref()
     }
 
+    /// Whether this is the first app on the folder; asks for the lock if it is not held yet.
+    /// Where files cannot be locked at all, it counts as the first.
+    fn alone(&mut self, dir: &Path) -> bool {
+        if self.lock.is_some() {
+            return true;
+        }
+        let Ok(file) = fs::File::create(dir.join(LOCK)) else {
+            return true;
+        };
+        match file.try_lock() {
+            Ok(()) => {
+                self.lock = Some(Arc::new(file));
+                true
+            }
+            Err(fs::TryLockError::WouldBlock) => false,
+            Err(fs::TryLockError::Error(_)) => true,
+        }
+    }
+
+    fn open_path(dir: &Path, id: RunId) -> PathBuf {
+        dir.join(format!("{}{OPEN}", hex(id.as_u128())))
+    }
+
+    /// Writes a copy of a run that is still open, in place of the one before.
+    ///
+    /// # Errors
+    ///
+    /// Any I/O error; the copy before is then left as it was.
+    pub fn keep(&mut self, run: &StoredRun) -> io::Result<()> {
+        let Some(dir) = self.dir.clone() else {
+            return Ok(());
+        };
+        let text = to_text(run).map_err(io::Error::other)?;
+        fs::create_dir_all(&dir)?;
+        self.alone(&dir);
+        let path = Self::open_path(&dir, run.info.id);
+        let temp = dir.join(format!("{}{TEMP}", file_name(&path)));
+        write_synced(&temp, &text)
+            .and_then(|()| fs::rename(&temp, &path))
+            .inspect_err(|_| {
+                // Half a copy on a full disk only takes the room the run needs.
+                let _ = fs::remove_file(&temp);
+            })
+    }
+
+    /// Removes the copy of an open run, if there is one.
+    pub fn forget_kept(&self, id: RunId) {
+        if let Some(dir) = &self.dir {
+            let _ = fs::remove_file(Self::open_path(dir, id));
+        }
+    }
+
+    /// Saves the copies of open runs an earlier session left, because it was cut off or could
+    /// not save. Called once, before the list is read. Returns how many runs came back. A copy
+    /// that cannot be saved now stays for the next start.
+    pub fn recover(&mut self) -> usize {
+        let Some(dir) = self.dir.clone() else {
+            return 0;
+        };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return 0;
+        };
+        let copies: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| file_name(path).ends_with(OPEN))
+            .collect();
+        if copies.is_empty() || !self.alone(&dir) {
+            return 0;
+        }
+        // Which runs are stored already: the end can come between the save and the clean-up.
+        self.load_index();
+        let mut count = 0;
+        for path in copies {
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(Ok(run)) = from_text(&text) else {
+                // Not a run of this version: left alone, and never listed.
+                continue;
+            };
+            let known = self.files.contains_key(&run.info.id);
+            if known || self.save(&run).is_ok() {
+                let _ = fs::remove_file(&path);
+                count += usize::from(!known);
+            }
+        }
+        count
+    }
+
     /// Reads the list: the info of every run file, newest first, at most [`MAX_RUNS`]. Removes
-    /// what an earlier session left half-done (`.tmp`, `.deleted`). Never fails: a missing
+    /// what an earlier session left half-done (`.tmp`, `.deleted`), unless another window of the
+    /// app is open on the folder. Never fails: a missing
     /// directory is an empty list.
     pub fn load_index(&mut self) -> (Vec<RunInfo>, Report) {
         let mut report = Report::default();
@@ -495,14 +608,17 @@ impl Runs {
             return (Vec::new(), report);
         };
         let Ok(entries) = fs::read_dir(&dir) else {
-            return (Vec::new(), report);
+            return (self.held.iter().map(|r| r.info.clone()).collect(), report);
         };
+        let alone = self.alone(&dir);
         let mut paths: Vec<PathBuf> = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.ends_with(TEMP) || name.ends_with(DELETED) {
-                let _ = fs::remove_file(&path);
+                if alone {
+                    let _ = fs::remove_file(&path);
+                }
             } else if name.ends_with(".json") {
                 paths.push(path);
             }
@@ -545,6 +661,11 @@ impl Runs {
                 }
             }
         }
+        for run in &self.held {
+            if !self.files.contains_key(&run.info.id) {
+                list.push(run.info.clone());
+            }
+        }
         list.sort_by_key(|r| std::cmp::Reverse((r.start, r.id)));
         report.over_limit = list.len().saturating_sub(MAX_RUNS);
         list.truncate(MAX_RUNS);
@@ -554,18 +675,16 @@ impl Runs {
     /// The sample series of a listed run; `None` if it has no file or the file cannot be read.
     #[must_use]
     pub fn load_series(&self, id: RunId) -> Option<Vec<Sample>> {
-        let (path, _) = self.files.get(&id)?;
-        let text = fs::read_to_string(path).ok()?;
-        match from_text(&text) {
-            Ok(Ok(run)) if run.info.id == id => Some(run.samples),
-            Ok(_) | Err(_) => None,
-        }
+        self.load_run(id).map(|run| run.samples)
     }
 
     /// The whole stored run: info, pauses and series; `None` if it has no file or the file
     /// cannot be read.
     #[must_use]
     pub fn load_run(&self, id: RunId) -> Option<StoredRun> {
+        if let Some(run) = self.held.iter().find(|run| run.info.id == id) {
+            return Some(run.clone());
+        }
         let (path, _) = self.files.get(&id)?;
         let text = fs::read_to_string(path).ok()?;
         match from_text(&text) {
@@ -574,22 +693,23 @@ impl Runs {
         }
     }
 
-    /// The ids of every run with a file, newest first.
+    /// The ids of every run with a file or still to be saved, newest first.
     #[must_use]
     pub fn ids(&self) -> Vec<RunId> {
         let mut all: Vec<(UnixMillis, RunId)> = self
             .files
             .iter()
             .map(|(id, (_, start))| (*start, *id))
+            .chain(self.held.iter().map(|run| (run.info.start, run.info.id)))
             .collect();
         all.sort_by_key(|&key| std::cmp::Reverse(key));
         all.into_iter().map(|(_, id)| id).collect()
     }
 
-    /// Whether this run has a file.
+    /// Whether this run has a file or is still to be saved.
     #[must_use]
     pub fn contains(&self, id: RunId) -> bool {
-        self.files.contains_key(&id)
+        self.files.contains_key(&id) || self.held.iter().any(|run| run.info.id == id)
     }
 
     /// A free file name starting with `base`.
@@ -631,13 +751,48 @@ impl Runs {
         fs::create_dir_all(&dir)?;
         let path = Self::free_path(&dir, &base_name(run.info.start, run.info.utc_offset))?;
         let temp = path.with_file_name(format!("{}{TEMP}", file_name(&path)));
-        if let Err(e) = fs::write(&temp, &text).and_then(|()| fs::rename(&temp, &path)) {
+        if let Err(e) = write_synced(&temp, &text).and_then(|()| fs::rename(&temp, &path)) {
             let _ = fs::remove_file(&temp);
             return Err(e);
         }
         self.files.insert(run.info.id, (path, run.info.start));
+        self.forget_kept(run.info.id);
         self.trim();
         Ok(())
+    }
+
+    /// As [`Self::save`]; a run that cannot be saved is held for [`Self::save_held`], and a
+    /// copy of it is left for the next start where that works.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::save`]; the run is held then.
+    pub fn save_or_hold(&mut self, run: &StoredRun) -> io::Result<()> {
+        self.held.retain(|held| held.info.id != run.info.id);
+        self.save(run).inspect_err(|_| {
+            // The copy of its last half minute stays if this fails too.
+            let _ = self.keep(run);
+            self.held.push(run.clone());
+        })
+    }
+
+    /// Whether a run is still to be saved.
+    #[must_use]
+    pub const fn holds_unsaved(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// Tries once more to save the runs held. Returns how many are saved now.
+    pub fn save_held(&mut self) -> usize {
+        let mut count = 0;
+        for run in std::mem::take(&mut self.held) {
+            if self.save(&run).is_ok() {
+                count += 1;
+            } else {
+                self.held.push(run);
+            }
+        }
+        count
     }
 
     /// Deletes the oldest run files beyond [`MAX_RUNS`].
@@ -661,6 +816,7 @@ impl Runs {
 
     /// Removes the file of the last delete for good.
     pub fn forget_deleted(&mut self) {
+        self.deleted_held = None;
         if let Some((_, _, _, deleted)) = self.deleted.take() {
             let _ = fs::remove_file(deleted);
         }
@@ -673,7 +829,12 @@ impl Runs {
     ///
     /// The rename failed; the run's file is then left as it was.
     pub fn delete(&mut self, id: RunId) -> io::Result<()> {
+        // Left if the run could not be saved: it is not wanted back at the next start.
+        self.forget_kept(id);
         self.forget_deleted();
+        if let Some(index) = self.held.iter().position(|run| run.info.id == id) {
+            self.deleted_held = Some(self.held.remove(index));
+        }
         let Some((path, start)) = self.files.remove(&id) else {
             return Ok(());
         };
@@ -692,6 +853,11 @@ impl Runs {
     ///
     /// The rename failed, or `id` is not the run of the last delete.
     pub fn restore(&mut self, id: RunId) -> io::Result<()> {
+        if let Some(run) = self.deleted_held.take_if(|run| run.info.id == id) {
+            // Back among the runs to be saved, if it still cannot be: that is no failed undo.
+            let _ = self.save_or_hold(&run);
+            return Ok(());
+        }
         let Some((kept, path, start, deleted)) = self.deleted.take() else {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -729,6 +895,20 @@ impl Runs {
     /// The first file that could not be removed; the others are removed all the same.
     pub fn delete_all(&mut self) -> io::Result<()> {
         self.forget_deleted();
+        for run in std::mem::take(&mut self.held) {
+            self.forget_kept(run.info.id);
+        }
+        // Copies of runs that could not be saved are runs too.
+        if let Some(dir) = self.dir.clone()
+            && self.alone(&dir)
+            && let Ok(entries) = fs::read_dir(&dir)
+        {
+            for path in entries.flatten().map(|entry| entry.path()) {
+                if file_name(&path).ends_with(OPEN) {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
         let mut first = Ok(());
         for (_, (path, _)) in self.files.drain() {
             if let Err(e) = fs::remove_file(&path)
@@ -847,6 +1027,7 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default();
+        names.retain(|name| name != LOCK);
         names.sort();
         names
     }
@@ -1216,6 +1397,134 @@ mod tests {
             runs.load_series(RunId::from_u128(1)).map(|s| s.len()),
             Some(2)
         );
+    }
+
+    #[test]
+    fn a_run_cut_off_comes_back_once() {
+        let (dir, mut runs) = store();
+        assert_eq!(runs.recover(), 0, "no folder yet");
+        runs.keep(&run(1, 0, 30)).expect("kept");
+        runs.keep(&run(1, 0, 60)).expect("kept again");
+        assert_eq!(runs.load_index().0.len(), 0, "an open run is not listed");
+        // The app is gone, and its lock with it.
+        drop(runs);
+        let mut next = Runs::new(Some(dir.clone()));
+        assert_eq!(next.recover(), 1);
+        assert_eq!(next.load_index().0.len(), 1);
+        let samples = next.load_series(RunId::from_u128(1)).expect("samples");
+        assert_eq!(samples.len(), 60, "the newest copy");
+        assert_eq!(next.recover(), 0);
+        assert!(files(&dir).iter().all(|name| !name.ends_with(OPEN)));
+    }
+
+    #[test]
+    fn a_copy_goes_with_the_save_the_discard_and_delete_all() {
+        let (_, mut runs) = store();
+        for end in 0..4 {
+            runs.keep(&run(1, 0, 30)).expect("kept");
+            match end {
+                0 => runs.save(&run(1, 0, 31)).expect("saved"),
+                1 => runs.forget_kept(RunId::from_u128(1)),
+                2 => runs.delete(RunId::from_u128(1)).expect("deleted"),
+                _ => runs.delete_all().expect("deleted"),
+            }
+            assert_eq!(runs.recover(), 0, "{end}");
+        }
+    }
+
+    #[test]
+    fn a_copy_of_a_run_that_was_saved_is_no_second_run() {
+        let (dir, mut runs) = store();
+        runs.keep(&run(1, 0, 30)).expect("kept");
+        let copy = Runs::open_path(&dir, RunId::from_u128(1));
+        let text = fs::read_to_string(&copy).expect("copy");
+        runs.save(&run(1, 0, 40)).expect("saved");
+        // Cut off between the save and the clean-up.
+        fs::write(&copy, text).expect("written");
+        assert_eq!(runs.recover(), 0);
+        assert_eq!(runs.load_index().0.len(), 1);
+        assert!(!copy.exists());
+        // One that cannot be read is no run, and stops nothing.
+        fs::write(&copy, "{").expect("written");
+        assert_eq!(runs.recover(), 0);
+    }
+
+    #[test]
+    fn a_second_window_leaves_the_open_run_of_the_first_alone() {
+        let (dir, mut first) = store();
+        first.keep(&run(1, 0, 30)).expect("kept");
+        first.save(&run(2, 100, 5)).expect("saved");
+        first.delete(RunId::from_u128(2)).expect("deleted");
+        let mut second = Runs::new(Some(dir));
+        assert_eq!(second.recover(), 0);
+        second.load_index();
+        first.restore(RunId::from_u128(2)).expect("still there");
+        drop(first);
+        assert_eq!(second.recover(), 1);
+    }
+
+    /// A store whose folder cannot be made: a file has its place.
+    fn blocked() -> (PathBuf, Runs) {
+        let (dir, runs) = store();
+        fs::write(&dir, "in the way").expect("written");
+        (dir, runs)
+    }
+
+    #[test]
+    fn a_run_that_could_not_be_saved_is_held_and_saved_later() {
+        let (dir, mut runs) = blocked();
+        let lost = run(1, 0, 40);
+        assert!(runs.save_or_hold(&lost).is_err());
+        assert!(runs.holds_unsaved());
+        // It counts as stored: the list, the export and the series have it.
+        assert_eq!(runs.load_index().0, std::slice::from_ref(&lost.info));
+        assert!(runs.contains(lost.info.id));
+        assert_eq!(runs.ids(), [lost.info.id]);
+        assert_eq!(runs.load_run(lost.info.id).as_ref(), Some(&lost));
+        assert_eq!(runs.save_held(), 0, "still blocked");
+        assert!(runs.holds_unsaved());
+
+        fs::remove_file(&dir).expect("out of the way");
+        assert_eq!(runs.save_held(), 1);
+        assert!(!runs.holds_unsaved());
+        assert_eq!(files(&dir), ["run-20261209-073015.json"]);
+        assert_eq!(Runs::new(Some(dir)).load_index().0.len(), 1);
+    }
+
+    #[test]
+    fn a_held_run_can_be_deleted_and_brought_back() {
+        let (dir, mut runs) = blocked();
+        let lost = run(1, 0, 40);
+        let id = lost.info.id;
+        assert!(runs.save_or_hold(&lost).is_err());
+        runs.delete(id).expect("deleted");
+        assert!(!runs.contains(id) && !runs.holds_unsaved());
+        runs.restore(id).expect("back");
+        assert!(runs.holds_unsaved());
+        runs.delete(id).expect("deleted");
+        runs.forget_deleted();
+        assert!(runs.restore(id).is_err());
+        assert!(runs.save_or_hold(&lost).is_err());
+        runs.delete_all().expect("nothing on disk");
+        fs::remove_file(&dir).expect("out of the way");
+        assert_eq!(runs.save_held(), 0);
+        assert!(files(&dir).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_that_never_could_be_saved_leaves_its_copy_for_the_next_start() {
+        let (dir, mut runs) = store();
+        let lost = run(1, 0, 40);
+        // Every name a run could take is a folder that holds something: only the copy fits.
+        let taken = dir.join("run-20261209-073015.json.tmp");
+        fs::create_dir_all(taken.join("full")).expect("made");
+        assert!(runs.save_or_hold(&lost).is_err());
+        drop(runs);
+        fs::remove_dir_all(&taken).expect("out of the way");
+        let mut next = Runs::new(Some(dir));
+        assert_eq!(next.recover(), 1);
+        assert_eq!(next.load_run(lost.info.id).as_ref(), Some(&lost));
     }
 
     #[test]

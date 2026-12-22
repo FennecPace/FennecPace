@@ -74,8 +74,10 @@ pub enum ToastKey {
     RunExport,
     /// The update checker could not open the release page or restart the app.
     Update,
-    /// A setting could not be written to the settings file (the safety notice's agreement).
+    /// The settings file, the saved workouts or the saved devices could not be written.
     SettingsNotSaved,
+    /// A file could not be read at the start. By title: one for each file.
+    Startup(&'static str),
     /// A transfer link was refused: why nothing is received.
     Transfer,
     /// A workout file was exported or imported, or could not be.
