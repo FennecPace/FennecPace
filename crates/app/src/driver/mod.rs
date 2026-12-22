@@ -933,6 +933,7 @@ impl<P: FnMut(View)> Driver<P> {
                         let file_name = job.file_name.clone();
                         match runlog::bundle::zip(job) {
                             Ok(bytes) => exporter.save(
+                                FileKind::DebugInfo,
                                 &file_name,
                                 Contents::Bytes {
                                     bytes,
@@ -963,9 +964,12 @@ impl<P: FnMut(View)> Driver<P> {
                 match crate::run_export::prepare(&info, samples.as_deref(), format) {
                     // The export at the end of a run: no question, the usual folder.
                     Ok((file_name, bytes)) if !ask => {
-                        let result = self
-                            .exporter
-                            .export_bytes(&file_name, &bytes, format.mime());
+                        let result = self.exporter.export_bytes(
+                            FileKind::Run,
+                            &file_name,
+                            &bytes,
+                            format.mime(),
+                        );
                         self.queue.push_back(Input::RunExported(result));
                     }
                     Ok((file_name, bytes)) => self.save(
@@ -1202,6 +1206,7 @@ impl<P: FnMut(View)> Driver<P> {
     /// as" dialog, off this thread); the answer comes back as an event.
     fn save(&self, kind: FileKind, file_name: &str, contents: Contents, note: String) {
         self.exporter.save(
+            kind,
             file_name,
             contents,
             saved_as(self.events.clone(), kind, note),

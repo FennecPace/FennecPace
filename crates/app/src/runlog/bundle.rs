@@ -72,7 +72,7 @@ pub struct Job {
 pub fn export(job: Job, exporter: &dyn ReportExporter) -> Result<String, String> {
     let file_name = job.file_name.clone();
     let bytes = zip(job)?;
-    exporter.export_bytes(&file_name, &bytes, MIME)
+    exporter.export_bytes(crate::export::FileKind::DebugInfo, &file_name, &bytes, MIME)
 }
 
 /// Builds the zip, once the log writer has flushed (or not in time). Blocks: run it on its own

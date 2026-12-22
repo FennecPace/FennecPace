@@ -704,7 +704,13 @@ impl ReportExporter for Kept {
         Err("the debug export is not text".to_owned())
     }
 
-    fn export_bytes(&self, file_name: &str, contents: &[u8], mime: &str) -> Result<String, String> {
+    fn export_bytes(
+        &self,
+        _: crate::export::FileKind,
+        file_name: &str,
+        contents: &[u8],
+        mime: &str,
+    ) -> Result<String, String> {
         if let Some(reason) = self.refuse.lock().unwrap().clone() {
             return Err(reason);
         }
@@ -790,7 +796,12 @@ fn the_desktop_exporter_writes_the_zip_as_a_file() {
     let exporter = FileExporter::new(vec![dir.clone()]);
     let bytes = bundle::build(None, "{}", None, 0).unwrap();
     let said = exporter
-        .export_bytes("fennecpace-debug-20260101-000000.zip", &bytes, bundle::MIME)
+        .export_bytes(
+            crate::export::FileKind::DebugInfo,
+            "fennecpace-debug-20260101-000000.zip",
+            &bytes,
+            bundle::MIME,
+        )
         .expect("written");
     let path = dir.join("fennecpace-debug-20260101-000000.zip");
     assert_eq!(said, format!("Saved as {}", path.display()));
@@ -809,12 +820,22 @@ fn an_exporter_for_text_only_refuses_a_zip_in_plain_words() {
         }
     }
     assert_eq!(
-        TextOnly.export_bytes("a.json", b"{}", "application/json"),
+        TextOnly.export_bytes(
+            crate::export::FileKind::DebugInfo,
+            "a.json",
+            b"{}",
+            "application/json"
+        ),
         Ok("a.json: 2".to_owned())
     );
     let zip = bundle::build(None, "{}", None, 0).unwrap();
     assert_eq!(
-        TextOnly.export_bytes("a.zip", &zip, bundle::MIME),
+        TextOnly.export_bytes(
+            crate::export::FileKind::DebugInfo,
+            "a.zip",
+            &zip,
+            bundle::MIME
+        ),
         Err("this build cannot export this kind of file".to_owned())
     );
 }

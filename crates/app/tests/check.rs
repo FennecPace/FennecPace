@@ -56,7 +56,13 @@ impl ReportExporter for Kept {
         Ok(format!("Kept {file_name}"))
     }
 
-    fn export_bytes(&self, name: &str, bytes: &[u8], _mime: &str) -> Result<String, String> {
+    fn export_bytes(
+        &self,
+        _: fennecpace::export::FileKind,
+        name: &str,
+        bytes: &[u8],
+        _mime: &str,
+    ) -> Result<String, String> {
         self.export(name, &String::from_utf8_lossy(bytes))
     }
 }

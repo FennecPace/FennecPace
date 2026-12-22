@@ -89,10 +89,21 @@ struct Kept(Mutex<Vec<(String, Vec<u8>, String)>>);
 
 impl ReportExporter for Kept {
     fn export(&self, file_name: &str, contents: &str) -> Result<String, String> {
-        self.export_bytes(file_name, contents.as_bytes(), "text/plain")
+        self.export_bytes(
+            crate::export::FileKind::CheckReport,
+            file_name,
+            contents.as_bytes(),
+            "text/plain",
+        )
     }
 
-    fn export_bytes(&self, name: &str, bytes: &[u8], mime: &str) -> Result<String, String> {
+    fn export_bytes(
+        &self,
+        _: crate::export::FileKind,
+        name: &str,
+        bytes: &[u8],
+        mime: &str,
+    ) -> Result<String, String> {
         self.0
             .lock()
             .expect("lock")

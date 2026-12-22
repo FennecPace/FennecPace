@@ -24,7 +24,8 @@ pub trait ReportExporter: Debug + Send + Sync {
     fn export(&self, file_name: &str, contents: &str) -> Result<String, String>;
 
     /// Stores a file that is not text (a zip, a FIT file) or not a check report as
-    /// `file_name`; `mime` is its type for platforms that share the file rather than save it.
+    /// `file_name`; `kind` says what it is, `mime` is its type for platforms that share the file
+    /// rather than save it.
     /// Answers as [`Self::export`]. Every export that is not a check report goes through here.
     ///
     /// An exporter that only knows text takes bytes that are text and refuses the rest.
@@ -32,25 +33,31 @@ pub trait ReportExporter: Debug + Send + Sync {
     /// # Errors
     ///
     /// Why it could not be written, in plain words.
-    fn export_bytes(&self, file_name: &str, contents: &[u8], mime: &str) -> Result<String, String> {
-        let _ = mime;
+    fn export_bytes(
+        &self,
+        kind: FileKind,
+        file_name: &str,
+        contents: &[u8],
+        mime: &str,
+    ) -> Result<String, String> {
+        let _ = (kind, mime);
         match std::str::from_utf8(contents) {
             Ok(text) => self.export(file_name, text),
             Err(_) => Err("this build cannot export this kind of file".to_owned()),
         }
     }
 
-    /// Saves `contents` as `file_name`, first asking the user where if this platform does (the
+    /// Saves `contents`, a file of `kind`, as `file_name`, first asking the user where if this platform does (the
     /// desktop's "Save as" dialog). `done` is called exactly once, now or later, on any thread:
     /// where the file went or why not (as [`Self::export`]), or `None` if the user cancelled
     /// (nothing is written, nothing is to be shown). The driver exports through here only.
     ///
     /// The default writes at once: text through [`Self::export`], the rest through
     /// [`Self::export_bytes`].
-    fn save(&self, file_name: &str, contents: Contents, done: SaveDone) {
+    fn save(&self, kind: FileKind, file_name: &str, contents: Contents, done: SaveDone) {
         done(Some(match &contents {
             Contents::Text(text) => self.export(file_name, text),
-            Contents::Bytes { bytes, mime } => self.export_bytes(file_name, bytes, mime),
+            Contents::Bytes { bytes, mime } => self.export_bytes(kind, file_name, bytes, mime),
         }));
     }
 }
@@ -99,9 +106,9 @@ pub enum DialogAnswer {
     Unavailable(String),
 }
 
-/// How [`DialogExporter`] asks where to save the file of a kind the app would call `name`.
+/// How [`DialogExporter`] asks where to save the file of `kind` that the app would call `name`.
 /// Blocks until the user answers; called on a thread of its own.
-pub type SaveDialog = fn(kind: Option<FileKind>, name: &str) -> DialogAnswer;
+pub type SaveDialog = fn(kind: FileKind, name: &str) -> DialogAnswer;
 
 /// Runs `work` on a thread of its own named `name` and hands what it gives to `done`, so
 /// neither the window nor the driver waits for a dialog. If no thread can be started, `done`
@@ -130,8 +137,7 @@ pub(crate) fn on_own_thread<T: Send + 'static>(
     }
 }
 
-/// What an exported file is, told by the start of its name, which each kind's file name
-/// builder writes. A platform that keeps exports in its own storage (Android) gives each kind
+/// What an exported file is; whoever exports it says so. A platform that keeps exports in its own storage (Android) gives each kind
 /// its own folder and count, so that one kind never removes another's files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
@@ -157,18 +163,6 @@ impl FileKind {
         Self::Workouts,
     ];
 
-    /// The start of every file name of this kind.
-    #[must_use]
-    pub const fn prefix(self) -> &'static str {
-        match self {
-            Self::CheckReport => "fennecpace-check-",
-            Self::DebugInfo => "fennecpace-debug-",
-            Self::Run => "fennecpace-run-",
-            Self::Data => "fennecpace-data-",
-            Self::Workouts => "fennecpace-workouts-",
-        }
-    }
-
     /// A short stable name of the kind, for platform code (`check`, `debug`, `run`, `data`,
     /// `workouts`).
     #[must_use]
@@ -180,16 +174,6 @@ impl FileKind {
             Self::Data => "data",
             Self::Workouts => "workouts",
         }
-    }
-
-    /// The kind of the file `file_name`; `None` for a name no exporter of the app writes. A
-    /// workout for another program carries the workout's own name, so its extension tells.
-    #[must_use]
-    pub fn of(file_name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|kind| file_name.starts_with(kind.prefix()))
-            .or_else(|| crate::zwo::is_zwo_file_name(file_name).then_some(Self::Workouts))
     }
 }
 
@@ -349,11 +333,17 @@ pub fn write_new_bytes(
 
 impl ReportExporter for FileExporter {
     fn export(&self, file_name: &str, contents: &str) -> Result<String, String> {
-        self.export_bytes(file_name, contents.as_bytes(), "text/plain")
+        self.export_bytes(
+            FileKind::CheckReport,
+            file_name,
+            contents.as_bytes(),
+            "text/plain",
+        )
     }
 
     fn export_bytes(
         &self,
+        _kind: FileKind,
         file_name: &str,
         contents: &[u8],
         _mime: &str,
@@ -396,8 +386,13 @@ impl DialogExporter {
     /// Asks where and writes the file there, or into the fallback's folder without a dialog.
     /// Blocks until the user answers.
     #[must_use]
-    pub fn save_now(&self, file_name: &str, contents: &Contents) -> Option<Result<String, String>> {
-        match (self.dialog)(FileKind::of(file_name), &plain_name(file_name)) {
+    pub fn save_now(
+        &self,
+        kind: FileKind,
+        file_name: &str,
+        contents: &Contents,
+    ) -> Option<Result<String, String>> {
+        match (self.dialog)(kind, &plain_name(file_name)) {
             DialogAnswer::Path(path) => Some(
                 std::fs::write(&path, contents.bytes())
                     .map(|()| format!("Saved as {}", path.display()))
@@ -408,7 +403,7 @@ impl DialogExporter {
                 eprintln!("fennecpace: no file dialog ({why}); saving into the usual folder");
                 Some(
                     self.fallback
-                        .export_bytes(file_name, contents.bytes(), contents.mime()),
+                        .export_bytes(kind, file_name, contents.bytes(), contents.mime()),
                 )
             }
         }
@@ -422,16 +417,22 @@ impl ReportExporter for DialogExporter {
     }
 
     /// Without asking: into the fallback's folder.
-    fn export_bytes(&self, file_name: &str, contents: &[u8], mime: &str) -> Result<String, String> {
-        self.fallback.export_bytes(file_name, contents, mime)
+    fn export_bytes(
+        &self,
+        kind: FileKind,
+        file_name: &str,
+        contents: &[u8],
+        mime: &str,
+    ) -> Result<String, String> {
+        self.fallback.export_bytes(kind, file_name, contents, mime)
     }
 
-    fn save(&self, file_name: &str, contents: Contents, done: SaveDone) {
+    fn save(&self, kind: FileKind, file_name: &str, contents: Contents, done: SaveDone) {
         let this = self.clone();
         let name = file_name.to_owned();
         on_own_thread(
             "fennecpace-save-dialog",
-            move || this.save_now(&name, &contents),
+            move || this.save_now(kind, &name, &contents),
             done,
             |why| Some(Err(why)),
         );
@@ -471,13 +472,13 @@ mod tests {
         let exporter = FileExporter::new(vec![dir.clone()]);
         let bytes = [0x0E, 0x20, 0x00, 0xFF, b'.', b'F', b'I', b'T'];
         let said = exporter
-            .export_bytes("run.fit", &bytes, "application/octet-stream")
+            .export_bytes(FileKind::Run, "run.fit", &bytes, "application/octet-stream")
             .expect("written");
         assert_eq!(said, format!("Saved as {}", dir.join("run.fit").display()));
         assert_eq!(std::fs::read(dir.join("run.fit")).expect("readable"), bytes);
         // Empty content is a file too, and a second one does not overwrite the first.
         exporter
-            .export_bytes("run.fit", &[], "application/octet-stream")
+            .export_bytes(FileKind::Run, "run.fit", &[], "application/octet-stream")
             .expect("written");
         assert_eq!(std::fs::read(dir.join("run.fit")).expect("kept"), bytes);
         assert!(
@@ -542,34 +543,9 @@ mod tests {
     }
 
     #[test]
-    fn every_exported_file_name_has_its_kind() {
-        use crate::run_export::{RunFormat, file_name};
-        use fennecpace_core::session::UnixMillis;
-
-        let at = UnixMillis(1_796_801_415_000);
-        for (name, kind) in [
-            (
-                "fennecpace-check-20261209-073015.json",
-                FileKind::CheckReport,
-            ),
-            ("fennecpace-debug-20261209-073015.zip", FileKind::DebugInfo),
-            (&file_name(at, None, RunFormat::Fit), FileKind::Run),
-            (&file_name(at, None, RunFormat::Tcx), FileKind::Run),
-            (&crate::backup::file_name(at, None), FileKind::Data),
-            (
-                &crate::workout_file::file_name(at, None),
-                FileKind::Workouts,
-            ),
-            (&crate::zwo::file_name("Hill repeats"), FileKind::Workouts),
-        ] {
-            assert_eq!(FileKind::of(name), Some(kind), "{name}");
-        }
-        // A file the app never writes has no kind; a prefix alone is not a name of another.
-        assert_eq!(FileKind::of("notes.json"), None);
-        assert_eq!(FileKind::of(""), None);
-        assert_eq!(FileKind::of("fennecpace-runs.json"), None);
+    fn every_kind_has_a_key_of_its_own() {
         let keys: std::collections::HashSet<_> = FileKind::ALL.map(FileKind::key).into();
-        assert_eq!(keys.len(), FileKind::ALL.len(), "keys are unique");
+        assert_eq!(keys.len(), FileKind::ALL.len());
     }
 
     #[test]
@@ -611,15 +587,15 @@ mod tests {
         ))
     }
 
-    fn choose(_: Option<FileKind>, name: &str) -> DialogAnswer {
+    fn choose(_: FileKind, name: &str) -> DialogAnswer {
         DialogAnswer::Path(chosen(name))
     }
 
-    fn cancel(_: Option<FileKind>, _: &str) -> DialogAnswer {
+    fn cancel(_: FileKind, _: &str) -> DialogAnswer {
         DialogAnswer::Cancelled
     }
 
-    fn unavailable(_: Option<FileKind>, _: &str) -> DialogAnswer {
+    fn unavailable(_: FileKind, _: &str) -> DialogAnswer {
         DialogAnswer::Unavailable("no portal".to_owned())
     }
 
@@ -637,7 +613,7 @@ mod tests {
         let name = "fennecpace-run-20261209-0730.fit";
         let path = chosen(name);
         std::fs::write(&path, b"older").expect("written");
-        let said = exporter.save_now(name, &fit(b"FIT"));
+        let said = exporter.save_now(FileKind::Run, name, &fit(b"FIT"));
         assert_eq!(said, Some(Ok(format!("Saved as {}", path.display()))));
         assert_eq!(std::fs::read(&path).expect("read"), b"FIT");
         // Nothing in the usual folder.
@@ -650,7 +626,11 @@ mod tests {
         let folder = scratch("dialog-cancel");
         let exporter = DialogExporter::with_dialog(FileExporter::new(vec![folder.clone()]), cancel);
         assert_eq!(
-            exporter.save_now("fennecpace-data-1.json", &Contents::Text("{}".to_owned())),
+            exporter.save_now(
+                FileKind::Data,
+                "fennecpace-data-1.json",
+                &Contents::Text("{}".to_owned())
+            ),
             None
         );
         assert_eq!(std::fs::read_dir(&folder).expect("folder").count(), 0);
@@ -661,7 +641,11 @@ mod tests {
         let folder = scratch("dialog-none");
         let exporter =
             DialogExporter::with_dialog(FileExporter::new(vec![folder.clone()]), unavailable);
-        let said = exporter.save_now("fennecpace-check-1.json", &Contents::Text("{}".to_owned()));
+        let said = exporter.save_now(
+            FileKind::CheckReport,
+            "fennecpace-check-1.json",
+            &Contents::Text("{}".to_owned()),
+        );
         let path = folder.join("fennecpace-check-1.json");
         assert_eq!(said, Some(Ok(format!("Saved as {}", path.display()))));
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "{}");
@@ -673,6 +657,7 @@ mod tests {
         let exporter = DialogExporter::with_dialog(FileExporter::new(vec![folder]), cancel);
         let (tx, rx) = std::sync::mpsc::channel();
         exporter.save(
+            FileKind::DebugInfo,
             "fennecpace-debug-1.zip",
             fit(b"zip"),
             Box::new(move |saved| tx.send(saved).expect("listening")),

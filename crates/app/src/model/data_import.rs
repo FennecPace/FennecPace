@@ -59,15 +59,9 @@ impl App {
             self.settings.gentle_stop_speed = gentle_stop_speed;
             (self.settings.zwo_workouts, self.settings.zwo_pace) = zwo;
         }
-        self.rebuild_belt_if_idle();
-        self.belt
-            .set_gentle_stop(self.settings.gentle_stop_config());
-        self.update_ramp_lead();
-        self.follow_voice_switch(voice_was_on);
+        self.settings_replaced(voice_was_on);
         self.follow_voice();
-        // Stores the settings as well.
         self.set_check_updates(self.settings.check_updates);
-        self.save();
         self.catalogue = Catalogue::new().with_saved(imported.workouts);
         self.sync_zones();
         self.save_workouts();

@@ -267,7 +267,7 @@ pub fn export(
     exporter: &dyn ReportExporter,
 ) -> Result<String, String> {
     let (name, bytes) = prepare(info, samples, format)?;
-    exporter.export_bytes(&name, &bytes, format.mime())
+    exporter.export_bytes(crate::export::FileKind::Run, &name, &bytes, format.mime())
 }
 
 /// The file of [`export`] before it is handed over: its name and its bytes.

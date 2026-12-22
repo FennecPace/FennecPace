@@ -217,10 +217,23 @@ mod tests {
     }
 
     /// Writes an executable shell script `name` into `dir`.
+    ///
+    /// A shell of its own writes it: a file this process has open for writing is inherited by
+    /// a program another test starts at that moment, and running the script then fails with
+    /// "Text file busy".
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let status = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"",
+                "sh",
+            ])
+            .arg(format!("#!/bin/sh\n{body}\n"))
+            .arg(&path)
+            .status()
+            .expect("a shell");
+        assert!(status.success(), "write script");
         path
     }
 

@@ -1490,6 +1490,18 @@ impl App {
         self.save();
     }
 
+    /// Passes on settings that changed in more than one value or by a switch: to the belt
+    /// controller (rebuilt only while nothing is linked and no run is open), the ramp lead and
+    /// the voice, and stores them. `voice_was_on`: before the change.
+    fn settings_replaced(&mut self, voice_was_on: bool) {
+        self.rebuild_belt_if_idle();
+        self.belt
+            .set_gentle_stop(self.settings.gentle_stop_config());
+        self.update_ramp_lead();
+        self.save();
+        self.follow_voice_switch(voice_was_on);
+    }
+
     fn save(&mut self) {
         self.out.push(Command::SaveSettings(self.settings.clone()));
     }
@@ -3603,9 +3615,7 @@ impl App {
                 Some(voice::SafetyMute::VoiceCues) => {
                     let voice_was_on = self.voice_on();
                     self.settings.set_option(SettingKey::VoiceCues, false);
-                    self.rebuild_belt_if_idle();
-                    self.save();
-                    self.follow_voice_switch(voice_was_on);
+                    self.settings_replaced(voice_was_on);
                 }
                 Some(voice::SafetyMute::ConnectionLost) => {
                     self.settings
@@ -3619,12 +3629,7 @@ impl App {
             UiIntent::SetOption(key, on) => {
                 let voice_was_on = self.voice_on();
                 self.settings.set_option(key, on);
-                self.update_ramp_lead();
-                self.rebuild_belt_if_idle();
-                self.belt
-                    .set_gentle_stop(self.settings.gentle_stop_config());
-                self.save();
-                self.follow_voice_switch(voice_was_on);
+                self.settings_replaced(voice_was_on);
             }
             UiIntent::SetVoiceMessage(index, on) => {
                 if let Some(category) = voice::VoiceCategory::from_index(index)

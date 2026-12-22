@@ -77,32 +77,31 @@ fn open_file(title: &str, files: &str, extensions: &[&str]) -> Picked {
 
 /// An export: where to save the file of `kind` that the app would call `suggested`.
 #[must_use]
-pub fn save_file(kind: Option<FileKind>, suggested: &str) -> DialogAnswer {
+pub fn save_file(kind: FileKind, suggested: &str) -> DialogAnswer {
     platform::save(title(kind), suggested, &filter_for(kind, suggested))
 }
 
 /// The title of the "Save as" dialog for a file of `kind`.
-fn title(kind: Option<FileKind>) -> &'static str {
+fn title(kind: FileKind) -> &'static str {
     match kind {
-        Some(FileKind::Data) => "Export data",
-        Some(FileKind::Run) => "Export run",
-        Some(FileKind::CheckReport) => "Export check report",
-        Some(FileKind::DebugInfo) => "Export debug info",
-        Some(FileKind::Workouts) => "Export workouts",
-        None => "Save file",
+        FileKind::Data => "Export data",
+        FileKind::Run => "Export run",
+        FileKind::CheckReport => "Export check report",
+        FileKind::DebugInfo => "Export debug info",
+        FileKind::Workouts => "Export workouts",
     }
 }
 
 /// The filter of the file `name`: by its extension ("FIT files", "ZIP files"); the data file
 /// by its own name.
-fn filter_for(kind: Option<FileKind>, name: &str) -> Filter {
+fn filter_for(kind: FileKind, name: &str) -> Filter {
     let extension = name
         .rsplit_once('.')
         .map(|(_, e)| e.to_owned())
         .unwrap_or_default();
     let name = match kind {
-        Some(FileKind::Data) => DATA_FILES.to_owned(),
-        Some(FileKind::Workouts) if extension == crate::workout_file::EXTENSION => {
+        FileKind::Data => DATA_FILES.to_owned(),
+        FileKind::Workouts if extension == crate::workout_file::EXTENSION => {
             WORKOUT_FILES.to_owned()
         }
         _ if extension.is_empty() => ALL_FILES.to_owned(),
@@ -387,30 +386,30 @@ mod tests {
 
     #[test]
     fn each_kind_gets_its_title_and_the_filter_of_its_file_type() {
-        assert_eq!(title(Some(FileKind::Data)), "Export data");
-        assert_eq!(title(Some(FileKind::Run)), "Export run");
+        assert_eq!(title(FileKind::Data), "Export data");
+        assert_eq!(title(FileKind::Run), "Export run");
         assert_eq!(
-            filter_for(Some(FileKind::Run), "fennecpace-run-20261209-0730.fit"),
+            filter_for(FileKind::Run, "fennecpace-run-20261209-0730.fit"),
             Filter {
                 name: "FIT files".to_owned(),
                 extensions: vec!["fit".to_owned()]
             }
         );
         assert_eq!(
-            filter_for(Some(FileKind::Workouts), "hills.zwo"),
+            filter_for(FileKind::Workouts, "hills.zwo"),
             Filter {
                 name: "ZWO files".to_owned(),
                 extensions: vec!["zwo".to_owned()]
             }
         );
         assert_eq!(
-            filter_for(Some(FileKind::Data), "fennecpace-data-20261209-073015.json"),
+            filter_for(FileKind::Data, "fennecpace-data-20261209-073015.json"),
             Filter {
                 name: "FennecPace data files".to_owned(),
                 extensions: vec!["json".to_owned()]
             }
         );
-        assert_eq!(filter_for(None, "notes").name, ALL_FILES);
+        assert_eq!(filter_for(FileKind::Run, "notes").name, ALL_FILES);
     }
 
     #[cfg(target_os = "linux")]

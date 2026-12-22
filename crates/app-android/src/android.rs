@@ -396,18 +396,27 @@ impl std::fmt::Debug for ShareExporter {
 
 impl ReportExporter for ShareExporter {
     fn export(&self, file_name: &str, contents: &str) -> Result<String, String> {
-        self.export_bytes(file_name, contents.as_bytes(), REPORT_MIME)
+        self.export_bytes(
+            FileKind::CheckReport,
+            file_name,
+            contents.as_bytes(),
+            REPORT_MIME,
+        )
     }
 
-    fn export_bytes(&self, file_name: &str, contents: &[u8], mime: &str) -> Result<String, String> {
+    fn export_bytes(
+        &self,
+        kind: FileKind,
+        file_name: &str,
+        contents: &[u8],
+        mime: &str,
+    ) -> Result<String, String> {
         let reports = self
             .folder
             .as_deref()
             .ok_or("the app has no storage of its own")?;
         // The kind decides the folder, never the MIME type: a run's TCX and a report are both
         // text, a run's FIT and the debug zip both binary.
-        let kind = FileKind::of(file_name)
-            .ok_or_else(|| format!("{file_name} is not a file this app exports"))?;
         let (below, kept) = place(kind);
         let folder = if below.is_empty() {
             reports.to_path_buf()
