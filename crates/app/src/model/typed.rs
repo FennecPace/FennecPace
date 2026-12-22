@@ -7,7 +7,8 @@
 //!
 //! - `.` and `,` both count as the decimal point; a leading `-` or `−` makes it negative.
 //! - Text after the number that holds no digit (a unit such as "km/h", "%", "bpm") is ignored;
-//!   the number is read in the unit shown.
+//!   the number is read in the unit shown. Only a speed typed with "km/h", "kmh" or "mph" is
+//!   read in that unit (the caller picks the [`Scale`]).
 //! - Empty text, no digits, or digits after the unit ("1.2.3", "12a3"): not a number, the old
 //!   value stays.
 //! - Between two steps: the nearest step; exactly half way: away from zero.

@@ -23,6 +23,7 @@ use super::chart::Chart;
 use super::fields;
 use super::local_time::{self, UtcOffset};
 use super::run_steps;
+use super::toasts::UNDO_LIFETIME;
 use super::view::{self, HistoryView, Lap, ReplayView, RunDetail, RunSummary, int};
 use super::zones::HrZones;
 
@@ -260,10 +261,11 @@ enum Export {
     /// Nothing asked for, or its result was let go.
     #[default]
     Idle,
-    /// The driver is writing the file.
-    Busy,
-    /// Where the file went, or why there is none.
-    Done(Result<String, String>),
+    /// The driver is writing the file of this run.
+    Busy(RunId),
+    /// Where this run's file went, or why there is none. Shown with that run only: another may
+    /// have been selected meanwhile.
+    Done(RunId, Result<String, String>),
 }
 
 /// Replay speed in hundredths: 100 is real time.
@@ -352,8 +354,10 @@ struct Replay {
 pub struct History {
     runs: Vec<Entry>,
     selected: usize,
-    /// The last deleted run and its index, for one undo.
-    deleted: Option<(usize, Entry)>,
+    /// The last deleted run, for one undo.
+    deleted: Option<Entry>,
+    /// How long ago that was; the undo ends at [`UNDO_LIFETIME`].
+    deleted_age: Duration,
     /// The export of the selected run.
     export: Export,
     /// The replay of a run, if one is open.
@@ -405,6 +409,8 @@ impl History {
     /// Adds a run just recorded at the top and selects it. Returns the run dropped to stay
     /// within [`MAX_RUNS`], if any.
     pub fn add(&mut self, run: StoredRun) -> Option<RunId> {
+        // An export's result on screen is of the run selected until now.
+        self.dismiss_export();
         self.runs.insert(
             0,
             Entry {
@@ -431,7 +437,7 @@ impl History {
         if self.runs.len() >= MAX_RUNS {
             return Err(ImportRefused::Full);
         }
-        if self.deleted.as_ref().is_some_and(|(_, e)| e.info.id == id) {
+        if self.deleted.as_ref().is_some_and(|e| e.info.id == id) {
             self.deleted = None;
         }
         self.dismiss_export();
@@ -695,7 +701,7 @@ impl History {
     /// The selected run with its series if that is in memory, for an export, which is then
     /// under way. `None` without a selected run or while an export is under way.
     pub fn start_export(&mut self) -> Option<(RunInfo, Option<Vec<Sample>>)> {
-        if self.export == Export::Busy {
+        if self.exporting() {
             return None;
         }
         let entry = self.runs.get(self.selected)?;
@@ -703,27 +709,32 @@ impl History {
             Series::Loaded(samples) => Some(samples.clone()),
             Series::NotLoaded | Series::Loading | Series::Missing => None,
         };
-        self.export = Export::Busy;
+        self.export = Export::Busy(entry.info.id);
         Some((entry.info.clone(), samples))
     }
 
     /// The export finished: where the file went, or why there is none.
     pub fn exported(&mut self, result: Result<String, String>) {
-        if self.export == Export::Busy {
-            self.export = Export::Done(result);
+        if let Export::Busy(id) = self.export {
+            self.export = Export::Done(id, result);
         }
+    }
+
+    /// Whether a file is being written.
+    const fn exporting(&self) -> bool {
+        matches!(self.export, Export::Busy(_))
     }
 
     /// The user cancelled the "Save as" dialog: nothing was written, nothing to show.
     pub fn export_cancelled(&mut self) {
-        if self.export == Export::Busy {
+        if self.exporting() {
             self.export = Export::Idle;
         }
     }
 
     /// The export's result is let go (its sheet was closed). An export under way goes on.
     pub fn dismiss_export(&mut self) {
-        if self.export != Export::Busy {
+        if !self.exporting() {
             self.export = Export::Idle;
         }
     }
@@ -789,9 +800,14 @@ impl History {
         let index = usize::try_from(index)
             .ok()
             .filter(|&i| i < self.runs.len())?;
-        let entry = self.runs.remove(index);
+        let mut entry = self.runs.remove(index);
         let id = entry.info.id;
-        self.deleted = Some((index, entry));
+        if entry.series == Series::Loading {
+            // The answer finds no such run and is dropped: after an undo it is asked for again.
+            entry.series = Series::NotLoaded;
+        }
+        self.deleted = Some(entry);
+        self.deleted_age = Duration::ZERO;
         if self.selected == index {
             self.dismiss_export();
             self.selected = index.min(self.runs.len().saturating_sub(1));
@@ -801,13 +817,16 @@ impl History {
         Some(id)
     }
 
-    /// Puts the last deleted run back at its place and selects it. Returns its id.
+    /// Puts the last deleted run back at its place by start time (a run may have been added
+    /// since) and selects it; the list stays bound to [`MAX_RUNS`]. Returns its id.
     pub fn undo_delete(&mut self) -> Option<RunId> {
-        let (index, entry) = self.deleted.take()?;
+        let entry = self.deleted.take()?;
         let id = entry.info.id;
-        let index = index.min(self.runs.len());
-        self.runs.insert(index, entry);
-        self.selected = index;
+        self.dismiss_export();
+        self.runs.push(entry);
+        self.sort();
+        let _ = self.trim();
+        self.selected = self.position(id).unwrap_or(0);
         Some(id)
     }
 
@@ -820,6 +839,12 @@ impl History {
     /// Hides the undo notice; the delete stays. Whether there was one.
     pub fn dismiss_undo(&mut self) -> bool {
         self.deleted.take().is_some()
+    }
+
+    /// Time passes. Whether the undo notice went because it is [`UNDO_LIFETIME`] old.
+    pub fn undo_tick(&mut self, elapsed: Duration) -> bool {
+        self.deleted_age = self.deleted_age.saturating_add(elapsed);
+        self.deleted_age >= UNDO_LIFETIME && self.dismiss_undo()
     }
 
     /// Deletes every run, without undo. Whether there was anything to delete.
@@ -836,7 +861,7 @@ impl History {
     pub fn undo_text(&self) -> String {
         self.deleted
             .as_ref()
-            .map_or_else(String::new, |(_, e)| format!("Deleted “{}”", e.info.name))
+            .map_or_else(String::new, |e| format!("Deleted “{}”", e.info.name))
     }
 
     /// The `History` global. `zones`: the heart-rate zones while the feature is on, for the
@@ -848,17 +873,21 @@ impl History {
             .get(self.selected)
             .map(|e| self.detail(e, zones))
             .unwrap_or_default();
+        let exported = match &self.export {
+            Export::Done(id, result) if self.selected() == Some(*id) => Some(result),
+            _ => None,
+        };
         HistoryView {
             replay: self.replay_view(),
             runs: self.runs.iter().map(|e| summary(&e.info)).collect(),
             selected_index: int(self.selected),
             detail,
             undo_text: self.undo_text(),
-            export_busy: self.export == Export::Busy,
-            export_ok: matches!(self.export, Export::Done(Ok(_))),
-            export_message: match &self.export {
-                Export::Done(Ok(text) | Err(text)) => text.clone(),
-                Export::Idle | Export::Busy => String::new(),
+            export_busy: self.exporting(),
+            export_ok: matches!(exported, Some(Ok(_))),
+            export_message: match exported {
+                Some(Ok(text) | Err(text)) => text.clone(),
+                None => String::new(),
             },
             can_export_zwo: false,
         }
@@ -1104,6 +1133,67 @@ mod store_tests {
         let zones = HrZones::default();
         assert!(!history.view(Some(&zones)).detail.zone_times.is_empty());
         assert!(history.view(None).detail.zone_times.is_empty());
+    }
+
+    #[test]
+    fn an_undo_puts_the_run_at_its_place_among_runs_added_since() {
+        let mut history = History::default();
+        history.loaded(vec![info(1), info(2), info(3)]);
+        assert_eq!(history.delete(0), Some(RunId::from_u128(3)));
+        assert_eq!(history.add(stored(4)), None);
+        assert_eq!(history.undo_delete(), Some(RunId::from_u128(3)));
+        let ids: Vec<_> = history.runs().iter().map(|r| r.id.as_u128()).collect();
+        assert_eq!(ids, [4, 3, 2, 1]);
+        assert_eq!(history.selected(), Some(RunId::from_u128(3)));
+    }
+
+    #[test]
+    fn an_undo_never_lists_more_than_the_limit() {
+        let mut history = History::default();
+        history.loaded((0..MAX_RUNS as u64).map(info).collect());
+        assert!(history.delete(0).is_some());
+        assert_eq!(history.add(stored(100_000)), None);
+        assert!(history.undo_delete().is_some());
+        assert_eq!(history.len(), MAX_RUNS);
+    }
+
+    #[test]
+    fn a_run_deleted_while_its_series_was_read_asks_again_after_the_undo() {
+        let mut history = History::default();
+        history.loaded(vec![info(1)]);
+        let id = RunId::from_u128(1);
+        assert_eq!(history.want_series(), Some(id));
+        assert_eq!(history.delete(0), Some(id));
+        history.series_loaded(id, Some(Vec::new()));
+        assert_eq!(history.undo_delete(), Some(id));
+        assert_eq!(history.want_series(), Some(id));
+    }
+
+    #[test]
+    fn a_new_run_lets_the_export_result_of_another_go() {
+        let mut history = History::default();
+        history.loaded(vec![info(1)]);
+        assert!(history.start_export().is_some());
+        history.exported(Ok("Saved".to_owned()));
+        assert!(history.view(None).export_ok);
+        let _ = history.add(stored(2));
+        assert_eq!(history.view(None).export_message, "");
+    }
+
+    #[test]
+    fn an_export_that_ends_after_another_run_was_selected_shows_with_its_own_run_only() {
+        let mut history = History::default();
+        history.loaded(vec![info(2), info(1)]);
+        assert!(history.start_export().is_some());
+        history.select(1);
+        // One file at a time.
+        assert!(history.view(None).export_busy);
+        assert!(history.start_export().is_none());
+        history.exported(Ok("Saved".to_owned()));
+        let view = history.view(None);
+        assert!(!view.export_busy && !view.export_ok);
+        assert_eq!(view.export_message, "");
+        assert!(history.start_export().is_some());
     }
 
     #[test]

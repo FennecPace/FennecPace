@@ -615,11 +615,9 @@ impl super::App {
 
     /// The setting "Send speed to a watch" was switched.
     pub(super) fn switch_foot_pod(&mut self, on: bool) {
-        if !self.foot_pod.available() || self.settings.foot_pod == on {
-            return;
+        if self.foot_pod.available() {
+            self.change_settings(|s| s.foot_pod = on);
         }
-        self.settings.foot_pod = on;
-        self.save();
     }
 
     /// The button beside the status: ask the platform again.

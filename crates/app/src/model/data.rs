@@ -10,41 +10,16 @@
 //!
 //! On the desktop the system's file dialog picks the file, from anywhere. Where no dialog can be
 //! opened, the user picks in the app itself: the driver lists the data files it finds
-//! ([`ImportChoices`]), the app shows them newest first (name, date in local time, size) and
+//! ([`FileChoices`]), the app shows them newest first (name, date in local time, size) and
 //! the user chooses one or cancels; an empty list says where the app looked. The chosen file
 //! then goes through the same check as any picked file. A file that went away or cannot be
 //! read between the list and the choice fails that check with its reason.
 
 use std::path::PathBuf;
 
-use fennecpace_core::session::UnixMillis;
-
-use super::local_time::{self, UtcOffset};
-use super::view::{DataView, ImportFileRow};
-
-/// A data file found for the app's own chooser.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImportFile {
-    /// Where it is.
-    pub path: PathBuf,
-    /// Its file name, as shown.
-    pub name: String,
-    /// When it was last written, if the system tells.
-    pub modified: Option<UnixMillis>,
-    /// The offset of local time at `modified`, for its date.
-    pub utc_offset: Option<UtcOffset>,
-    /// Its size.
-    pub bytes: u64,
-}
-
-/// What the desktop's chooser offers: the data files found and the folders looked in.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ImportChoices {
-    /// The files, in any order (shown newest first).
-    pub files: Vec<ImportFile>,
-    /// The folders that were looked in, as shown.
-    pub folders: Vec<String>,
-}
+use super::found_files::{FileChoices, FoundFile, READING, WRITING};
+use super::text::counted;
+use super::view::DataView;
 
 /// What a checked data file holds, for the confirmation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,16 +48,16 @@ enum Stage {
     /// driver checks it.
     Finding,
     /// The user chooses a file from the list (desktop), newest first.
-    Choose(ImportChoices),
+    Choose(FileChoices),
     /// A checked file waits for the user's answer.
     Confirm(Preview),
     /// The driver applies the confirmed file.
     Applying,
 }
 
-/// Why an import is refused now.
-pub const REFUSED: &str = "Disconnect the treadmill first: data cannot be imported while a \
-                           treadmill is connected or a run is open.";
+/// Why an import is refused now, and the way out. It also stands without a title.
+pub const REFUSED: &str = "A treadmill is connected. Open Devices, press Disconnect, then try \
+                           again.";
 
 /// Export and import of the user's data.
 #[derive(Debug, Clone, Default)]
@@ -167,16 +142,11 @@ impl DataTransfer {
 
     /// The driver listed the data files for the app's own chooser: they are shown, newest
     /// first, for the user to choose from.
-    pub fn choices(&mut self, mut choices: ImportChoices) {
+    pub fn choices(&mut self, mut choices: FileChoices) {
         if self.stage != Stage::Finding {
             return;
         }
-        choices.files.sort_by(|a, b| {
-            // Newest first; a file without a time last; then by name.
-            b.modified
-                .cmp(&a.modified)
-                .then_with(|| a.name.cmp(&b.name))
-        });
+        choices.newest_first();
         self.stage = Stage::Choose(choices);
     }
 
@@ -186,8 +156,7 @@ impl DataTransfer {
         let Stage::Choose(choices) = &self.stage else {
             return None;
         };
-        let file = choices.files.get(usize::try_from(index).ok()?)?;
-        let chosen = (file.path.clone(), file.path.display().to_string());
+        let chosen = choices.chosen(index)?;
         self.stage = Stage::Finding;
         Some(chosen)
     }
@@ -278,8 +247,8 @@ impl DataTransfer {
                 Stage::Idle | Stage::Confirm(_) | Stage::Choose(_)
             ),
             busy_text: match self.stage {
-                Stage::Exporting => "Writing the file…".to_owned(),
-                Stage::Finding => "Reading the file…".to_owned(),
+                Stage::Exporting => WRITING.to_owned(),
+                Stage::Finding => READING.to_owned(),
                 Stage::Applying => "Importing…".to_owned(),
                 Stage::Idle | Stage::Confirm(_) | Stage::Choose(_) => String::new(),
             },
@@ -292,11 +261,10 @@ impl DataTransfer {
                 .is_some_and(|p| p.scope == crate::backup::Scope::SettingsAndWorkouts),
             choose_open: choose.is_some(),
             choose_files: choose
-                .map(|c| c.files.iter().map(file_row).collect())
+                .map(|c| c.files.iter().map(FoundFile::row).collect())
                 .unwrap_or_default(),
             choose_empty: choose
-                .filter(|c| c.files.is_empty())
-                .map(|c| empty_text(&c.folders))
+                .map(|c| c.empty_text("data", "fennecpace-data-….json"))
                 .unwrap_or_default(),
         }
     }
@@ -308,58 +276,8 @@ fn confirm_counts(preview: &Preview) -> String {
         crate::backup::Scope::Everything => {
             crate::backup::counts(preview.workouts, preview.devices, preview.runs)
         }
-        crate::backup::Scope::SettingsAndWorkouts => match preview.workouts {
-            1 => "1 workout".to_owned(),
-            n => format!("{n} workouts"),
-        },
-    }
-}
-
-/// A row of the chooser: the file name, and its date in local time and size.
-fn file_row(file: &ImportFile) -> ImportFileRow {
-    let size = size_text(file.bytes);
-    let detail = match file.modified {
-        Some(at) => {
-            let c = local_time::civil(at, file.utc_offset);
-            format!(
-                "{} {:02}:{:02} · {size}",
-                local_time::date(at, file.utc_offset),
-                c.hour,
-                c.minute
-            )
+        crate::backup::Scope::SettingsAndWorkouts => {
+            counted(preview.workouts, "workout", "workouts")
         }
-        None => size,
-    };
-    ImportFileRow {
-        name: file.name.clone(),
-        detail,
-    }
-}
-
-/// "840 kB", "2.3 MB", "120 MB": a size as the chooser shows it.
-#[must_use]
-pub fn size_text(bytes: u64) -> String {
-    const KB: u64 = 1000;
-    const MB: u64 = 1000 * KB;
-    if bytes < MB {
-        format!("{} kB", bytes.div_ceil(KB))
-    } else if bytes < 10 * MB {
-        // One decimal, rounded.
-        let tenths = (bytes + MB / 20) / (MB / 10);
-        format!("{}.{} MB", tenths / 10, tenths % 10)
-    } else {
-        format!("{} MB", (bytes + MB / 2) / MB)
-    }
-}
-
-/// What the chooser says when it found no data file: where it looked.
-fn empty_text(folders: &[String]) -> String {
-    if folders.is_empty() {
-        "No data file found.".to_owned()
-    } else {
-        format!(
-            "No data file found. FennecPace looked for fennecpace-data-….json in {}.",
-            folders.join(" and ")
-        )
     }
 }

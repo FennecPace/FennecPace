@@ -300,6 +300,9 @@ pub struct ConnectionView {
     /// Shown when the device list is empty, e.g. "Bluetooth is off". Empty: the default text.
     pub scan_message: String,
     pub devices: Vec<Device>,
+    /// Whether the list holds a real treadmill, a real heart-rate sensor.
+    pub has_treadmill: bool,
+    pub has_sensor: bool,
     /// Feature `heart-rate-sensor`: the Devices page lists heart-rate sensors.
     pub hr_sensors_enabled: bool,
     pub simulator_enabled: bool,
@@ -832,12 +835,6 @@ pub struct FinishedView {
     pub belt_may_move: bool,
     /// The run's figures, laps and chart: what the History shows for it.
     pub detail: RunDetail,
-    /// The planned profile of the workout that was run; empty after a free run.
-    pub plan: Vec<ProfileBar>,
-    /// Fastest planned belt speed, 0.01 km/h: the scale of `plan`.
-    pub plan_peak: i32,
-    /// How far the plan was run, in words; "" after a free run.
-    pub plan_note: String,
 }
 
 /// `RunDetail`.
@@ -1011,6 +1008,25 @@ pub struct VoiceMessage {
     pub on: bool,
 }
 
+/// `StepRoom`: whether a stepper's value can go down and up from where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `StepRoom` in ui/types.slint")]
+pub struct StepRoom {
+    pub lower: bool,
+    pub raise: bool,
+}
+
+impl StepRoom {
+    /// The room of `value` inside `range`, both ends included.
+    #[must_use]
+    pub fn of<T: PartialOrd>(value: &T, range: &(T, T)) -> Self {
+        Self {
+            lower: *value > range.0,
+            raise: *value < range.1,
+        }
+    }
+}
+
 /// The `Settings` global.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[allow(missing_docs, reason = "fields mirror the `Settings` global")]
@@ -1018,8 +1034,7 @@ pub struct SettingsView {
     pub units: Units,
     pub auto_lap: AutoLapChoice,
     pub auto_lap_custom_m: i32,
-    pub auto_lap_can_lower: bool,
-    pub auto_lap_can_raise: bool,
+    pub auto_lap_room: StepRoom,
     pub lap_sound: bool,
     pub auto_lap_in_workouts: bool,
     pub countdown_beeps: bool,
@@ -1032,8 +1047,7 @@ pub struct SettingsView {
     pub gentle_stop: bool,
     /// The speed the gentle stop slows to, 0.01 km/h, and whether it can go down / up.
     pub gentle_stop_speed: i32,
-    pub gentle_stop_can_lower: bool,
-    pub gentle_stop_can_raise: bool,
+    pub gentle_stop_room: StepRoom,
     /// "Ramp lead" on the Treadmill tab of Settings.
     pub ramp_lead: bool,
     pub export_fit_on_finish: bool,
@@ -1044,7 +1058,11 @@ pub struct SettingsView {
     pub zwo_pace: String,
     pub density: Density,
     pub cap_speed: i32,
+    pub cap_speed_room: StepRoom,
     pub cap_incline: i32,
+    pub cap_incline_room: StepRoom,
+    pub hr_max_room: StepRoom,
+    pub threshold_hr_room: StepRoom,
     pub ramp_rate: i32,
     /// Place of the ramp rate in `RampPreset::ALL`; -1 for a custom rate (a rate equal to a
     /// preset is that preset).
@@ -1092,9 +1110,7 @@ pub struct SettingsView {
     pub ramp_rate_text: String,
     /// Its number alone ("1.0", "0.62"), put into the stepper's field for typing.
     pub ramp_rate_number: String,
-    /// The custom ramp rate stepper can go down / up (not at 0.1 / 3.0 km/h per second).
-    pub ramp_can_lower: bool,
-    pub ramp_can_raise: bool,
+    pub ramp_room: StepRoom,
     /// The platform can speak; without it the switch shows as unavailable.
     pub voice_available: bool,
     /// Without speech: why, in plain words (what to install, or "Not available on this device
@@ -1430,8 +1446,6 @@ pub struct WorkoutShareView {
     pub choose_empty: String,
     /// The import sheet.
     pub review_open: bool,
-    /// The file, as shown.
-    pub review_file: String,
     /// The sheet's text: where the workouts come from and what the import does.
     pub review_text: String,
     pub rows: Vec<ShareRow>,
@@ -1616,6 +1630,8 @@ pub struct TransferView {
     pub receive_have: i32,
     pub receive_count: i32,
     /// About the last link, or why nothing was received.
+    /// The title over the reason, while nothing was received.
+    pub receive_title: String,
     pub receive_message: String,
 }
 

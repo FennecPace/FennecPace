@@ -102,15 +102,7 @@ fn files() -> Files {
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "fennecpace-voices-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("dir");
-    dir
+    crate::test_dir::temp_dir(&format!("voices-{tag}"))
 }
 
 fn client(base: &str) -> Client {

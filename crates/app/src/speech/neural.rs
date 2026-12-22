@@ -361,20 +361,18 @@ impl Engine for ModelEngine {
         let Some((_, synth)) = self.synth.as_mut() else {
             return self.fall_back(text, "the built-in voice is not loaded".to_owned());
         };
-        match synth.synth(text) {
-            Ok(samples) => {
-                if self.shared.latest.load(Ordering::Acquire) != epoch {
-                    // A newer sentence or a stop came in while this one was made.
-                    return Ok(());
-                }
-                let volume = volume_of(self.shared.volume.load(Ordering::Relaxed));
-                let rate = synth.rate();
-                match self.sink.play(samples, rate, volume) {
-                    Ok(()) => Ok(()),
-                    Err(why) => self.fall_back(text, why),
-                }
+        // A newer sentence or a stop came in while this one was made: nobody says it any more.
+        let overtaken = || self.shared.latest.load(Ordering::Acquire) != epoch;
+        let said = synth.synth(text).and_then(|samples| {
+            if overtaken() {
+                return Ok(());
             }
-            Err(why) => self.fall_back(text, why),
+            let volume = volume_of(self.shared.volume.load(Ordering::Relaxed));
+            self.sink.play(samples, synth.rate(), volume)
+        });
+        match said {
+            Err(why) if !overtaken() => self.fall_back(text, why),
+            said => said,
         }
     }
 

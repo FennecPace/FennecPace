@@ -6,7 +6,10 @@
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
 import { Capabilities, ControlResult, DespiteRefusal, Device, DeviceKind, DeviceStatus, LinkState, ScanState, Support } from "../types.slint";
-import { Banner, Button, ButtonKind, ButtonSize, Chip, ChipSlot, IconName, KeyValue, ListRow, ListRowStyle, PageHeader, Panel, ScrollColumn, SectionLabel, Small, Switch, Tone } from "../components/kit.slint";
+import {
+    Banner, Button, ButtonKind, ButtonSize, Chip, ChipSlot, IconName, KeyValue, ListRow, ListRowStyle, PageHeader,
+    Panel, ScrollColumn, SectionLabel, Small, Switch, Tone, ConfirmButton, SmallButton,
+} from "../components/kit.slint";
 import { Watch, WatchTone } from "../types.slint";
 
 // Status of a device as a chip: text and tone. Available devices show no chip.
@@ -100,9 +103,8 @@ component DeviceCard inherits ListRow {
         widest: StatusWidest.device;
     }
 
-    if root.saved: Button {
+    if root.saved: SmallButton {
         width: root.forget-width;
-        size: ButtonSize.small;
         enabled: root.idle;
         text: "Forget";
         label: "Forget " + root.title;
@@ -111,11 +113,10 @@ component DeviceCard inherits ListRow {
         }
     }
 
-    if root.idle: Button {
+    if root.idle: SmallButton {
         min-width: root.stacked ? 0 : root.action-width;
         max-width: root.stacked ? 100000px : root.action-width;
         fill: root.stacked;
-        size: ButtonSize.small;
         text: root.status == DeviceStatus.failed ? "Retry" : "Connect";
         label: (root.status == DeviceStatus.failed ? "Retry " : "Connect ") + root.title;
         clicked => {
@@ -125,12 +126,11 @@ component DeviceCard inherits ListRow {
 
     // Connecting: the same slot cancels it. During a run's reconnect the button is hidden and
     // its slot stays, so nothing moves and nothing dead is on offer.
-    if DeviceText.linked(root.status) || root.connecting: Button {
+    if DeviceText.linked(root.status) || root.connecting: SmallButton {
         visible: root.status != DeviceStatus.reconnecting;
         min-width: root.stacked ? 0 : root.action-width;
         max-width: root.stacked ? 100000px : root.action-width;
         fill: root.stacked;
-        size: ButtonSize.small;
         enabled: root.status != DeviceStatus.reconnecting;
         text: root.connecting ? "Cancel" : "Disconnect";
         label: (root.connecting ? "Stop connecting " : "Disconnect ") + root.title;
@@ -264,6 +264,7 @@ component TreadmillPanel inherits Panel {
     callback cancel-wanted();
 
     property <length> action-width: (Theme.dense ? Theme.height-sm * 3.75 : Theme.height-sm * 2.75);
+    // Connected but not in control still runs: data only, targets set on the console.
     property <bool> linked: root.link == LinkState.in-control || root.link == LinkState.connected;
     property <bool> in-control: root.link == LinkState.in-control;
     property <bool> speed-ok: root.in-control && root.caps.speed-target == Support.yes;
@@ -271,11 +272,7 @@ component TreadmillPanel inherits Panel {
     property <bool> despite: root.despite-refusal == DespiteRefusal.allowed;
     property <bool> control-failed: root.control-result == ControlResult.refused || root.control-result == ControlResult.timed-out;
 
-    property <string> link-text: root.link == LinkState.in-control ? "In control"
-        : root.link == LinkState.connected ? "Connected"
-        : root.link == LinkState.connecting ? "Connecting"
-        : root.link == LinkState.lost ? "Link lost"
-        : "Not connected";
+    property <string> link-text: Format.link(root.link);
 
     property <string> mode-title: root.link == LinkState.connecting ? "Connecting"
         : root.link == LinkState.lost ? "Link lost"
@@ -363,10 +360,9 @@ component TreadmillPanel inherits Panel {
                 }
             }
 
-            if root.linked && root.control-failed: Button {
+            if root.linked && root.control-failed: SmallButton {
                 width: parent.width;
                 height: parent.height;
-                size: ButtonSize.small;
                 text: root.despite ? "Withdraw" : "Ask again";
                 label: root.despite ? "Do not allow commands without control" : "Request control again";
                 clicked => {
@@ -411,14 +407,12 @@ component TreadmillPanel inherits Panel {
                 }
             }
 
-            Button {
+            ConfirmButton {
                 row: 0;
                 col: root.buttons-stacked ? 0 : 1;
                 size: root.next-size;
-                fill: true;
                 text: root.wanted-workout != "" ? "Start workout" : "Start free run";
                 caption: root.wanted-workout;
-                kind: ButtonKind.primary;
                 enabled: root.linked;
                 clicked => {
                     if root.wanted-workout != "" {
@@ -488,11 +482,10 @@ component CheckPanel inherits Panel {
                 stacked: root.stacked;
                 trailing-width: root.action-width;
 
-                Button {
+                SmallButton {
                     min-width: root.stacked ? 0 : root.action-width;
                     max-width: root.stacked ? 100000px : root.action-width;
                     fill: root.stacked;
-                    size: ButtonSize.small;
                     text: "Test";
                     label: "Test " + d.name;
                     clicked => {
@@ -508,11 +501,10 @@ component CheckPanel inherits Panel {
             stacked: root.stacked;
             trailing-width: root.action-width;
 
-            Button {
+            SmallButton {
                 min-width: root.stacked ? 0 : root.action-width;
                 max-width: root.stacked ? 100000px : root.action-width;
                 fill: root.stacked;
-                size: ButtonSize.small;
                 text: "Test";
                 label: "Test the simulated treadmill";
                 clicked => {
@@ -780,6 +772,8 @@ export component DevicesPage inherits Rectangle {
     in property <ScanState> scan-state;
     // Why the scan cannot run or found nothing when the host knows ("Bluetooth is off").
     in property <string> scan-message;
+    in property <bool> has-treadmill: true;
+    in property <bool> has-sensor: true;
     in property <[Device]> devices;
     // Feature `heart-rate-sensor`: list heart-rate sensors.
     in property <bool> hr-sensors-enabled: true;
@@ -798,7 +792,6 @@ export component DevicesPage inherits Rectangle {
     callback withdraw-despite-refusal();
     // Feature `machine-check`: offer "Check my treadmill".
     in property <bool> check-enabled;
-    // The machine the simulator stands for, see `CheckPanel`.
 
     // Check the device with this id ("simulator" for the simulator).
     callback check(string);
@@ -826,42 +819,13 @@ export component DevicesPage inherits Rectangle {
     // display only: commands use what the machine reports on the link.
     property <bool> caps-from-last: !root.capabilities.known && root.last-machine.known;
     property <Capabilities> shown-caps: root.caps-from-last ? root.last-machine : root.capabilities;
-    property <bool> linked: root.link == LinkState.in-control || root.link == LinkState.connected;
     // Connected but not in control still runs: data only, targets set on the console.
-    property <bool> can-run: root.linked;
-    property <string> link-text: root.link == LinkState.in-control ? "In control"
-        : root.link == LinkState.connected ? "Connected"
-        : root.link == LinkState.connecting ? "Connecting"
-        : root.link == LinkState.lost ? "Link lost"
-        : "Not connected";
-
-    // Whether the scan found a device of this kind, simulated ones aside (Slint has no filter; the first 16 entries
-    // are checked, more than that is not expected from one scan).
-    pure function has-kind(k: DeviceKind) -> bool {
-        (root.devices.length > 0 && root.devices[0].kind == k && !root.devices[0].simulated)
-            || (root.devices.length > 1 && root.devices[1].kind == k && !root.devices[1].simulated)
-            || (root.devices.length > 2 && root.devices[2].kind == k && !root.devices[2].simulated)
-            || (root.devices.length > 3 && root.devices[3].kind == k && !root.devices[3].simulated)
-            || (root.devices.length > 4 && root.devices[4].kind == k && !root.devices[4].simulated)
-            || (root.devices.length > 5 && root.devices[5].kind == k && !root.devices[5].simulated)
-            || (root.devices.length > 6 && root.devices[6].kind == k && !root.devices[6].simulated)
-            || (root.devices.length > 7 && root.devices[7].kind == k && !root.devices[7].simulated)
-            || (root.devices.length > 8 && root.devices[8].kind == k && !root.devices[8].simulated)
-            || (root.devices.length > 9 && root.devices[9].kind == k && !root.devices[9].simulated)
-            || (root.devices.length > 10 && root.devices[10].kind == k && !root.devices[10].simulated)
-            || (root.devices.length > 11 && root.devices[11].kind == k && !root.devices[11].simulated)
-            || (root.devices.length > 12 && root.devices[12].kind == k && !root.devices[12].simulated)
-            || (root.devices.length > 13 && root.devices[13].kind == k && !root.devices[13].simulated)
-            || (root.devices.length > 14 && root.devices[14].kind == k && !root.devices[14].simulated)
-            || (root.devices.length > 15 && root.devices[15].kind == k && !root.devices[15].simulated)
-    }
+    property <bool> linked: root.link == LinkState.in-control || root.link == LinkState.connected;
+    property <string> link-text: Format.link(root.link);
 
     // ------------------------------------------------------------------ geometry
 
-    // From the window width, not from this element (that would loop through the layout).
-    property <length> page-width: root.compact ? Theme.window-width
-        : Theme.window-width - (Theme.window-width < Theme.rail-breakpoint ? Theme.rail-width : Theme.sidebar-width);
-    property <length> content-w: root.page-width - 2 * Theme.space-page;
+    property <length> content-w: Theme.page-width - 2 * Theme.space-page;
     property <length> list-w: max(Theme.reading-width / 2, min(Theme.reading-width, root.content-w * 0.45));
     property <length> details-w: root.content-w - root.list-w - Theme.space-lg;
     // Two columns of key-value lines and feature rows when the panel is wide enough.
@@ -920,8 +884,8 @@ export component DevicesPage inherits Rectangle {
                         // Less the panel's padding.
                         column-width: root.list-w - 2 * Theme.inset;
                         scanning: root.scanning;
-                        has-treadmill: root.has-kind(DeviceKind.treadmill);
-                        has-sensor: root.has-kind(DeviceKind.heart-rate);
+                        has-treadmill: root.has-treadmill;
+                        has-sensor: root.has-sensor;
                         sensors: root.hr-sensors-enabled;
                         simulator: root.simulator-enabled;
                         simulator-status: root.simulator-status;
@@ -985,7 +949,7 @@ export component DevicesPage inherits Rectangle {
 
                 if root.check-enabled: check := CheckPanel {
                     devices: root.devices;
-                    empty: !root.has-kind(DeviceKind.treadmill) && !root.simulator-enabled;
+                    empty: !root.has-treadmill && !root.simulator-enabled;
                     simulator: root.simulator-enabled;
                     narrow: root.details-w / Theme.zoom < 480px;
                     check(id) => {
@@ -1023,9 +987,8 @@ export component DevicesPage inherits Rectangle {
                 alignment: center;
 
                 // One width for both texts.
-                Button {
+                SmallButton {
                     width: 7 * Theme.font-lead;
-                    size: ButtonSize.small;
                     text: root.scanning ? "Stop scan" : "Scan";
                     label: root.scanning ? "Stop scan" : "Scan for devices";
                     kind: root.linked || root.scanning ? ButtonKind.secondary : ButtonKind.primary;
@@ -1052,11 +1015,11 @@ export component DevicesPage inherits Rectangle {
             DeviceSections {
                 devices: root.devices;
                 // Less the page's sides.
-                column-width: root.page-width - 2 * Theme.space-page;
+                column-width: Theme.page-width - 2 * Theme.space-page;
                 scan-note: true;
                 scanning: root.scanning;
-                has-treadmill: root.has-kind(DeviceKind.treadmill);
-                has-sensor: root.has-kind(DeviceKind.heart-rate);
+                has-treadmill: root.has-treadmill;
+                has-sensor: root.has-sensor;
                 sensors: root.hr-sensors-enabled;
                 simulator: root.simulator-enabled;
                 simulator-status: root.simulator-status;
@@ -1083,7 +1046,7 @@ export component DevicesPage inherits Rectangle {
 
             if root.check-enabled: phone-check := CheckPanel {
                 devices: root.devices;
-                empty: !root.has-kind(DeviceKind.treadmill) && !root.simulator-enabled;
+                empty: !root.has-treadmill && !root.simulator-enabled;
                 simulator: root.simulator-enabled;
                 check(id) => {
                     root.check(id);
@@ -1133,12 +1096,10 @@ export component DevicesPage inherits Rectangle {
                 }
             }
 
-            Button {
-                fill: true;
+            ConfirmButton {
                 text: root.wanted-workout != "" ? "Start workout" : "Start free run";
                 caption: root.wanted-workout;
-                kind: ButtonKind.primary;
-                enabled: root.can-run;
+                enabled: root.linked;
                 clicked => {
                     if root.wanted-workout != "" {
                         root.start-workout();

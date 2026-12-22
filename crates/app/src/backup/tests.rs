@@ -16,15 +16,8 @@ use crate::model::saved::Learned;
 use crate::model::types::{FoundKind, Units};
 use crate::persist::FILE_NAME;
 
-/// A fresh directory under the system temp dir.
 fn temp_dir() -> PathBuf {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static COUNTER: AtomicU32 = AtomicU32::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("fennecpace-backup-{}-{n}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("temp dir");
-    dir
+    crate::test_dir::temp_dir("backup")
 }
 
 /// 2026-12-09 07:30:15 UTC.

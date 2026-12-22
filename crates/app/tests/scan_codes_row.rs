@@ -11,31 +11,19 @@
     reason = "test code: a failed expectation is a failed test"
 )]
 
+mod support;
+
 use std::cell::Cell;
 use std::rc::Rc;
 
 use fennecpace::ui::{AppWindow, Nav, Page, PhoneTransfer, Settings, Theme, TransferReceive};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, WindowAdapter};
 use slint::{ComponentHandle, LogicalSize};
+use support::render::{Headless, settle};
 
 /// A phone held upright and a desktop window.
 const SIZES: [(u32, u32, bool); 2] = [(360, 780, true), (1545, 1100, false)];
-
-struct Headless(Rc<MinimalSoftwareWindow>);
-
-impl Platform for Headless {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(Rc::clone(&self.0) as Rc<dyn WindowAdapter>)
-    }
-}
-
-fn settle() {
-    for _ in 0..3 {
-        slint::platform::update_timers_and_animations();
-    }
-}
 
 fn buttons(app: &AppWindow, label: &str) -> Vec<ElementHandle> {
     ElementHandle::find_by_accessible_label(app, label)

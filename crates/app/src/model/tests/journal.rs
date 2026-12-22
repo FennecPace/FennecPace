@@ -11,7 +11,7 @@ use fennecpace_scan::runlog::{
 };
 use fennecpace_sim::SimConfig;
 
-use super::{Rig, secs};
+use super::{Rig, model_sources, secs};
 use crate::model::saved::{Learned, SavedDevice, SavedDevices};
 use crate::model::settings::Settings;
 use crate::model::view::{LogStatus, RunMode, View};
@@ -1044,8 +1044,13 @@ fn the_session_log_only_observes() {
         }
     }
 
-    // Every call into the journal from the model passes `&` arguments only.
-    let model = std::fs::read_to_string(src.join("model").join("mod.rs")).expect("readable");
+    // Every call into the journal from the model passes `&` arguments only. The notes of the
+    // device transfer are left out: `Journal::transfer` takes one text and nothing else.
+    let model: String = model_sources()
+        .into_iter()
+        .filter(|(path, _)| !path.ends_with("journal.rs"))
+        .map(|(_, text)| text)
+        .collect();
     let mut calls = 0;
     for (at, _) in model.match_indices("journal") {
         let rest = model[at + "journal".len()..].trim_start();
@@ -1059,6 +1064,9 @@ fn the_session_log_only_observes() {
         let Some(arguments) = rest[name.len()..].strip_prefix('(') else {
             continue;
         };
+        if name == "transfer" {
+            continue;
+        }
         calls += 1;
         let mut depth = 0_i32;
         let mut argument = String::new();

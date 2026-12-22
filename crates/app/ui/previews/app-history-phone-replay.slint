@@ -1,0 +1,21 @@
+// Preview only: the replay of a run over the History page, phone.
+
+import { History, Nav } from "../globals.slint";
+import { Page } from "../types.slint";
+import { Theme } from "../theme/tokens.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.history;
+        History.replay = { open: true, rate: 100, at-ms: 300000, end-s: 1800, distance-m: 830, speed: 1000, hr: 141 };
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

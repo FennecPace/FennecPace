@@ -283,8 +283,10 @@ fn pictures_of_the_help_page() {
         status: DeviceStatus::Available,
         ..Device::default()
     }])));
+    connection.set_has_treadmill(true);
     camera.take("devices", (PHONE.0, 1010, PHONE.2));
     connection.set_devices(found);
+    connection.set_has_treadmill(false);
     connection.set_simulator_enabled(true);
     check.invoke_check_device("simulator".into());
     camera.until("the question before the belt moves", |w| {

@@ -2,7 +2,7 @@
 // from the Cargo workspace (crates/app-android) with cargo-ndk.
 //
 // Gradle properties (all optional; CI sets them from packaging/version.sh):
-//   fennecpace.versionName  shown version, e.g. 0.2.0 or 0.2.0-dev.1a2b3c4d   (default 0.0.0-local)
+//   fennecpace.versionName  shown version, e.g. 0.4.2 or 0.4.2-pre.3.g1a2b3c4d  (default 0.0.0-local)
 //   fennecpace.versionCode  Android version code, see android/README.md       (default 1)
 // Every build is the same app (io.fennecpace.app, "FennecPace"): a development build installs
 // over a release and a release over a development build, so a phone holds one FennecPace.

@@ -1,5 +1,5 @@
 // Workout files in the workout library (feature `workout-sharing`): the sheet that lists the
-// workouts of a file before they are imported, the desktop's chooser of the file, and the
+// workouts of a file before they are imported, and the
 // export sheet that asks for the kind of file (only with `.zwo` files switched on).
 //
 // Import sheet (also for workouts received in codes of the device transfer): one card per
@@ -16,10 +16,10 @@
 
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
-import { ImportFileRow, ShareRow } from "../globals.slint";
+import { ShareRow } from "../globals.slint";
 import {
-    Button, ButtonKind, ButtonSize, CheckBox, Choice, ListRow, ListView, Panel, ScrollColumn, Segmented, Sheet,
-    SheetOverlay, Small, Stepper, TextField,
+    ButtonSize, CheckBox, Choice, ListRow, PaceStepper, Panel, RaceNames, ScrollColumn, Segmented, Sheet,
+    SheetActions, SheetOverlay, Small, TextField,
 } from "../components/kit.slint";
 import { EditorText } from "workouts/editor-line.slint";
 
@@ -32,7 +32,6 @@ component ZwiftPaceRow {
     in property <string> unit;
     in property <string> note;
     in property <bool> error;
-    in property <bool> compact;
     callback set-race(int);
     callback step(int);
     callback typed(string);
@@ -53,10 +52,10 @@ component ZwiftPaceRow {
         spacing: Theme.space-sm;
 
         // Five names fit side by side only in the wide sheet.
-        if !root.compact: Segmented {
+        if !Theme.small: Segmented {
             label: "Zwift race distance";
             size: ButtonSize.small;
-            options: ["1 mile", "5 km", "10 km", "Half", "Marathon"];
+            options: RaceNames.short;
             selected: root.race;
             activated(i) => {
                 root.choose-race(i);
@@ -66,30 +65,26 @@ component ZwiftPaceRow {
         ListRow {
             min-height: self.preferred-height;
             title: "Zwift pace";
-            stacked: root.compact;
-            trailing-width: root.compact ? 0px : 240px * Theme.zoom;
+            stacked: Theme.small;
+            trailing-width: Theme.small ? 0px : 240px * Theme.zoom;
 
             VerticalLayout {
                 spacing: Theme.space-sm;
 
-                if root.compact: Choice {
+                if Theme.small: Choice {
                     label: "Zwift race distance";
-                    options: ["1 mile", "5 km", "10 km", "Half marathon", "Marathon"];
+                    options: RaceNames.full;
                     selected: root.race;
                     activated(i) => {
                         root.choose-race(i);
                     }
                 }
 
-                stepper := Stepper {
-                    size: ButtonSize.small;
+                stepper := PaceStepper {
                     label: "Zwift pace";
-                    editable: true;
-                    value: root.pace == "" ? "Not set" : root.pace + " " + root.unit;
-                    edit-text: root.pace;
+                    pace: root.pace;
                     unit: root.unit;
-                    value-color: root.pace == "" ? Theme.text-muted : Theme.speed-text;
-                    value-width: (root.compact ? root.width : 240px * Theme.zoom) - 2 * Theme.height-sm - 2 * Theme.gap;
+                    value-width: (Theme.small ? root.width : 240px * Theme.zoom) - 2 * Theme.height-sm - 2 * Theme.gap;
                     decrement => {
                         root.step(-1);
                     }
@@ -116,8 +111,7 @@ component ZwiftPaceRow {
 
 // "Export" with `.zwo` files switched on: the kind of file, what it means for the workout, and
 // the pace a `.zwo` file needs. From the History only a `.zwo` file is asked for: no choice.
-export component WorkoutFormatSheet inherits Rectangle {
-    in property <bool> compact;
+export component WorkoutFormatSheet inherits SheetOverlay {
     // What is exported: a name or a number of workouts.
     in property <string> what;
     in property <bool> zwo;
@@ -125,6 +119,8 @@ export component WorkoutFormatSheet inherits Rectangle {
     in property <bool> can-zwo;
     in property <string> note;
     in property <bool> can-export;
+    // The file is being written: the sheet stays as it is until that is done.
+    in property <bool> busy;
     in property <int> zwift-race;
     in property <string> zwift-pace;
     in property <string> zwift-pace-note;
@@ -146,82 +142,66 @@ export component WorkoutFormatSheet inherits Rectangle {
         root.confirm();
     }
 
-    SheetOverlay {
-        compact: root.compact;
-        margin: root.compact ? Theme.space-md : Theme.space-page;
-        max-sheet-width: 520px * Theme.zoom;
-        escaped => {
+    escaped => {
+        if (!root.busy) {
             root.cancel();
         }
+    }
 
-        Sheet {
-            title: "Export " + root.what;
+    Sheet {
+        title: "Export " + root.what;
 
-            if !root.only-zwo: Segmented {
-                label: "Kind of file";
-                options: ["Zwift", "FennecPace"];
-                selected: root.zwo ? 0 : 1;
-                enabled: root.can-zwo;
-                activated(i) => {
-                    root.set-zwo(i == 0);
-                }
+        if !root.only-zwo: Segmented {
+            label: "Kind of file";
+            options: ["FennecPace", "Zwift"];
+            selected: root.zwo ? 1 : 0;
+            enabled: root.can-zwo;
+            activated(i) => {
+                root.set-zwo(i == 1);
             }
+        }
 
-            if root.note != "": Small {
-                text: root.note;
-                color: Theme.text-secondary;
-                wrap: word-wrap;
+        if root.note != "": Small {
+            text: root.note;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+
+        if root.zwo: ZwiftPaceRow {
+            race: root.zwift-race;
+            pace: root.zwift-pace;
+            unit: root.pace-unit;
+            note: root.zwift-pace-note;
+            error: root.zwift-pace-error;
+            set-race(i) => {
+                root.set-zwift-race(i);
             }
-
-            if root.zwo: ZwiftPaceRow {
-                compact: root.compact;
-                race: root.zwift-race;
-                pace: root.zwift-pace;
-                unit: root.pace-unit;
-                note: root.zwift-pace-note;
-                error: root.zwift-pace-error;
-                set-race(i) => {
-                    root.set-zwift-race(i);
-                }
-                step(n) => {
-                    root.step-zwift-pace(n);
-                }
-                typed(t) => {
-                    root.type-zwift-pace(t);
-                }
-                edited(t) => {
-                    root.open-pace = t;
-                }
+            step(n) => {
+                root.step-zwift-pace(n);
             }
+            typed(t) => {
+                root.type-zwift-pace(t);
+            }
+            edited(t) => {
+                root.open-pace = t;
+            }
+        }
 
-            HorizontalLayout {
-                spacing: Theme.gap;
-
-                Button {
-                    text: "Cancel";
-                    fill: true;
-                    clicked => {
-                        root.cancel();
-                    }
-                }
-
-                Button {
-                    text: "Export";
-                    kind: ButtonKind.primary;
-                    fill: true;
-                    enabled: root.can-export || (root.can-zwo && root.zwo && root.open-pace != "");
-                    clicked => {
-                        root.finish();
-                    }
-                }
+        SheetActions {
+            cancel-enabled: !root.busy;
+            confirm-text: root.busy ? "Writing…" : "Export";
+            confirm-enabled: !root.busy && (root.can-export || (root.can-zwo && root.zwo && root.open-pace != ""));
+            cancel => {
+                root.cancel();
+            }
+            confirm => {
+                root.finish();
             }
         }
     }
 }
 
-export component WorkoutImportSheet inherits Rectangle {
-    in property <bool> compact;
-    in property <string> file;
+export component WorkoutImportSheet inherits SheetOverlay {
     // The sheet's text from the host (workouts from codes say that nothing else changes);
     // empty: the file's text.
     in property <string> text;
@@ -252,218 +232,120 @@ export component WorkoutImportSheet inherits Rectangle {
         root.confirm();
     }
 
-    SheetOverlay {
-        compact: root.compact;
-        margin: root.compact ? Theme.space-md : Theme.space-page;
-        max-sheet-width: 640px * Theme.zoom;
-        fill-height: root.compact || root.rows.length > 2;
-        escaped => {
-            root.cancel();
-        }
-
-        Sheet {
-            title: "Import workouts";
-            text: root.text != "" ? root.text : root.zwo ? "From " + root.file + ". It is added to your workouts and changes none of them." : "From " + root.file + ". Tick the workouts you want and check their names: an import only adds workouts, it never changes yours.";
-
-            if root.zwo: ZwiftPaceRow {
-                compact: root.compact;
-                race: root.zwift-race;
-                pace: root.zwift-pace;
-                unit: root.pace-unit;
-                note: root.zwift-pace-note;
-                error: root.zwift-pace-error;
-                set-race(i) => {
-                    root.set-zwift-race(i);
-                }
-                step(n) => {
-                    root.step-zwift-pace(n);
-                }
-                typed(t) => {
-                    root.type-zwift-pace(t);
-                }
-                edited(t) => {
-                    root.open-pace = t;
-                }
-            }
-
-            ScrollColumn {
-                vertical-stretch: 1;
-                min-height: 2 * Theme.row-height;
-                inner-spacing: Theme.gap;
-
-                for row[i] in root.rows: Panel {
-                    sunken: true;
-                    inner-spacing: Theme.space-xs;
-
-                    HorizontalLayout {
-                        spacing: Theme.space-sm;
-
-                        CheckBox {
-                            label: "Import " + row.original;
-                            checked: row.ticked;
-                            enabled: row.importable;
-                            toggled(on) => {
-                                root.set-ticked(i, on);
-                            }
-                        }
-
-                        VerticalLayout {
-                            alignment: center;
-
-                            TextField {
-                                label: "Name of " + row.original;
-                                value: row.name;
-                                placeholder: "Name";
-                                enabled: row.importable && row.ticked;
-                                invalid: row.name-error;
-                                size: ButtonSize.regular;
-                                edited(t) => {
-                                    root.rename(i, t);
-                                }
-                                committed(t) => {
-                                    root.rename(i, t);
-                                }
-                            }
-                        }
-                    }
-
-                    // Under the name: always one line high, so a note appearing never moves the
-                    // cards below.
-                    Small {
-                        text: row.name-note;
-                        color: row.name-error ? Theme.danger-text : Theme.primary-text;
-                        overflow: elide;
-                    }
-
-                    if row.importable: Small {
-                        text: EditorText.totals(row.duration-s, row.distance-m, row.peak-speed)
-                            + (row.peak-incline > 0 ? " · up to " + Format.incline(row.peak-incline) + " %" : "");
-                        color: Theme.text-secondary;
-                        wrap: word-wrap;
-                    }
-
-                    if row.note != "": Small {
-                        text: row.note;
-                        color: row.note-warning ? Theme.warning-text : Theme.text-secondary;
-                        wrap: word-wrap;
-                    }
-                }
-            }
-
-            // Phone: Import above Cancel, each the full width, so "Import 12 workouts" fits.
-            if !root.compact: HorizontalLayout {
-                spacing: Theme.gap;
-
-                Button {
-                    text: "Cancel";
-                    fill: true;
-                    clicked => {
-                        root.cancel();
-                    }
-                }
-
-                Button {
-                    text: root.confirm-text;
-                    kind: ButtonKind.primary;
-                    fill: true;
-                    enabled: root.can-confirm || (root.zwo && root.open-pace != "");
-                    clicked => {
-                        root.finish();
-                    }
-                }
-            }
-
-            if root.compact: Button {
-                text: root.confirm-text;
-                kind: ButtonKind.primary;
-                fill: true;
-                enabled: root.can-confirm || (root.zwo && root.open-pace != "");
-                clicked => {
-                    root.finish();
-                }
-            }
-
-            if root.compact: Button {
-                text: "Cancel";
-                fill: true;
-                clicked => {
-                    root.cancel();
-                }
-            }
-        }
+    max-sheet-width: 640px * Theme.zoom;
+    fill-height: Theme.small || root.rows.length > 2;
+    escaped => {
+        root.cancel();
     }
-}
 
-// The desktop's chooser of a workout file: the `*.fpworkouts` files in the folders exports go
-// to, newest first; with none, where the app looked. The list keeps one height for up to four
-// rows and scrolls beyond.
-export component WorkoutFileChooser inherits Rectangle {
-    in property <bool> compact;
-    in property <[ImportFileRow]> files;
-    in property <string> empty-text;
-    callback chosen(/* index */ int);
-    callback cancel();
+    Sheet {
+        title: "Import workouts";
+        text: root.text;
 
-    property <length> row-h: Theme.row-height + Theme.space-md;
-
-    SheetOverlay {
-        compact: root.compact;
-        margin: root.compact ? Theme.space-md : Theme.space-page;
-        max-sheet-width: 520px * Theme.zoom;
-        escaped => {
-            root.cancel();
+        if root.zwo: ZwiftPaceRow {
+            race: root.zwift-race;
+            pace: root.zwift-pace;
+            unit: root.pace-unit;
+            note: root.zwift-pace-note;
+            error: root.zwift-pace-error;
+            set-race(i) => {
+                root.set-zwift-race(i);
+            }
+            step(n) => {
+                root.step-zwift-pace(n);
+            }
+            typed(t) => {
+                root.type-zwift-pace(t);
+            }
+            edited(t) => {
+                root.open-pace = t;
+            }
         }
 
-        Sheet {
-            title: "Choose a workout file";
-            text: root.files.length > 0 ? "Newest first. Nothing is imported before you confirm." : "";
+        ScrollColumn {
+            vertical-stretch: 1;
+            min-height: 2 * Theme.row-height;
+            inner-spacing: Theme.gap;
 
-            if root.files.length == 0: Small {
-                text: root.empty-text;
-                color: Theme.text-secondary;
-                wrap: word-wrap;
-            }
+            for row[i] in root.rows: Panel {
+                sunken: true;
+                inner-spacing: Theme.space-xs;
 
-            if root.files.length > 0: ListView {
-                height: min(root.files.length, 4) * root.row-h;
-                accessible-label: "Workout files";
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
 
-                for file[i] in root.files: ListRow {
-                    height: root.row-h;
-                    title: file.name;
-                    subtitle: file.detail;
-                    subtitle-lines: 1;
-                    clickable: true;
-                    divider: i < root.files.length - 1;
-                    clicked => {
-                        root.chosen(i);
+                    CheckBox {
+                        label: "Import " + row.original;
+                        checked: row.ticked;
+                        enabled: row.importable;
+                        toggled(on) => {
+                            root.set-ticked(i, on);
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        TextField {
+                            label: "Name of " + row.original;
+                            value: row.name;
+                            placeholder: "Name";
+                            enabled: row.importable && row.ticked;
+                            invalid: row.name-error;
+                            size: ButtonSize.regular;
+                            edited(t) => {
+                                root.rename(i, t);
+                            }
+                            committed(t) => {
+                                root.rename(i, t);
+                            }
+                        }
                     }
                 }
-            }
 
-            Button {
-                text: "Cancel";
-                fill: true;
-                clicked => {
-                    root.cancel();
+                // Under the name: always one line high, so a note appearing never moves the
+                // cards below.
+                Small {
+                    text: row.name-note;
+                    color: row.name-error ? Theme.danger-text : Theme.primary-text;
+                    overflow: elide;
                 }
+
+                if row.importable: Small {
+                    text: EditorText.totals(row.duration-s, row.distance-m, row.peak-speed)
+                        + (row.peak-incline > 0 ? " · up to " + Format.incline(row.peak-incline) + " %" : "");
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                if row.note != "": Small {
+                    text: row.note;
+                    color: row.note-warning ? Theme.warning-text : Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // Phone: Import above Cancel, each the full width, so "Import 12 workouts" fits.
+        SheetActions {
+            stacked: Theme.small;
+            confirm-text: root.confirm-text;
+            confirm-enabled: root.can-confirm || (root.zwo && root.open-pace != "");
+            cancel => {
+                root.cancel();
+            }
+            confirm => {
+                root.finish();
             }
         }
     }
 }
 
 // While a workout file is written or read: a small sheet that says so.
-export component WorkoutFileBusy inherits Rectangle {
-    in property <bool> compact;
+export component WorkoutFileBusy inherits SheetOverlay {
     in property <string> text;
 
-    SheetOverlay {
-        compact: root.compact;
-        margin: root.compact ? Theme.space-md : Theme.space-page;
-        max-sheet-width: 420px * Theme.zoom;
-
-        Sheet {
-            title: root.text;
-        }
+    Sheet {
+        title: root.text;
     }
 }

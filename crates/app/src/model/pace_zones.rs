@@ -27,8 +27,10 @@
 //! used for the heart-rate zones' suggestion alone and never for the belt.
 
 use fennecpace_core::units::{Pace, Speed, div_km_per_mile, times_km_per_mile};
+use fennecpace_core::workout::model::{Step, Target};
 use fennecpace_core::workout::zones::{
-    PACE_BOUNDS, PaceRange, THRESHOLD_BOUNDS, ZoneId, ZoneKey, ZoneRef, default_range, suggest,
+    PACE_BOUNDS, PaceRange, THRESHOLD_BOUNDS, ThresholdOutOfRange, ZoneId, ZoneKey, ZoneRef,
+    default_range, suggest,
 };
 use serde::{Deserialize, Serialize};
 
@@ -88,8 +90,40 @@ const THRESHOLD_PACE_START: u16 = 420;
 const THRESHOLD_HR_START: u16 = 160;
 
 /// What is said when a typed threshold pace lies outside the accepted range.
-pub const THRESHOLD_PACE_REFUSED: &str =
-    "A threshold pace lies between 2:30 and 15:00 per kilometre. Nothing was changed.";
+#[must_use]
+pub fn threshold_pace_refused(units: Units) -> String {
+    format!(
+        "A threshold pace lies {}. Nothing was changed.",
+        between(THRESHOLD_BOUNDS, units)
+    )
+}
+
+/// "between 2:30 and 15:00 per kilometre": the fastest and the slowest pace of a range, in the
+/// units the user types a pace in.
+#[must_use]
+pub fn between((fastest, slowest): (u16, u16), units: Units) -> String {
+    let text = |secs| fields::pace_text(Pace::from_secs_per_km(secs), units);
+    let unit = match units {
+        Units::Metric => "kilometre",
+        Units::Imperial => "mile",
+    };
+    format!("between {} and {} per {unit}", text(fastest), text(slowest))
+}
+
+/// Gives every step that asks for a zone the speed `speed_of` has for it. A zone it does not
+/// know leaves the step at the speed it has.
+pub fn set_zone_speeds<'a>(
+    steps: impl IntoIterator<Item = &'a mut Step>,
+    speed_of: impl Fn(ZoneRef) -> Option<Speed>,
+) {
+    for step in steps {
+        if let Target::Zone { zone, speed } = &mut step.target
+            && let Some(current) = speed_of(*zone)
+        {
+            *speed = current;
+        }
+    }
+}
 
 /// One zone: its name and its range.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -491,10 +525,10 @@ impl PaceZones {
     ///
     /// # Errors
     ///
-    /// [`THRESHOLD_PACE_REFUSED`] for a pace outside the accepted range; nothing changes.
-    pub fn set_threshold_pace(&mut self, pace: Option<Pace>) -> Result<(), &'static str> {
-        if pace.is_some_and(|p| suggest(p).is_err()) {
-            return Err(THRESHOLD_PACE_REFUSED);
+    /// A pace outside the accepted range ([`threshold_pace_refused`] says so); nothing changes.
+    pub fn set_threshold_pace(&mut self, pace: Option<Pace>) -> Result<(), ThresholdOutOfRange> {
+        if let Some(pace) = pace {
+            let _zones = suggest(pace)?;
         }
         self.threshold_pace = pace;
         Ok(())
@@ -835,7 +869,7 @@ mod tests {
         for secs in [149, 901, 0, u16::MAX] {
             assert_eq!(
                 zones.set_threshold_pace(Some(Pace::from_secs_per_km(secs))),
-                Err(THRESHOLD_PACE_REFUSED),
+                Err(ThresholdOutOfRange),
                 "{secs}"
             );
             assert_eq!(zones.threshold_pace(), Some(Pace::from_secs_per_km(900)));

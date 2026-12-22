@@ -142,7 +142,7 @@ one works without it: open the file with FennecPace, or choose it with **Import 
 - These files hold no speeds, only shares of a race pace. Under **Zwift pace** choose a race distance (1 mile,
   5 km, 10 km, half marathon or marathon) and enter the pace your Zwift profile has for it, or every speed is
   off. The export and the import show it again, and you can change it there.
-- **Export** in the workouts then asks which kind of file you want: Zwift or FennecPace. A Zwift file holds one workout.
+- **Export** in the workouts then asks which kind of file you want: FennecPace or Zwift. A Zwift file holds one workout.
 - To run a done run again in Zwift, open it in the **History**, press **Export** and choose **Zwift workout**.
   The file holds what you really ran, not the plan: every speed you held, for as long as you held it, with its
   incline. It works for free runs too.

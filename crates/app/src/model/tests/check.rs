@@ -9,7 +9,7 @@ use fennecpace_scan::inspect::PACKET_LOG_LIMIT;
 use fennecpace_scan::sim::Profile;
 use fennecpace_sim::{BeltState, SimConfig, Support};
 
-use super::{Rig, inspect_simulator, secs};
+use super::{Rig, app_sources, inspect_simulator, model_sources, secs, speed_writes};
 use crate::model::check::{LISTEN, START_BUDGET};
 use crate::model::settings::Settings;
 use crate::model::types::SIMULATOR_KEY;
@@ -82,16 +82,6 @@ fn run_test(rig: &mut Rig, limit: Duration) {
         rig.advance(Duration::from_millis(100));
         left = left.saturating_sub(Duration::from_millis(100));
     }
-}
-
-fn speed_writes(writes: &[Request]) -> Vec<u16> {
-    writes
-        .iter()
-        .filter_map(|r| match r {
-            Request::SetTargetSpeed(speed) => Some(*speed),
-            _ => None,
-        })
-        .collect()
 }
 
 fn incline_writes(writes: &[Request]) -> Vec<i16> {
@@ -1086,7 +1076,7 @@ fn the_script_cannot_reach_the_belt_controller() {
     ] {
         assert!(!script.contains(&word), "check.rs names {word}");
     }
-    let model = source("src/model/mod.rs");
+    let model: String = model_sources().into_iter().map(|(_, text)| text).collect();
     let grants = ["Wish::Belt(ask) => self.", "ask_belt(ask)"].concat();
     assert_eq!(model.matches(&grants).count(), 1);
     assert_eq!(model.matches(&["fn ", "ask_belt("].concat()).count(), 1);
@@ -1101,26 +1091,7 @@ fn the_script_cannot_reach_the_belt_controller() {
 /// the consent that unlocks it, and the scanner is built without the feature that can make one.
 #[test]
 fn the_app_never_runs_the_scanners_control_test() {
-    fn sources(dir: &Path, out: &mut Vec<(String, String)>) {
-        for entry in std::fs::read_dir(dir).expect("src readable") {
-            let path = entry.expect("entry").path();
-            if path.is_dir() {
-                if path.file_name().is_some_and(|n| n == "tests") {
-                    continue;
-                }
-                sources(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                let text = std::fs::read_to_string(&path).expect("readable");
-                out.push((path.display().to_string(), text));
-            }
-        }
-    }
-    let mut files = Vec::new();
-    sources(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
-    );
-    assert!(files.len() > 5);
+    let files = app_sources();
     let banned = [
         ["Control", "Consent"].concat(),
         ["ask_", "consent"].concat(),

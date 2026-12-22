@@ -9,10 +9,11 @@
 
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
-import { CheckStage, CheckVerdict, CloseAsk, CloseConfirm, ConsoleAsk, DespiteRefusal, Fact, StepMark, TestRow } from "../types.slint";
+import { CheckStage, CheckVerdict, CloseConfirm, ConsoleAsk, DespiteRefusal, Fact, StepMark, TestRow } from "../types.slint";
 import {
-    Banner, Button, ButtonKind, ButtonSize, Chip, HoldStopButton, Icon, IconName, KeyValue, ListRow, PageHeader, Panel,
-    ProgressBar, Scrim, ScrollColumn, Sheet, Small, StatTile, Tone, ToneStyle,
+    Banner, Button, ButtonKind, Chip, CloseSheet, HoldStopButton, Icon, IconName, KeyValue, ListRow, PageCover,
+    PageHeader, Panel, ProgressBar, Scrim, ScrollColumn, Sheet, SheetOverlay, Small, StatTile, Tone, ToneStyle,
+    ConfirmButton, SmallButton,
 } from "../components/kit.slint";
 
 global CheckText {
@@ -133,41 +134,7 @@ component TestSteps inherits VerticalLayout {
     }
 }
 
-// The close sheet of a run, worded for the control test.
-component TestCloseSheet inherits Sheet {
-    in property <CloseConfirm> data;
-    callback confirm();
-    callback cancel();
-
-    property <bool> stop-and-quit: root.data.ask == CloseAsk.stop-and-quit;
-    property <string> cannot-send: (root.data.link-down
-        ? "The connection to the treadmill is lost, so nothing can be sent. "
-        : "This treadmill takes neither Stop nor a speed from FennecPace. ")
-        + "The belt keeps its speed. Stop it on the console or with the safety key.";
-
-    title: root.stop-and-quit ? "End the test and quit?"
-        : root.data.ask == CloseAsk.nothing-sent ? "Quit without stopping the belt?"
-        : "The belt may still be running";
-    text: root.data.ask == CloseAsk.quit-anyway ? root.cannot-send + " Confirm once more to quit."
-        : root.data.ask == CloseAsk.nothing-sent ? root.cannot-send
-        : "The belt is stopped, then FennecPace closes. If this treadmill cannot be stopped from the app, the belt is slowed to its lowest speed and you stop it on the console.";
-
-    Button {
-        text: root.stop-and-quit ? "End the test and quit"
-            : root.data.ask == CloseAsk.nothing-sent ? "Quit without stopping"
-            : "Quit anyway";
-        kind: root.stop-and-quit ? ButtonKind.primary : ButtonKind.secondary;
-        clicked => { root.confirm(); }
-    }
-
-    Button {
-        text: "Back to the test";
-        kind: root.stop-and-quit ? ButtonKind.secondary : ButtonKind.primary;
-        clicked => { root.cancel(); }
-    }
-}
-
-export component CheckScreen inherits Rectangle {
+export component CheckScreen inherits PageCover {
     in property <bool> compact;
 
     in property <CheckStage> stage;
@@ -249,14 +216,54 @@ export component CheckScreen inherits Rectangle {
     property <length> sheet-w: min(root.width - 2 * Theme.space-page, Theme.reading-width * 0.75);
     // The row with Stop during the test. Sheets never cover it.
     property <length> stop-row-h: Theme.height-lg;
-    property <length> sheet-area-h: root.testing ? root.height - root.stop-row-h - 2 * Theme.space-md : root.height;
+    property <length> sheet-area-h: root.height - root.stop-row-h - 2 * Theme.space-md;
 
-    background: Theme.background;
-    accessible-role: main;
+    // During the test the scope of the S key has the keyboard, over the question the sheet has it.
+    covered: root.testing || root.stage == CheckStage.test-confirm;
     accessible-label: "Check my treadmill";
 
-    // Takes every press that misses a control, so nothing under the screen is reached.
-    TouchArea { }
+    // True while S is held down (hold-to-stop from the keyboard), as on the run screen. A test
+    // that ends or begins starts without a hold.
+    property <bool> stop-key-held;
+    changed testing => {
+        root.stop-key-held = false;
+    }
+
+    // Takes the focus when the test begins; no button takes it while a run is open
+    // (`Theme.keyboard-nav`), so it keeps it.
+    if root.testing: FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        init => {
+            self.focus();
+        }
+
+        key-pressed(event) => {
+            if (event.text == "s" || event.text == "S") {
+                root.stop-key-held = true;
+                return accept;
+            }
+            reject
+        }
+
+        key-released(event) => {
+            if (event.text == "s" || event.text == "S") {
+                root.stop-key-held = false;
+                return accept;
+            }
+            reject
+        }
+
+        // A hold must not survive losing focus: the release would never arrive.
+        focus-changed-event => {
+            if (!self.has-focus) {
+                root.stop-key-held = false;
+            }
+        }
+    }
 
     VerticalLayout {
         padding-left: root.side;
@@ -396,9 +403,8 @@ export component CheckScreen inherits Rectangle {
                 }
 
                 // The sheet has its own button.
-                if root.test-simulated && root.test-sim-stop && !root.console-sheet: Button {
+                if root.test-simulated && root.test-sim-stop && !root.console-sheet: SmallButton {
                     fill: true;
-                    size: ButtonSize.small;
                     text: "Console: Stop";
                     label: "Press Stop on the simulated console";
                     clicked => {
@@ -578,9 +584,7 @@ export component CheckScreen inherits Rectangle {
                 }
             }
 
-            Button {
-                fill: true;
-                kind: ButtonKind.primary;
+            ConfirmButton {
                 text: root.exporting ? "Exporting…" : "Export report";
                 enabled: !root.exporting && root.stage == CheckStage.result;
                 clicked => {
@@ -613,17 +617,19 @@ export component CheckScreen inherits Rectangle {
         // Stop stays here from the first to the last moment of the test.
         if root.testing: HoldStopButton {
             height: root.stop-row-h;
-            text: root.stop-latched ? "Stop is held ready" : "Stop";
-            hint: root.stop-latched ? "use the console now" : "hold 1 s";
+            text: root.stop-latched ? "Stop is held ready" : root.test-stopping ? "Stopping" : "Stop";
+            hint: root.stop-latched ? "use the console now" : root.test-stopping ? "hold 1 s to ask again" : "hold 1 s";
+            busy: root.test-stopping;
+            key-held: root.stop-key-held;
             stop-requested => {
                 root.stop();
             }
         }
     }
 
-    // -------------------------------------------------------------- sheets
+    // -------------------------------------------------------------- sheets during the test
 
-    if root.stage == CheckStage.test-confirm || (root.testing && (root.close-confirm.visible || root.test-question || root.console-sheet)): Scrim {
+    if root.testing && (root.close-confirm.visible || root.test-question || root.console-sheet): Scrim {
         y: 0;
         height: root.sheet-area-h;
     }
@@ -632,40 +638,8 @@ export component CheckScreen inherits Rectangle {
         y: 0;
         height: root.sheet-area-h;
         alignment: root.compact ? end : center;
-        // During the test the sheet stands clear of the Stop row already.
-        padding-bottom: root.compact && !root.testing ? Theme.space-md : 0;
         padding-left: (root.width - root.sheet-w) / 2;
         padding-right: self.padding-left;
-
-        if root.stage == CheckStage.test-confirm: Sheet {
-            title: "Nobody on the belt!";
-            text: "The belt now starts, stops and changes speed on its own, within your limits. Nothing may lie on it either. Stay next to the treadmill with the safety key in reach. Stop is on screen the whole time.";
-
-            VerticalLayout {
-                spacing: Theme.space-xs;
-
-                for line in root.test-plan: Small {
-                    text: "• " + line;
-                    wrap: word-wrap;
-                }
-            }
-
-            Button {
-                text: "Start";
-                label: "Start: the belt will move";
-                kind: ButtonKind.primary;
-                clicked => {
-                    root.confirm-control-test();
-                }
-            }
-
-            Button {
-                text: "Not now";
-                clicked => {
-                    root.cancel-control-test();
-                }
-            }
-        }
 
         if root.testing && root.test-question && !root.close-confirm.visible: Sheet {
             title: "Try anyway?";
@@ -707,13 +681,53 @@ export component CheckScreen inherits Rectangle {
             }
         }
 
-        if root.testing && root.close-confirm.visible: TestCloseSheet {
+        if root.testing && root.close-confirm.visible: CloseSheet {
+            test: true;
             data: root.close-confirm;
             confirm => {
                 root.confirm-close();
             }
             cancel => {
                 root.cancel-close();
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- sheet before the test
+
+    if root.stage == CheckStage.test-confirm: SheetOverlay {
+        max-sheet-width: Theme.reading-width * 0.75;
+        escaped => {
+            root.cancel-control-test();
+        }
+
+        Sheet {
+            title: "Nobody on the belt!";
+            text: "The belt now starts, stops and changes speed on its own, within your limits. Nothing may lie on it either. Stay next to the treadmill with the safety key in reach. Stop is on screen the whole time.";
+
+            VerticalLayout {
+                spacing: Theme.space-xs;
+
+                for line in root.test-plan: Small {
+                    text: "• " + line;
+                    wrap: word-wrap;
+                }
+            }
+
+            Button {
+                text: "Start";
+                label: "Start: the belt will move";
+                kind: ButtonKind.primary;
+                clicked => {
+                    root.confirm-control-test();
+                }
+            }
+
+            Button {
+                text: "Not now";
+                clicked => {
+                    root.cancel-control-test();
+                }
             }
         }
     }

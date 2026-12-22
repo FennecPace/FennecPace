@@ -4,11 +4,12 @@
 import { Format } from "../../format.slint";
 import { HrZone, ReplayView, RunDetail } from "../../types.slint";
 import {
-    Theme, Body, Button, ButtonKind, ButtonSize, IconName, Panel, ProgressBar, SheetOverlay, Sheet, Slider, StatTile, StepColors, Title, WorkoutProfile,
+    Theme, Body, Button, IconName, PageCover, Panel, ProgressBar, SheetOverlay, Sheet, Slider, StatTile, StepColors, Title,
+    WorkoutProfile, IconButton, SheetActions, ConfirmButton, SmallButton,
 } from "../../components/kit.slint";
 import { HistoryFormat, RunDetailChart } from "parts.slint";
 
-export component ReplayScreen inherits Rectangle {
+export component ReplayScreen inherits PageCover {
     in property <bool> compact;
     in property <RunDetail> detail;
     in property <ReplayView> replay;
@@ -30,12 +31,11 @@ export component ReplayScreen inherits Rectangle {
     property <bool> one-row: root.short && !root.compact;
     property <bool> has-step: root.replay.step.number > 0;
 
-    background: Theme.background;
-    accessible-role: main;
+    covered: root.speed-open;
     accessible-label: "Replay";
-
-    // Nothing under the replay takes a touch.
-    TouchArea { }
+    escaped => {
+        root.close();
+    }
 
     VerticalLayout {
         padding-left: Theme.space-page;
@@ -51,11 +51,8 @@ export component ReplayScreen inherits Rectangle {
             VerticalLayout {
                 alignment: center;
 
-                Button {
-                    round: true;
+                IconButton {
                     icon: IconName.back;
-                    kind: ButtonKind.ghost;
-                    size: ButtonSize.small;
                     label: "Close the replay";
                     clicked => {
                         root.close();
@@ -181,11 +178,9 @@ export component ReplayScreen inherits Rectangle {
                 }
             }
 
-            Button {
-                fill: true;
+            ConfirmButton {
                 max-text-size: root.compact ? Theme.font-small : 1000px;
                 text: root.replay.playing ? "Pause" : "Play";
-                kind: ButtonKind.primary;
                 label: root.replay.playing ? "Pause the replay" : "Play the replay";
                 clicked => {
                     root.play(!root.replay.playing);
@@ -216,8 +211,6 @@ export component ReplayScreen inherits Rectangle {
 
     // The speed, over the replay: it plays on behind the sheet.
     if root.speed-open: SheetOverlay {
-        compact: root.compact;
-        max-sheet-width: 480px * Theme.zoom;
         escaped => {
             root.speed-open = false;
         }
@@ -238,10 +231,9 @@ export component ReplayScreen inherits Rectangle {
                 HorizontalLayout {
                     spacing: Theme.gap;
 
-                    Button {
+                    SmallButton {
                         round: true;
                         icon: IconName.minus;
-                        size: ButtonSize.small;
                         label: "Slower";
                         enabled: root.replay.rate > 25;
                         clicked => {
@@ -260,10 +252,9 @@ export component ReplayScreen inherits Rectangle {
                         }
                     }
 
-                    Button {
+                    SmallButton {
                         round: true;
                         icon: IconName.plus;
-                        size: ButtonSize.small;
                         label: "Faster";
                         enabled: root.replay.rate < 300;
                         clicked => {
@@ -276,9 +267,8 @@ export component ReplayScreen inherits Rectangle {
             HorizontalLayout {
                 spacing: Theme.space-sm;
 
-                for preset in [{ rate: 100, text: "1.0" }, { rate: 125, text: "1.25" }, { rate: 150, text: "1.5" }, { rate: 200, text: "2.0" }, { rate: 300, text: "3.0" }]: Button {
+                for preset in [{ rate: 100, text: "1.0" }, { rate: 125, text: "1.25" }, { rate: 150, text: "1.5" }, { rate: 200, text: "2.0" }, { rate: 300, text: "3.0" }]: SmallButton {
                     fill: true;
-                    size: ButtonSize.small;
                     text: preset.text;
                     label: "Replay speed " + preset.text;
                     selected: root.replay.rate == preset.rate;
@@ -288,9 +278,9 @@ export component ReplayScreen inherits Rectangle {
                 }
             }
 
-            Button {
-                text: "Close";
-                clicked => {
+            SheetActions {
+                cancel-text: "Close";
+                cancel => {
                     root.speed-open = false;
                 }
             }

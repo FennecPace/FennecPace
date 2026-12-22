@@ -7,7 +7,10 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
+
+use fennecpace_ftms::transport::{Notification, Transport, TransportError};
 
 use super::*;
 use crate::model::settings::Settings;
@@ -48,10 +51,49 @@ fn run_files(dir: &Path) -> usize {
 }
 
 fn temp_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fennecpace-driver-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
+    crate::test_dir::temp_dir("driver")
+}
+
+/// A link that takes its time to close.
+struct Slow(Arc<AtomicBool>);
+
+impl Transport for Slow {
+    async fn read(&mut self, _: u128) -> Result<Vec<u8>, TransportError> {
+        Err(TransportError::Disconnected)
+    }
+
+    async fn write(&mut self, _: u128, _: &[u8]) -> Result<(), TransportError> {
+        Err(TransportError::Disconnected)
+    }
+
+    async fn subscribe(&mut self, _: u128) -> Result<(), TransportError> {
+        Err(TransportError::Disconnected)
+    }
+
+    async fn next_notification(&mut self) -> Result<Notification, TransportError> {
+        Err(TransportError::Disconnected)
+    }
+
+    async fn disconnect(&mut self) -> Result<(), TransportError> {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        self.0.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[test]
+fn the_end_waits_for_a_link_nobody_wanted_to_close() {
+    let closed = Arc::new(AtomicBool::new(false));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let (open_links, links_closed) = mpsc::channel(1);
+        close_unwanted(Slow(Arc::clone(&closed)), open_links);
+        wait_for_links(links_closed).await;
+    });
+    assert!(closed.load(Ordering::SeqCst));
 }
 
 #[test]

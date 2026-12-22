@@ -1,0 +1,28 @@
+// Preview only: Settings on the desktop, the Data tab, "Send to another device" on its choice:
+// "Workouts only" with no workouts: the box is small and says so at its middle.
+
+import { Nav, PhoneTransfer, Settings } from "../globals.slint";
+import { Page, TransferSend } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.settings;
+        Settings.page-tab = 4;
+        PhoneTransfer.send-offered = true;
+        PhoneTransfer.receive-offered = true;
+        PhoneTransfer.send = TransferSend.choose;
+        PhoneTransfer.send-workouts-only = true;
+        PhoneTransfer.send-everything = "Your settings with the pace and heart-rate zones, and your 12 workouts. On the other device they replace its settings and workouts; its runs and saved devices stay as they are.";
+        PhoneTransfer.send-names = [];
+        PhoneTransfer.send-picked = [];
+        PhoneTransfer.send-summary = "You have no workouts of your own to send.";
+        PhoneTransfer.send-can-make = false;
+    }
+
+    AppRoot {
+    }
+}

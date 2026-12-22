@@ -16,7 +16,9 @@
 
 import { Theme } from "../theme/tokens.slint";
 import { LicenceRow } from "../types.slint";
-import { Body, Button, ButtonKind, ButtonSize, ListLine, ListView, ScrollText, SearchField, Segmented, Sheet, Small } from "../components/kit.slint";
+import {
+    Body, Button, ButtonSize, ListLine, ListView, ScrollText, SearchField, Segmented, Sheet, Small, ConfirmButton,
+} from "../components/kit.slint";
 
 export component LicencesSheet {
     // The voices' notice.
@@ -142,10 +144,8 @@ export component LicencesSheet {
                 }
             }
 
-            Button {
+            ConfirmButton {
                 text: "Close";
-                kind: ButtonKind.primary;
-                fill: true;
                 clicked => {
                     root.close();
                 }

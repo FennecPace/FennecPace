@@ -10,11 +10,13 @@ import { DevicesPage } from "screens/devices.slint";
 import { CheckScreen } from "screens/check.slint";
 import { WorkoutsPage } from "screens/workouts.slint";
 import { HistoryPage } from "screens/history.slint";
+import { RunExportSheet } from "screens/history/export-sheet.slint";
 import { SettingsPage } from "screens/settings.slint";
 import { RunScreen, RunMetrics } from "screens/run-screen.slint";
 import { RunSummaryScreen } from "screens/run/summary.slint";
-import { RunSheets } from "screens/run/parts.slint";
-import { ToastStack } from "components/toasts.slint";
+import { ReconnectSheet } from "screens/run/parts.slint";
+import { ToastStack, UndoNotice } from "components/toasts.slint";
+import { ListPane } from "components/sheets.slint";
 import { SimConsolePanel, SimConsoleMetrics } from "screens/sim-console.slint";
 import { Sidebar } from "screens/desktop/sidebar.slint";
 import { BottomBar } from "screens/phone/bottom-bar.slint";
@@ -24,12 +26,12 @@ import { TransferReceive, TransferSend } from "types.slint";
 import { ReceiveSheet, SendChoiceSheet, SendToPhoneSheet } from "screens/phone-transfer.slint";
 import { CameraScan } from "globals.slint";
 import { CameraScanSheet } from "screens/camera-scan.slint";
-import { SheetOverlay } from "components/kit.slint";
+import { FileChooser, SheetOverlay } from "components/kit.slint";
 import { Updates } from "globals.slint";
 import { SafetyNotice } from "globals.slint";
 import { SafetyNoticeOverlay } from "screens/safety-notice.slint";
 import { WorkoutShare } from "globals.slint";
-import { WorkoutFileBusy, WorkoutFileChooser, WorkoutFormatSheet, WorkoutImportSheet } from "screens/workout-import.slint";
+import { WorkoutFileBusy, WorkoutFormatSheet, WorkoutImportSheet } from "screens/workout-import.slint";
 
 // Phone layout when `phone` is set.
 export component AppRoot inherits Rectangle {
@@ -72,6 +74,17 @@ export component AppRoot inherits Rectangle {
             Settings.pace-suggest-open = false;
             Settings.hr-suggest-open = false;
             Settings.pace-edit = -1;
+            if (Settings.mute-confirm.visible) {
+                Settings.keep-cue();
+            }
+            // A device transfer opens this question together with the page: the page is shown
+            // then, not left.
+            if (YourData.confirm-open) {
+                YourData.cancel-import();
+            }
+            if (YourData.choose-open) {
+                YourData.cancel-import-choice();
+            }
         }
     }
 
@@ -81,18 +94,63 @@ export component AppRoot inherits Rectangle {
             Nav.history-detail = false;
             Nav.replay-speed = false;
             History.confirm-all = false;
-            if (History.export-open) {
-                History.export-open = false;
-                History.dismiss-export();
-            }
+            root.close-run-export();
             History.replay-close();
         }
     }
+
+    function close-run-export() {
+        if (History.export-open) {
+            History.export-open = false;
+            History.dismiss-export();
+        }
+    }
+
+    // The Zwift sheet takes the place of the export sheet it was opened from in one step: that
+    // one stays until this one is there.
+    property <bool> format-shown: WorkoutShare.format-open;
+    changed format-shown => {
+        if (root.format-shown) {
+            root.close-run-export();
+        }
+    }
+
     property <bool> workouts-shown: Nav.page == Page.workouts && !root.in-run && !root.finished;
     changed workouts-shown => {
         if (!root.workouts-shown) {
             Nav.workout-editor = false;
+            // A selection left open would refuse every other export.
+            if (WorkoutShare.selecting) {
+                WorkoutShare.cancel-selecting();
+            }
         }
+    }
+
+    // Leaving the Workouts page asks first when the workout has unsaved changes; the host then
+    // sets the page.
+    function go-to(page: Page) {
+        if (Nav.page == Page.workouts && page != Page.workouts) {
+            Workouts.flush-draft();
+            Workouts.leave-to-page(page);
+        } else {
+            Nav.page = page;
+        }
+    }
+
+    // Back and Escape in "Check my treadmill", as its own Cancel, Not now or Close. False: the
+    // belt is under test, which neither ever leaves.
+    function leave-check() -> bool {
+        if (Check.stage == CheckStage.testing) {
+            return false;
+        }
+        if (Check.stage == CheckStage.test-connecting || Check.stage == CheckStage.test-confirm) {
+            Check.cancel-control-test();
+        } else if (Check.stage == CheckStage.failed || Check.stage == CheckStage.result) {
+            Check.close();
+        } else {
+            Check.cancel();
+        }
+        true
     }
 
     // The system's Back (Android: the swipe from the edge or the button): closes what is on
@@ -115,17 +173,7 @@ export component AppRoot inherits Rectangle {
             return false;
         }
         if (Check.open) {
-            if (Check.stage == CheckStage.testing) {
-                return false;
-            }
-            if (Check.stage == CheckStage.test-connecting || Check.stage == CheckStage.test-confirm) {
-                Check.cancel-control-test();
-            } else if (Check.stage == CheckStage.failed || Check.stage == CheckStage.result) {
-                Check.close();
-            } else {
-                Check.cancel();
-            }
-            return true;
+            return root.leave-check();
         }
         if (root.sim-open && SimConsole.visible) {
             root.sim-open = false;
@@ -174,8 +222,7 @@ export component AppRoot inherits Rectangle {
         if (History.confirm-all) {
             History.confirm-all = false;
         } else if (History.export-open) {
-            History.export-open = false;
-            History.dismiss-export();
+            root.close-run-export();
         } else if (History.replay.open && Nav.replay-speed) {
             Nav.replay-speed = false;
         } else if (History.replay.open) {
@@ -259,7 +306,7 @@ export component AppRoot inherits Rectangle {
         : root.phone ? root.height - root.bar-height - root.sim-margin
         : root.height - root.sim-margin;
     // Default: bottom-left, over the run chart band (desktop) or above the control row (phone).
-    property <length> sim-x: max(root.sim-margin, min(root.sim-req-x < 0 ? root.sim-margin + (root.in-run || root.phone ? 0 : root.rail ? Theme.rail-width : Theme.sidebar-width) : root.sim-req-x, root.sim-max-x));
+    property <length> sim-x: max(root.sim-margin, min(root.sim-req-x < 0 ? root.sim-margin + (root.in-run ? 0 : Theme.nav-width) : root.sim-req-x, root.sim-max-x));
 
     // ---------------------------------------------------------------- run (no navigation)
 
@@ -439,14 +486,7 @@ export component AppRoot inherits Rectangle {
                 heart-rate: Connection.heart-rate;
                 heart-rate-source: Connection.heart-rate-source;
                 navigate(p) => {
-                    // Leaving the Workouts page asks first when the workout has unsaved changes; the
-                    // host then sets the page.
-                    if (Nav.page == Page.workouts && p != Page.workouts) {
-                        Workouts.flush-draft();
-                        Workouts.leave-to-page(p);
-                    } else {
-                        Nav.page = p;
-                    }
+                    root.go-to(p);
                 }
             }
 
@@ -458,6 +498,8 @@ export component AppRoot inherits Rectangle {
                     scan-state: Connection.scan-state;
                     scan-message: Connection.scan-message;
                     devices: Connection.devices;
+                    has-treadmill: Connection.has-treadmill;
+                    has-sensor: Connection.has-sensor;
                     hr-sensors-enabled: Connection.hr-sensors-enabled;
                     heart-rate: Connection.heart-rate;
                     heart-rate-source: Connection.heart-rate-source;
@@ -539,7 +581,6 @@ export component AppRoot inherits Rectangle {
                     name-error: Workouts.name-error;
                     shorthand: Workouts.shorthand;
                     paste-error: Workouts.paste-error;
-                    undo-text: Workouts.undo-text;
                     cap-speed: Settings.cap-speed;
                     profile-collapsed: Workouts.profile-collapsed;
                     draft <=> Workouts.draft;
@@ -613,12 +654,6 @@ export component AppRoot inherits Rectangle {
                     delete(i) => {
                         Workouts.delete(i);
                     }
-                    undo-delete => {
-                        Workouts.undo-delete();
-                    }
-                    dismiss-undo => {
-                        Workouts.dismiss-undo();
-                    }
                     add-step => {
                         Workouts.add-step();
                     }
@@ -676,7 +711,6 @@ export component AppRoot inherits Rectangle {
                     detail: History.detail;
                     hr-zones: Settings.hr-zones;
                     hr-zones-enabled: Settings.hr-zones-enabled;
-                    undo-text: History.undo-text;
                     confirm-all <=> History.confirm-all;
                     select(i) => {
                         History.select(i);
@@ -684,29 +718,10 @@ export component AppRoot inherits Rectangle {
                     delete-run(i) => {
                         History.delete-run(i);
                     }
-                    undo-delete => {
-                        History.undo-delete();
-                    }
-                    dismiss-undo => {
-                        History.dismiss-undo();
-                    }
                     delete-all => {
                         History.delete-all();
                     }
                     export-open <=> History.export-open;
-                    export-busy: History.export-busy;
-                    export-ok: History.export-ok;
-                    export-message: History.export-message;
-                    export-run(format) => {
-                        History.export-run(format);
-                    }
-                    dismiss-export => {
-                        History.dismiss-export();
-                    }
-                    can-export-zwo: History.can-export-zwo;
-                    export-zwo => {
-                        History.export-zwo();
-                    }
                     import-run => {
                         History.import-run();
                     }
@@ -743,8 +758,7 @@ export component AppRoot inherits Rectangle {
                     units: Settings.units;
                     auto-lap: Settings.auto-lap;
                     auto-lap-custom-m: Settings.auto-lap-custom-m;
-                    auto-lap-can-lower: Settings.auto-lap-can-lower;
-                    auto-lap-can-raise: Settings.auto-lap-can-raise;
+                    auto-lap-room: Settings.auto-lap-room;
                     change-custom-lap(d) => {
                         Settings.change-custom-lap(d);
                     }
@@ -790,8 +804,7 @@ export component AppRoot inherits Rectangle {
                     pin-app-supported: Settings.pin-app-supported;
                     gentle-stop: Settings.gentle-stop;
                     gentle-stop-speed: Settings.gentle-stop-speed;
-                    gentle-stop-can-lower: Settings.gentle-stop-can-lower;
-                    gentle-stop-can-raise: Settings.gentle-stop-can-raise;
+                    gentle-stop-room: Settings.gentle-stop-room;
                     change-gentle-stop-speed(d) => {
                         Settings.change-gentle-stop-speed(d);
                     }
@@ -958,8 +971,11 @@ export component AppRoot inherits Rectangle {
                     }
                     ramp-rate-text: Settings.ramp-rate-text;
                     ramp-rate-number: Settings.ramp-rate-number;
-                    ramp-can-lower: Settings.ramp-can-lower;
-                    ramp-can-raise: Settings.ramp-can-raise;
+                    ramp-room: Settings.ramp-room;
+                    cap-speed-room: Settings.cap-speed-room;
+                    cap-incline-room: Settings.cap-incline-room;
+                    hr-max-room: Settings.hr-max-room;
+                    threshold-hr-room: Settings.threshold-hr-room;
                     change-ramp-rate(d) => {
                         Settings.change-ramp-rate(d);
                     }
@@ -1024,13 +1040,45 @@ export component AppRoot inherits Rectangle {
                 root.sim-open = !root.sim-open;
             }
             navigate(p) => {
-                // Leaving the Workouts page asks first when the workout has unsaved changes; the
-                // host then sets the page.
-                if (Nav.page == Page.workouts && p != Page.workouts) {
-                    Workouts.flush-draft();
-                    Workouts.leave-to-page(p);
+                root.go-to(p);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- undo of a delete
+
+    // The same notice at the same place on every page: over the foot of the list and as wide, never
+    // moving anything. Under every sheet, and not beside a question that waits for an answer. On
+    // a phone with the list it belongs to: an opened run or workout has its own buttons there.
+    property <string> undo-text: root.history-shown && !History.replay.open && !History.confirm-all
+            && !(root.phone && Nav.history-detail) ? History.undo-text
+        : root.workouts-shown && Workouts.leave-prompt == LeavePrompt.none
+            && !(root.phone && Nav.workout-editor) ? Workouts.undo-text : "";
+
+    undo-place := VerticalLayout {
+        x: Theme.nav-width + Theme.space-page;
+        y: 0;
+        width: root.phone ? root.width - Theme.nav-width - 2 * Theme.space-page : ListPane.width;
+        height: root.height - (root.phone ? root.bar-height + Theme.space-sm : Theme.space-page);
+        alignment: end;
+
+        if root.undo-text != "": UndoNotice {
+            title: root.undo-text;
+            undo => {
+                if (root.history-shown) {
+                    History.undo-delete();
                 } else {
-                    Nav.page = p;
+                    // The restored workout is opened: what is still being typed goes to the one
+                    // it was typed for.
+                    Workouts.flush-draft();
+                    Workouts.undo-delete();
+                }
+            }
+            dismiss => {
+                if (root.history-shown) {
+                    History.dismiss-undo();
+                } else {
+                    Workouts.dismiss-undo();
                 }
             }
         }
@@ -1117,7 +1165,6 @@ export component AppRoot inherits Rectangle {
     }
 
     if root.transfer-receiving: SheetOverlay {
-        compact: root.phone;
         covered: CameraScan.open;
         escaped => {
             PhoneTransfer.close-receive();
@@ -1128,6 +1175,7 @@ export component AppRoot inherits Rectangle {
             slots: PhoneTransfer.receive-slots;
             have: PhoneTransfer.receive-have;
             count: PhoneTransfer.receive-count;
+            failed-title: PhoneTransfer.receive-title;
             message: PhoneTransfer.receive-message;
             can-scan: PhoneTransfer.scan-offered;
             open-link(link) => {
@@ -1163,12 +1211,27 @@ export component AppRoot inherits Rectangle {
             cancel => {
                 CameraScan.cancel();
             }
-            escape => {
-                CameraScan.escape();
-            }
             choose-camera(index) => {
                 CameraScan.choose-camera(index);
             }
+        }
+    }
+
+    // ---------------------------------------------------------------- export of a run
+
+    if root.history-shown && History.export-open && History.runs.length > 0 && !WorkoutShare.format-open: RunExportSheet {
+        busy: History.export-busy;
+        ok: History.export-ok;
+        message: History.export-message;
+        can-zwo: History.can-export-zwo;
+        chosen(format) => {
+            History.export-run(format);
+        }
+        zwo => {
+            History.export-zwo();
+        }
+        close => {
+            root.close-run-export();
         }
     }
 
@@ -1176,12 +1239,10 @@ export component AppRoot inherits Rectangle {
 
     // Over the pages, never during a run: the desktop's chooser, the import and export sheets, and a note
     // while a file is written or read.
-    if !root.in-run && WorkoutShare.choose-open: WorkoutFileChooser {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        compact: root.phone;
+    if !root.in-run && WorkoutShare.choose-open: FileChooser {
+        title: "Choose a workout file";
+        text: "Newest first. Nothing is imported before you confirm.";
+        list-label: "Workout files";
         files: WorkoutShare.choose-files;
         empty-text: WorkoutShare.choose-empty;
         chosen(i) => {
@@ -1193,12 +1254,6 @@ export component AppRoot inherits Rectangle {
     }
 
     if !root.in-run && WorkoutShare.review-open: WorkoutImportSheet {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        compact: root.phone;
-        file: WorkoutShare.review-file;
         text: WorkoutShare.review-text;
         rows: WorkoutShare.rows;
         confirm-text: WorkoutShare.confirm-text;
@@ -1233,17 +1288,13 @@ export component AppRoot inherits Rectangle {
     }
 
     if !root.in-run && WorkoutShare.format-open: WorkoutFormatSheet {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        compact: root.phone;
         what: WorkoutShare.format-title;
         zwo: WorkoutShare.format-zwo;
         only-zwo: WorkoutShare.format-only-zwo;
         can-zwo: WorkoutShare.format-can-zwo;
         note: WorkoutShare.format-note;
         can-export: WorkoutShare.format-can-export;
+        busy: WorkoutShare.busy;
         zwift-race: WorkoutShare.zwift-race;
         zwift-pace: WorkoutShare.zwift-pace;
         zwift-pace-note: WorkoutShare.zwift-pace-note;
@@ -1269,12 +1320,7 @@ export component AppRoot inherits Rectangle {
         }
     }
 
-    if !root.in-run && WorkoutShare.busy: WorkoutFileBusy {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        compact: root.phone;
+    if !root.in-run && WorkoutShare.busy && !WorkoutShare.format-open: WorkoutFileBusy {
         text: WorkoutShare.busy-text;
     }
 
@@ -1286,7 +1332,9 @@ export component AppRoot inherits Rectangle {
         x: root.width - self.width - Theme.space-lg;
         y: root.height * 0.4;
         width: min(Theme.reading-width / 2, root.width - 2 * Theme.space-lg);
-        height: root.height * 0.6 - (root.phone ? root.bar-height + Theme.space-lg : Theme.space-lg);
+        height: root.height * 0.6 - (root.phone ? root.bar-height + Theme.space-lg : Theme.space-lg)
+            // Above the undo notice, which reaches as far on a phone.
+            - (root.undo-text != "" ? undo-place.preferred-height + Theme.space-sm : 0px);
         touch: !Theme.dense;
         toasts: Notices.toasts;
         dismiss(id) => {
@@ -1340,6 +1388,9 @@ export component AppRoot inherits Rectangle {
         despite-refusal: Connection.despite-refusal;
         close-confirm: Notices.close;
         stop-latched: Run.stop-latched;
+        escaped => {
+            root.leave-check();
+        }
         cancel => {
             Check.cancel();
         }
@@ -1394,18 +1445,18 @@ export component AppRoot inherits Rectangle {
     // A Stop held while the connection was lost has stopped the belt and the run is over and
     // saved: the reconnect sheet in its "belt stopped" form offers to set the deck level. Over
     // the summary or the page that is open; during a run the run screen has its own sheets.
-    if !root.in-run && Notices.reconnect.visible: RunSheets {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        bottom: root.phone;
-        reconnect: Notices.reconnect;
-        send-and-resume => {
-            Notices.send-and-resume();
-        }
-        keep-belt-as-is => {
-            Notices.keep-belt-as-is();
+    // Escape and Back leave it: the question needs an answer.
+    if !root.in-run && Notices.reconnect.visible: SheetOverlay {
+        max-sheet-width: 11 * Theme.height-md;
+
+        ReconnectSheet {
+            data: Notices.reconnect;
+            send => {
+                Notices.send-and-resume();
+            }
+            keep => {
+                Notices.keep-belt-as-is();
+            }
         }
     }
 

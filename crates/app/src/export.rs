@@ -9,8 +9,11 @@
 //!   the app's storage and opens the system share sheet.
 
 use std::fmt::Debug;
+use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+
+use crate::ext::env_path;
 
 /// Writes a report where the user finds it.
 pub trait ReportExporter: Debug + Send + Sync {
@@ -110,33 +113,6 @@ pub enum DialogAnswer {
 /// Blocks until the user answers; called on a thread of its own.
 pub type SaveDialog = fn(kind: FileKind, name: &str) -> DialogAnswer;
 
-/// Runs `work` on a thread of its own named `name` and hands what it gives to `done`, so
-/// neither the window nor the driver waits for a dialog. If no thread can be started, `done`
-/// gets `failed` with the reason.
-pub(crate) fn on_own_thread<T: Send + 'static>(
-    name: &str,
-    work: impl FnOnce() -> T + Send + 'static,
-    done: Box<dyn FnOnce(T) + Send>,
-    failed: impl FnOnce(String) -> T,
-) {
-    // Kept here too, so a thread that cannot be started still answers.
-    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
-    let answer = std::sync::Arc::clone(&slot);
-    let started = std::thread::Builder::new()
-        .name(name.to_owned())
-        .spawn(move || {
-            let result = work();
-            if let Some(done) = answer.lock().ok().and_then(|mut d| d.take()) {
-                done(result);
-            }
-        });
-    if let Err(error) = started
-        && let Some(done) = slot.lock().ok().and_then(|mut d| d.take())
-    {
-        done(failed(format!("no thread for the dialog: {error}")));
-    }
-}
-
 /// What an exported file is; whoever exports it says so. A platform that keeps exports in its own storage (Android) gives each kind
 /// its own folder and count, so that one kind never removes another's files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,13 +173,12 @@ impl FileExporter {
     /// folder).
     #[must_use]
     pub fn platform(fallback: Option<PathBuf>) -> Self {
-        let home = absolute_env(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+        let home = env_path(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
         let user_dirs = home
             .as_ref()
             .filter(|_| cfg!(all(unix, not(target_os = "macos"))))
             .and_then(|home| {
-                let config =
-                    absolute_env("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
+                let config = env_path("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
                 let text = std::fs::read_to_string(config.join("user-dirs.dirs")).ok()?;
                 Some((text, home.clone()))
             });
@@ -231,12 +206,6 @@ impl FileExporter {
     pub fn folders(&self) -> &[PathBuf] {
         &self.folders
     }
-}
-
-fn absolute_env(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name)
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
 }
 
 /// The folder `key` names in the text of a `user-dirs.dirs` file: lines like
@@ -280,16 +249,8 @@ pub fn plain_name(file_name: &str) -> String {
 ///
 /// # Errors
 ///
-/// The folder does not exist or cannot be written, or every name is taken.
-pub fn write_new(folder: &Path, file_name: &str, contents: &str) -> std::io::Result<PathBuf> {
-    write_new_bytes(folder, file_name, contents.as_bytes())
-}
-
-/// As [`write_new`], for a file that is not text.
-///
-/// # Errors
-///
-/// As [`write_new`].
+/// The folder does not exist or cannot be written, or every name is taken. Nothing is then
+/// left under any of the names.
 pub fn write_new_bytes(
     folder: &Path,
     file_name: &str,
@@ -316,11 +277,7 @@ pub fn write_new_bytes(
             .create_new(true)
             .open(&path)
         {
-            Ok(mut file) => {
-                file.write_all(contents)?;
-                file.flush()?;
-                return Ok(path);
-            }
+            Ok(file) => return fill(file, &path, contents).map(|()| path),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
@@ -329,6 +286,40 @@ pub fn write_new_bytes(
         std::io::ErrorKind::AlreadyExists,
         "too many reports of the same name",
     ))
+}
+
+/// Writes `contents` into `file`, just made at `path`, down to the disk: a power cut soon after
+/// must not leave an empty file where [`write_over`] replaced a good one. Half a file on a full disk is removed.
+fn fill(mut file: File, path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let written = file.write_all(contents).and_then(|()| file.sync_all());
+    drop(file);
+    written.inspect_err(|_| {
+        let _ = std::fs::remove_file(path);
+    })
+}
+
+/// Writes `contents` to `path`, which the user chose, over the file there if there is one:
+/// that one stays as it was until the new one is complete.
+fn write_over(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    // The file itself where the user chose a link to it.
+    let Ok(path) = path.canonicalize() else {
+        return fill(File::create(path)?, path, contents);
+    };
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".part");
+    let part = path.with_file_name(name);
+    if let Ok(file) = File::create_new(&part) {
+        fill(file, &part, contents)?;
+        if let Ok(old) = path.metadata() {
+            let _ = std::fs::set_permissions(&part, old.permissions());
+        }
+        if std::fs::rename(&part, &path).is_ok() {
+            return Ok(());
+        }
+        let _ = std::fs::remove_file(&part);
+    }
+    // A folder that takes no new file, or a file that cannot be replaced: written in place.
+    std::fs::write(&path, contents)
 }
 
 impl ReportExporter for FileExporter {
@@ -394,7 +385,7 @@ impl DialogExporter {
     ) -> Option<Result<String, String>> {
         match (self.dialog)(kind, &plain_name(file_name)) {
             DialogAnswer::Path(path) => Some(
-                std::fs::write(&path, contents.bytes())
+                write_over(&path, contents.bytes())
                     .map(|()| format!("Saved as {}", path.display()))
                     .map_err(|error| format!("{}: {error}", path.display())),
             ),
@@ -430,7 +421,7 @@ impl ReportExporter for DialogExporter {
     fn save(&self, kind: FileKind, file_name: &str, contents: Contents, done: SaveDone) {
         let this = self.clone();
         let name = file_name.to_owned();
-        on_own_thread(
+        crate::background::on_own_thread(
             "fennecpace-save-dialog",
             move || this.save_now(kind, &name, &contents),
             done,
@@ -493,11 +484,11 @@ mod tests {
     fn never_overwrites_and_numbers_the_copies() {
         let dir = scratch("copies");
         assert_eq!(
-            write_new(&dir, "report.json", "one").expect("first"),
+            write_new_bytes(&dir, "report.json", b"one").expect("first"),
             dir.join("report.json")
         );
         assert_eq!(
-            write_new(&dir, "report.json", "two").expect("second"),
+            write_new_bytes(&dir, "report.json", b"two").expect("second"),
             dir.join("report-2.json")
         );
         assert_eq!(
@@ -506,11 +497,11 @@ mod tests {
         );
         // No extension: the number goes at the end.
         assert_eq!(
-            write_new(&dir, "plain", "a").expect("plain"),
+            write_new_bytes(&dir, "plain", b"a").expect("plain"),
             dir.join("plain")
         );
         assert_eq!(
-            write_new(&dir, "plain", "b").expect("plain again"),
+            write_new_bytes(&dir, "plain", b"b").expect("plain again"),
             dir.join("plain-2")
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -520,9 +511,9 @@ mod tests {
     fn gives_up_after_the_last_copy() {
         let dir = scratch("full");
         for _ in 0..MAX_COPIES {
-            write_new(&dir, "r.json", "").expect("room");
+            write_new_bytes(&dir, "r.json", b"").expect("room");
         }
-        let error = write_new(&dir, "r.json", "").expect_err("full");
+        let error = write_new_bytes(&dir, "r.json", b"").expect_err("full");
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -666,5 +657,53 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("answered");
         assert_eq!(answer, None);
+    }
+
+    /// A device that is always full takes the file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn half_a_file_on_a_full_disk_is_removed() {
+        let dir = scratch("full-disk");
+        let path = dir.join("run.fit");
+        std::fs::write(&path, "half").expect("written");
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("opened");
+        let error = fill(full, &path, b"FIT").expect_err("no room");
+        assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_file_keeps_its_link_and_its_permissions() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let dir = scratch("replace");
+        let (file, link) = (dir.join("real.json"), dir.join("link.json"));
+        std::fs::write(&file, "older").expect("written");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("set");
+        symlink(&file, &link).expect("linked");
+        write_over(&link, b"newer").expect("replaced");
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read(&file).expect("read"), b"newer");
+        let mode = file.metadata().expect("there").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(&dir).expect("folder").count(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_is_written_in_place_where_no_part_can_be_made() {
+        let dir = scratch("in-place");
+        let path = dir.join("data.json");
+        std::fs::write(&path, "a longer older file").expect("written");
+        let taken = dir.join("data.json.part");
+        std::fs::write(&taken, "the user's own").expect("written");
+        write_over(&path, b"newer").expect("replaced");
+        assert_eq!(std::fs::read(&path).expect("read"), b"newer");
+        assert_eq!(std::fs::read(&taken).expect("read"), b"the user's own");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

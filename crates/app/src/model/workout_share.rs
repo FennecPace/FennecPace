@@ -75,46 +75,21 @@ use std::path::PathBuf;
 
 use fennecpace_core::safety::caps::UserCaps;
 use fennecpace_core::units::{Incline, Speed};
-use fennecpace_core::workout::model::{Block, Target, Workout};
+use fennecpace_core::workout::model::{Block, Workout};
 use fennecpace_core::workout::plan::Plan;
 use fennecpace_core::workout::target::TodayOffset;
 
-use fennecpace_core::session::UnixMillis;
-
 use super::fields::{self, MAX_NAME_CHARS};
-use super::local_time::{self, UtcOffset};
-use super::pace_zones::PaceZones;
+use super::found_files::{FileChoices, FoundFile, READING, WRITING};
+use super::pace_zones::{PaceZones, set_zone_speeds};
+use super::text::counted;
 use super::types::Units;
-use super::view::{ImportFileRow, ShareRow, WorkoutShareView, int, secs};
-use super::workouts::{self, PREVIEW_INCREMENT};
+use super::view::{ShareRow, WorkoutShareView, int, secs};
+use super::workouts::{self, Hold, NAME_REQUIRED, PREVIEW_INCREMENT};
 use crate::workout_file::{Incoming, WorkoutFile, ZoneUse, foreign_zones_fixed};
 use crate::zwo::Zwo;
 
 use self::zwo::{FormatSheet, PaceEdit, ZwiftPace, ZwoReview};
-
-/// A workout file found for the desktop's chooser.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FoundFile {
-    /// Where it is.
-    pub path: PathBuf,
-    /// Its file name, as shown.
-    pub name: String,
-    /// When it was last written, if the system tells.
-    pub modified: Option<UnixMillis>,
-    /// The offset of local time at `modified`, for its date.
-    pub utc_offset: Option<UtcOffset>,
-    /// Its size.
-    pub bytes: u64,
-}
-
-/// What the desktop's chooser offers.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct FileChoices {
-    /// The files, in any order (shown newest first).
-    pub files: Vec<FoundFile>,
-    /// The folders looked in, as shown.
-    pub folders: Vec<String>,
-}
 
 /// What the user does with workout files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,8 +181,8 @@ enum Stage {
     Selecting(Vec<String>),
     /// The export sheet: which kind of file (only with `.zwo` files switched on).
     Format(Box<FormatSheet>),
-    /// The driver writes the file.
-    Exporting,
+    /// The driver writes the file. The export sheet it was asked for in, if any, stays open.
+    Exporting(Option<Box<FormatSheet>>),
     /// The platform picks the file, or the driver reads it.
     Finding,
     /// The desktop's chooser is open.
@@ -236,8 +211,9 @@ pub const SWITCHED_OFF: &str = "Workout files are switched off in Settings.";
 pub const NOT_A_WORKOUT_FILE: &str = "this is not a FennecPace workout file (its name does \
                                       not end in .fpworkouts)";
 
-/// Shown under a row whose name is empty.
-pub const NAME_EMPTY: &str = "A workout needs a name.";
+/// Shown under a row whose name is longer than [`MAX_NAME_CHARS`].
+const NAME_TOO_LONG: &str = "At most 60 characters.";
+const _: () = assert!(MAX_NAME_CHARS == 60, "NAME_TOO_LONG says the limit");
 
 /// Shown under a row whose name is taken by a saved workout.
 pub const NAME_TAKEN: &str = "This name is taken.";
@@ -332,7 +308,8 @@ fn rows(file: WorkoutFile, saved: &[Workout], zones: &PaceZones) -> Vec<Row> {
                 |_| ZoneUse::default(),
                 |blocks| {
                     let zone_use = foreign_zones_fixed(blocks);
-                    own_zone_speeds(blocks, zones);
+                    let steps = blocks.iter_mut().flat_map(Block::steps_mut);
+                    set_zone_speeds(steps, |zone| zones.speed_of(zone));
                     zone_use
                 },
             );
@@ -359,19 +336,6 @@ fn rows(file: WorkoutFile, saved: &[Workout], zones: &PaceZones) -> Vec<Row> {
             }
         })
         .collect()
-}
-
-/// Gives every step in a built-in zone the speed of the receiver's zone.
-fn own_zone_speeds(blocks: &mut [Block], zones: &PaceZones) {
-    for block in blocks {
-        for step in block.steps_mut() {
-            if let Target::Zone { zone, speed } = &mut step.target
-                && let Some(own) = zones.speed_of(*zone)
-            {
-                *speed = own;
-            }
-        }
-    }
 }
 
 /// What a row says about the pace zones of its workout; `None` for a workout without zones.
@@ -401,10 +365,10 @@ fn name_problem(rows: &[Row], index: usize, saved: &[Workout]) -> Option<&'stati
     }
     let name = row.name.trim();
     if name.is_empty() {
-        return Some(NAME_EMPTY);
+        return Some(NAME_REQUIRED);
     }
     if name.chars().count() > MAX_NAME_CHARS {
-        return Some("At most 60 characters.");
+        return Some(NAME_TOO_LONG);
     }
     let key = name_key(name);
     if saved.iter().any(|w| name_key(&w.name) == key) {
@@ -426,33 +390,29 @@ fn name_problem(rows: &[Row], index: usize, saved: &[Workout]) -> Option<&'stati
 /// The workout can be started either way: the belt controller holds a step at the user's own
 /// limit, or at the machine's maximum where that is the lower one, and the note says which.
 fn limit_note(peak_speed: u16, peak_incline: i16, ctx: &Context<'_>) -> String {
+    let hold = Hold::new(&ctx.caps, ctx.machine.speed_max, ctx.machine.incline_max);
+    let whose = |by_user: bool| {
+        if by_user {
+            "Your limit is"
+        } else {
+            "Your treadmill goes up to"
+        }
+    };
     let mut notes = Vec::new();
-    let cap_speed = ctx.caps.max_speed().centi_kmh();
-    if peak_speed > cap_speed {
+    if let Some(held) = hold.held_speed(peak_speed) {
         notes.push(format!(
-            "Goes up to {}. Your limit is {}: the belt stops rising there.",
+            "Goes up to {}. {} {}: the belt stops rising there.",
             fields::speed_label(Speed::from_centi_kmh(peak_speed), ctx.units),
-            fields::speed_label(Speed::from_centi_kmh(cap_speed), ctx.units),
-        ));
-    } else if let Some(max) = ctx.machine.speed_max.filter(|&max| peak_speed > max) {
-        notes.push(format!(
-            "Goes up to {}. Your treadmill goes up to {}: the belt stops rising there.",
-            fields::speed_label(Speed::from_centi_kmh(peak_speed), ctx.units),
-            fields::speed_label(Speed::from_centi_kmh(max), ctx.units),
+            whose(hold.speed_by_user),
+            fields::speed_label(Speed::from_centi_kmh(held), ctx.units),
         ));
     }
-    let cap_incline = ctx.caps.max_incline().deci_percent();
-    if peak_incline > cap_incline {
+    if let Some(held) = hold.held_incline(peak_incline) {
         notes.push(format!(
-            "Climbs to {}. Your limit is {}: the incline stops rising there.",
+            "Climbs to {}. {} {}: the incline stops rising there.",
             fields::incline_label(Incline::from_deci_percent(peak_incline)),
-            fields::incline_label(Incline::from_deci_percent(cap_incline)),
-        ));
-    } else if let Some(max) = ctx.machine.incline_max.filter(|&max| peak_incline > max) {
-        notes.push(format!(
-            "Climbs to {}. Your treadmill goes up to {}: the incline stops rising there.",
-            fields::incline_label(Incline::from_deci_percent(peak_incline)),
-            fields::incline_label(Incline::from_deci_percent(max)),
+            whose(hold.incline_by_user),
+            fields::incline_label(Incline::from_deci_percent(held)),
         ));
     }
     notes.join(" ")
@@ -522,7 +482,7 @@ impl WorkoutShare {
 
     /// An export goes to the driver.
     pub fn export_started(&mut self) {
-        self.stage = Stage::Exporting;
+        self.stage = Stage::Exporting(None);
     }
 
     /// The search for a file starts.
@@ -540,7 +500,7 @@ impl WorkoutShare {
     ) -> Option<Result<(String, String), (String, String)>> {
         match answer {
             FileAnswer::Exported(result) => {
-                if self.stage != Stage::Exporting {
+                if !matches!(self.stage, Stage::Exporting(_)) {
                     return None;
                 }
                 self.stage = Stage::Idle;
@@ -573,7 +533,7 @@ impl WorkoutShare {
             FileAnswer::Zwo(..) => None,
             FileAnswer::Cancelled => {
                 // The picker was closed, or the "Save as" dialog of an export.
-                if matches!(self.stage, Stage::Finding | Stage::Exporting) {
+                if matches!(self.stage, Stage::Finding | Stage::Exporting(_)) {
                     self.stage = Stage::Idle;
                 }
                 None
@@ -582,11 +542,7 @@ impl WorkoutShare {
                 if self.stage != Stage::Finding {
                     return None;
                 }
-                choices.files.sort_by(|a, b| {
-                    b.modified
-                        .cmp(&a.modified)
-                        .then_with(|| a.name.cmp(&b.name))
-                });
+                choices.newest_first();
                 self.stage = Stage::Choose(choices);
                 None
             }
@@ -655,23 +611,25 @@ impl WorkoutShare {
         }
     }
 
-    /// "Export" in the export sheet: the sheet, which closes. `None`: it cannot go ahead.
+    /// "Export" in the export sheet: the sheet, which stays open while the file is written.
+    /// `None`: it cannot go ahead.
     pub fn take_format(&mut self) -> Option<FormatSheet> {
-        match &self.stage {
-            Stage::Format(sheet) if sheet.can_export() => {}
-            _ => return None,
+        let Stage::Format(sheet) = &self.stage else {
+            return None;
+        };
+        if !sheet.can_export() {
+            return None;
         }
-        match std::mem::replace(&mut self.stage, Stage::Exporting) {
-            Stage::Format(sheet) => Some(*sheet),
-            _ => None,
-        }
+        let sheet = sheet.clone();
+        self.stage = Stage::Exporting(Some(sheet.clone()));
+        Some(*sheet)
     }
 
     /// The Zwift pace of the open sheet, `None` when it has none.
     #[must_use]
     pub fn zwift_pace(&self) -> Option<&ZwiftPace> {
         match &self.stage {
-            Stage::Format(sheet) => Some(&sheet.zwift_pace),
+            Stage::Format(sheet) | Stage::Exporting(Some(sheet)) => Some(&sheet.zwift_pace),
             Stage::Review { zwo: Some(z), .. } => Some(&z.zwift_pace),
             _ => None,
         }
@@ -714,8 +672,7 @@ impl WorkoutShare {
         let Stage::Choose(choices) = &self.stage else {
             return None;
         };
-        let file: &FoundFile = choices.files.get(usize::try_from(index).ok()?)?;
-        let chosen = (file.path.clone(), file.path.display().to_string());
+        let chosen = choices.chosen(index)?;
         self.stage = Stage::Finding;
         Some(chosen)
     }
@@ -782,29 +739,20 @@ impl WorkoutShare {
                 format!("Export {count}")
             },
             can_export_selected: count > 0,
-            busy: matches!(self.stage, Stage::Exporting | Stage::Finding),
+            busy: matches!(self.stage, Stage::Exporting(_) | Stage::Finding),
             busy_text: match self.stage {
-                Stage::Exporting => "Writing the file…".to_owned(),
-                Stage::Finding => "Reading the file…".to_owned(),
+                Stage::Exporting(_) => WRITING.to_owned(),
+                Stage::Finding => READING.to_owned(),
                 _ => String::new(),
             },
             ..WorkoutShareView::default()
         };
         if let Stage::Choose(choices) = &self.stage {
             view.choose_open = true;
-            view.choose_files = choices.files.iter().map(file_row).collect();
-            if choices.files.is_empty() {
-                view.choose_empty = if choices.folders.is_empty() {
-                    "No workout file found.".to_owned()
-                } else {
-                    format!(
-                        "No workout file found. FennecPace looked for ….fpworkouts files in {}.",
-                        choices.folders.join(" and ")
-                    )
-                };
-            }
+            view.choose_files = choices.files.iter().map(FoundFile::row).collect();
+            view.choose_empty = choices.empty_text("workout", "….fpworkouts files");
         }
-        if let Stage::Format(sheet) = &self.stage {
+        if let Stage::Format(sheet) | Stage::Exporting(Some(sheet)) = &self.stage {
             view.format_open = true;
             view.format_title = sheet.title();
             view.format_zwo = sheet.zwo;
@@ -828,19 +776,19 @@ impl WorkoutShare {
         {
             view.review_zwo = zwo.is_some();
             view.review_open = true;
-            view.review_file.clone_from(file);
             let n = rows.iter().filter(|r| r.ticked && r.importable()).count();
             view.review_text = if *codes {
                 let adds = match n {
                     0 => "Adds no workout yet".to_owned(),
-                    1 => "Adds 1 workout".to_owned(),
-                    n => format!("Adds {n} workouts"),
+                    n => format!("Adds {}", counted(n, "workout", "workouts")),
                 };
                 format!(
                     "From {file}. {adds} to your list; nothing else changes: your settings, \
                      pace zones and workouts stay as they are. Tick the workouts you want and \
                      check their names."
                 )
+            } else if zwo.is_some() {
+                format!("From {file}. It is added to your workouts and changes none of them.")
             } else {
                 format!(
                     "From {file}. Tick the workouts you want and check their names: an import \
@@ -854,33 +802,11 @@ impl WorkoutShare {
                 .collect();
             view.confirm_text = match n {
                 0 => "Import".to_owned(),
-                1 => "Import 1 workout".to_owned(),
-                n => format!("Import {n} workouts"),
+                n => format!("Import {}", counted(n, "workout", "workouts")),
             };
             view.can_confirm = self.can_confirm(ctx.saved);
         }
         view
-    }
-}
-
-/// A row of the chooser: the file name, and its date in local time and size.
-fn file_row(file: &FoundFile) -> ImportFileRow {
-    let size = super::data::size_text(file.bytes);
-    let detail = match file.modified {
-        Some(at) => {
-            let c = local_time::civil(at, file.utc_offset);
-            format!(
-                "{} {:02}:{:02} · {size}",
-                local_time::date(at, file.utc_offset),
-                c.hour,
-                c.minute
-            )
-        }
-        None => size,
-    };
-    ImportFileRow {
-        name: file.name.clone(),
-        detail,
     }
 }
 

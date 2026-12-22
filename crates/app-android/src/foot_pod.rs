@@ -27,7 +27,7 @@ use jni::objects::{JObject, JString, JValue};
 use jni::{EnvUnowned, jni_sig, jni_str};
 use slint::android::AndroidApp;
 
-use crate::activity::call_activity;
+use crate::activity::{self, Activity, call_activity};
 
 /// Where the states and notes of the running pod go.
 static REPORT: Mutex<Option<PodReport>> = Mutex::new(None);
@@ -70,19 +70,16 @@ fn state(code: i32, reason: String) -> PodState {
 }
 
 /// The phone as a foot pod, through `MainActivity`.
+#[derive(Debug)]
 pub struct ServerPod {
-    app: AndroidApp,
+    activity: Activity,
 }
 
 impl ServerPod {
     pub fn new(app: AndroidApp) -> Self {
-        Self { app }
-    }
-}
-
-impl std::fmt::Debug for ServerPod {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ServerPod").finish_non_exhaustive()
+        Self {
+            activity: Activity(app),
+        }
     }
 }
 
@@ -95,48 +92,41 @@ impl FootPodLink for ServerPod {
 
     fn start(&self, report: PodReport) -> Result<(), String> {
         *REPORT.lock().unwrap_or_else(PoisonError::into_inner) = Some(report);
-        call(&self.app, Call::Start).map_err(|e| e.to_string())
+        self.activity
+            .call(jni_str!("footPodStart"))
+            .map_err(|e| e.to_string())
     }
 
     fn stop(&self) -> Result<(), String> {
-        call(&self.app, Call::Stop).map_err(|e| e.to_string())
+        self.activity
+            .call(jni_str!("footPodStop"))
+            .map_err(|e| e.to_string())
     }
 
     fn send(&self, measurement: &[u8]) -> Result<(), String> {
-        call(&self.app, Call::Send(measurement)).map_err(|e| e.to_string())
+        call_activity(&self.activity.0, |env, activity| {
+            let bytes = env.byte_array_from_slice(measurement)?;
+            env.call_method(
+                activity,
+                jni_str!("footPodSend"),
+                jni_sig!("([B)V"),
+                &[JValue::Object(&bytes)],
+            )?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
     }
 }
 
-/// A call into `MainActivity`.
-enum Call<'a> {
-    Start,
-    Stop,
-    Send(&'a [u8]),
-}
-
-/// Calls `MainActivity.footPodStart()`, `footPodStop()` or `footPodSend(byte[])`. Runs on the
-/// controller thread.
-fn call(app: &AndroidApp, what: Call<'_>) -> jni::errors::Result<()> {
-    call_activity(app, |env, activity| {
-        match what {
-            Call::Start => {
-                env.call_method(activity, jni_str!("footPodStart"), jni_sig!("()V"), &[])?;
-            }
-            Call::Stop => {
-                env.call_method(activity, jni_str!("footPodStop"), jni_sig!("()V"), &[])?;
-            }
-            Call::Send(measurement) => {
-                let bytes = env.byte_array_from_slice(measurement)?;
-                env.call_method(
-                    activity,
-                    jni_str!("footPodSend"),
-                    jni_sig!("([B)V"),
-                    &[JValue::Object(&bytes)],
-                )?;
-            }
-        }
-        Ok(())
-    })
+/// Hands `signal` to the running pod's callback, if there is one.
+fn report(signal: PodSignal) {
+    let report = REPORT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if let Some(report) = report {
+        report(signal);
+    }
 }
 
 /// Called by `FootPodServer.nativeFootPodState(int, String)` (a static method) with every state
@@ -153,16 +143,8 @@ extern "system" fn Java_io_fennecpace_app_FootPodServer_nativeFootPodState<'call
     code: jni::sys::jint,
     reason: JString<'caller>,
 ) {
-    let reason = env
-        .with_env(|env| -> jni::errors::Result<_> { reason.try_to_string(env) })
-        .resolve::<jni::errors::LogErrorAndDefault>();
-    let report = REPORT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    if let Some(report) = report {
-        report(PodSignal::State(state(code, reason)));
-    }
+    let reason = activity::text(&mut env, &reason).unwrap_or_default();
+    report(PodSignal::State(state(code, reason)));
 }
 
 /// Called by `FootPodServer.nativeFootPodNote(String)` (a static method) with a diagnostics note
@@ -177,19 +159,11 @@ extern "system" fn Java_io_fennecpace_app_FootPodServer_nativeFootPodNote<'calle
     _class: JObject<'caller>,
     note: JString<'caller>,
 ) {
-    let note = env
-        .with_env(|env| -> jni::errors::Result<_> { note.try_to_string(env) })
-        .resolve::<jni::errors::LogErrorAndDefault>();
+    let note = activity::text(&mut env, &note).unwrap_or_default();
     if note.is_empty() {
         return;
     }
-    let report = REPORT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    if let Some(report) = report {
-        report(PodSignal::Note(note));
-    }
+    report(PodSignal::Note(note));
 }
 
 /// Called by `FootPodServer.nativeFootPodHint(int)` (a static method) when it suspects a device
@@ -207,11 +181,5 @@ extern "system" fn Java_io_fennecpace_app_FootPodServer_nativeFootPodHint<'calle
     let Some(hint) = hint(code) else {
         return;
     };
-    let report = REPORT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    if let Some(report) = report {
-        report(PodSignal::Hint(hint));
-    }
+    report(PodSignal::Hint(hint));
 }

@@ -49,7 +49,7 @@ use fennecpace_core::workout::model::{
 use fennecpace_core::workout::zones::{ZoneId, ZoneKey, ZoneRef};
 use serde::{Deserialize, Serialize};
 
-use super::{Unread, read_text, write_atomic};
+use super::{check_version, hex, load_with, write_atomic};
 
 /// File name inside the settings directory.
 pub const FILE_NAME: &str = "workouts.json";
@@ -63,35 +63,8 @@ pub const FORMAT_VERSION_ZONES: u32 = 2;
 /// The format without pace zone targets, written while no step asks for a zone.
 pub const FORMAT_VERSION_PLAIN: u32 = 1;
 
-/// What loading found.
-#[derive(Debug)]
-pub enum Loaded {
-    /// The file was read.
-    Read(Vec<Workout>),
-    /// There is no file yet: no saved workouts.
-    Missing,
-    /// The file could not be parsed or holds invalid values: no saved workouts. It was moved
-    /// to `backup`, or, if `backup` is `None`, it could not be moved and must not be
-    /// overwritten.
-    Corrupt {
-        /// Why.
-        error: String,
-        /// Where the original now is.
-        backup: Option<std::path::PathBuf>,
-    },
-    /// The file is from a newer version: not loaded, and must not be overwritten.
-    Newer {
-        /// The version found.
-        version: u64,
-    },
-    /// The file exists but could not be read: must not be overwritten.
-    Unreadable(io::Error),
-}
-
-#[derive(Deserialize)]
-struct Envelope {
-    version: u64,
-}
+/// What loading found; without a file there are no saved workouts.
+pub type Loaded = super::Loaded<Vec<Workout>>;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -227,10 +200,6 @@ pub(crate) fn version_for<'a>(mut workouts: impl Iterator<Item = &'a [Block]> + 
     } else {
         FORMAT_VERSION_PLAIN
     }
-}
-
-fn hex(id: u128) -> String {
-    format!("{id:032x}")
 }
 
 fn parse_hex(text: &str) -> Result<u128, String> {
@@ -413,12 +382,8 @@ pub fn to_text(workouts: &[Workout]) -> Result<String, serde_json::Error> {
 
 /// Parses the file's text. `Ok(Err(version))`: a newer format.
 pub(crate) fn from_text(text: &str) -> Result<Result<Vec<Workout>, u64>, String> {
-    let envelope: Envelope = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    if envelope.version > u64::from(FORMAT_VERSION) {
-        return Ok(Err(envelope.version));
-    }
-    if envelope.version < u64::from(FORMAT_VERSION_PLAIN) {
-        return Err(format!("unknown version {}", envelope.version));
+    if let Err(newer) = check_version(text, FORMAT_VERSION_PLAIN, FORMAT_VERSION)? {
+        return Ok(Err(newer));
     }
     let file: FileDto = serde_json::from_str(text).map_err(|e| e.to_string())?;
     from_dto(file).map(Ok)
@@ -427,25 +392,7 @@ pub(crate) fn from_text(text: &str) -> Result<Result<Vec<Workout>, u64>, String>
 /// Reads and parses the file at `path`; moves a corrupt one aside.
 #[must_use]
 pub fn load(path: &Path) -> Loaded {
-    let text = match read_text(path) {
-        Ok(text) => text,
-        Err(unread) => return unread.into(),
-    };
-    match from_text(&text) {
-        Ok(Ok(workouts)) => Loaded::Read(workouts),
-        Ok(Err(version)) => Loaded::Newer { version },
-        Err(error) => Unread::corrupt(path, error).into(),
-    }
-}
-
-impl From<Unread> for Loaded {
-    fn from(unread: Unread) -> Self {
-        match unread {
-            Unread::Missing => Self::Missing,
-            Unread::Corrupt { error, backup } => Self::Corrupt { error, backup },
-            Unread::Unreadable(e) => Self::Unreadable(e),
-        }
-    }
+    load_with(path, from_text)
 }
 
 /// Writes the workouts: temporary file, then rename.

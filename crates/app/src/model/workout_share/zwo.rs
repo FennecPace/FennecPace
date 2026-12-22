@@ -18,7 +18,7 @@ use fennecpace_core::workout::model::{Block, Target, Workout};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::model::fields;
-use crate::model::pace_zones::stepped;
+use crate::model::pace_zones::{between, stepped};
 use crate::model::types::Units;
 use crate::workout_file::{Incoming, WorkoutFile};
 use crate::zwo::{self, PACE_BOUNDS, Race, RacePace, Zwo};
@@ -28,7 +28,10 @@ use crate::zwo::{self, PACE_BOUNDS, Race, RacePace, Zwo};
 const START: u16 = 420;
 
 /// Said when a typed pace lies outside the accepted range.
-pub const PACE_REFUSED: &str = "The pace has to be between 2:30 and 15:00 per kilometre.";
+#[must_use]
+pub fn pace_refused(units: Units) -> String {
+    format!("The pace has to be {}.", between(PACE_BOUNDS, units))
+}
 
 const PACE_MISSING: &str = "Enter the pace from your Zwift profile.";
 const PACE_ESTIMATED: &str = "An estimate. Check your Zwift profile.";
@@ -185,7 +188,7 @@ impl ZwiftPace {
             PaceEdit::Typed(text) => match fields::parse_pace(text, units) {
                 Ok(pace) if (low..=high).contains(&pace.secs_per_km()) => Some(pace.secs_per_km()),
                 Ok(_) => {
-                    PACE_REFUSED.clone_into(&mut self.error);
+                    self.error = pace_refused(units);
                     return;
                 }
                 Err(why) => {
@@ -237,7 +240,7 @@ pub struct FormatSheet {
 }
 
 impl FormatSheet {
-    /// The sheet for `workouts`: at first `.zwo` for one workout, the app's own file for more.
+    /// The sheet for `workouts`: at first the app's own file, which keeps everything.
     #[must_use]
     pub const fn new(
         workouts: Vec<Workout>,
@@ -245,7 +248,7 @@ impl FormatSheet {
         zwift_pace: ZwiftPace,
     ) -> Self {
         Self {
-            zwo: workouts.len() == 1,
+            zwo: false,
             only_zwo: false,
             workouts,
             back,
@@ -257,6 +260,7 @@ impl FormatSheet {
     #[must_use]
     pub fn only_zwo(workout: Workout, zwift_pace: ZwiftPace) -> Self {
         Self {
+            zwo: true,
             only_zwo: true,
             ..Self::new(vec![workout], None, zwift_pace)
         }

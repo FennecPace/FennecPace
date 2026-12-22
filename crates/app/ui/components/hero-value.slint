@@ -56,6 +56,11 @@ export component HeroValue {
     property <length> figure-size: !root.fit ? root.value-size
         : min(root.slot-size, root.fit-width / max(0.1, root.value-em + root.unit-em));
 
+    // The figure's own width. The text's preferred width also counts the (negative) letter
+    // spacing after the last digit, which cuts that digit.
+    property <length> figure-width: root.value-em * root.figure-size
+        + (root.value.character-count - 1) * (root.figure-size >= 64px ? -0.04 * root.figure-size : 0px);
+
     accessible-role: AccessibleRole.text;
     accessible-label: root.label;
     accessible-value: root.spoken-value != "" ? root.spoken-value : root.value;
@@ -74,6 +79,7 @@ export component HeroValue {
 
             Numeral {
                 min-width: 0;
+                preferred-width: root.figure-width;
                 // One em high: the font's line gap would push the detail line out of the tile.
                 height: root.slot-size;
                 text: root.value;

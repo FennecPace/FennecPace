@@ -1,12 +1,13 @@
 //! What a run leaves behind when the app is cut off, and the machine's totals that count for it.
 
+use fennecpace_core::session::LapTrigger;
 use fennecpace_ftms::codec::treadmill_data::{ElevationGain, Energy, TreadmillData};
 use fennecpace_ftms::session::Characteristic;
 
 use super::{Rig, running_free, secs};
 use crate::model::history::StoredRun;
 use crate::model::settings::Settings;
-use crate::model::types::{Command, Input, UiIntent};
+use crate::model::types::{Command, Input, SimOp, UiIntent};
 use crate::model::{App, KEEP_RUN_EVERY};
 
 fn copies(rig: &Rig) -> Vec<&StoredRun> {
@@ -57,6 +58,43 @@ fn an_open_run_is_copied_to_the_store_and_saved_under_the_same_id() {
     rig.advance(secs(60));
     assert_eq!(rig.stored_runs.len(), 1);
     assert_eq!(rig.stored_runs[0].info.id, id);
+}
+
+/// The step a stored run stopped in and how many of its laps are steps.
+fn steps_of(run: &StoredRun) -> (u64, usize) {
+    let plan = run.info.plan.as_ref().expect("a plan");
+    assert!(!plan.completed);
+    let laps = run.info.laps.iter();
+    (
+        plan.steps_done,
+        laps.filter(|l| l.trigger == LapTrigger::Step).count(),
+    )
+}
+
+#[test]
+fn a_run_kept_or_ended_without_a_stop_names_the_step_it_was_in() {
+    let mut rig = Rig::connected();
+    rig.start_belt();
+    rig.ui(UiIntent::ShowTemplates(true));
+    rig.ui(UiIntent::SelectWorkout(0));
+    rig.ui(UiIntent::StartSelected);
+    rig.ui(UiIntent::ConfirmStart);
+    rig.advance(secs(20));
+    rig.ui(UiIntent::SkipStep);
+    rig.advance(KEEP_RUN_EVERY);
+    let kept = copies(&rig);
+    assert_eq!(steps_of(kept.last().expect("a copy")), (2, 2));
+    // The link is gone and the user ends the run from the banner: no Stop goes out.
+    rig.ui(UiIntent::Sim(SimOp::DropLink));
+    rig.advance(secs(3));
+    rig.ui(UiIntent::EndRunAndSave);
+    rig.advance(secs(1));
+    assert_eq!(rig.stored_runs.len(), 1);
+    assert_eq!(steps_of(&rig.stored_runs[0]), (2, 2));
+    assert_eq!(
+        rig.view().run.finished.detail.plan_note,
+        "stopped in step 2 of 21"
+    );
 }
 
 #[test]

@@ -1,0 +1,249 @@
+// What the pages share: the buttons with a fixed role (all of them a `Button`), the row that ends
+// a sheet, and the sheets and the empty page that would otherwise be written again on each page.
+// The same parts serve the phone and the desktop; what differs is in here.
+//
+//   CancelButton, ConfirmButton, DangerButton   a sheet's actions, sharing the width
+//   SmallButton     an action in a page's header, beside a title or in a row
+//   IconButton      a small round icon without a frame: back, dismiss (`label` names it)
+//   SheetActions    the last row of a sheet: the way out at the left, what goes ahead at the right
+//   QuestionSheet   a title, a text, two answers; children go between the text and the answers
+//   FileChooser     the desktop's list of files found for an import
+//   ListPane        the width of a page's list column
+//   EmptyState      a page or pane with nothing in it yet
+
+import { Theme } from "../theme/tokens.slint";
+import { ImportFileRow } from "../types.slint";
+import { Button, ButtonKind, ButtonSize } from "button.slint";
+import { ListRow } from "display.slint";
+import { Sheet, SheetOverlay } from "feedback.slint";
+import { Icon, IconName } from "icon.slint";
+import { ListView } from "list.slint";
+import { Body, Heading, Small } from "text.slint";
+
+// The list column beside a page's detail: the same width on every page, so going from one page
+// to another moves nothing.
+export global ListPane {
+    // A page wide enough for the large form of the list.
+    out property <bool> wide: Theme.page-width / Theme.zoom >= 1500px;
+    out property <length> width: (root.wide ? 400px : 300px) * Theme.zoom;
+}
+
+export component CancelButton inherits Button {
+    text: "Cancel";
+    fill: true;
+}
+
+export component ConfirmButton inherits Button {
+    kind: ButtonKind.primary;
+    fill: true;
+}
+
+export component DangerButton inherits Button {
+    kind: ButtonKind.danger;
+    fill: true;
+}
+
+export component SmallButton inherits Button {
+    size: ButtonSize.small;
+}
+
+export component IconButton inherits Button {
+    round: true;
+    kind: ButtonKind.ghost;
+    size: ButtonSize.small;
+}
+
+// The last row of a sheet.
+//   cancel-text, confirm-text ("" = no such button)
+//   cancel-enabled, confirm-enabled
+//   danger       going ahead destroys something
+//   keep-first   the way out is the advised answer and has the accent
+//   stacked      one above the other, confirm on top, where a long text needs the width (phone)
+export component SheetActions inherits VerticalLayout {
+    in property <string> cancel-text: "Cancel";
+    in property <string> confirm-text;
+    in property <bool> cancel-enabled: true;
+    in property <bool> confirm-enabled: true;
+    in property <bool> danger;
+    in property <bool> keep-first;
+    in property <bool> stacked;
+    callback cancel();
+    callback confirm();
+
+    spacing: Theme.gap;
+
+    if root.stacked && root.confirm-text != "": ConfirmButton {
+        text: root.confirm-text;
+        kind: root.danger ? ButtonKind.danger : ButtonKind.primary;
+        enabled: root.confirm-enabled;
+        clicked => {
+            root.confirm();
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.gap;
+
+        CancelButton {
+            text: root.cancel-text;
+            kind: root.keep-first ? ButtonKind.primary : ButtonKind.secondary;
+            enabled: root.cancel-enabled;
+            clicked => {
+                root.cancel();
+            }
+        }
+
+        if !root.stacked && root.confirm-text != "": ConfirmButton {
+            text: root.confirm-text;
+            kind: root.danger ? ButtonKind.danger : ButtonKind.primary;
+            enabled: root.confirm-enabled;
+            clicked => {
+                root.confirm();
+            }
+        }
+    }
+}
+
+// A question over the page. Escape and the phone's Back answer as the button at the left.
+//
+//     if root.asking: QuestionSheet { title: "Delete all runs?";
+//         text: "..."; confirm-text: "Delete"; danger: true;
+//         cancel => { ... } confirm => { ... } }
+export component QuestionSheet inherits SheetOverlay {
+    in property <string> title;
+    in property <string> text;
+    in property <string> cancel-text: "Cancel";
+    in property <string> confirm-text;
+    in property <bool> danger;
+    in property <bool> keep-first;
+    callback cancel();
+    callback confirm();
+
+    escaped => {
+        root.cancel();
+    }
+
+    Sheet {
+        title: root.title;
+        text: root.text;
+
+        @children
+
+        SheetActions {
+            cancel-text: root.cancel-text;
+            confirm-text: root.confirm-text;
+            danger: root.danger;
+            keep-first: root.keep-first;
+            cancel => {
+                root.cancel();
+            }
+            confirm => {
+                root.confirm();
+            }
+        }
+    }
+}
+
+// The files the app found for an import, newest first; with none, where it looked. The list
+// keeps one height for up to four rows and scrolls beyond, so the sheet does not grow with the
+// folder. Choosing one only reads it: a confirmation follows.
+//   title, text, list-label, files, empty-text; chosen(index), cancel()
+export component FileChooser inherits SheetOverlay {
+    in property <string> title;
+    in property <string> text;
+    in property <string> list-label;
+    in property <[ImportFileRow]> files;
+    in property <string> empty-text;
+    callback chosen(/* index */ int);
+    callback cancel();
+
+    property <length> row-h: Theme.row-height + Theme.space-md;
+
+    escaped => {
+        root.cancel();
+    }
+
+    Sheet {
+        title: root.title;
+        text: root.files.length > 0 ? root.text : "";
+
+        if root.files.length == 0: Small {
+            text: root.empty-text;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+
+        if root.files.length > 0: ListView {
+            height: min(root.files.length, 4) * root.row-h;
+            accessible-label: root.list-label;
+
+            for file[i] in root.files: ListRow {
+                height: root.row-h;
+                title: file.name;
+                subtitle: file.detail;
+                subtitle-lines: 1;
+                clickable: true;
+                divider: i < root.files.length - 1;
+                clicked => {
+                    root.chosen(i);
+                }
+            }
+        }
+
+        SheetActions {
+            cancel => {
+                root.cancel();
+            }
+        }
+    }
+}
+
+export component EmptyState {
+    in property <IconName> icon;
+    in property <string> title;
+    in property <string> text;
+
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.title + ". " + root.text;
+
+    VerticalLayout {
+        alignment: center;
+        spacing: Theme.space-md;
+        padding: Theme.space-2xl;
+
+        HorizontalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: (Theme.dense ? 2.5 : 2) * Theme.height-md;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: Theme.primary-tint;
+
+                Icon {
+                    name: root.icon;
+                    size: parent.width / 2;
+                    color: Theme.primary-text;
+                }
+            }
+        }
+
+        Heading {
+            text: root.title;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            alignment: center;
+
+            Body {
+                text: root.text;
+                color: Theme.text-secondary;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                max-width: Theme.reading-width * 0.75;
+            }
+        }
+    }
+}

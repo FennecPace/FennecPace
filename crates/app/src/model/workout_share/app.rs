@@ -4,6 +4,7 @@ use fennecpace_core::features::Feature;
 use fennecpace_core::workout::model::Workout;
 
 use super::super::App;
+use super::super::text::counted;
 use super::super::toasts::ToastKey;
 use super::super::types::Command;
 use super::super::view::{ToastTone, WorkoutShareView};
@@ -57,6 +58,11 @@ impl App {
         self.toasts.push(ToastKey::WorkoutFile, &title, &text, tone);
     }
 
+    /// No workouts are imported: `why`.
+    fn not_imported(&mut self, why: &str) {
+        self.share_toast(Err(("Workouts not imported".to_owned(), why.to_owned())));
+    }
+
     /// The Zwift pace a sheet starts from.
     fn zwift_pace(&self) -> ZwiftPace {
         ZwiftPace::new(
@@ -68,10 +74,7 @@ impl App {
 
     /// Stores the race and the paces, if they changed.
     fn store_zwift_pace(&mut self, race: Race, paces: RacePaces) {
-        if (self.settings.zwo_race, *self.settings.zwo_paces) != (race, paces) {
-            (self.settings.zwo_race, *self.settings.zwo_paces) = (race, paces);
-            self.save();
-        }
+        self.change_settings(|s| (s.zwo_race, *s.zwo_paces) = (race, paces));
     }
 
     /// The Zwift pace changed on the Settings page. A refused text is said and changes nothing.
@@ -191,10 +194,7 @@ impl App {
                     return;
                 }
                 if self.run.is_some() {
-                    self.share_toast(Err((
-                        "Workouts not imported".to_owned(),
-                        REFUSED.to_owned(),
-                    )));
+                    self.not_imported(REFUSED);
                 } else {
                     self.share.finding();
                     self.out.push(Command::FindWorkoutFile);
@@ -203,10 +203,7 @@ impl App {
             ShareIntent::Choose(index) => {
                 if self.run.is_some() {
                     self.share.cancel();
-                    self.share_toast(Err((
-                        "Workouts not imported".to_owned(),
-                        REFUSED.to_owned(),
-                    )));
+                    self.not_imported(REFUSED);
                 } else if let Some((path, name)) = self.share.choose(index) {
                     self.out.push(Command::OpenWorkoutFile {
                         path,
@@ -231,10 +228,7 @@ impl App {
                 if self.run.is_some() {
                     self.transfer_import_answered(false);
                     self.share.cancel();
-                    self.share_toast(Err((
-                        "Workouts not imported".to_owned(),
-                        REFUSED.to_owned(),
-                    )));
+                    self.not_imported(REFUSED);
                     return;
                 }
                 // A save of the editor's draft is on its way to the store: the import waits
@@ -252,11 +246,10 @@ impl App {
                 let added = self.catalogue.add_imported(list);
                 self.save_workouts();
                 self.transfer_import_answered(true);
-                let text = if added == 1 {
-                    "1 workout added to your library.".to_owned()
-                } else {
-                    format!("{added} workouts added to your library.")
-                };
+                let text = format!(
+                    "{} added to your library.",
+                    counted(added, "workout", "workouts")
+                );
                 self.share_toast(Ok(("Workouts imported".to_owned(), text)));
             }
         }
@@ -269,7 +262,7 @@ impl App {
         let file = match picked {
             Picked::Cancelled => return,
             Picked::Failed(why) | Picked::Unavailable(why) => {
-                self.share_toast(Err(("Workouts not imported".to_owned(), why)));
+                self.not_imported(&why);
                 return;
             }
             Picked::File(file) => file,
@@ -282,7 +275,7 @@ impl App {
             && (is_workout_file_name(&file.name) || is_zwo_file_name(&file.name));
         let refused = if !self.sharing_on() {
             Some(SWITCHED_OFF.to_owned())
-        } else if self.run.is_some() {
+        } else if self.run_on_screen() {
             Some(REFUSED.to_owned())
         } else if !named {
             Some(if file.name.is_empty() {
@@ -299,7 +292,7 @@ impl App {
             if file.copy && !file.path.as_os_str().is_empty() {
                 self.out.push(Command::DiscardWorkoutFile(file.path));
             }
-            self.share_toast(Err(("Workouts not imported".to_owned(), why)));
+            self.not_imported(&why);
             return;
         }
         self.share.finding();
@@ -321,13 +314,10 @@ impl App {
             }
             other => self.share.answer(other, self.catalogue.saved(), &zones),
         };
-        if self.run.is_some() && self.share.reviewing() {
+        if self.run_on_screen() && self.share.reviewing() {
             // A run was opened while the file was read: let it go.
             self.share.cancel();
-            self.share_toast(Err((
-                "Workouts not imported".to_owned(),
-                REFUSED.to_owned(),
-            )));
+            self.not_imported(REFUSED);
             return;
         }
         if let Some(toast) = toast {

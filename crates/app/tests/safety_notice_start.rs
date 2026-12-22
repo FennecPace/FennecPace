@@ -12,76 +12,29 @@
     reason = "test code: a failed expectation is a failed test"
 )]
 
+mod support;
+
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use fennecpace::model::safety_notice;
 use fennecpace::ui::{AppWindow, Connection, Nav, Page, SafetyNotice};
 use fennecpace::{Options, attach, persist};
-use i_slint_backend_testing::{AccessibleRole, ElementHandle};
-use slint::platform::{PointerEventButton, WindowEvent};
+use i_slint_backend_testing::AccessibleRole;
 use slint::{ComponentHandle, LogicalPosition, LogicalSize};
+use support::{NoScreen, click, rect, temp_dir, visible};
 
 const SIZE: (f32, f32) = (360.0, 780.0);
 const LIMIT: Duration = Duration::from_secs(20);
-
-fn temp_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "fennecpace-safety-notice-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
-
-/// No display to keep on in this test.
-#[derive(Debug)]
-struct NoScreen;
-
-impl fennecpace::screen::ScreenKeeper for NoScreen {
-    fn keep_on(&self, _on: bool) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-fn all(window: &AppWindow, label: &str, role: AccessibleRole) -> Vec<ElementHandle> {
-    ElementHandle::find_by_accessible_label(window, label)
-        .filter(|e| e.accessible_role() == Some(role))
-        .filter(|e| e.size().width > 0.0 && e.size().height > 0.0)
-        .collect()
-}
-
-/// Left, top, right, bottom.
-fn rect(e: &ElementHandle) -> (f32, f32, f32, f32) {
-    let (p, s) = (e.absolute_position(), e.size());
-    (p.x, p.y, p.x + s.width, p.y + s.height)
-}
-
-fn click(window: &AppWindow, at: LogicalPosition) {
-    let w = window.window();
-    w.dispatch_event(WindowEvent::PointerMoved { position: at });
-    w.dispatch_event(WindowEvent::PointerPressed {
-        position: at,
-        button: PointerEventButton::Left,
-    });
-    w.dispatch_event(WindowEvent::PointerReleased {
-        position: at,
-        button: PointerEventButton::Left,
-    });
-}
 
 /// What is wrong with the notice on screen: it is missing, leaves the window, or a line of its
 /// text is cut (not wholly above the agree button).
 fn layout_problems(window: &AppWindow) -> Vec<String> {
     let mut problems = Vec::new();
-    let frames = all(window, safety_notice::TITLE, AccessibleRole::Groupbox);
-    let agree = all(window, safety_notice::AGREE, AccessibleRole::Button);
+    let frames = visible(window, safety_notice::TITLE, AccessibleRole::Groupbox);
+    let agree = visible(window, safety_notice::AGREE, AccessibleRole::Button);
     let ([frame], [agree]) = (frames.as_slice(), agree.as_slice()) else {
         return vec![format!(
             "{} sheets and {} agree buttons",
@@ -100,7 +53,7 @@ fn layout_problems(window: &AppWindow) -> Vec<String> {
     let mut lines = vec![safety_notice::LEAD];
     lines.extend(safety_notice::points(true));
     for line in lines {
-        match all(window, line, AccessibleRole::Text).as_slice() {
+        match visible(window, line, AccessibleRole::Text).as_slice() {
             [text] => {
                 let t = rect(text);
                 if t.0 < frame.0 || t.2 > frame.2 || t.1 < frame.1 || t.3 > agree.1 {
@@ -127,7 +80,7 @@ struct Walk {
 
 #[test]
 fn the_first_start_waits_for_the_agreement_and_writes_it() {
-    let dir = temp_dir();
+    let dir = temp_dir("safety-notice");
     let path = dir.join("settings.json");
     i_slint_backend_testing::init_integration_test_with_system_time();
     let window = AppWindow::new().expect("window");
@@ -180,12 +133,12 @@ fn the_first_start_waits_for_the_agreement_and_writes_it() {
                     5 => walk.problems = layout_problems(&w),
                     6 => {
                         // The page behind: its navigation and its simulator card.
-                        let frame = all(&w, safety_notice::TITLE, AccessibleRole::Groupbox)
+                        let frame = visible(&w, safety_notice::TITLE, AccessibleRole::Groupbox)
                             .first()
                             .map(rect);
-                        let mut targets = all(&w, "Workouts", AccessibleRole::Button);
-                        targets.extend(all(&w, "Scan for devices", AccessibleRole::Button));
-                        targets.extend(all(
+                        let mut targets = visible(&w, "Workouts", AccessibleRole::Button);
+                        targets.extend(visible(&w, "Scan for devices", AccessibleRole::Button));
+                        targets.extend(visible(
                             &w,
                             "Connect Simulated treadmill",
                             AccessibleRole::Button,
@@ -205,7 +158,7 @@ fn the_first_start_waits_for_the_agreement_and_writes_it() {
                     10 => walk.page_after_click = Some(w.global::<Nav>().get_page()),
                     11 => {
                         if let Some(agree) =
-                            all(&w, safety_notice::AGREE, AccessibleRole::Button).first()
+                            visible(&w, safety_notice::AGREE, AccessibleRole::Button).first()
                         {
                             agree.invoke_accessible_default_action();
                             walk.agreed = true;
@@ -213,7 +166,7 @@ fn the_first_start_waits_for_the_agreement_and_writes_it() {
                     }
                     n if n > 11 && !w.global::<SafetyNotice>().get_shown() => {
                         walk.gone =
-                            all(&w, safety_notice::AGREE, AccessibleRole::Button).is_empty();
+                            visible(&w, safety_notice::AGREE, AccessibleRole::Button).is_empty();
                         let _ = slint::quit_event_loop();
                     }
                     _ => {}

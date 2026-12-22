@@ -33,8 +33,8 @@ import {
     WorkoutProgress, LogStatus,
 } from "../types.slint";
 import {
-    Button, ButtonKind, ButtonSize, Chip, HoldStopButton, IconName, Lead, Numeral, Pager, Panel, RecentNotices, RunChart,
-    ScrollColumn, SectionLabel, Small, StatusLine, Title, ToastStack, Tone,
+    ButtonKind, ButtonSize, Chip, HoldStopButton, IconName, Lead, Numeral, Pager, Panel, RecentNotices, RunChart,
+    ScrollColumn, SectionLabel, Small, StatusLine, Title, ToastStack, Tone, SmallButton,
 } from "../components/kit.slint";
 import {
     HeroTile, LapTable, QuickPanel, RunButtons, RunLapFlash, RunNotices, RunSheets, RunStat, StatGrid, StepAdjust,
@@ -170,9 +170,8 @@ export component RunScreen inherits Rectangle {
     // Not while the belt is being stopped either: the treadmill takes no target then, and the
     // screen says "stopping" instead of offering them. Stop itself stays live.
     out property <bool> controls-enabled: telemetry.live && !reconnect.visible && !start-confirm.visible && !close.visible && !stopping;
-    // Stop can be held in every state (safety rule: Stop is always on screen). Without a link nothing can be sent;
-    // the host latches the Stop and the button says so.
-    out property <bool> stop-enabled: true;
+    // Stop has no such condition: it can be held in every state (safety rule: Stop is always on
+    // screen). Without a link nothing can be sent; the host latches the Stop and the button says so.
     property <bool> run-enabled: controls-enabled && !waiting;
 
     property <bool> workout-mode: mode == RunMode.workout;
@@ -402,9 +401,8 @@ export component RunScreen inherits Rectangle {
             if root.sim-available: VerticalLayout {
                 alignment: center;
 
-                Button {
+                SmallButton {
                     width: 9 * Theme.font-small * root.kc;
-                    size: ButtonSize.small;
                     scale: root.kc;
                     kind: root.sim-open ? ButtonKind.primary : ButtonKind.secondary;
                     text: root.sim-open ? "Hide console" : "Sim console";
@@ -421,9 +419,8 @@ export component RunScreen inherits Rectangle {
             VerticalLayout {
                 alignment: center;
 
-                Button {
+                SmallButton {
                     round: true;
-                    size: ButtonSize.small;
                     scale: root.kc;
                     icon: IconName.full-screen;
                     label: root.full-screen ? "Leave full screen" : "Full screen";
@@ -730,7 +727,6 @@ export component RunScreen inherits Rectangle {
                         : root.link-lost.visible ? "hold 1 s · held ready for 1 min"
                         : root.gentle-stop ? "hold 1 s · ramps down to a walk first" : "hold 1 s";
                     busy: root.stopping;
-                    enabled: root.stop-enabled;
                     key-held: root.stop-key-held;
                     stop-requested => { root.stop(); }
                 }
@@ -786,8 +782,7 @@ export component RunScreen inherits Rectangle {
                 if root.sim-available: VerticalLayout {
                     alignment: center;
 
-                    Button {
-                        size: ButtonSize.small;
+                    SmallButton {
                         kind: root.sim-open ? ButtonKind.primary : ButtonKind.secondary;
                         text: "Sim";
                         label: root.sim-open ? "Hide the simulated console" : "Show the simulated console";
@@ -1029,8 +1024,6 @@ export component RunScreen inherits Rectangle {
                 text: root.stop-latched ? "Stop held" : root.stopping ? "Stopping" : "Stop";
                 hint: root.stop-latched ? "ready for 1 min" : root.stopping ? "hold: stop now" : "hold 1 s";
                 busy: root.stopping;
-                disabled-hint: "use the console";
-                enabled: root.stop-enabled;
                 key-held: root.stop-key-held;
                 stop-requested => { root.stop(); }
             }

@@ -338,6 +338,9 @@ impl CodeScanner for DesktopScanner {
         inner.worker = Some(worker);
         inner.session = Some(tx);
         inner.state.open = true;
+        // What the last opening found may be unplugged by now.
+        inner.state.cameras.clear();
+        inner.state.camera = 0;
         inner.state.status = HINT.to_owned();
         inner.state.trouble = false;
         inner.state.live = false;

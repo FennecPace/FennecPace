@@ -221,6 +221,8 @@ fn connection(w: &ui::AppWindow, n: &view::ConnectionView, p: Option<&view::Conn
     sync!(p, n, g {
         scan_state => set_scan_state,
         scan_message => set_scan_message,
+        has_treadmill => set_has_treadmill,
+        has_sensor => set_has_sensor,
         devices => set_devices via |v: &Vec<view::Device>| model(v, |d| ui::Device {
             id: s(&d.id),
             name: s(&d.name),
@@ -306,9 +308,6 @@ fn run(w: &ui::AppWindow, n: &view::RunView, p: Option<&view::RunView>) {
             workout: f.workout,
             belt_may_move: f.belt_may_move,
             detail: run_detail(&f.detail),
-            plan: model(&f.plan, profile_bar),
-            plan_peak: f.plan_peak,
-            plan_note: s(&f.plan_note),
         },
         ramp_rate => set_ramp_rate,
         chart => set_chart via |v: &Vec<view::ChartPoint>| model(v, chart_point),
@@ -646,8 +645,7 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
         units => set_units,
         auto_lap => set_auto_lap,
         auto_lap_custom_m => set_auto_lap_custom_m,
-        auto_lap_can_lower => set_auto_lap_can_lower,
-        auto_lap_can_raise => set_auto_lap_can_raise,
+        auto_lap_room => set_auto_lap_room,
         lap_sound => set_lap_sound,
         auto_lap_in_workouts => set_auto_lap_in_workouts,
         countdown_beeps => set_countdown_beeps,
@@ -658,8 +656,7 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
         pin_app => set_pin_app,
         gentle_stop => set_gentle_stop,
         gentle_stop_speed => set_gentle_stop_speed,
-        gentle_stop_can_lower => set_gentle_stop_can_lower,
-        gentle_stop_can_raise => set_gentle_stop_can_raise,
+        gentle_stop_room => set_gentle_stop_room,
         ramp_lead => set_ramp_lead,
         export_fit_on_finish => set_export_fit_on_finish,
         zwo_workouts => set_zwo_workouts,
@@ -668,6 +665,10 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
         density => set_density,
         cap_speed => set_cap_speed,
         cap_incline => set_cap_incline,
+        cap_speed_room => set_cap_speed_room,
+        cap_incline_room => set_cap_incline_room,
+        hr_max_room => set_hr_max_room,
+        threshold_hr_room => set_threshold_hr_room,
         ramp_rate => set_ramp_rate,
         ramp_preset => set_ramp_preset,
         features => set_features via flags,
@@ -713,8 +714,7 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
         quick_incline_edit => set_quick_incline_edit via quick_edit,
         ramp_rate_text => set_ramp_rate_text,
         ramp_rate_number => set_ramp_rate_number,
-        ramp_can_lower => set_ramp_can_lower,
-        ramp_can_raise => set_ramp_can_raise,
+        ramp_room => set_ramp_room,
         voice_available => set_voice_available,
         voice_unavailable => set_voice_unavailable via s,
         voice_messages => set_voice_messages via |v: &Vec<view::VoiceMessage>| model(v, |m| ui::VoiceMessage {
@@ -745,6 +745,15 @@ fn flags(v: &[view::FeatureFlag]) -> ModelRc<ui::FeatureFlag> {
         description: s(&f.description),
         enabled: f.enabled,
     })
+}
+
+impl From<view::StepRoom> for ui::StepRoom {
+    fn from(room: view::StepRoom) -> Self {
+        Self {
+            lower: room.lower,
+            raise: room.raise,
+        }
+    }
 }
 
 fn quick_edit(e: &view::QuickEditView) -> ui::QuickEdit {
@@ -902,6 +911,7 @@ fn transfer(w: &ui::AppWindow, n: &view::TransferView, p: Option<&view::Transfer
         receive_slots => set_receive_slots via |v: &Vec<bool>| model(v, |b| *b),
         receive_have => set_receive_have,
         receive_count => set_receive_count,
+        receive_title => set_receive_title,
         receive_message => set_receive_message,
     });
 }
@@ -937,7 +947,6 @@ fn share(w: &ui::AppWindow, n: &view::WorkoutShareView, p: Option<&view::Workout
         choose_files => set_choose_files via |v: &Vec<view::ImportFileRow>| model(v, import_row),
         choose_empty => set_choose_empty,
         review_open => set_review_open,
-        review_file => set_review_file,
         review_text => set_review_text,
         rows => set_rows via |v: &Vec<view::ShareRow>| model(v, share_row),
         confirm_text => set_confirm_text,

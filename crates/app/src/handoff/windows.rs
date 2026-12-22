@@ -11,8 +11,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
@@ -35,7 +35,7 @@ use windows_sys::Win32::System::Pipes::{
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use super::{ACCEPTED, FrameError, MAX_FRAME, STARTING_WAIT, encode, receive};
+use super::{ACCEPTED, FrameError, MAX_FRAME, STARTING_WAIT, answered_within, encode, receive};
 
 /// Where the receiver listens: a pipe named after the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,7 +131,10 @@ pub fn hand_over(place: &Place, path: &Path) -> bool {
     let deadline = Instant::now() + STARTING_WAIT;
     loop {
         match OpenOptions::new().read(true).write(true).open(place.name()) {
-            Ok(pipe) => return send(pipe, &frame).unwrap_or(false),
+            // A pipe has no timeout of its own: an instance that hangs would hold this start.
+            Ok(pipe) => {
+                return answered_within(STARTING_WAIT, move || send(pipe, &frame).unwrap_or(false));
+            }
             // Every instance of the pipe is busy with another start: wait a little.
             Err(error)
                 if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
@@ -254,6 +257,7 @@ pub fn listen(
     };
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = Arc::clone(&stop);
+    let deliver = Arc::new(Mutex::new(deliver));
     std::thread::Builder::new()
         .name("fennecpace-handoff".to_owned())
         .spawn(move || {
@@ -276,7 +280,17 @@ pub fn listen(
                     break;
                 };
                 if connected {
-                    serve(pipe, deliver.as_ref());
+                    // On a thread of its own: a client that sends nothing holds up no other.
+                    let deliver = Arc::clone(&deliver);
+                    let _ = std::thread::Builder::new()
+                        .name("fennecpace-handoff-client".to_owned())
+                        .spawn(move || {
+                            serve(pipe, &|path| {
+                                let deliver =
+                                    deliver.lock().unwrap_or_else(PoisonError::into_inner);
+                                deliver(path);
+                            });
+                        });
                 }
                 pipe = next;
             }

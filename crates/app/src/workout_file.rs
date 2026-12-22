@@ -74,7 +74,6 @@
 //!
 //! The export applies the same checks, so it never writes a file the import refuses.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use fennecpace_core::session::UnixMillis;
@@ -86,7 +85,8 @@ use fennecpace_core::workout::zones::ZoneRef;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use crate::backup::Found;
+use crate::backup::{Found, find_files};
+use crate::ext::{PathExt as _, StrExt as _};
 use crate::model::local_time::{self, UtcOffset};
 use crate::persist::workouts::{BlockDto, block, block_dto, uses_outer, uses_zones, version_for};
 
@@ -158,9 +158,7 @@ pub fn file_name(at: UnixMillis, offset: Option<UtcOffset>) -> String {
 /// Whether `file_name` has the workout file's extension.
 #[must_use]
 pub fn is_workout_file_name(file_name: &str) -> bool {
-    file_name
-        .rsplit_once('.')
-        .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case(EXTENSION))
+    file_name.has_extension(EXTENSION)
 }
 
 #[derive(Serialize)]
@@ -589,17 +587,7 @@ fn pace_text(pace: Pace) -> String {
 ///
 /// It cannot be read, is too big, is not UTF-8 or fails [`parse`].
 pub fn read(path: &Path) -> Result<WorkoutFile, String> {
-    let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if size > MAX_FILE_BYTES {
-        return Err(format!(
-            "the file is too big for a workout file ({} kB; at most {} kB)",
-            size.div_ceil(1024),
-            MAX_FILE_BYTES / 1024
-        ));
-    }
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    let text = String::from_utf8(bytes)
-        .map_err(|_| "this is not a FennecPace workout file (not text)".to_owned())?;
+    let text = read_text(path, "this is not a FennecPace workout file (not text)")?;
     parse(&text)
 }
 
@@ -607,24 +595,15 @@ pub fn read(path: &Path) -> Result<WorkoutFile, String> {
 /// folder that cannot be read is skipped. Nothing is opened.
 #[must_use]
 pub fn list_files(folders: &[PathBuf]) -> Vec<Found> {
-    folders
-        .iter()
-        .filter_map(|folder| fs::read_dir(folder).ok())
-        .flat_map(|entries| entries.filter_map(Result::ok))
-        .filter(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            is_workout_file_name(&name) || crate::zwo::is_zwo_file_name(&name)
-        })
-        .filter_map(|entry| {
-            let meta = entry.metadata().ok()?;
-            meta.is_file().then(|| Found {
-                path: entry.path(),
-                modified: meta.modified().ok(),
-                bytes: meta.len(),
-            })
-        })
-        .collect()
+    find_files(folders, |name| {
+        is_workout_file_name(name) || crate::zwo::is_zwo_file_name(name)
+    })
+}
+
+/// The text of the workout file at `path`, of any kind: at most [`MAX_FILE_BYTES`]. `not_text`
+/// is the reason given for content that is not UTF-8.
+pub(crate) fn read_text(path: &Path, not_text: &str) -> Result<String, String> {
+    path.read_text(MAX_FILE_BYTES, "a workout file", not_text)
 }
 
 #[cfg(test)]

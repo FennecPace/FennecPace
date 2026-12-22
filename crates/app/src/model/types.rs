@@ -721,7 +721,7 @@ pub enum Input {
     ImportCancelled,
     /// The answer to [`Command::FindImport`] on a platform where the user chooses in the app
     /// (the desktop): the data files found, for the chooser.
-    ImportChoices(super::data::ImportChoices),
+    ImportChoices(super::found_files::FileChoices),
     /// The driver's answer to [`Command::ExportWorkouts`], [`Command::FindWorkoutFile`] or
     /// [`Command::OpenWorkoutFile`].
     WorkoutFile(super::workout_share::FileAnswer),

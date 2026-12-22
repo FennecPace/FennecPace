@@ -7,7 +7,7 @@ use fennecpace_core::units::Speed;
 use fennecpace_core::workout::model::{Block, StepEnd, Target, Workout};
 use fennecpace_sim::SimConfig;
 
-use super::{Rig, rig_settings, secs};
+use super::{Rig, last_toast, rig_settings, secs};
 use crate::backup::pick::{Picked, PickedFile};
 use crate::model::history::{self, StoredRun};
 use crate::model::types::SettingKey;
@@ -59,17 +59,6 @@ fn saved(rig: &Rig) -> Vec<StoredRun> {
             _ => None,
         })
         .collect()
-}
-
-fn last_toast(rig: &Rig) -> (String, String, ToastTone) {
-    let toast = rig
-        .view()
-        .notices
-        .toasts
-        .last()
-        .cloned()
-        .unwrap_or_default();
-    (toast.title, toast.message, toast.tone)
 }
 
 /// The run file of the run selected in `rig`'s History, read as the importing side reads it.

@@ -10,7 +10,8 @@ use fennecpace_sim::SimConfig;
 use super::{Rig, running_free, secs};
 use crate::backup::Imported;
 use crate::model::App;
-use crate::model::data::{ImportChoices, ImportFile, Preview, REFUSED, size_text};
+use crate::model::data::{Preview, REFUSED};
+use crate::model::found_files::{FileChoices, FoundFile, size_text};
 use crate::model::local_time::UtcOffset;
 use crate::model::saved::{Learned, SavedDevice, SavedDevices};
 use crate::model::settings::Settings;
@@ -388,8 +389,8 @@ fn a_treadmill_connected_while_the_picker_is_open_refuses_the_picked_file() {
 /// 2026-12-12 22:30 UTC: Saturday 23:30 in UTC+01:00.
 const SAT_LATE: u64 = 1_797_114_600_000;
 
-fn found(name: &str, modified: Option<u64>, bytes: u64) -> ImportFile {
-    ImportFile {
+fn found(name: &str, modified: Option<u64>, bytes: u64) -> FoundFile {
+    FoundFile {
         path: PathBuf::from("/home/x/Downloads").join(name),
         name: name.to_owned(),
         modified: modified.map(UnixMillis),
@@ -399,9 +400,9 @@ fn found(name: &str, modified: Option<u64>, bytes: u64) -> ImportFile {
 }
 
 /// A rig whose platform lists `files` for the app's chooser, with "Import" pressed.
-fn chooser(files: Vec<ImportFile>) -> Rig {
+fn chooser(files: Vec<FoundFile>) -> Rig {
     let mut rig = idle_rig(Settings::default());
-    rig.import_choices = Some(ImportChoices {
+    rig.import_choices = Some(FileChoices {
         files,
         folders: vec![
             "/home/x/Documents".to_owned(),
@@ -625,7 +626,7 @@ fn a_cancelled_open_dialog_says_nothing() {
 fn without_an_open_dialog_the_apps_own_chooser_lists_the_files() {
     // The driver answers the dialog's "unavailable" with the chooser's list.
     let mut rig = picker_open();
-    rig.input(Input::ImportChoices(ImportChoices {
+    rig.input(Input::ImportChoices(FileChoices {
         files: vec![found("fennecpace-data-20261209-073015.json", None, 2_000)],
         folders: vec!["/home/me/Documents".to_owned()],
     }));

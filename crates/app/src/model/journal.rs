@@ -64,8 +64,10 @@ use fennecpace_scan::runlog::{
     RangeRaw, Record, Refused, Resolved, Run, RunEvent, RunKind, RunSetup, Sample, Step, Stop,
     Target, WorkoutInfo, WorkoutStep, scrub,
 };
+use fennecpace_scan::time::millis;
 
 use super::types::{Input, ScanFailure};
+use fennecpace_ble::trace::hex;
 
 /// Most notes kept between two [`Journal::take`]s. More are dropped and counted, so a model
 /// nobody drains cannot grow without bound.
@@ -312,7 +314,7 @@ impl Journal {
         if !self.on {
             return;
         }
-        let (name, value_raw) = super::intent_note(intent);
+        let (name, value_raw) = super::belt_effects::intent_note(intent);
         if name == "stop" || name == "stop_now" {
             self.stop_source = self.source;
             self.stop_asked = true;
@@ -394,7 +396,7 @@ impl Journal {
                 adjustment: adjustment_name(resolved.adjustment).to_owned(),
             })),
             Effect::NotWritten { intent, reason } => {
-                let (name, value_raw) = super::intent_note(intent);
+                let (name, value_raw) = super::belt_effects::intent_note(intent);
                 self.push(Record::Refused(Refused {
                     reason: format!("{reason:?}"),
                     intent: Some(name.to_owned()),
@@ -490,13 +492,8 @@ impl Journal {
         if !self.on {
             return;
         }
-        let device = DeviceInfo {
-            kind: DeviceKind::HeartRateSensor,
-            name: self.sensor.clone(),
-            simulated: false,
-        };
         self.push(Record::Link(Link {
-            device: Some(device),
+            device: Some(self.sensor_device()),
             detail: Some(cancel_detail(*attempt)),
             ..Link::event(LinkEvent::Cancelled)
         }));
@@ -616,7 +613,7 @@ impl Journal {
             self.lost = attempt;
             if let Some((attempt, wait)) = facts.lost {
                 self.push(Record::Link(Link {
-                    backoff_ms: Some(u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)),
+                    backoff_ms: Some(millis(wait)),
                     detail: Some(format!("before reconnect attempt {attempt}")),
                     ..Link::event(LinkEvent::Backoff)
                 }));
@@ -646,12 +643,12 @@ impl Journal {
                 };
                 if stop == latched {
                     self.latch_waited = Some(Duration::ZERO);
-                    record.expires_in_ms = Some(ms(LATCHED_STOP_EXPIRY));
+                    record.expires_in_ms = Some(millis(LATCHED_STOP_EXPIRY));
                 } else if was_latched {
                     let waited = self.latch_waited.take().unwrap_or_default();
-                    record.waited_ms = Some(ms(waited));
+                    record.waited_ms = Some(millis(waited));
                     if stop == (StopState::InProgress, false) {
-                        record.left_ms = Some(ms(LATCHED_STOP_EXPIRY.saturating_sub(waited)));
+                        record.left_ms = Some(millis(LATCHED_STOP_EXPIRY.saturating_sub(waited)));
                     }
                 }
                 self.push(Record::Stop(record));
@@ -743,40 +740,12 @@ impl Journal {
                 .collect(),
             machine: facts.capabilities.map(|caps| MachineInfo {
                 features_hex: caps.feature.map(|f| hex(&f.encode())),
-                speed_range: match caps.speed_range {
-                    RangeReport::Valid(r) => Some(RangeRaw {
-                        minimum_raw: i32::from(r.minimum()),
-                        maximum_raw: i32::from(r.maximum()),
-                        increment_raw: i32::from(r.increment()),
-                    }),
-                    RangeReport::Invalid {
-                        minimum,
-                        maximum,
-                        increment,
-                    } => Some(RangeRaw {
-                        minimum_raw: minimum,
-                        maximum_raw: maximum,
-                        increment_raw: i32::from(increment),
-                    }),
-                    _ => None,
-                },
-                incline_range: match caps.inclination_range {
-                    RangeReport::Valid(r) => Some(RangeRaw {
-                        minimum_raw: i32::from(r.minimum()),
-                        maximum_raw: i32::from(r.maximum()),
-                        increment_raw: i32::from(r.increment()),
-                    }),
-                    RangeReport::Invalid {
-                        minimum,
-                        maximum,
-                        increment,
-                    } => Some(RangeRaw {
-                        minimum_raw: minimum,
-                        maximum_raw: maximum,
-                        increment_raw: i32::from(increment),
-                    }),
-                    _ => None,
-                },
+                speed_range: range_raw(caps.speed_range, |r| {
+                    (r.minimum().into(), r.maximum().into(), r.increment())
+                }),
+                incline_range: range_raw(caps.inclination_range, |r| {
+                    (r.minimum().into(), r.maximum().into(), r.increment())
+                }),
                 mode: facts.mode.map(|m| format!("{m:?}")),
                 control: Some(format!("{:?}", facts.control)),
             }),
@@ -808,7 +777,7 @@ impl Journal {
     }
 
     fn command_failed(&mut self, command: &BeltCommand, outcome: &CommandOutcome) {
-        let (request, _) = super::command_note(command);
+        let (request, _) = super::belt_effects::command_note(command);
         self.push(Record::CommandFailed(CommandFailed {
             request: request.to_owned(),
             failure: format!("{outcome:?}"),
@@ -888,14 +857,17 @@ impl Journal {
         true
     }
 
-    fn sensor_link(&mut self, event: LinkEvent, error: Option<String>) {
-        let device = DeviceInfo {
+    fn sensor_device(&self) -> DeviceInfo {
+        DeviceInfo {
             kind: DeviceKind::HeartRateSensor,
             name: self.sensor.clone(),
             simulated: false,
-        };
+        }
+    }
+
+    fn sensor_link(&mut self, event: LinkEvent, error: Option<String>) {
         self.push(Record::Link(Link {
-            device: Some(device),
+            device: Some(self.sensor_device()),
             error,
             ..Link::event(event)
         }));
@@ -967,18 +939,23 @@ fn workout_steps(engine: &Engine, increment: Speed) -> Vec<WorkoutStep> {
         .collect()
 }
 
-/// Milliseconds of a duration, saturating.
-fn ms(d: Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+/// A supported range in raw units; one that does not make sense is logged as it came. `values`
+/// gives the minimum, maximum and increment of a usable range.
+fn range_raw<R>(report: RangeReport<R>, values: fn(&R) -> (i32, i32, u16)) -> Option<RangeRaw> {
+    let (minimum, maximum, increment) = match report {
+        RangeReport::Valid(range) => values(&range),
+        RangeReport::Invalid {
+            minimum,
+            maximum,
+            increment,
+        } => (minimum, maximum, increment),
+        RangeReport::Absent | RangeReport::Malformed => return None,
+    };
+    Some(RangeRaw {
+        minimum_raw: minimum,
+        maximum_raw: maximum,
+        increment_raw: i32::from(increment),
+    })
 }
 
 /// The log line of a cancelled connect (`attempt` 0) or reconnect.

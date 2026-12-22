@@ -19,13 +19,14 @@ mod tests;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use fennecpace_update::checker::Failure;
 use fennecpace_update::sums;
 use fennecpace_update::url::Policy;
 
+use crate::background::on_own_thread;
 use crate::model::voices::{VoiceChoice, VoiceFailure, VoiceReport};
 use crate::speech::files::{CONFIG, MODEL};
 use crate::update::Client;
@@ -244,28 +245,33 @@ impl Voices {
     }
 
     /// Downloads `voice` on a thread of its own and reports through `report` (from that
-    /// thread): progress at most once per percent, then [`VoiceReport::Downloaded`]. A second
-    /// call while one runs does nothing.
-    pub fn download(&self, voice: VoiceChoice, report: impl Fn(VoiceReport) + Send + 'static) {
+    /// thread): progress at most once per percent, then always [`VoiceReport::Downloaded`]. A
+    /// second call while one runs does nothing.
+    pub fn download(
+        &self,
+        voice: VoiceChoice,
+        report: impl Fn(VoiceReport) + Clone + Send + 'static,
+    ) {
         let Some(files) = (self.catalog)(voice) else {
             report(VoiceReport::Downloaded(voice, Err(VoiceFailure::Failed)));
             return;
         };
         let cancel = Arc::new(AtomicBool::new(false));
         {
-            let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut running = self.running();
             if running.contains_key(&voice) {
                 return;
             }
             running.insert(voice, Arc::clone(&cancel));
         }
-        let this = self.clone();
-        let spawned = std::thread::Builder::new()
-            .name("fennecpace-voice-download".to_owned())
-            .spawn(move || {
+        let (this, ended) = (self.clone(), self.clone());
+        let progress = report.clone();
+        on_own_thread(
+            "fennecpace-voice-download",
+            move || {
                 let total = files.size();
                 let mut shown = None;
-                let result = fetch(
+                fetch(
                     &this.client,
                     &this.base,
                     voice,
@@ -276,46 +282,45 @@ impl Voices {
                         let percent = done.saturating_mul(100) / total.max(1);
                         if shown != Some(percent) {
                             shown = Some(percent);
-                            report(VoiceReport::Progress(voice, done, total));
+                            progress(VoiceReport::Progress(voice, done, total));
                         }
                     },
-                );
-                this.running
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&voice);
+                )
+            },
+            move |result| {
+                ended.running().remove(&voice);
                 report(VoiceReport::Downloaded(voice, result));
-            });
-        if spawned.is_err() {
-            self.running
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&voice);
-            eprintln!("fennecpace: the voice download could not start");
-        }
+            },
+            |why| {
+                eprintln!("fennecpace: voice download: {why}");
+                Err(VoiceFailure::Failed)
+            },
+        );
+    }
+
+    fn running(&self) -> MutexGuard<'_, HashMap<VoiceChoice, Arc<AtomicBool>>> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Stops the download of `voice`, if one runs; it reports
     /// [`VoiceFailure::Cancelled`].
     pub fn cancel(&self, voice: VoiceChoice) {
-        if let Some(flag) = self
-            .running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&voice)
-        {
+        if let Some(flag) = self.running().get(&voice) {
             flag.store(true, Ordering::Relaxed);
         }
     }
 
-    /// Removes `voice` on a thread of its own and reports [`VoiceReport::Removed`].
+    /// Removes `voice` on a thread of its own and always reports [`VoiceReport::Removed`].
     pub fn remove(&self, voice: VoiceChoice, report: impl Fn(VoiceReport) + Send + 'static) {
         let root = self.root.clone();
-        let spawned = std::thread::Builder::new()
-            .name("fennecpace-voice-remove".to_owned())
-            .spawn(move || report(VoiceReport::Removed(voice, remove(&root, voice))));
-        if spawned.is_err() {
-            eprintln!("fennecpace: the voice could not be removed");
-        }
+        on_own_thread(
+            "fennecpace-voice-remove",
+            move || remove(&root, voice),
+            move |gone| report(VoiceReport::Removed(voice, gone)),
+            |why| {
+                eprintln!("fennecpace: voice removal: {why}");
+                false
+            },
+        );
     }
 }

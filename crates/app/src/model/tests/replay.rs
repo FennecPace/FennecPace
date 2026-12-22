@@ -502,7 +502,7 @@ fn a_write_the_log_has_no_answer_for_is_sent_once_more() {
     replay.ui(UiIntent::RequestIncline(20));
     replay.advance(secs(6));
     let asked = written_at(&recording.entries, "031400")[0];
-    // Not answered within a second, it is sent once more. Then the deck the log reports is at
+    // Not answered within a second, it is sent once more after a second's pause. Then the deck the log reports is at
     // 2 %: the machine did it without an answer, which is no failure.
     let divergence = |t_ms| Divergence {
         t_ms,
@@ -513,7 +513,7 @@ fn a_write_the_log_has_no_answer_for_is_sent_once_more() {
     };
     assert_eq!(
         replay.machine.divergences(),
-        [divergence(asked), divergence(asked + 1000)]
+        [divergence(asked), divergence(asked + 2000)]
     );
     assert!(
         !records(&incoming)

@@ -4,7 +4,6 @@
     reason = "test code: a failed expectation is a failed test; conversions are exact"
 )]
 
-use std::sync::Mutex;
 use std::time::Duration;
 
 use fennecpace_core::session::{Correction, RunId};
@@ -80,35 +79,6 @@ fn pause(at_s: u64, length_s: u64) -> Pause {
     Pause {
         at: Duration::from_secs(at_s),
         length: Duration::from_secs(length_s),
-    }
-}
-
-/// Keeps exported files.
-#[derive(Debug, Default)]
-struct Kept(Mutex<Vec<(String, Vec<u8>, String)>>);
-
-impl ReportExporter for Kept {
-    fn export(&self, file_name: &str, contents: &str) -> Result<String, String> {
-        self.export_bytes(
-            crate::export::FileKind::CheckReport,
-            file_name,
-            contents.as_bytes(),
-            "text/plain",
-        )
-    }
-
-    fn export_bytes(
-        &self,
-        _: crate::export::FileKind,
-        name: &str,
-        bytes: &[u8],
-        mime: &str,
-    ) -> Result<String, String> {
-        self.0
-            .lock()
-            .expect("lock")
-            .push((name.to_owned(), bytes.to_vec(), mime.to_owned()));
-        Ok(format!("Kept {name}"))
     }
 }
 
@@ -462,33 +432,26 @@ fn the_device_names_the_app_and_its_version() {
 }
 
 #[test]
-fn export_hands_the_file_to_the_exporter_with_its_type() {
-    let kept = Kept::default();
+fn a_prepared_file_has_the_name_and_the_bytes_of_its_format() {
     let run = info(2);
     let samples = [sample(1, None, None), sample(2, None, None)];
-    let said = export(&run, Some(&samples), RunFormat::Fit, &kept).expect("exported");
-    assert_eq!(said, "Kept fennecpace-run-20261209-073015.fit");
-    export(&run, Some(&samples), RunFormat::Tcx, &kept).expect("exported");
-    let files = kept.0.lock().expect("lock");
-    assert_eq!(files.len(), 2);
-    assert_eq!(files[0].2, "application/octet-stream");
-    assert_eq!(&files[0].1[8..12], b".FIT");
-    assert_eq!(files[1].0, "fennecpace-run-20261209-073015.tcx");
-    assert_eq!(files[1].2, "application/xml");
-    assert!(files[1].1.starts_with(b"<?xml"));
+    let (name, bytes) = prepare(&run, Some(&samples), RunFormat::Fit).expect("prepared");
+    assert_eq!(name, "fennecpace-run-20261209-073015.fit");
+    assert_eq!(&bytes[8..12], b".FIT");
+    let (name, bytes) = prepare(&run, Some(&samples), RunFormat::Tcx).expect("prepared");
+    assert_eq!(name, "fennecpace-run-20261209-073015.tcx");
+    assert!(bytes.starts_with(b"<?xml"));
 }
 
 #[test]
-fn export_without_the_series_or_out_of_range_fails_in_plain_words() {
-    let kept = Kept::default();
+fn a_run_without_the_series_or_out_of_range_fails_in_plain_words() {
     assert_eq!(
-        export(&info(2), None, RunFormat::Fit, &kept),
+        prepare(&info(2), None, RunFormat::Fit),
         Err("the run's measurements could not be read".to_owned())
     );
     // 1970 is before what FIT can hold; TCX takes it.
     let mut early = info(2);
     early.start = UnixMillis(0);
-    assert!(export(&early, Some(&[]), RunFormat::Fit, &kept).is_err());
-    assert!(export(&early, Some(&[]), RunFormat::Tcx, &kept).is_ok());
-    assert_eq!(kept.0.lock().expect("lock").len(), 1);
+    assert!(prepare(&early, Some(&[]), RunFormat::Fit).is_err());
+    assert!(prepare(&early, Some(&[]), RunFormat::Tcx).is_ok());
 }

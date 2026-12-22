@@ -70,10 +70,7 @@ impl App {
 
     /// The switch "Check for updates".
     pub(super) fn set_check_updates(&mut self, on: bool) {
-        if self.settings.check_updates != on {
-            self.settings.check_updates = on;
-            self.save();
-        }
+        self.change_settings(|s| s.check_updates = on);
         self.feed_update(CheckerInput::SetEnabled(on));
     }
 

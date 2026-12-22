@@ -4,29 +4,17 @@
 use fennecpace_core::units::{Pace, Speed};
 use fennecpace_core::workout::model::{Block, Step, Target, Workout};
 use fennecpace_core::workout::zones::{ZoneKey, ZoneRef, default_range};
-use fennecpace_ftms::codec::control_point::Request;
 use fennecpace_sim::SimConfig;
 
-use super::{Rig, secs};
-use crate::model::pace_zones::{MAX_CUSTOM_ZONES, PaceZones, THRESHOLD_PACE_REFUSED};
+use super::{Rig, rig_with, secs, speed_writes};
+use crate::model::pace_zones::{MAX_CUSTOM_ZONES, PaceZones};
 use crate::model::settings::Settings;
-use crate::model::types::PaceAction;
+use crate::model::types::{PaceAction, Units};
 use crate::model::view::{EditorField, RunMode, TargetMode};
-use crate::model::{Command, UiIntent};
+use crate::model::{Command, Input, UiIntent};
 
 const TEMPO: i32 = 3;
 const INTERVAL: i32 = 5;
-
-fn rig_with(settings: Settings) -> Rig {
-    let mut rig = Rig::with(
-        settings,
-        Some("simulated-treadmill"),
-        SimConfig::full_control(),
-    );
-    rig.connect();
-    rig.start_belt();
-    rig
-}
 
 fn pace(rig: &mut Rig, action: PaceAction, index: i32, steps: i32, text: &str) {
     rig.ui(UiIntent::PaceZone(action, index, steps, text.to_owned()));
@@ -50,16 +38,6 @@ fn template_speeds(rig: &Rig, key: &str, zone: ZoneKey) -> Vec<u16> {
             Target::Zone { zone: asked, speed } if asked == ZoneRef::Builtin(zone) => {
                 Some(speed.centi_kmh())
             }
-            _ => None,
-        })
-        .collect()
-}
-
-fn speed_writes(writes: &[Request]) -> Vec<u16> {
-    writes
-        .iter()
-        .filter_map(|r| match r {
-            Request::SetTargetSpeed(v) => Some(*v),
             _ => None,
         })
         .collect()
@@ -194,6 +172,22 @@ fn own_zones_are_added_up_to_the_limit_and_only_they_are_deleted() {
 }
 
 #[test]
+fn a_zone_is_not_deleted_while_a_workout_is_being_saved() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    pace(&mut rig, PaceAction::Add, 0, 0, "");
+    rig.ui(UiIntent::NewWorkout);
+    let _unanswered = rig.app.handle(Input::Ui(UiIntent::SaveWorkout));
+    pace(&mut rig, PaceAction::Delete, 8, 0, "");
+    let view = rig.view().settings;
+    assert_eq!(view.pace_zones.len(), 9);
+    assert_ne!(view.pace_error, "");
+    rig.input(Input::WorkoutsSaved(Ok(())));
+    pace(&mut rig, PaceAction::Delete, 8, 0, "");
+    let view = rig.view().settings;
+    assert_eq!((view.pace_zones.len(), view.pace_error.as_str()), (8, ""));
+}
+
+#[test]
 fn a_threshold_pace_suggests_zones_that_are_taken_only_when_confirmed() {
     let mut rig = Rig::new(SimConfig::full_control());
     pace(&mut rig, PaceAction::Add, 0, 0, "");
@@ -241,7 +235,11 @@ fn a_threshold_pace_outside_the_range_is_refused_with_a_sentence() {
         pace(&mut rig, PaceAction::ThresholdPaceTyped, 0, 0, typed);
         let view = rig.view().settings;
         assert_eq!(view.threshold_pace, "", "{typed}");
-        assert_eq!(view.pace_error, THRESHOLD_PACE_REFUSED, "{typed}");
+        assert_eq!(
+            view.pace_error,
+            "A threshold pace lies between 2:30 and 15:00 per kilometre. Nothing was changed.",
+            "{typed}"
+        );
     }
     // Exactly the ends are taken, and their suggestions are ranges the right way round.
     for typed in ["2:30", "15:00"] {
@@ -260,6 +258,33 @@ fn a_threshold_pace_outside_the_range_is_refused_with_a_sentence() {
     assert_eq!(rig.view().settings.threshold_pace, "15:00");
     pace(&mut rig, PaceAction::ThresholdPaceStep, 0, -100_000, "");
     assert_eq!(rig.view().settings.threshold_pace, "2:30");
+}
+
+#[test]
+fn a_refused_threshold_pace_names_the_range_in_the_unit_typed() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::SetUnits(Units::Imperial));
+    pace(&mut rig, PaceAction::ThresholdPaceTyped, 0, 0, "3:00");
+    assert_eq!(
+        rig.view().settings.pace_error,
+        "A threshold pace lies between 4:01 and 24:08 per mile. Nothing was changed."
+    );
+    // The ends named are taken.
+    for typed in ["4:01", "24:08"] {
+        pace(&mut rig, PaceAction::ThresholdPaceTyped, 0, 0, typed);
+        assert_eq!(rig.view().settings.pace_error, "", "{typed}");
+    }
+}
+
+#[test]
+fn a_threshold_heart_rate_is_taken_with_its_unit_and_junk_changes_nothing() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    pace(&mut rig, PaceAction::ThresholdHrTyped, 0, 0, "165 bpm");
+    assert_eq!(rig.view().settings.threshold_hr, 165);
+    pace(&mut rig, PaceAction::ThresholdHrTyped, 0, 0, "fast");
+    assert_eq!(rig.view().settings.threshold_hr, 165);
+    pace(&mut rig, PaceAction::ThresholdHrTyped, 0, 0, " ");
+    assert_eq!(rig.view().settings.threshold_hr, 0, "emptied: cleared");
 }
 
 #[test]

@@ -15,11 +15,7 @@ use crate::backup::pick::PickedFile;
 use crate::model::history::RunPlan;
 
 fn temp_dir() -> PathBuf {
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("fennecpace-run-file-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
+    crate::test_dir::temp_dir("run-file")
 }
 
 /// 2026-12-09 07:30:15 UTC.
@@ -196,6 +192,20 @@ fn a_file_one_byte_past_the_limit_is_refused_and_one_at_it_is_read() {
     // At the limit it is read (and is then no run).
     let (_, picked) = file(&dir, "full.fprun", &" ".repeat(at), false);
     assert!(matches!(read(picked), Some(Err(why)) if why.contains("not a FennecPace run file")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_saved_again_with_a_byte_order_mark_is_read() {
+    let dir = temp_dir();
+    let run = run(5);
+    let (_, picked) = file(
+        &dir,
+        "edited.fprun",
+        &format!("\u{feff}{}", text(&run)),
+        false,
+    );
+    assert!(matches!(read(picked), Some(Ok(r)) if r.info.id == run.info.id));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

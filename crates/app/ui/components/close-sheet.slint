@@ -1,0 +1,50 @@
+// The user asked to close the window during a run, or during the belt test of "Check my
+// treadmill" (`test`). Closing ends it as Stop would; when nothing can be sent the sheet says so
+// and takes a second confirmation (safety rule: the belt is never left without the user knowing).
+
+import { CloseAsk, CloseConfirm } from "../types.slint";
+import { Button, ButtonKind } from "button.slint";
+import { Sheet } from "feedback.slint";
+
+export component CloseSheet inherits Sheet {
+    in property <CloseConfirm> data;
+    in property <bool> test;
+    callback confirm();
+    callback cancel();
+
+    property <bool> stop-and-quit: root.data.ask == CloseAsk.stop-and-quit;
+    property <string> cannot-send: (root.data.link-down
+        ? "The connection to the treadmill is lost, so nothing can be sent. "
+        : "This treadmill takes neither Stop nor a speed from FennecPace. ")
+        + "The belt keeps its speed. Stop it on the console or with the safety key.";
+    // The belt test records no run and always asks for a plain stop.
+    property <string> stops: root.data.slows-only
+        ? "FennecPace cannot stop this treadmill. The belt is slowed to its lowest speed" + (root.test ? "" : " and the run is saved")
+            + ", then FennecPace closes. Stop the belt on the console or with the safety key."
+        : (root.data.gentle && !root.test ? "The belt ramps down to a walk and is stopped" : "The belt is stopped")
+            + (root.test ? "" : ", the run is saved")
+            + ", then FennecPace closes. If this treadmill cannot be stopped from the app, the belt is slowed to its lowest speed and you stop it on the console.";
+
+    title: root.stop-and-quit ? (root.test ? "End the test and quit?" : "End run and quit?")
+        : root.data.ask == CloseAsk.nothing-sent ? "Quit without stopping the belt?"
+        : "The belt may still be running";
+    text: root.stop-and-quit ? root.stops
+        : root.data.ask == CloseAsk.nothing-sent ? root.cannot-send
+        : root.cannot-send + (root.test ? " Confirm once more to quit." : " Confirm once more to save the run and quit.");
+
+    Button {
+        scale: root.scale;
+        text: root.stop-and-quit ? (root.test ? "End the test and quit" : "End run and quit")
+            : root.data.ask == CloseAsk.nothing-sent ? "Quit without stopping"
+            : "Quit anyway";
+        kind: root.stop-and-quit ? ButtonKind.primary : ButtonKind.secondary;
+        clicked => { root.confirm(); }
+    }
+
+    Button {
+        scale: root.scale;
+        text: root.test ? "Back to the test" : "Back to the run";
+        kind: root.stop-and-quit ? ButtonKind.secondary : ButtonKind.primary;
+        clicked => { root.cancel(); }
+    }
+}

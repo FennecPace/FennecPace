@@ -2,7 +2,7 @@
 // Display units follow `Settings.units`; the treadmill always gets km/h.
 
 import { Settings } from "globals.slint";
-import { UnitSystem } from "types.slint";
+import { LinkState, UnitSystem } from "types.slint";
 
 export global Format {
     out property <bool> imperial: Settings.units == UnitSystem.imperial;
@@ -98,6 +98,15 @@ export global Format {
 
     public pure function lap-fraction(ms: int) -> string {
         "." + two-digits(floor(mod(ms, 1000) / 10))
+    }
+
+    // The state of the connection, on the pages (the run screen words it for a runner).
+    public pure function link(state: LinkState) -> string {
+        state == LinkState.in-control ? "In control"
+            : state == LinkState.connected ? "Connected"
+            : state == LinkState.connecting ? "Connecting"
+            : state == LinkState.lost ? "Link lost"
+            : "Not connected"
     }
 
     // Today offset, always in s/km as the workout model stores it.

@@ -2,8 +2,12 @@
 // fully visible; on a narrow window (`rail`) it folds to icons.
 
 import { Theme } from "../../theme/tokens.slint";
+import { Format } from "../../format.slint";
 import { LinkState, Page } from "../../types.slint";
-import { Button, ButtonKind, ButtonSize, Body, BrandMark, Icon, IconName, Panel, Small, Title, Tone, ToneStyle } from "../../components/kit.slint";
+import {
+    Button, ButtonKind, ButtonSize, Body, BrandMark, Icon, IconName, Panel, Small, Title, Tone, ToneStyle,
+    SmallButton,
+} from "../../components/kit.slint";
 
 export component Sidebar inherits Rectangle {
     in property <Page> page;
@@ -29,11 +33,7 @@ export component Sidebar inherits Rectangle {
         : root.link == LinkState.connected || root.link == LinkState.connecting ? Tone.warning
         : root.link == LinkState.lost ? Tone.danger
         : Tone.neutral;
-    property <string> link-text: root.link == LinkState.in-control ? "In control"
-        : root.link == LinkState.connected ? "Connected"
-        : root.link == LinkState.connecting ? "Connecting"
-        : root.link == LinkState.lost ? "Link lost"
-        : "Not connected";
+    property <string> link-text: Format.link(root.link);
 
     Rectangle {
         x: parent.width - self.width;
@@ -94,8 +94,7 @@ export component Sidebar inherits Rectangle {
         Rectangle { vertical-stretch: 1; }
 
         // Docked toggle of the simulated console: never floats over content.
-        if root.sim-available: Button {
-            size: ButtonSize.small;
+        if root.sim-available: SmallButton {
             text: root.rail ? "Sim" : root.sim-open ? "Hide sim console" : "Sim console";
             label: root.sim-open ? "Hide the simulated console" : "Show the simulated console";
             selected: root.sim-open;

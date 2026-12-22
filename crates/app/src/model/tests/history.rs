@@ -8,6 +8,7 @@ use fennecpace_core::session::{RunId, UnixMillis};
 use super::{Rig, secs};
 use crate::model::history::{RunInfo, StoredRun};
 use crate::model::local_time::UtcOffset;
+use crate::model::toasts::UNDO_LIFETIME;
 use crate::model::{Command, Input, UiIntent};
 use crate::run_export::RunFormat;
 
@@ -254,6 +255,24 @@ fn dismissing_the_undo_forgets_the_deleted_run() {
     assert!(rig.deleted_run.is_none());
     assert_eq!(rig.view().history.undo_text, "");
     assert!(rig.view().history.runs.is_empty());
+}
+
+#[test]
+fn the_undo_of_a_deleted_run_goes_by_itself_and_forgets_the_run() {
+    let mut rig = Rig::connected();
+    free_run(&mut rig, 30);
+    rig.ui(UiIntent::FinishRun);
+    let short = Duration::from_millis(100);
+    rig.ui(UiIntent::DeleteRun(0));
+    rig.advance(UNDO_LIFETIME.saturating_sub(short));
+    assert_ne!(rig.view().history.undo_text, "");
+    assert!(!rig.commands.contains(&Command::ForgetDeletedRun));
+    rig.advance(short);
+    assert_eq!(rig.view().history.undo_text, "");
+    assert!(rig.deleted_run.is_none());
+    rig.advance(UNDO_LIFETIME);
+    let forgotten = |c: &&Command| **c == Command::ForgetDeletedRun;
+    assert_eq!(rig.commands.iter().filter(forgotten).count(), 1, "once");
 }
 
 #[test]

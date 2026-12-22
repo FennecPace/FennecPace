@@ -12,6 +12,8 @@
     reason = "test code: a failed expectation is a failed test"
 )]
 
+mod support;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -19,43 +21,15 @@ use fennecpace::transfer::webcam::{
     FAILED, HINT, IN_USE, LOST, NO_CAMERA, REFUSED_LINUX, REFUSED_WINDOWS,
 };
 use fennecpace::ui::{AppWindow, CameraScan, Theme};
-use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use i_slint_backend_testing::AccessibleRole;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Key, Platform, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, LogicalSize, ModelRc, SharedString, VecModel};
+use slint::platform::{Key, WindowEvent};
+use slint::{ComponentHandle, LogicalSize, ModelRc, SharedString, VecModel};
+use support::render::{Headless, settle};
+use support::{all, at, one};
 
 /// A desktop window, and a small one at the window's least height.
 const SIZES: [(u32, u32); 2] = [(1536, 864), (1024, 600)];
-
-struct Headless(Rc<MinimalSoftwareWindow>);
-
-impl Platform for Headless {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(Rc::clone(&self.0) as Rc<dyn WindowAdapter>)
-    }
-}
-
-fn settle() {
-    for _ in 0..3 {
-        slint::platform::update_timers_and_animations();
-    }
-}
-
-fn found(app: &AppWindow, label: &str, role: AccessibleRole) -> Vec<ElementHandle> {
-    ElementHandle::find_by_accessible_label(app, label)
-        .filter(|e| e.accessible_role() == Some(role))
-        .collect()
-}
-
-fn one(app: &AppWindow, label: &str, role: AccessibleRole) -> ElementHandle {
-    let mut all = found(app, label, role);
-    assert_eq!(all.len(), 1, "{label:?}: {} found", all.len());
-    all.remove(0)
-}
-
-fn at(element: &ElementHandle) -> (LogicalPosition, LogicalSize) {
-    (element.absolute_position(), element.size())
-}
 
 /// One state of the sheet, as the scanner sets it.
 struct State {
@@ -204,7 +178,7 @@ fn the_scanner_sheet_keeps_its_places_in_every_state() {
                 cancel,
                 "{what}: {button}"
             );
-            let choosers = found(&app, "Camera", AccessibleRole::Combobox);
+            let choosers = all(&app, "Camera", AccessibleRole::Combobox);
             if state.cameras > 1 {
                 assert_eq!(choosers.len(), 1, "{what}");
                 assert_eq!(at(&choosers[0]), chooser, "{what}: the chooser");
@@ -236,6 +210,6 @@ fn the_scanner_sheet_keeps_its_places_in_every_state() {
         assert_eq!(*heard.borrow(), ["cancel", "escape"], "{size}");
         sheet.set_open(false);
         settle();
-        assert!(found(&app, "Camera picture", AccessibleRole::Image).is_empty());
+        assert!(all(&app, "Camera picture", AccessibleRole::Image).is_empty());
     }
 }

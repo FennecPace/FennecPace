@@ -6,6 +6,8 @@
 //   ToastCard     one toast. toast, touch (touch sizes); dismiss(), hold(bool)
 //   ToastStack    up to three toasts stacked in the area it is given. toasts, touch,
 //                 from-bottom; dismiss(id), hold(id, bool)
+//   UndoNotice    after a delete, on every page the same: what was deleted, Undo, a cross. The
+//                 host lets it go after ten seconds. title; undo(), dismiss()
 //   RecentNotices "n / notices" button with a popup of the session's recent notices.
 //                 recent, size (ButtonSize)
 
@@ -14,6 +16,9 @@ import { Toast, ToastTone } from "../types.slint";
 import { Icon, IconName } from "icon.slint";
 import { Pressable, FocusRing } from "pressable.slint";
 import { Button, ButtonSize, ButtonMetrics } from "button.slint";
+import { SmallButton, IconButton } from "sheets.slint";
+import { Tone } from "display.slint";
+import { Banner } from "feedback.slint";
 import { Body, Small, Overline } from "text.slint";
 
 export component ToastCard inherits Rectangle {
@@ -121,6 +126,33 @@ export component ToastStack {
             hold(on) => {
                 root.hold(t.id, on);
             }
+        }
+    }
+}
+
+export component UndoNotice inherits Banner {
+    callback undo();
+    callback dismiss();
+
+    tone: Tone.neutral;
+    // It lies over the list: a long name does not cover much of it.
+    title-lines: 3;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: Theme.shadow;
+
+    SmallButton {
+        text: "Undo";
+        fill: Theme.small;
+        clicked => {
+            root.undo();
+        }
+    }
+
+    IconButton {
+        icon: IconName.cross;
+        label: "Dismiss";
+        clicked => {
+            root.dismiss();
         }
     }
 }

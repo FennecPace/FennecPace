@@ -1,7 +1,7 @@
 //! One stored run as a FIT activity file or a TCX file, for training apps.
 //!
-//! The file is built on the driver thread ([`export`]) from the run's info and its sample
-//! series, and goes out through the [`ReportExporter`] like a check report: a file in the
+//! The file is built on the driver thread ([`prepare`]) from the run's info and its sample
+//! series, and goes out through the [`crate::export::ReportExporter`] like a check report: a file in the
 //! documents or downloads folder on the desktop, the share sheet on Android.
 //!
 //! # Times
@@ -27,7 +27,7 @@ use fennecpace_core::session::{Lap, LapTrigger, Sample, UnixMillis};
 use fennecpace_core::units::{Incline, Speed};
 use fennecpace_fit as fit;
 
-use crate::export::ReportExporter;
+use crate::ext::DurationExt as _;
 use crate::model::history::{Pause, RunInfo, average_hr};
 use crate::model::local_time::UtcOffset;
 
@@ -92,11 +92,6 @@ pub fn file_name(start: UnixMillis, offset: Option<UtcOffset>, format: RunFormat
     )
 }
 
-/// Milliseconds of a duration, saturating.
-fn ms(d: std::time::Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
-}
-
 /// The run's pauses in order of their start, or none if they are not known.
 fn pauses(info: &RunInfo) -> Vec<Pause> {
     let mut list = info.pauses.clone().unwrap_or_default();
@@ -109,7 +104,9 @@ fn wall(t: std::time::Duration, pauses: &[Pause]) -> u64 {
     pauses
         .iter()
         .take_while(|p| p.at < t)
-        .fold(ms(t), |sum, p| sum.saturating_add(ms(p.length)))
+        .fold(t.whole_millis(), |sum, p| {
+            sum.saturating_add(p.length.whole_millis())
+        })
 }
 
 /// Belt speed in m/s from 0.01 km/h.
@@ -143,10 +140,10 @@ fn lap_samples<'a>(samples: &'a [Sample], lap: &Lap) -> &'a [Sample] {
 #[must_use]
 pub fn activity(info: &RunInfo, samples: &[Sample]) -> fit::Activity {
     let pauses = pauses(info);
-    let moving_ms = ms(info.moving_time);
+    let moving_ms = info.moving_time.whole_millis();
     let paused_ms = pauses
         .iter()
-        .fold(0u64, |sum, p| sum.saturating_add(ms(p.length)));
+        .fold(0u64, |sum, p| sum.saturating_add(p.length.whole_millis()));
     let total_elapsed_ms = moving_ms.saturating_add(paused_ms);
     let records = samples
         .iter()
@@ -171,7 +168,7 @@ pub fn activity(info: &RunInfo, samples: &[Sample]) -> fit::Activity {
                 wall(lap.start.saturating_add(lap.time), &pauses)
             };
             let own = lap_samples(samples, lap);
-            let timer_ms = ms(lap.time);
+            let timer_ms = lap.time.whole_millis();
             let distance_m = f64::from(lap.distance.metres());
             #[allow(clippy::cast_precision_loss, reason = "ms counts stay far below 2^52")]
             let avg_speed_m_per_s = if timer_ms == 0 {
@@ -205,11 +202,11 @@ pub fn activity(info: &RunInfo, samples: &[Sample]) -> fit::Activity {
         .iter()
         .map(|p| {
             // The wall-clock start of a pause: its moving time plus the pauses before it.
-            let start_ms = ms(p.at).saturating_add(wall_ms);
-            wall_ms = wall_ms.saturating_add(ms(p.length));
+            let start_ms = p.at.whole_millis().saturating_add(wall_ms);
+            wall_ms = wall_ms.saturating_add(p.length.whole_millis());
             fit::Pause {
                 start_ms,
-                end_ms: start_ms.saturating_add(ms(p.length)),
+                end_ms: start_ms.saturating_add(p.length.whole_millis()),
             }
         })
         .collect();
@@ -254,23 +251,8 @@ pub fn encode(info: &RunInfo, samples: &[Sample], format: RunFormat) -> Result<V
     }
 }
 
-/// Builds the file and hands it to `exporter`. `samples`: the run's series, `None` if it could
-/// not be read. Returns what to tell the user: where the file went, or why there is none.
-///
-/// # Errors
-///
-/// The series is missing, the run cannot be encoded, or the exporter failed; in plain words.
-pub fn export(
-    info: &RunInfo,
-    samples: Option<&[Sample]>,
-    format: RunFormat,
-    exporter: &dyn ReportExporter,
-) -> Result<String, String> {
-    let (name, bytes) = prepare(info, samples, format)?;
-    exporter.export_bytes(crate::export::FileKind::Run, &name, &bytes, format.mime())
-}
-
-/// The file of [`export`] before it is handed over: its name and its bytes.
+/// The file of a run before it is handed to the exporter: its name and its bytes. `samples`: the
+/// run's series, `None` if it could not be read.
 ///
 /// # Errors
 ///

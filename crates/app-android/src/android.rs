@@ -47,7 +47,7 @@ use slint::ComponentHandle as _;
 use slint::android::AndroidApp;
 use slint::android::android_activity::{MainEvent, PollEvent};
 
-use crate::activity::call_activity;
+use crate::activity::{Activity, call_activity};
 
 /// How often the UI thread looks whether a run is open, for the foreground service.
 const RUN_POLL: Duration = Duration::from_millis(500);
@@ -142,7 +142,7 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
     guard_stop(&window);
     window.global::<ui::Settings>().set_pin_app_supported(true);
     let exporter = ShareExporter {
-        app: app.clone(),
+        activity: Activity(app.clone()),
         folder: app.internal_data_path().map(|dir| dir.join(REPORTS)),
     };
     let options = Options {
@@ -151,10 +151,14 @@ fn run(app: AndroidApp) -> Result<(), slint::PlatformError> {
         exporter: Some(Arc::new(exporter)),
         // The system's document picker (see `pick`).
         import_from: Some(Arc::new(crate::pick::DocumentPicker::new(app.clone()))),
-        screen: Some(Arc::new(WindowKeeper { app: app.clone() })),
+        screen: Some(Arc::new(WindowKeeper {
+            activity: Activity(app.clone()),
+        })),
         speaker: Some(crate::voice::speaker(
             &app,
-            Arc::new(TtsSpeaker { app: app.clone() }),
+            Arc::new(TtsSpeaker {
+                activity: Activity(app.clone()),
+            }),
             app.internal_data_path().as_deref(),
         )),
         // The app's own GATT server and advertiser (see `foot_pod`).
@@ -323,6 +327,7 @@ fn run_state(run: &ui::Run<'_>) -> i32 {
 /// is left with Finish or Discard, so the foreground service covers the whole of it. The timer
 /// runs on the UI thread and only reads what the controller already shows.
 fn watch_run(window: &ui::AppWindow, app: AndroidApp) -> slint::Timer {
+    let activity = Activity(app);
     let weak = window.as_weak();
     let reported = Cell::new(None);
     let pin = RefCell::new(Pin::default());
@@ -336,14 +341,22 @@ fn watch_run(window: &ui::AppWindow, app: AndroidApp) -> slint::Timer {
         let setting = window.global::<ui::Settings>().get_pin_app();
         let step = pin.borrow_mut().step(setting, state >= 2, state == 5);
         if let Some(step) = step
-            && let Err(error) = set_pinned(&app, step == PinStep::Ask)
+            && let Err(error) = activity.call_with(
+                jni_str!("setPinned"),
+                jni_sig!("(Z)V"),
+                &[JValue::Bool(step == PinStep::Ask)],
+            )
         {
             eprintln!("fennecpace: could not pin or unpin the app: {error}");
         }
         if reported.get() == Some(state) {
             return;
         }
-        match set_run_state(&app, state) {
+        match activity.call_with(
+            jni_str!("setRunState"),
+            jni_sig!("(I)V"),
+            &[JValue::Int(state)],
+        ) {
             Ok(()) => reported.set(Some(state)),
             Err(error) => {
                 eprintln!("fennecpace: could not tell the activity about the run: {error}")
@@ -353,45 +366,12 @@ fn watch_run(window: &ui::AppWindow, app: AndroidApp) -> slint::Timer {
     timer
 }
 
-/// Calls `MainActivity.setRunState(int)`.
-fn set_run_state(app: &AndroidApp, state: i32) -> jni::errors::Result<()> {
-    call_activity(app, |env, activity| {
-        env.call_method(
-            activity,
-            jni_str!("setRunState"),
-            jni_sig!("(I)V"),
-            &[JValue::Int(state)],
-        )?;
-        Ok(())
-    })
-}
-
-/// Calls `MainActivity.setPinned(boolean)`.
-fn set_pinned(app: &AndroidApp, on: bool) -> jni::errors::Result<()> {
-    call_activity(app, |env, activity| {
-        env.call_method(
-            activity,
-            jni_str!("setPinned"),
-            jni_sig!("(Z)V"),
-            &[JValue::Bool(on)],
-        )?;
-        Ok(())
-    })
-}
-
 /// Writes a report or the debug info into the app's storage and opens the system share sheet
 /// for it.
+#[derive(Debug)]
 struct ShareExporter {
-    app: AndroidApp,
+    activity: Activity,
     folder: Option<PathBuf>,
-}
-
-impl std::fmt::Debug for ShareExporter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShareExporter")
-            .field("folder", &self.folder)
-            .finish_non_exhaustive()
-    }
 }
 
 impl ReportExporter for ShareExporter {
@@ -430,7 +410,7 @@ impl ReportExporter for ShareExporter {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        share_file(&self.app, &path, mime, kind.key())
+        share_file(&self.activity.0, &path, mime, kind.key())
             .map_err(|e| format!("could not open sharing: {e}"))?;
         Ok(format!(
             "{name} is ready. Choose in the share sheet where to send or save it."
@@ -489,42 +469,29 @@ fn share_file(app: &AndroidApp, path: &Path, mime: &str, kind: &str) -> jni::err
 /// Keeps the display on during a run through the activity window's `FLAG_KEEP_SCREEN_ON`
 /// (`MainActivity.setKeepScreenOn`, which sets it on the activity's UI thread). Called on the
 /// screen keeper's own thread.
+#[derive(Debug)]
 struct WindowKeeper {
-    app: AndroidApp,
-}
-
-impl std::fmt::Debug for WindowKeeper {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WindowKeeper").finish_non_exhaustive()
-    }
+    activity: Activity,
 }
 
 impl fennecpace::screen::ScreenKeeper for WindowKeeper {
     fn keep_on(&self, on: bool) -> Result<(), String> {
-        call_activity(&self.app, |env, activity| {
-            env.call_method(
-                activity,
+        self.activity
+            .call_with(
                 jni_str!("setKeepScreenOn"),
                 jni_sig!("(Z)V"),
                 &[JValue::Bool(on)],
-            )?;
-            Ok(())
-        })
-        .map_err(|e| e.to_string())
+            )
+            .map_err(|e| e.to_string())
     }
 }
 /// Says voice cues with the system's text to speech, through `MainActivity.speak(String)` and
 /// `MainActivity.stopSpeaking()`. The activity starts the engine on the first sentence (only
 /// sent while voice cues are on) and returns at once. Output only: a missing engine just stays
 /// silent, and nothing is reported back.
+#[derive(Debug)]
 struct TtsSpeaker {
-    app: AndroidApp,
-}
-
-impl std::fmt::Debug for TtsSpeaker {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TtsSpeaker").finish_non_exhaustive()
-    }
+    activity: Activity,
 }
 
 impl Speaker for TtsSpeaker {
@@ -533,34 +500,16 @@ impl Speaker for TtsSpeaker {
     }
 
     fn speak(&self, text: &str) -> Result<(), String> {
-        speak(&self.app, text).map_err(|e| e.to_string())
+        self.activity
+            .call_with_text(jni_str!("speak"), text)
+            .map_err(|e| e.to_string())
     }
 
     fn stop(&self) -> Result<(), String> {
-        stop_speaking(&self.app).map_err(|e| e.to_string())
+        self.activity
+            .call(jni_str!("stopSpeaking"))
+            .map_err(|e| e.to_string())
     }
-}
-
-/// Calls `MainActivity.speak(String)`. Runs on the controller thread.
-fn speak(app: &AndroidApp, text: &str) -> jni::errors::Result<()> {
-    call_activity(app, |env, activity| {
-        let text = env.new_string(text)?;
-        env.call_method(
-            activity,
-            jni_str!("speak"),
-            jni_sig!("(Ljava/lang/String;)V"),
-            &[JValue::Object(&text)],
-        )?;
-        Ok(())
-    })
-}
-
-/// Calls `MainActivity.stopSpeaking()`. Runs on the controller thread.
-fn stop_speaking(app: &AndroidApp) -> jni::errors::Result<()> {
-    call_activity(app, |env, activity| {
-        env.call_method(activity, jni_str!("stopSpeaking"), jni_sig!("()V"), &[])?;
-        Ok(())
-    })
 }
 
 /// The offset of local time from the phone's time zone: `java.util.TimeZone.getDefault()`

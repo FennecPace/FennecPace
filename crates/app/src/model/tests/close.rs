@@ -6,7 +6,7 @@ use std::time::Duration;
 use fennecpace_ftms::codec::control_point::{Request, StopKind};
 use fennecpace_sim::{BeltState, SimConfig};
 
-use super::{Rig, no_machine_stop, running_free, running_free_on, secs};
+use super::{Rig, no_machine_stop, running_free, running_free_on, secs, speed_writes};
 use crate::model::settings::Settings;
 use crate::model::view::{CloseAsk, RunMode, View};
 use crate::model::{
@@ -31,16 +31,6 @@ fn advance_until_quit(rig: &mut Rig, limit: Duration) -> View {
         left = left.saturating_sub(Duration::from_millis(100));
     }
     last
-}
-
-fn speed_writes(writes: &[Request]) -> Vec<u16> {
-    writes
-        .iter()
-        .filter_map(|r| match r {
-            Request::SetTargetSpeed(speed) => Some(*speed),
-            _ => None,
-        })
-        .collect()
 }
 
 #[test]

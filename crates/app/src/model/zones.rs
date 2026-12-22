@@ -68,13 +68,7 @@ impl HrZones {
     /// `(low, high)` of each zone, lowest first.
     #[must_use]
     pub fn bounds(&self) -> [(u16, u16); 5] {
-        let lows = self.lows();
-        std::array::from_fn(|i| {
-            let high = lows
-                .get(i + 1)
-                .map_or(self.max, |next| next.saturating_sub(1));
-            (lows[i], high)
-        })
+        self.bounds_of(&self.lows())
     }
 
     /// Whether the lows are valid for `max`: rising by at least 1 bpm, the top one at most `max`.
@@ -100,11 +94,15 @@ impl HrZones {
     /// kept at or above the low of zone 5 (zone 5 at least 1 bpm). Default zones follow the new
     /// maximum.
     pub fn change_max(&mut self, delta: i32) {
-        let low = match self.custom {
-            Some(lows) => HR_MAX_RANGE.0.max(lows[4]),
-            None => HR_MAX_RANGE.0,
-        };
-        self.max = super::settings::step_u16(self.max, delta, low, HR_MAX_RANGE.1);
+        let (low, high) = self.max_range();
+        self.max = super::settings::step_u16(self.max, delta, low, high);
+    }
+
+    /// Lowest and highest maximum these zones allow.
+    #[must_use]
+    pub fn max_range(&self) -> (u16, u16) {
+        let (low, high) = HR_MAX_RANGE;
+        (self.custom.map_or(low, |lows| low.max(lows[4])), high)
     }
 
     /// Moves the upper boundary of zone `number` (1 to 4) by `delta` bpm, that is the low of

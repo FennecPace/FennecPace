@@ -10,7 +10,7 @@ use fennecpace_core::units::Speed;
 use fennecpace_core::workout::model::{Block, Step, StepEnd, StepKind, Target, Workout, WorkoutId};
 use fennecpace_sim::SimConfig;
 
-use super::{Rig, running_free};
+use super::{Rig, last_toast, running_free};
 use crate::backup::pick::{Picked, PickedFile};
 use crate::model::view::ToastTone;
 use crate::model::workout_share::{BUSY, REFUSED, SWITCHED_OFF, ShareIntent};
@@ -60,17 +60,6 @@ fn opened(rig: &mut Rig, picked: Picked) {
     rig.ui(UiIntent::WorkoutShare(ShareIntent::Opened(picked)));
 }
 
-fn last_toast(rig: &Rig) -> (String, String, ToastTone) {
-    let toast = rig
-        .view()
-        .notices
-        .toasts
-        .last()
-        .cloned()
-        .unwrap_or_default();
-    (toast.title, toast.message, toast.tone)
-}
-
 fn not_imported(why: &str) -> (String, String, ToastTone) {
     (
         "Workouts not imported".to_owned(),
@@ -100,7 +89,7 @@ fn an_opened_file_shows_the_import_sheet_and_only_the_confirmation_stores_it() {
     opened(&mut rig, picked);
     let view = rig.view().share;
     assert!(view.review_open);
-    assert_eq!(view.review_file, "from-coach.fpworkouts");
+    assert!(view.review_text.starts_with("From from-coach.fpworkouts."));
     assert_eq!(view.rows.len(), 1);
     assert_eq!(view.rows[0].name, "Hills");
     assert!(!path.exists(), "the copy is removed once read");
@@ -214,11 +203,25 @@ fn a_second_file_while_the_first_is_open_is_refused_and_the_first_stays() {
     assert_eq!(last_toast(&rig), not_imported(BUSY));
     let view = rig.view().share;
     assert!(view.review_open);
-    assert_eq!(
-        view.review_file, "first.fpworkouts",
+    assert!(
+        view.review_text.starts_with("From first.fpworkouts."),
         "the first file's sheet stays"
     );
     assert!(!second_path.exists(), "the second copy is let go");
+}
+
+#[test]
+fn a_file_over_the_summary_of_a_run_is_not_read() {
+    let dir = scratch("summary");
+    let mut rig = running_free();
+    rig.ui(UiIntent::Stop);
+    rig.advance(Duration::from_secs(20));
+    assert!(rig.view().run.finished.visible);
+    let before = rig.commands.len();
+    let (_, picked) = copy(&dir, "1.fpworkouts", "from-coach.fpworkouts", &file_bytes());
+    opened(&mut rig, picked);
+    assert_eq!(reads(&rig, before), 0);
+    assert_eq!(last_toast(&rig), not_imported(REFUSED));
 }
 
 #[test]
@@ -296,7 +299,8 @@ fn the_users_own_file_is_read_and_stays_where_it_is() {
     opened(&mut rig, picked);
     let view = rig.view().share;
     assert!(view.review_open, "{:?}", last_toast(&rig));
-    assert_eq!(view.review_file, path.display().to_string());
+    let from = format!("From {}.", path.display());
+    assert!(view.review_text.starts_with(&from));
     assert!(path.exists(), "the user's file is never removed");
     rig.ui(UiIntent::WorkoutShare(ShareIntent::Confirm));
     assert!(stores(&rig));

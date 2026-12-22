@@ -204,6 +204,20 @@ fn path_from(bytes: &[u8]) -> Option<PathBuf> {
     std::str::from_utf8(bytes).ok().map(PathBuf::from)
 }
 
+/// What `ask` answers on a thread of its own, or `false` if that takes longer than `wait`: the
+/// thread is then left to itself.
+#[cfg(any(windows, test))]
+fn answered_within(wait: Duration, ask: impl FnOnce() -> bool + Send + 'static) -> bool {
+    let (tx, answer) = std::sync::mpsc::channel();
+    let asked = std::thread::Builder::new()
+        .name("fennecpace-handoff-ask".to_owned())
+        .spawn(move || {
+            // Nobody listens any more after `wait`.
+            let _ = tx.send(ask());
+        });
+    asked.is_ok() && answer.recv_timeout(wait).unwrap_or(false)
+}
+
 /// What the receiver does with one connection: read one frame from `message` (all of it, at
 /// most [`MAX_FRAME`] bytes plus one), deliver the path and answer, or drop it.
 fn receive(message: Result<Vec<u8>, FrameError>, deliver: &dyn Fn(PathBuf)) -> Option<u8> {

@@ -15,15 +15,15 @@
 mod support;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use fennecpace::screen::ScreenKeeper;
 use fennecpace::ui::{AppWindow, Connection, History, LinkState, Run, RunMode, SimConsole};
 use fennecpace::{Options, attach};
 use slint::{ComponentHandle, Model};
+use support::temp_dir;
 
 /// Generous: the simulated belt accelerates in real time.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -55,33 +55,18 @@ impl ScreenKeeper for Screen {
     }
 }
 
-fn temp_settings() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir()
-        .join(format!("fennecpace-smoke-{}-{nanos}", std::process::id()))
-        .join("settings.json")
-}
-
 #[test]
 fn free_run_with_the_simulator_in_the_real_window() {
     i_slint_backend_testing::init_integration_test_with_system_time();
     let window = AppWindow::new().expect("window");
-    let settings = temp_settings();
+    let dir = temp_dir("smoke");
     let screen = Arc::new(Screen::default());
     let controller = attach(
         &window,
         Options {
-            settings_path: Some(support::agreed(&settings)),
             features: Some("simulated-treadmill".to_owned()),
-            exporter: None,
-            import_from: None,
             screen: Some(Arc::clone(&screen) as Arc<dyn ScreenKeeper>),
-            speaker: None,
-            foot_pod: None,
-            zone: None,
-            scanner: None,
+            ..support::options(&dir)
         },
     )
     .expect("controller");
@@ -179,7 +164,7 @@ fn free_run_with_the_simulator_in_the_real_window() {
     );
     // The flag came from the override and was not persisted; the caps were saved untouched.
     assert!(
-        !std::fs::read_to_string(&settings)
+        !std::fs::read_to_string(dir.join("settings.json"))
             .unwrap_or_default()
             .contains("simulated-treadmill"),
         "the override must not be stored"
@@ -202,7 +187,5 @@ fn free_run_with_the_simulator_in_the_real_window() {
         *screen.0.lock().unwrap_or_else(PoisonError::into_inner),
         [true, false]
     );
-    if let Some(dir) = settings.parent() {
-        let _ = std::fs::remove_dir_all(dir);
-    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

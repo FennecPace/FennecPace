@@ -14,13 +14,13 @@
 // - Properties marked "UI writes" are selection state the UI changes by itself; the host may
 //   also set them.
 
-import {
+import { StepRoom,
     AutoLap, Capabilities, CloseAsk, CloseConfirm, CommandFailure, ConsoleOverride, ControlResult, Device,
     DeviceKind, DeviceStatus, FeatureFlag, Lap, LapFlash, LinkLost, LinkState, Page, QuickButton, QuickState,
     ReconnectConfirm, RunDetail, RunFinished, RunMode, RunPhase, RunStep, RunSummary, ScanState, SettingOption,
     StartConfirm, StepEnd, StepKind, StepState, Support, Targets, TargetKind, Telemetry, UnitSystem,
     WorkoutProgress, WorkoutSummary, EditorRow, EditorRowKind, EditorField, TargetMode, Density, ChartPoint,
-    ChartMarker, ChartMarkerKind, Toast, HrZone, SpeedNote, Volume, CheckStage, CheckVerdict, Fact,
+    ChartMarker, ChartMarkerKind, ImportFileRow, Toast, HrZone, SpeedNote, Volume, CheckStage, CheckVerdict, Fact,
     TestRow, LogStatus, QuickAxis, QuickEdit, SteppedValue, EditorDraft, LeavePrompt,
 } from "types.slint";
 import { Watch, WatchTone, VoiceMessage, MuteConfirm } from "types.slint";
@@ -56,6 +56,9 @@ export global Connection {
     // Devices found by the scan, treadmills and heart-rate sensors (straps, arm bands, watches
     // that broadcast heart rate). The host also lists the connected sensor and, with the
     // simulator on, the simulated sensor (id "simulator-hr").
+    // Whether the list holds a real treadmill, a real heart-rate sensor (simulated ones aside).
+    in property <bool> has-treadmill: true;
+    in property <bool> has-sensor: true;
     in property <[Device]> devices: [
         { id: "tm-1", name: "Treadmill", detail: "FTMS · −54 dBm", kind: DeviceKind.treadmill, status: DeviceStatus.in-control },
         { id: "hr-1", name: "Chest strap", detail: "Heart rate · −71 dBm", kind: DeviceKind.heart-rate, status: DeviceStatus.connected },
@@ -753,8 +756,7 @@ export global Settings {
     in property <UnitSystem> units: UnitSystem.metric;
     in property <AutoLap> auto-lap: AutoLap.one-km;
     in property <int> auto-lap-custom-m: 400;
-    in property <bool> auto-lap-can-lower: true;
-    in property <bool> auto-lap-can-raise: true;
+    in property <StepRoom> auto-lap-room: { lower: true, raise: true };
     in property <bool> lap-sound: true;
     in property <bool> auto-lap-in-workouts: false;
     in property <bool> countdown-beeps: true;
@@ -803,8 +805,7 @@ export global Settings {
     in property <bool> gentle-stop: true;
     // The speed it slows the belt to (0.01 km/h); the host holds it within 1.0 to 6.0 km/h.
     in property <int> gentle-stop-speed: 300;
-    in property <bool> gentle-stop-can-lower: true;
-    in property <bool> gentle-stop-can-raise: true;
+    in property <StepRoom> gentle-stop-room: { lower: true, raise: true };
     callback change-gentle-stop-speed(/* 0.01 km/h */ int);
     // "Ramp lead": a workout speeds up before a faster step. Off unless switched on.
     in property <bool> ramp-lead: false;
@@ -836,8 +837,8 @@ export global Settings {
     in property <[FeatureFlag]> features: [];
     // Developer-only experiments ("Developer", collapsed by default, at the very bottom).
     in property <[FeatureFlag]> developer-features: [
-        { key: "simulated-treadmill", name: "Simulated treadmill", description: "Adds a simulated treadmill to the device list.", enabled: false },
         { key: "run-log", name: "Session log", description: "Records each session, for troubleshooting.", enabled: false },
+        { key: "simulated-treadmill", name: "Simulated treadmill", description: "Adds a simulated treadmill to the device list.", enabled: false },
     ];
     // "Check my treadmill" on the Devices page (preview feature `machine-check`).
     in property <bool> machine-check: true;
@@ -872,8 +873,11 @@ export global Settings {
     in property <string> ramp-rate-text: "1.0 km/h/s";
     // Its number alone, put into the stepper's field for typing.
     in property <string> ramp-rate-number: "1.0";
-    in property <bool> ramp-can-lower: true;
-    in property <bool> ramp-can-raise: true;
+    in property <StepRoom> ramp-room: { lower: true, raise: true };
+    in property <StepRoom> cap-speed-room: { lower: true, raise: true };
+    in property <StepRoom> cap-incline-room: { lower: true, raise: true };
+    in property <StepRoom> hr-max-room: { lower: true, raise: true };
+    in property <StepRoom> threshold-hr-room: { lower: true, raise: true };
     callback set-feature(/* key */ string, bool);
     callback set-density(Density);
     callback set-volume(Volume);
@@ -978,13 +982,6 @@ export global Settings {
 // run), out and back in. An import shows `confirm-file` and `confirm-counts` and waits for
 // `confirm-import` or `cancel-import`; nothing is written before. `message` is the last
 // result ("" before any), `ok` its tone.
-// One data file in the desktop's chooser of the file to import (`ImportChooserSheet`).
-export struct ImportFileRow {
-    name: string,
-    // "Wed 9 Dec 14:05 · 2.3 MB"
-    detail: string,
-}
-
 export global YourData {
     // The platform has a place to import from; without it the import is not offered.
     in property <bool> import-available: true;
@@ -1001,7 +998,7 @@ export global YourData {
     // runs and saved devices stay.
     in property <bool> confirm-partial: false;
     // The desktop's chooser: the data files found, or where the app looked (see
-    // `ImportChooserSheet`).
+    // `FileChooser`).
     in property <bool> choose-open: false;
     in property <[ImportFileRow]> choose-files: [];
     in property <string> choose-empty: "";
@@ -1062,6 +1059,8 @@ export global PhoneTransfer {
     in property <int> receive-have: 0;
     in property <int> receive-count: 0;
     // About the last link, or why nothing was received.
+    // The title over the reason, while nothing was received.
+    in property <string> receive-title: "";
     in property <string> receive-message: "";
 
     callback send-to-phone();
@@ -1147,7 +1146,6 @@ export global WorkoutShare {
     in property <string> choose-empty: "";
     // The import sheet.
     in property <bool> review-open: false;
-    in property <string> review-file: "";
     // The sheet's text: where the workouts come from and what the import does.
     in property <string> review-text: "";
     in property <[ShareRow]> rows: [];

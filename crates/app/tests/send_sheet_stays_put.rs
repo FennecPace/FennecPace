@@ -11,45 +11,22 @@
     reason = "test code: a failed expectation is a failed test"
 )]
 
+mod support;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use fennecpace::ui::{AppWindow, Nav, Page, PhoneTransfer, Theme, TransferSend};
-use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use i_slint_backend_testing::AccessibleRole;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, WindowAdapter};
-use slint::{ComponentHandle, LogicalPosition, LogicalSize};
+use slint::{ComponentHandle, LogicalSize};
+use support::render::{Headless, settle};
+use support::{at, one};
 
 /// A phone held upright and a desktop window.
 const SIZES: [(u32, u32, bool); 2] = [(360, 900, true), (1545, 1100, false)];
 
 const SWITCH: &str = "Turn pages by itself";
-
-struct Headless(Rc<MinimalSoftwareWindow>);
-
-impl Platform for Headless {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(Rc::clone(&self.0) as Rc<dyn WindowAdapter>)
-    }
-}
-
-fn settle() {
-    for _ in 0..3 {
-        slint::platform::update_timers_and_animations();
-    }
-}
-
-fn one(app: &AppWindow, label: &str, role: AccessibleRole) -> ElementHandle {
-    let mut found: Vec<_> = ElementHandle::find_by_accessible_label(app, label)
-        .filter(|e| e.accessible_role() == Some(role))
-        .collect();
-    assert_eq!(found.len(), 1, "{label:?}: {} found", found.len());
-    found.remove(0)
-}
-
-fn at(element: &ElementHandle) -> (LogicalPosition, LogicalSize) {
-    (element.absolute_position(), element.size())
-}
 
 /// One state of the sheet: what the model would set.
 struct State {

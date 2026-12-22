@@ -14,7 +14,9 @@
 //! to `<name>.corrupt` (or `.corrupt-2`, `-3`, ...) before anything is written, so it is never
 //! overwritten without a copy; if it cannot be moved aside, or cannot be read, that file is not
 //! saved this session. A workouts or devices file from a newer version is not loaded and not
-//! overwritten this session either. Writes go to a temporary file that is then renamed over the old one.
+//! overwritten this session either. The settings are the exception: a settings file has no
+//! version this app refuses, so one from a newer version is loaded, and the next save rewrites it
+//! without the keys this version does not know. Writes go to a temporary file that is then renamed over the old one.
 //! Each file is guarded on its own: a corrupt settings file does not stop workouts or devices
 //! from being saved.
 //!
@@ -30,6 +32,7 @@ use std::time::Duration;
 
 use fennecpace_core::workout::model::Workout;
 
+use crate::ext::{StrExt as _, env_path};
 use crate::model::saved::{SavedDevice, SavedDevices};
 use crate::model::settings::Settings;
 
@@ -52,81 +55,196 @@ pub const WRITE_LOCK: &str = ".write.lock";
 const LOCK_TRIES: u32 = 20;
 const LOCK_WAIT: Duration = Duration::from_millis(5);
 
+/// Suffix of a file being written.
+const TEMP: &str = ".tmp";
+
 /// The settings file path for this platform, or `None` if no home or config directory is set.
 #[must_use]
 pub fn settings_path() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join(FILE_NAME))
 }
 
-fn env_dir(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name)
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-}
-
 fn config_dir() -> Option<PathBuf> {
-    if let Some(dir) = env_dir(DIR_ENV) {
+    if let Some(dir) = env_path(DIR_ENV) {
         return Some(dir);
     }
     if cfg!(windows) {
-        env_dir("APPDATA").map(|d| d.join("FennecPace"))
+        env_path("APPDATA").map(|d| d.join("FennecPace"))
     } else if cfg!(target_os = "macos") {
-        env_dir("HOME").map(|d| d.join("Library/Application Support/FennecPace"))
+        env_path("HOME").map(|d| d.join("Library/Application Support/FennecPace"))
     } else {
-        env_dir("XDG_CONFIG_HOME")
-            .or_else(|| env_dir("HOME").map(|d| d.join(".config")))
+        env_path("XDG_CONFIG_HOME")
+            .or_else(|| env_path("HOME").map(|d| d.join(".config")))
             .map(|d| d.join("fennecpace"))
     }
 }
 
-/// What loading found.
+/// What loading a file found. In every case but `Read` the caller goes on without its content.
 #[derive(Debug)]
-pub enum Loaded {
+pub enum Loaded<T> {
     /// The file was read.
-    Read(Settings),
-    /// There is no file yet: defaults.
+    Read(T),
+    /// There is no file yet.
     Missing,
-    /// The file could not be parsed: defaults. It was moved to `backup`, or, if `backup` is
-    /// `None`, it could not be moved and must not be overwritten.
+    /// The file could not be parsed or holds invalid values. It was moved to `backup`, or, if
+    /// `backup` is `None`, it could not be moved and must not be overwritten.
     Corrupt {
-        /// Why it could not be parsed.
+        /// Why.
         error: String,
         /// Where the original now is.
         backup: Option<PathBuf>,
     },
-    /// The file exists but could not be read (permissions): defaults, and it must not be
-    /// overwritten.
+    /// The file is from a newer version: not loaded, and must not be overwritten.
+    Newer {
+        /// The version found.
+        version: u64,
+    },
+    /// The file exists but could not be read (permissions): must not be overwritten.
     Unreadable(io::Error),
+}
+
+/// What parsing a file's text gives: its content, or `Err(version)` for a newer format.
+type Parsed<T> = Result<Result<T, u64>, String>;
+
+/// Reads the file at `path` and parses it; moves a corrupt one aside. Text that is not UTF-8 is
+/// as corrupt as unparsable content.
+fn load_with<T>(path: &Path, parse: impl FnOnce(&str) -> Parsed<T>) -> Loaded<T> {
+    let corrupt = |error| Loaded::Corrupt {
+        error,
+        backup: move_aside(path),
+    };
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => {
+            return match e.kind() {
+                io::ErrorKind::NotFound => Loaded::Missing,
+                io::ErrorKind::InvalidData => corrupt(e.to_string()),
+                _ => Loaded::Unreadable(e),
+            };
+        }
+    };
+    match parse(text.without_bom()) {
+        Ok(Ok(content)) => Loaded::Read(content),
+        Ok(Err(version)) => Loaded::Newer { version },
+        Err(error) => corrupt(error),
+    }
+}
+
+/// Checks the `version` of a file against the formats from `oldest` to `newest`.
+fn check_version(text: &str, oldest: u32, newest: u32) -> Parsed<()> {
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        version: u64,
+    }
+    let Envelope { version } = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if version > u64::from(newest) {
+        return Ok(Err(version));
+    }
+    if version < u64::from(oldest) {
+        return Err(format!("unknown version {version}"));
+    }
+    Ok(Ok(()))
 }
 
 /// The settings and workouts store. The workouts file lives next to the settings file.
 #[derive(Debug, Clone)]
 pub struct Store {
     path: Option<PathBuf>,
-    /// Whether saving settings is allowed (not after a corrupt file that could not be moved
-    /// aside).
-    writable: bool,
-    /// Whether saving workouts is allowed (not after an unreadable file, one that could not be
-    /// moved aside, or one from a newer version).
-    workouts_writable: bool,
-    /// Whether saving devices is allowed (as for workouts).
-    devices_writable: bool,
+    settings: Kept<Settings>,
+    workouts: Kept<Vec<Workout>>,
+    devices: Kept<SavedDevices>,
     /// The finished runs, one file each, in [`runs::DIR_NAME`] next to the settings file.
     runs: runs::Runs,
-    /// What this window last read from or wrote to each file, to tell its own changes from
-    /// another window's. `None`: not read; a save then replaces the file.
-    known: Known,
 }
 
-#[derive(Debug, Clone, Default)]
-struct Known {
-    settings: Option<Settings>,
-    workouts: Option<Vec<Workout>>,
-    devices: Option<SavedDevices>,
+/// One of the files, and the one way it is loaded and saved, so that the rules in the module
+/// text hold for each.
+#[derive(Debug, Clone)]
+struct Kept<T> {
+    /// Which file, in words.
+    what: &'static str,
+    /// Whether saving is allowed: not after a file that could not be read, could not be moved
+    /// aside, or is from a newer version.
+    writable: bool,
+    /// What this window last read from or wrote to the file, to tell its own changes from
+    /// another window's. `None`: not read; a save then replaces the file.
+    known: Option<T>,
+}
+
+impl<T: Clone + Default> Kept<T> {
+    const fn new(what: &'static str) -> Self {
+        Self {
+            what,
+            writable: true,
+            known: None,
+        }
+    }
+
+    /// What `read` finds at `path`; the default when the file is missing or cannot be used.
+    fn load(&mut self, path: Option<&Path>, read: impl Fn(&Path) -> Loaded<T>) -> (T, Loaded<T>) {
+        let Some(path) = path else {
+            return (T::default(), Loaded::Missing);
+        };
+        let loaded = read(path);
+        let content = match &loaded {
+            Loaded::Read(content) => content.clone(),
+            _ => T::default(),
+        };
+        if matches!(
+            loaded,
+            Loaded::Corrupt { backup: None, .. } | Loaded::Newer { .. } | Loaded::Unreadable(_)
+        ) {
+            self.writable = false;
+        }
+        self.known = Some(content.clone());
+        (content, loaded)
+    }
+
+    /// Writes `mine` to `path` under the lock; if `read` still finds content there, what
+    /// `merge` makes of what was known, `mine` and that content.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error, or `PermissionDenied` when saving is blocked to protect a file that
+    /// could not be read or moved aside, or that comes from a newer version.
+    fn save(
+        &mut self,
+        path: Option<&Path>,
+        mine: T,
+        read: impl Fn(&Path) -> Loaded<T>,
+        merge: impl FnOnce(&T, &T, &T) -> io::Result<T>,
+        write: impl FnOnce(&Path, &T) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Some(path) = path else {
+            return Ok(());
+        };
+        let what = self.what;
+        if !self.writable {
+            return Err(refused(format!(
+                "the {what} file could not be used; not overwriting it"
+            )));
+        }
+        let _lock = write_lock(path)?;
+        match (&self.known, read(path)) {
+            (_, Loaded::Newer { .. }) => {
+                return Err(refused(format!("a newer FennecPace wrote the {what} file")));
+            }
+            (_, Loaded::Corrupt { backup: None, .. }) => {
+                return Err(refused(format!("the {what} file is damaged")));
+            }
+            (_, Loaded::Unreadable(error)) => return Err(error),
+            (Some(known), Loaded::Read(theirs)) => write(path, &merge(known, &mine, &theirs)?)?,
+            (None, Loaded::Read(_)) | (_, Loaded::Missing | Loaded::Corrupt { .. }) => {
+                write(path, &mine)?;
+            }
+        }
+        self.known = Some(mine);
+        Ok(())
+    }
 }
 
 /// The error of a save that would overwrite a file this version must leave alone.
-fn refused(why: &str) -> io::Error {
+fn refused(why: String) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, why)
 }
 
@@ -167,11 +285,10 @@ impl Store {
         );
         Self {
             path,
-            writable: true,
-            workouts_writable: true,
-            devices_writable: true,
+            settings: Kept::new("settings"),
+            workouts: Kept::new("workouts"),
+            devices: Kept::new("devices"),
             runs,
-            known: Known::default(),
         }
     }
 
@@ -190,22 +307,8 @@ impl Store {
 
     /// Loads the saved devices; none when the file is missing or cannot be used. Never fails.
     pub fn load_devices(&mut self) -> (SavedDevices, devices::Loaded) {
-        let Some(path) = self.devices_path() else {
-            return (SavedDevices::default(), devices::Loaded::Missing);
-        };
-        let loaded = devices::load(&path);
-        self.known.devices = Some(SavedDevices::default());
-        match &loaded {
-            devices::Loaded::Read(list) => {
-                self.known.devices = Some(list.clone());
-                return (list.clone(), loaded);
-            }
-            devices::Loaded::Corrupt { backup: None, .. }
-            | devices::Loaded::Newer { .. }
-            | devices::Loaded::Unreadable(_) => self.devices_writable = false,
-            devices::Loaded::Missing | devices::Loaded::Corrupt { .. } => {}
-        }
-        (SavedDevices::default(), loaded)
+        let path = self.devices_path();
+        self.devices.load(path.as_deref(), devices::load)
     }
 
     /// Saves the devices, merged with what another window wrote since ([`merge::devices`]).
@@ -215,37 +318,19 @@ impl Store {
     /// The I/O error, or `PermissionDenied` when saving is blocked to protect a file that
     /// could not be read or moved aside, or that comes from a newer version.
     pub fn save_devices(&mut self, list: &[SavedDevice]) -> io::Result<()> {
-        let Some(path) = self.devices_path() else {
-            return Ok(());
-        };
-        if !self.devices_writable {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "the devices file could not be used; not overwriting it",
-            ));
-        }
-        let _lock = write_lock(&path)?;
         // As the file will hold it: compared with what is read back.
         let mine = devices::to_text(list)
             .ok()
             .and_then(|text| devices::from_text(&text).ok()?.ok())
             .unwrap_or_else(|| SavedDevices::from_list(list.to_vec()));
-        let merged = match (&self.known.devices, devices::load(&path)) {
-            (_, devices::Loaded::Newer { .. }) => {
-                return Err(refused("a newer FennecPace wrote the devices file"));
-            }
-            (_, devices::Loaded::Corrupt { backup: None, .. }) => {
-                return Err(refused("the devices file is damaged"));
-            }
-            (_, devices::Loaded::Unreadable(error)) => return Err(error),
-            (Some(known), devices::Loaded::Read(theirs)) => {
-                merge::devices(known.list(), mine.list(), theirs.list())
-            }
-            _ => mine.clone(),
-        };
-        devices::save(&path, merged.list())?;
-        self.known.devices = Some(mine);
-        Ok(())
+        let path = self.devices_path();
+        self.devices.save(
+            path.as_deref(),
+            mine,
+            devices::load,
+            |known, mine, theirs| Ok(merge::devices(known.list(), mine.list(), theirs.list())),
+            |path, devices| devices::save(path, devices.list()),
+        )
     }
 
     /// The workouts file: [`workouts::FILE_NAME`] in the settings file's directory.
@@ -258,22 +343,8 @@ impl Store {
 
     /// Loads the saved workouts; none when the file is missing or cannot be used. Never fails.
     pub fn load_workouts(&mut self) -> (Vec<Workout>, workouts::Loaded) {
-        let Some(path) = self.workouts_path() else {
-            return (Vec::new(), workouts::Loaded::Missing);
-        };
-        let loaded = workouts::load(&path);
-        self.known.workouts = Some(Vec::new());
-        match &loaded {
-            workouts::Loaded::Read(list) => {
-                self.known.workouts = Some(list.clone());
-                return (list.clone(), loaded);
-            }
-            workouts::Loaded::Corrupt { backup: None, .. }
-            | workouts::Loaded::Newer { .. }
-            | workouts::Loaded::Unreadable(_) => self.workouts_writable = false,
-            workouts::Loaded::Missing | workouts::Loaded::Corrupt { .. } => {}
-        }
-        (Vec::new(), loaded)
+        let path = self.workouts_path();
+        self.workouts.load(path.as_deref(), workouts::load)
     }
 
     /// Saves the workouts, merged with what another window wrote since ([`merge::workouts`]).
@@ -283,31 +354,14 @@ impl Store {
     /// The I/O error, or `PermissionDenied` when saving is blocked to protect a file that
     /// could not be read or moved aside, or that comes from a newer version.
     pub fn save_workouts(&mut self, list: &[Workout]) -> io::Result<()> {
-        let Some(path) = self.workouts_path() else {
-            return Ok(());
-        };
-        if !self.workouts_writable {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "the workouts file could not be used; not overwriting it",
-            ));
-        }
-        let _lock = write_lock(&path)?;
-        match (&self.known.workouts, workouts::load(&path)) {
-            (_, workouts::Loaded::Newer { .. }) => {
-                return Err(refused("a newer FennecPace wrote the workouts file"));
-            }
-            (_, workouts::Loaded::Corrupt { backup: None, .. }) => {
-                return Err(refused("the workouts file is damaged"));
-            }
-            (_, workouts::Loaded::Unreadable(error)) => return Err(error),
-            (Some(known), workouts::Loaded::Read(theirs)) => {
-                workouts::save(&path, &merge::workouts(known, list, &theirs))?;
-            }
-            _ => workouts::save(&path, list)?,
-        }
-        self.known.workouts = Some(list.to_vec());
-        Ok(())
+        let path = self.workouts_path();
+        self.workouts.save(
+            path.as_deref(),
+            list.to_vec(),
+            workouts::load,
+            |known, mine, theirs| Ok(merge::workouts(known, mine, theirs)),
+            |path, workouts| workouts::save(path, workouts),
+        )
     }
 
     /// The file path.
@@ -317,23 +371,8 @@ impl Store {
     }
 
     /// Loads the settings, falling back to the defaults. Never fails.
-    pub fn load(&mut self) -> (Settings, Loaded) {
-        let Some(path) = self.path.clone() else {
-            return (Settings::default(), Loaded::Missing);
-        };
-        let loaded = load(&path);
-        if matches!(
-            loaded,
-            Loaded::Corrupt { backup: None, .. } | Loaded::Unreadable(_)
-        ) {
-            self.writable = false;
-        }
-        let settings = match &loaded {
-            Loaded::Read(settings) => settings.clone(),
-            Loaded::Missing | Loaded::Corrupt { .. } | Loaded::Unreadable(_) => Settings::default(),
-        };
-        self.known.settings = Some(settings.clone());
-        (settings, loaded)
+    pub fn load(&mut self) -> (Settings, Loaded<Settings>) {
+        self.settings.load(self.path.as_deref(), load)
     }
 
     /// Saves the settings, merged with what another window wrote since ([`merge::settings`]).
@@ -343,43 +382,20 @@ impl Store {
     /// The I/O error, or `PermissionDenied` when saving is blocked to protect an unreadable or
     /// corrupt file that could not be moved aside.
     pub fn save(&mut self, settings: &Settings) -> io::Result<()> {
-        let Some(path) = self.path.clone() else {
-            return Ok(());
-        };
-        if !self.writable {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "the settings file could not be read or moved aside; not overwriting it",
-            ));
-        }
-        let _lock = write_lock(&path)?;
-        match (&self.known.settings, load(&path)) {
-            (_, Loaded::Corrupt { backup: None, .. }) => {
-                return Err(refused("the settings file is damaged"));
-            }
-            (_, Loaded::Unreadable(error)) => return Err(error),
-            (Some(known), Loaded::Read(theirs)) => {
-                let merged = merge::settings(known, settings, &theirs).map_err(io::Error::other)?;
-                save(&path, &merged)?;
-            }
-            _ => save(&path, settings)?,
-        }
-        self.known.settings = Some(settings.clone());
-        Ok(())
+        self.settings.save(
+            self.path.as_deref(),
+            settings.clone(),
+            load,
+            |known, mine, theirs| merge::settings(known, mine, theirs).map_err(io::Error::other),
+            save,
+        )
     }
 }
 
 /// Reads and parses the file at `path`.
 #[must_use]
-pub fn load(path: &Path) -> Loaded {
-    let text = match read_text(path) {
-        Ok(text) => text,
-        Err(unread) => return unread.into(),
-    };
-    match settings_from_text(&text) {
-        Ok(settings) => Loaded::Read(settings),
-        Err(e) => Unread::corrupt(path, e).into(),
-    }
+pub fn load(path: &Path) -> Loaded<Settings> {
+    load_with(path, |text| settings_from_text(text).map(Ok))
 }
 
 /// Parses the text of a settings file and repairs what is out of range
@@ -393,51 +409,6 @@ pub fn settings_from_text(text: &str) -> Result<Settings, String> {
     serde_json::from_str::<Settings>(text)
         .map(Settings::sanitized)
         .map_err(|e| e.to_string())
-}
-
-impl From<Unread> for Loaded {
-    fn from(unread: Unread) -> Self {
-        match unread {
-            Unread::Missing => Self::Missing,
-            Unread::Corrupt { error, backup } => Self::Corrupt { error, backup },
-            Unread::Unreadable(e) => Self::Unreadable(e),
-        }
-    }
-}
-
-/// Why a file gave no text to parse, or (through [`Unread::corrupt`]) no usable content.
-#[derive(Debug)]
-enum Unread {
-    /// There is no file yet.
-    Missing,
-    /// The content is unusable; the file was moved to `backup`, or, if `None`, could not be
-    /// moved and must not be overwritten.
-    Corrupt {
-        error: String,
-        backup: Option<PathBuf>,
-    },
-    /// The file exists but could not be read: must not be overwritten.
-    Unreadable(io::Error),
-}
-
-impl Unread {
-    /// The file at `path` holds unusable content: moved aside.
-    fn corrupt(path: &Path, error: String) -> Self {
-        Self::Corrupt {
-            error,
-            backup: move_aside(path),
-        }
-    }
-}
-
-/// The text of the file at `path`. Text that is not UTF-8 is as corrupt as unparsable content
-/// and is moved aside.
-fn read_text(path: &Path) -> Result<String, Unread> {
-    fs::read_to_string(path).map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound => Unread::Missing,
-        io::ErrorKind::InvalidData => Unread::corrupt(path, e.to_string()),
-        _ => Unread::Unreadable(e),
-    })
 }
 
 /// Renames a corrupt file to the first free `<name>.corrupt[-n]`.
@@ -457,19 +428,23 @@ fn move_aside(path: &Path) -> Option<PathBuf> {
     })
 }
 
-/// Writes `text` to `path`: the directory is created, then a temporary file next to it is
-/// written and renamed over the old one.
+/// Writes `text` to `path`: the directory is created, then `<name>.tmp` next to it is written
+/// and renamed over the old one.
 ///
 /// # Errors
 ///
-/// Any I/O error; the old file is then left as it was.
+/// Any I/O error; the old file is then left as it was, and no `.tmp` file.
 fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let temp = path.with_extension("json.tmp");
-    write_synced(&temp, text)?;
-    fs::rename(&temp, path)
+    let temp = path.with_file_name(format!("{}{TEMP}", file_name(path)));
+    write_synced(&temp, text)
+        .and_then(|()| fs::rename(&temp, path))
+        .inspect_err(|_| {
+            // Half a file on a full disk only takes the room the next save needs.
+            let _ = fs::remove_file(&temp);
+        })
 }
 
 /// Writes `text` to `path` and waits until it is on the disk: without that a power cut soon after
@@ -478,6 +453,17 @@ fn write_synced(path: &Path, text: &str) -> io::Result<()> {
     let mut file = fs::File::create(path)?;
     file.write_all(text.as_bytes())?;
     file.sync_all()
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// An id as the files hold it: 32 hex digits.
+fn hex(id: u128) -> String {
+    format!("{id:032x}")
 }
 
 /// Writes the settings: temporary file, then rename.
@@ -498,22 +484,13 @@ mod tests {
         reason = "test code: a failed expectation is a failed test"
     )]
 
-    use std::sync::atomic::{AtomicU32, Ordering};
-
     use super::*;
     use crate::model::types::Units;
     use crate::model::voice::{VoiceCategory, VoiceMessages};
     use crate::model::zones::HrZones;
 
-    /// A fresh directory under the system temp dir.
     pub(super) fn temp_dir() -> PathBuf {
-        static COUNTER: AtomicU32 = AtomicU32::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("fennecpace-persist-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("temp dir");
-        dir
+        crate::test_dir::temp_dir("persist")
     }
 
     #[test]
@@ -1439,6 +1416,140 @@ mod tests {
         fs::remove_file(&path).expect("removed");
         store.save_workouts(&[named(1, "A")]).expect("saved");
         assert_eq!(store.load_workouts().0, [named(1, "A")]);
+    }
+
+    /// How each of the three files is loaded and saved.
+    type Save = fn(&mut Store) -> io::Result<()>;
+    type Load = fn(&mut Store);
+    const FILES: [(&str, Load, Save); 3] = [
+        (
+            FILE_NAME,
+            |s| drop(s.load()),
+            |s| s.save(&Settings::default()),
+        ),
+        (
+            workouts::FILE_NAME,
+            |s| drop(s.load_workouts()),
+            |s| s.save_workouts(&[]),
+        ),
+        (
+            devices::FILE_NAME,
+            |s| drop(s.load_devices()),
+            |s| s.save_devices(&[]),
+        ),
+    ];
+
+    /// `spoil` makes the file one that must be left alone: before the start, and again after it.
+    fn assert_never_overwritten(
+        name: &str,
+        load: Load,
+        save: Save,
+        spoil: impl Fn(&Path),
+        intact: impl Fn(&Path) -> bool,
+    ) {
+        for before_the_start in [true, false] {
+            let dir = temp_dir();
+            let path = dir.join(name);
+            let mut store = Store::new(Some(dir.join(FILE_NAME)));
+            if before_the_start {
+                spoil(&path);
+                load(&mut store);
+            } else {
+                load(&mut store);
+                spoil(&path);
+            }
+            for _ in 0..2 {
+                save(&mut store).expect_err(name);
+                assert!(
+                    intact(&path),
+                    "{name}, before the start: {before_the_start}"
+                );
+            }
+            let temp = path.with_file_name(format!("{name}{TEMP}"));
+            assert!(!temp.exists());
+        }
+    }
+
+    #[test]
+    fn an_unreadable_file_is_never_overwritten() {
+        for (name, load, save) in FILES {
+            // A directory in its place: it is there and cannot be read.
+            assert_never_overwritten(
+                name,
+                load,
+                save,
+                |path| fs::create_dir(path).expect("made"),
+                Path::is_dir,
+            );
+        }
+    }
+
+    #[test]
+    fn a_damaged_file_that_cannot_be_moved_aside_is_never_overwritten() {
+        for (name, load, save) in FILES {
+            assert_never_overwritten(
+                name,
+                load,
+                save,
+                |path| {
+                    fs::write(path, "{ damaged").expect("written");
+                    // Every name for a copy is taken.
+                    fs::write(path.with_file_name(format!("{name}.corrupt")), "").expect("made");
+                    for n in 2..=100 {
+                        let copy = path.with_file_name(format!("{name}.corrupt-{n}"));
+                        fs::write(copy, "").expect("made");
+                    }
+                },
+                |path| fs::read_to_string(path).is_ok_and(|text| text == "{ damaged"),
+            );
+        }
+    }
+
+    #[test]
+    fn a_newer_file_is_never_overwritten() {
+        const NEWER: &str = r#"{"version":99}"#;
+        // A newer settings file is loaded (see the module text).
+        for (name, load, save) in &FILES[1..] {
+            assert_never_overwritten(
+                name,
+                *load,
+                *save,
+                |path| fs::write(path, NEWER).expect("written"),
+                |path| fs::read_to_string(path).is_ok_and(|text| text == NEWER),
+            );
+        }
+        // The rule itself holds for the settings too, should their format ever refuse one.
+        let path = temp_dir().join(FILE_NAME);
+        let newer = |_: &Path| Loaded::<Settings>::Newer { version: 99 };
+        let merge = |_: &Settings, mine: &Settings, _: &Settings| Ok(mine.clone());
+        let write = |_: &Path, _: &Settings| panic!("overwritten");
+        for load_first in [true, false] {
+            let mut kept = Kept::new("settings");
+            if load_first {
+                kept.load(Some(&path), newer);
+            }
+            let error = kept
+                .save(Some(&path), Settings::default(), newer, merge, write)
+                .expect_err("refused");
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_make_a_file_corrupt() {
+        let path = temp_dir().join(FILE_NAME);
+        fs::write(&path, "\u{feff}{\"units\":\"imperial\"}").expect("written");
+        assert!(matches!(load(&path), Loaded::Read(s) if s.units == Units::Imperial));
+    }
+
+    #[test]
+    fn a_write_that_fails_leaves_no_temporary_file() {
+        let dir = temp_dir();
+        let path = dir.join(FILE_NAME);
+        // A directory cannot be replaced by the finished file.
+        fs::create_dir(&path).expect("made");
+        write_atomic(&path, "{}").expect_err("refused");
+        assert_eq!(fs::read_dir(&dir).expect("listed").count(), 1);
     }
 
     #[test]

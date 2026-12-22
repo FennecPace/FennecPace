@@ -4,7 +4,7 @@
 
 use fennecpace_sim::{SimConfig, SimulatedTreadmill};
 
-use super::{Rig, secs};
+use super::{Rig, model_sources, secs};
 use crate::model::Input;
 use crate::model::sensor::SIM_SENSOR_KEY;
 use crate::model::settings::Settings;
@@ -300,7 +300,7 @@ fn tripwire_the_sensor_module_cannot_reach_the_belt() {
     }
     // The model reads the sensor only through these calls; none of them is near the belt
     // controller's inputs.
-    let model = include_str!("../mod.rs");
+    let model: String = model_sources().into_iter().map(|(_, text)| text).collect();
     for line in model.lines().filter(|l| l.contains("self.sensor.")) {
         assert!(
             !line.contains("belt") && !line.contains("feed(") && !line.contains("Intent::"),

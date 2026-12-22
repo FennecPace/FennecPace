@@ -23,7 +23,7 @@ use jni::objects::JValue;
 use jni::{jni_sig, jni_str};
 use slint::android::AndroidApp;
 
-use crate::activity::call_activity;
+use crate::activity::Activity;
 
 /// Extra time the focus is held after a sentence's samples: the output's own buffer.
 const DUCK_TAIL_MS: i64 = 300;
@@ -43,12 +43,16 @@ pub fn close() {
 /// The speaker of the app: the built-in voice with `tts` behind it, the downloaded voices in
 /// `files` (the app's files directory; `None`: none, `tts` alone).
 pub fn speaker(app: &AndroidApp, tts: Arc<dyn Speaker>, files: Option<&Path>) -> Arc<dyn Speaker> {
+    // Closed by an earlier activity of this process.
+    *ACTIVITY_OPEN
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = true;
     let (Some(files), Some(sink)) = (files, fennecpace::sound::voice_sink()) else {
         return tts;
     };
     let sink: Arc<dyn VoiceSink> = Arc::new(DuckingSink {
         inner: sink,
-        app: app.clone(),
+        activity: Activity(app.clone()),
     });
     speech::built_in(
         tts,
@@ -62,7 +66,7 @@ pub fn speaker(app: &AndroidApp, tts: Arc<dyn Speaker>, files: Option<&Path>) ->
 /// The cue output for speech, with the audio focus taken for each sentence.
 struct DuckingSink {
     inner: Arc<dyn VoiceSink>,
-    app: AndroidApp,
+    activity: Activity,
 }
 
 impl VoiceSink for DuckingSink {
@@ -70,11 +74,11 @@ impl VoiceSink for DuckingSink {
         let frames = i64::try_from(samples.len()).unwrap_or(i64::MAX);
         let ms = frames.saturating_mul(1000) / i64::from(rate.max(1));
         // A focus that cannot be taken never stops the sentence: it is only quieter music.
-        let _ = duck_for(&self.app, ms.saturating_add(DUCK_TAIL_MS));
+        let _ = duck_for(&self.activity, ms.saturating_add(DUCK_TAIL_MS));
         let result = self.inner.play(samples, rate, volume);
         if result.is_err() {
             // The system's voice takes the sentence and the focus with it.
-            let _ = duck_for(&self.app, 0);
+            let _ = duck_for(&self.activity, 0);
         }
         result
     }
@@ -87,19 +91,11 @@ impl VoiceSink for DuckingSink {
 
 /// Calls `MainActivity.duckFor(long)`: take the focus with ducking for `ms` milliseconds (0:
 /// give it back now). Runs on the speech thread.
-fn duck_for(app: &AndroidApp, ms: i64) -> jni::errors::Result<()> {
+fn duck_for(activity: &Activity, ms: i64) -> jni::errors::Result<()> {
     let open = ACTIVITY_OPEN.read().unwrap_or_else(PoisonError::into_inner);
     if !*open {
         return Ok(());
     }
     // `open` is held for the call: `close` waits for it.
-    call_activity(app, |env, activity| {
-        env.call_method(
-            activity,
-            jni_str!("duckFor"),
-            jni_sig!("(J)V"),
-            &[JValue::Long(ms)],
-        )?;
-        Ok(())
-    })
+    activity.call_with(jni_str!("duckFor"), jni_sig!("(J)V"), &[JValue::Long(ms)])
 }

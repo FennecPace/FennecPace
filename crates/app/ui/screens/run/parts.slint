@@ -5,13 +5,13 @@
 import { Theme } from "../../theme/tokens.slint";
 import { Format } from "../../format.slint";
 import {
-    CloseAsk, CloseConfirm, ConsoleOverride, CommandFailure, Lap, LapFlash, LinkLost, PendingWrite, QuickButton, QuickState,
+    CloseConfirm, ConsoleOverride, CommandFailure, Lap, LapFlash, LinkLost, PendingWrite, QuickButton, QuickState,
     ReconnectConfirm, RunStep, SpeedNote, StartConfirm, StepEnd, TargetKind, Telemetry, Targets, WorkoutProgress,
 } from "../../types.slint";
 import {
-    Banner, Body, Button, ButtonKind, ButtonSize, ButtonTint, Heading, HeroValue, IconName, KeyValue, LapFlashCard,
-    Lead, Numeral, Overline, Panel, ProgressBar, Scrim, ScrollThumb, SectionLabel, Segmented, Sheet, Small, StatTile, StepBar,
-    Tone,
+    Banner, Body, Button, ButtonKind, ButtonSize, ButtonTint, CloseSheet, Heading, HeroValue, IconName, KeyValue, LapFlashCard,
+    Lead, Numeral, Overline, Panel, ProgressBar, Scrim, ScrollThumb, SectionLabel, Segmented, Sheet, Small,
+    StatTile, StepBar, Tone, ConfirmButton,
 } from "../../components/kit.slint";
 
 // Texts derived from targets and telemetry, so both layouts word them the same way.
@@ -757,11 +757,9 @@ export component RunButtons inherits HorizontalLayout {
         clicked => { if (root.paused) { root.resume(); } else { root.pause(); } }
     }
 
-    if root.workout: Button {
-        fill: true;
+    if root.workout: ConfirmButton {
         text: "Skip";
         icon: IconName.skip;
-        kind: ButtonKind.primary;
         size: ButtonSize.large;
         scale: root.scale;
         enabled: root.enabled && root.can-skip;
@@ -970,7 +968,7 @@ component StartConfirmSheet inherits Sheet {
 // `data.stopped` is its "belt stopped" form, shown outside a run: a Stop held while the
 // connection was lost has stopped the belt and left the deck where it was. The one line under
 // "Will send" is the incline write that "Level the deck" sends; nothing is sent before.
-component ReconnectSheet inherits Sheet {
+export component ReconnectSheet inherits Sheet {
     in property <ReconnectConfirm> data;
     callback send();
     callback keep();
@@ -1010,46 +1008,6 @@ component ReconnectSheet inherits Sheet {
         scale: root.scale;
         text: root.data.stopped ? "Leave the deck as it is" : "Keep the belt as it is, stay paused";
         clicked => { root.keep(); }
-    }
-}
-
-// The user asked to close the window during a run. Closing ends the run as Stop would; when
-// nothing can be sent it says so and takes a second confirmation (safety rule: the belt is
-// never left without the user knowing).
-component CloseSheet inherits Sheet {
-    in property <CloseConfirm> data;
-    callback confirm();
-    callback cancel();
-
-    property <bool> stop-and-quit: root.data.ask == CloseAsk.stop-and-quit;
-    property <string> cannot-send: (root.data.link-down
-        ? "The connection to the treadmill is lost, so nothing can be sent. "
-        : "This treadmill takes neither Stop nor a speed from FennecPace. ")
-        + "The belt keeps its speed. Stop it on the console or with the safety key.";
-
-    title: root.stop-and-quit ? "End run and quit?"
-        : root.data.ask == CloseAsk.nothing-sent ? "Quit without stopping the belt?"
-        : "The belt may still be running";
-    text: root.data.ask == CloseAsk.quit-anyway ? root.cannot-send + " Confirm once more to save the run and quit."
-        : root.data.ask == CloseAsk.nothing-sent ? root.cannot-send
-        : root.data.slows-only ? "FennecPace cannot stop this treadmill. The belt is slowed to its lowest speed and the run is saved, then FennecPace closes. Stop the belt on the console or with the safety key."
-        : (root.data.gentle ? "The belt ramps down to a walk and is stopped" : "The belt is stopped")
-            + ", the run is saved, then FennecPace closes. If this treadmill cannot be stopped from the app, the belt is slowed to its lowest speed and you stop it on the console.";
-
-    Button {
-        scale: root.scale;
-        text: root.stop-and-quit ? "End run and quit"
-            : root.data.ask == CloseAsk.nothing-sent ? "Quit without stopping"
-            : "Quit anyway";
-        kind: root.stop-and-quit ? ButtonKind.primary : ButtonKind.secondary;
-        clicked => { root.confirm(); }
-    }
-
-    Button {
-        scale: root.scale;
-        text: "Back to the run";
-        kind: root.stop-and-quit ? ButtonKind.secondary : ButtonKind.primary;
-        clicked => { root.cancel(); }
     }
 }
 

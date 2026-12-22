@@ -1,0 +1,105 @@
+// The export of one run: one row per kind of file. It covers the window as the Zwift sheet does
+// that takes its place, has the same width, and keeps its size from the choice to the result:
+// what happens stands in a line of its own that is always there.
+//   busy, ok, message   a file is being written; the result ("" before an export)
+//   can-zwo             the run can go into a Zwift workout file
+//   chosen(format)      0 FIT, 1 TCX, 2 FennecPace; zwo() asks for the pace next
+
+import {
+    ListRow, ListRowStyle, Sheet, SheetActions, SheetOverlay, Small, Theme,
+} from "../../components/kit.slint";
+
+component ExportRow inherits ListRow {
+    style: ListRowStyle.card;
+    clickable: true;
+}
+
+export component RunExportSheet inherits SheetOverlay {
+    in property <bool> busy;
+    in property <bool> ok;
+    in property <string> message;
+    in property <bool> can-zwo;
+    callback chosen(/* format */ int);
+    callback zwo();
+    callback close();
+
+    escaped => {
+        root.close();
+    }
+
+    Sheet {
+        title: "Export this run";
+
+        VerticalLayout {
+            spacing: Theme.space-sm;
+
+            ExportRow {
+                title: "FIT";
+                subtitle: "For most training apps";
+                enabled: !root.busy;
+                clicked => {
+                    root.chosen(0);
+                }
+            }
+
+            ExportRow {
+                title: "TCX";
+                subtitle: "The same run as XML";
+                enabled: !root.busy;
+                clicked => {
+                    root.chosen(1);
+                }
+            }
+
+            // For another FennecPace: the run as the History shows it, its plan included.
+            ExportRow {
+                title: "FennecPace";
+                subtitle: "The whole run, with its plan";
+                enabled: !root.busy;
+                clicked => {
+                    root.chosen(2);
+                }
+            }
+
+            // The run as it was done, as steps to run again: such a file holds nothing else.
+            if root.can-zwo: ExportRow {
+                title: "Zwift workout";
+                subtitle: "Your run as a workout, to run it again in Zwift";
+                enabled: !root.busy;
+                clicked => {
+                    root.zwo();
+                }
+            }
+        }
+
+        // What happens, then where the file went or why there is none (pick a kind again to
+        // retry). Room for two lines from the start; only a longer text needs more.
+        Rectangle {
+            min-height: max(two-lines.preferred-height, status.preferred-height);
+
+            two-lines := Small {
+                visible: false;
+                text: "1\n2";
+            }
+
+            status := Small {
+                width: parent.width;
+                height: parent.height;
+                text: root.busy ? "Writing the file…"
+                    : root.message == "" ? "Pick a kind of file."
+                    : root.ok ? root.message : "Not exported: " + root.message;
+                color: root.busy || root.message == "" ? Theme.text-secondary
+                    : root.ok ? Theme.text : Theme.danger-text;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+
+        SheetActions {
+            cancel-text: "Close";
+            cancel => {
+                root.close();
+            }
+        }
+    }
+}

@@ -1,0 +1,21 @@
+// Preview only: Check my treadmill on the desktop, the question before the belt test.
+
+import { Check, Nav } from "../globals.slint";
+import { CheckStage, Page } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.devices;
+        Check.enabled = true;
+        Check.open = true;
+        Check.device-name = "Treadmill";
+        Check.test-plan = ["The belt starts at its lowest speed.", "Speed and incline change by one small step."];
+        Check.stage = CheckStage.test-confirm;
+    }
+
+    AppRoot { }
+}

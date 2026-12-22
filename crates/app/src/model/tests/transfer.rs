@@ -137,7 +137,7 @@ fn settings_alone_are_one_code() {
     let view = rig.view().transfer;
     assert_eq!((view.send_page, view.send_pages), (1, 1));
     assert!(
-        view.send_contents.contains("0 workouts"),
+        view.send_contents.contains("no workouts"),
         "{}",
         view.send_contents
     );
@@ -631,7 +631,9 @@ fn a_code_during_a_check_or_with_a_treadmill_connected_is_refused() {
     let mut rig = offered(Rig::connected());
     open_link(&mut rig, &code);
     assert_eq!(rig.view().transfer.receive, TransferReceive::Closed);
-    assert_eq!(toast(&rig).1, REFUSED);
+    let (title, message) = toast(&rig);
+    assert_eq!(title, "Disconnect the treadmill first");
+    assert_eq!(message, REFUSED);
 }
 
 #[test]
@@ -644,6 +646,7 @@ fn a_treadmill_connected_while_collecting_ends_the_collection() {
     open_link(&mut rig, &codes[1]);
     let view = rig.view().transfer;
     assert_eq!(view.receive, TransferReceive::Failed);
+    assert_eq!(view.receive_title, "Disconnect the treadmill first");
     assert_eq!(view.receive_message, REFUSED);
     assert!(view.receive_slots.is_empty());
     assert_eq!(count(&rig, |c| matches!(c, Command::ReadCodes(_))), 0);
@@ -1229,6 +1232,20 @@ mod choice {
     }
 
     #[test]
+    fn without_workouts_everything_says_that_the_other_device_loses_its_own() {
+        let mut rig = rig_with(Vec::new());
+        rig.ui(UiIntent::SendToPhone);
+        let text = rig.view().transfer.send_everything;
+        assert!(
+            text.contains("the other device's workouts are removed"),
+            "{text}"
+        );
+        rig.ui(UiIntent::MakeCodes);
+        let text = rig.view().transfer.send_contents;
+        assert!(text.contains("and no workouts."), "{text}");
+    }
+
+    #[test]
     fn everything_makes_the_codes_it_made_before_the_choice() {
         let mut rig = rig_with(sample_workouts(80));
         rig.ui(UiIntent::SendToPhone);
@@ -1346,7 +1363,11 @@ mod choice {
         assert_eq!(view.nav.page, Page::Workouts);
         assert!(!view.data.confirm_open, "not the import of everything");
         assert!(view.share.review_open);
-        assert_eq!(view.share.review_file, "the codes you scanned");
+        assert!(
+            view.share
+                .review_text
+                .starts_with("From the codes you scanned.")
+        );
         assert!(
             view.share
                 .review_text

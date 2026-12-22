@@ -203,14 +203,19 @@ impl HrSensor {
                 true
             }
             Link::Connecting { attempt } => {
-                self.link = Link::Lost {
-                    retry_in: self.backoff.next_delay(),
-                    attempt: attempt.saturating_add(1),
-                };
+                self.retry(attempt.saturating_add(1));
                 false
             }
             Link::Idle | Link::Up | Link::Lost { .. } => false,
         }
+    }
+
+    /// Waits for the next connect, number `attempt`, with backoff.
+    fn retry(&mut self, attempt: u32) {
+        self.link = Link::Lost {
+            retry_in: self.backoff.next_delay(),
+            attempt,
+        };
     }
 
     /// The link is gone. A connected sensor reconnects with backoff.
@@ -218,17 +223,11 @@ impl HrSensor {
         self.measured = None;
         match self.link {
             Link::Up => {
-                self.link = Link::Lost {
-                    retry_in: self.backoff.next_delay(),
-                    attempt: 1,
-                };
+                self.retry(1);
                 false
             }
             Link::Connecting { attempt } if attempt > 0 => {
-                self.link = Link::Lost {
-                    retry_in: self.backoff.next_delay(),
-                    attempt: attempt.saturating_add(1),
-                };
+                self.retry(attempt.saturating_add(1));
                 false
             }
             Link::Connecting { .. } => self.connect_failed(),
@@ -394,7 +393,8 @@ mod tests {
         let (mut s, mut out) = up();
         s.measurement(&CONTACT_142);
         s.measurement(&[]);
-        s.measurement(&[0xE0, 1]);
+        // A 16-bit value cut after its first octet.
+        s.measurement(&[0x01, 90]);
         assert_eq!(s.bpm(), Some(142));
         s.tick(Duration::from_secs(6), &mut out);
         assert_eq!(s.bpm(), None);

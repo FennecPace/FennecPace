@@ -19,46 +19,21 @@
 mod support;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use fennecpace::foot_pod::{FootPodLink, PodReport};
 use fennecpace::ui::{AppWindow, Connection, Nav, Page};
 use fennecpace::{Options, attach};
 use i_slint_backend_testing::ElementHandle;
 use slint::{ComponentHandle, LogicalSize};
+use support::{SLACK, temp_dir};
 
 const LIMIT: Duration = Duration::from_secs(60);
 /// Phone widths (logical px): a narrow phone, a small one and a common one.
 const WIDTHS: [f32; 3] = [320.0, 360.0, 412.0];
 const HEIGHT: f32 = 900.0;
-/// Rounding of the layout.
-const SLACK: f32 = 0.5;
-
-fn temp_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "fennecpace-watch-card-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
-
-/// No display to keep on in this test.
-#[derive(Debug)]
-struct NoScreen;
-
-impl fennecpace::screen::ScreenKeeper for NoScreen {
-    fn keep_on(&self, _on: bool) -> Result<(), String> {
-        Ok(())
-    }
-}
-
 /// A platform with a foot pod, so the switch can be used. Started when the switch goes on; it
 /// never reports, so the card waits for a treadmill.
 #[derive(Debug)]
@@ -153,21 +128,15 @@ struct Walk {
 
 #[test]
 fn the_watch_card_holds_its_subtitle_on_a_phone() {
-    let dir = temp_dir();
+    let dir = temp_dir("watch-card");
     i_slint_backend_testing::init_integration_test_with_system_time();
     let window = AppWindow::new().expect("window");
     let controller = attach(
         &window,
         Options {
-            settings_path: Some(support::agreed(&dir.join("settings.json"))),
             features: Some("foot-pod".to_owned()),
-            exporter: None,
-            import_from: None,
-            screen: Some(Arc::new(NoScreen)),
-            speaker: None,
             foot_pod: Some(Arc::new(IdlePod)),
-            zone: None,
-            scanner: None,
+            ..support::options(&dir)
         },
     )
     .expect("controller");

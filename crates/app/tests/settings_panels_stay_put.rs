@@ -26,10 +26,9 @@ mod support;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use fennecpace::ui::{
     AppWindow, Nav, PaceAction, Page, SettingOption, Settings, Troubleshooting, Updates, YourData,
@@ -37,6 +36,7 @@ use fennecpace::ui::{
 use fennecpace::{Options, attach};
 use i_slint_backend_testing::ElementHandle;
 use slint::{ComponentHandle, LogicalSize, Model};
+use support::{SLACK, Voices, temp_dir};
 
 /// A watchdog, not a measure: the walk takes about two minutes on a developer's machine and
 /// over three on a CI runner with two cores, and it grows with every tab and row.
@@ -125,34 +125,10 @@ const TABS: [&[(&str, usize)]; 7] = [
 ];
 /// Ids measured besides the rows: the tab bar, and the rows inside Developer.
 const OTHERS: [&str; 2] = ["tabs", "developer-row"];
-/// Rounding of the layout.
-const SLACK: f32 = 0.5;
 /// Joe's and the system voice's places in the voice list.
 const JOE: i32 = 4;
 const NORMAN: i32 = 7;
 const SYSTEM: i32 = 9;
-
-fn temp_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "fennecpace-settings-tabs-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
-
-/// No display to keep on in this test.
-#[derive(Debug)]
-struct NoScreen;
-
-impl fennecpace::screen::ScreenKeeper for NoScreen {
-    fn keep_on(&self, _on: bool) -> Result<(), String> {
-        Ok(())
-    }
-}
 
 /// Place and size of an element: x, y, width, height.
 type Rect = (f32, f32, f32, f32);
@@ -211,29 +187,6 @@ struct Switch {
     get: fn(&AppWindow) -> bool,
     set: fn(&AppWindow, bool),
     fold: Fold,
-}
-
-/// A platform that speaks and offers the voice choice (as with the built-in voice installed),
-/// so the Voice row is there. Says nothing.
-#[derive(Debug)]
-struct Voices;
-
-impl fennecpace::speech::Speaker for Voices {
-    fn available(&self) -> bool {
-        true
-    }
-
-    fn voices(&self) -> bool {
-        true
-    }
-
-    fn speak(&self, _text: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn stop(&self) -> Result<(), String> {
-        Ok(())
-    }
 }
 
 fn option(window: &AppWindow, option: SettingOption, on: bool) {
@@ -701,22 +654,15 @@ struct Walk {
 
 #[test]
 fn settings_rows_stay_in_place_whatever_is_switched() {
-    let dir = temp_dir();
+    let dir = temp_dir("settings-tabs");
     i_slint_backend_testing::init_integration_test_with_system_time();
     let window = AppWindow::new().expect("window");
     window.global::<Settings>().set_pin_app_supported(true);
     let controller = attach(
         &window,
         Options {
-            settings_path: Some(support::agreed(&dir.join("settings.json"))),
-            features: None,
-            exporter: None,
-            import_from: None,
-            screen: Some(Arc::new(NoScreen)),
             speaker: Some(Arc::new(Voices)),
-            foot_pod: None,
-            zone: None,
-            scanner: None,
+            ..support::options(&dir)
         },
     )
     .expect("controller");

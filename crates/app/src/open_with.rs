@@ -57,65 +57,69 @@ pub fn discard(picked: Picked) {
     }
 }
 
-/// Where a file from outside goes: the controller once there is one.
-pub type Sink = Box<dyn Fn(Picked) + Send>;
+/// Where what comes from outside goes: the controller once there is one.
+pub type Sink<T> = Box<dyn Fn(T) + Send>;
 
-/// The way to the controller once there is one, and a file that came before it.
-#[derive(Default)]
-pub struct Door {
-    sink: Option<Sink>,
-    waiting: Option<Picked>,
+/// The way to the controller once there is one, and the one thing (a file, a transfer link)
+/// that came before it.
+pub struct Door<T> {
+    sink: Option<Sink<T>>,
+    waiting: Option<T>,
+    let_go: fn(T),
 }
 
-impl std::fmt::Debug for Door {
+impl<T> std::fmt::Debug for Door<T> {
+    /// Never what waits: a link holds the user's data.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Door")
             .field("attached", &self.sink.is_some())
-            .field("waiting", &self.waiting)
-            .finish()
+            .field("waiting", &self.waiting.is_some())
+            .finish_non_exhaustive()
     }
 }
 
-impl Door {
-    /// No controller yet, nothing waiting.
+impl<T> Door<T> {
+    /// No controller yet, nothing waiting. `let_go` gets what waited in vain ([`discard`] for
+    /// a file).
     #[must_use]
-    pub const fn new() -> Self {
+    pub const fn new(let_go: fn(T)) -> Self {
         Self {
             sink: None,
             waiting: None,
+            let_go,
         }
     }
 
-    /// Files go to `sink` from now on; one that waited goes there at once.
-    pub fn attach(&mut self, sink: Sink) {
-        if let Some(picked) = self.waiting.take() {
-            sink(picked);
+    /// Everything goes to `sink` from now on; what waited goes there at once.
+    pub fn attach(&mut self, sink: Sink<T>) {
+        if let Some(item) = self.waiting.take() {
+            sink(item);
         }
         self.sink = Some(sink);
     }
 
-    /// The controller is going away: a file that waits is let go (its copy removed), and one
-    /// that comes now waits for the next controller.
+    /// The controller is going away: what waits is let go, and what comes now waits for the
+    /// next controller.
     pub fn detach(&mut self) {
         self.sink = None;
-        if let Some(picked) = self.waiting.take() {
-            discard(picked);
+        if let Some(item) = self.waiting.take() {
+            (self.let_go)(item);
         }
     }
 
-    /// A file arrived: to the controller, or it waits (replacing one that waited).
-    pub fn arrived(&mut self, picked: Picked) {
+    /// Something arrived: to the controller, or it waits (replacing what waited).
+    pub fn arrived(&mut self, item: T) {
         match &self.sink {
-            Some(sink) => sink(picked),
+            Some(sink) => sink(item),
             None => {
-                if let Some(older) = self.waiting.replace(picked) {
-                    discard(older);
+                if let Some(older) = self.waiting.replace(item) {
+                    (self.let_go)(older);
                 }
             }
         }
     }
 
-    /// Whether a file waits for a controller.
+    /// Whether something waits for a controller.
     #[must_use]
     pub const fn waiting(&self) -> bool {
         self.waiting.is_some()

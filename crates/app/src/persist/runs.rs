@@ -72,7 +72,8 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use super::workouts::{BlockDto, block, block_dto};
-use super::{Unread, read_text, write_synced};
+use super::{Loaded, TEMP, check_version, file_name, hex, load_with, write_atomic};
+use crate::ext::{DurationExt as _, StrExt as _};
 use crate::model::history::{MAX_RUNS, Pause, RunInfo, RunPlan, StoredRun};
 use crate::model::local_time::{self, UtcOffset};
 use crate::workout_file::check_blocks;
@@ -85,8 +86,6 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Suffix of a run deleted but still undoable.
 const DELETED: &str = ".deleted";
-/// Suffix of a run being written.
-const TEMP: &str = ".tmp";
 
 /// Suffix of the copy of a run that is still open, named by the run's id.
 const OPEN: &str = ".open";
@@ -101,11 +100,6 @@ const COLUMNS: [&str; 5] = [
     "distance-m",
     "heart-rate-bpm",
 ];
-
-#[derive(Deserialize)]
-struct Envelope {
-    version: u64,
-}
 
 /// One sample: time, speed, incline, distance, heart rate.
 type Row = (u64, u16, Option<i16>, u32, Option<u16>);
@@ -211,14 +205,7 @@ struct LapDto {
     distance_m: u32,
 }
 
-fn ms(d: Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
-}
-
-fn hex(value: u128) -> String {
-    format!("{value:032x}")
-}
-
+/// More lenient than the workouts' reader: a run is not lost over a short id.
 fn parse_hex(text: &str) -> Result<u128, String> {
     if text.is_empty() || text.len() > 32 {
         return Err(format!("bad id {text:?}"));
@@ -249,9 +236,9 @@ pub fn to_text(run: &StoredRun) -> Result<String, serde_json::Error> {
         simulated: info.simulated,
         imported: info.imported,
         totals: TotalsDto {
-            elapsed_ms: ms(info.elapsed()),
-            moving_ms: ms(info.moving_time),
-            paused_ms: ms(info.paused_time),
+            elapsed_ms: info.elapsed().whole_millis(),
+            moving_ms: info.moving_time.whole_millis(),
+            paused_ms: info.paused_time.whole_millis(),
             distance_m: info.distance.metres(),
             ascent_m: info.ascent_m,
             avg_speed_centi_kmh: info.avg_speed().centi_kmh(),
@@ -260,7 +247,7 @@ pub fn to_text(run: &StoredRun) -> Result<String, serde_json::Error> {
             avg_hr_bpm: info.avg_hr,
             max_hr_bpm: info.max_hr,
             energy_kcal: info.kcal,
-            link_lost_ms: ms(info.link_lost),
+            link_lost_ms: info.link_lost.whole_millis(),
         },
         correction: CorrectionDto {
             numerator: info.correction.numerator(),
@@ -276,15 +263,16 @@ pub fn to_text(run: &StoredRun) -> Result<String, serde_json::Error> {
                     LapTrigger::Step => TriggerDto::Step,
                     LapTrigger::End => TriggerDto::End,
                 },
-                start_ms: ms(l.start),
-                time_ms: ms(l.time),
+                start_ms: l.start.whole_millis(),
+                time_ms: l.time.whole_millis(),
                 distance_m: l.distance.metres(),
             })
             .collect(),
-        pauses: info
-            .pauses
-            .as_ref()
-            .map(|list| list.iter().map(|p| (ms(p.at), ms(p.length))).collect()),
+        pauses: info.pauses.as_ref().map(|list| {
+            list.iter()
+                .map(|p| (p.at.whole_millis(), p.length.whole_millis()))
+                .collect()
+        }),
         plan: info
             .plan
             .as_ref()
@@ -303,7 +291,7 @@ pub fn to_text(run: &StoredRun) -> Result<String, serde_json::Error> {
             .iter()
             .map(|s| -> Row {
                 (
-                    ms(s.time),
+                    s.time.whole_millis(),
                     s.speed.centi_kmh(),
                     s.incline.map(Incline::deci_percent),
                     s.distance.metres(),
@@ -388,21 +376,9 @@ fn info<S>(file: &FileDto<S>) -> Result<RunInfo, String> {
     })
 }
 
-/// Checks the version. `Ok(Err(version))`: a newer format.
-fn version(text: &str) -> Result<Result<(), u64>, String> {
-    let envelope: Envelope = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    if envelope.version > u64::from(FORMAT_VERSION) {
-        return Ok(Err(envelope.version));
-    }
-    if envelope.version < u64::from(FORMAT_VERSION) {
-        return Err(format!("unknown version {}", envelope.version));
-    }
-    Ok(Ok(()))
-}
-
 /// Parses a file's text without building its series. `Ok(Err(version))`: a newer format.
 fn head_from_text(text: &str) -> Result<Result<RunInfo, u64>, String> {
-    if let Err(newer) = version(text)? {
+    if let Err(newer) = check_version(text, FORMAT_VERSION, FORMAT_VERSION)? {
         return Ok(Err(newer));
     }
     let file: FileDto<IgnoredAny> = serde_json::from_str(text).map_err(|e| e.to_string())?;
@@ -411,7 +387,7 @@ fn head_from_text(text: &str) -> Result<Result<RunInfo, u64>, String> {
 
 /// Parses a whole file. `Ok(Err(version))`: a newer format.
 pub(crate) fn from_text(text: &str) -> Result<Result<StoredRun, u64>, String> {
-    if let Err(newer) = version(text)? {
+    if let Err(newer) = check_version(text, FORMAT_VERSION, FORMAT_VERSION)? {
         return Ok(Err(newer));
     }
     let file: FileDto<Vec<Row>> = serde_json::from_str(text).map_err(|e| e.to_string())?;
@@ -430,6 +406,12 @@ pub(crate) fn from_text(text: &str) -> Result<Result<StoredRun, u64>, String> {
     // The lap figures look samples up by time: keep them in time order whatever the file says.
     samples.sort_by_key(|s| s.time);
     Ok(Ok(StoredRun { info, samples }))
+}
+
+/// The run in the file at `path`; `None` if it cannot be read or is not one of this version.
+fn read_run(path: &Path) -> Option<StoredRun> {
+    let text = fs::read_to_string(path).ok()?;
+    from_text(text.without_bom()).ok()?.ok()
 }
 
 /// `run-YYYYMMDD-HHMMSS` for a start time, in local time with the run's offset;
@@ -541,14 +523,7 @@ impl Runs {
         let text = to_text(run).map_err(io::Error::other)?;
         fs::create_dir_all(&dir)?;
         self.alone(&dir);
-        let path = Self::open_path(&dir, run.info.id);
-        let temp = dir.join(format!("{}{TEMP}", file_name(&path)));
-        write_synced(&temp, &text)
-            .and_then(|()| fs::rename(&temp, &path))
-            .inspect_err(|_| {
-                // Half a copy on a full disk only takes the room the run needs.
-                let _ = fs::remove_file(&temp);
-            })
+        write_atomic(&Self::open_path(&dir, run.info.id), &text)
     }
 
     /// Removes the copy of an open run, if there is one.
@@ -580,10 +555,7 @@ impl Runs {
         self.load_index();
         let mut count = 0;
         for path in copies {
-            let Ok(text) = fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(Ok(run)) = from_text(&text) else {
+            let Some(run) = read_run(&path) else {
                 // Not a run of this version: left alone, and never listed.
                 continue;
             };
@@ -628,37 +600,22 @@ impl Runs {
         paths.sort();
         let mut list: Vec<RunInfo> = Vec::new();
         for path in paths {
-            let text = match read_text(&path) {
-                Ok(text) => text,
-                Err(Unread::Missing) => continue,
-                Err(Unread::Corrupt { error, backup }) => {
-                    report
-                        .problems
-                        .push((path, Problem::Corrupt { error, backup }));
-                    continue;
-                }
-                Err(Unread::Unreadable(e)) => {
-                    report.problems.push((path, Problem::Unreadable(e)));
-                    continue;
-                }
-            };
-            match head_from_text(&text) {
-                Ok(Ok(info)) => match self.files.entry(info.id) {
+            match load_with(&path, head_from_text) {
+                Loaded::Read(info) => match self.files.entry(info.id) {
                     Entry::Occupied(_) => report.problems.push((path, Problem::Duplicate)),
                     Entry::Vacant(slot) => {
                         slot.insert((path, info.start));
                         list.push(info);
                     }
                 },
-                Ok(Err(version)) => report.problems.push((path, Problem::Newer { version })),
-                Err(error) => {
-                    let Unread::Corrupt { error, backup } = Unread::corrupt(&path, error) else {
-                        continue;
-                    };
-                    report
-                        .problems
-                        .push((path, Problem::Corrupt { error, backup }));
+                Loaded::Missing => {}
+                Loaded::Corrupt { error, backup } => report
+                    .problems
+                    .push((path, Problem::Corrupt { error, backup })),
+                Loaded::Newer { version } => {
+                    report.problems.push((path, Problem::Newer { version }));
                 }
+                Loaded::Unreadable(e) => report.problems.push((path, Problem::Unreadable(e))),
             }
         }
         for run in &self.held {
@@ -686,11 +643,7 @@ impl Runs {
             return Some(run.clone());
         }
         let (path, _) = self.files.get(&id)?;
-        let text = fs::read_to_string(path).ok()?;
-        match from_text(&text) {
-            Ok(Ok(run)) if run.info.id == id => Some(run),
-            Ok(_) | Err(_) => None,
-        }
+        read_run(path).filter(|run| run.info.id == id)
     }
 
     /// The ids of every run with a file or still to be saved, newest first.
@@ -750,11 +703,7 @@ impl Runs {
         let text = to_text(run).map_err(io::Error::other)?;
         fs::create_dir_all(&dir)?;
         let path = Self::free_path(&dir, &base_name(run.info.start, run.info.utc_offset))?;
-        let temp = path.with_file_name(format!("{}{TEMP}", file_name(&path)));
-        if let Err(e) = write_synced(&temp, &text).and_then(|()| fs::rename(&temp, &path)) {
-            let _ = fs::remove_file(&temp);
-            return Err(e);
-        }
+        write_atomic(&path, &text)?;
         self.files.insert(run.info.id, (path, run.info.start));
         self.forget_kept(run.info.id);
         self.trim();
@@ -847,30 +796,25 @@ impl Runs {
         Ok(())
     }
 
-    /// Brings back the run of the last delete under its old name (or a free one).
+    /// Brings back the run of the last delete under its old name (or a free one). Where its file
+    /// cannot be renamed, the run is saved anew from it, or held for [`Self::save_held`].
     ///
     /// # Errors
     ///
-    /// The rename failed, or `id` is not the run of the last delete.
+    /// `id` is not the run of the last delete, or its file can neither be renamed nor read; it
+    /// can then be tried again.
     pub fn restore(&mut self, id: RunId) -> io::Result<()> {
         if let Some(run) = self.deleted_held.take_if(|run| run.info.id == id) {
             // Back among the runs to be saved, if it still cannot be: that is no failed undo.
             let _ = self.save_or_hold(&run);
             return Ok(());
         }
-        let Some((kept, path, start, deleted)) = self.deleted.take() else {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "nothing to restore",
-            ));
-        };
-        if kept != id {
-            self.deleted = Some((kept, path, start, deleted));
+        let Some((_, path, start, deleted)) = self.deleted.take_if(|(kept, ..)| *kept == id) else {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "not the deleted run",
             ));
-        }
+        };
         // Its old name was taken meanwhile: a free one after the old name.
         let target = match (path.exists(), self.dir.clone()) {
             (true, Some(dir)) => {
@@ -878,13 +822,28 @@ impl Runs {
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                Self::free_path(&dir, &stem)?
+                Self::free_path(&dir, &stem)
             }
-            _ => path,
+            _ => Ok(path.clone()),
         };
-        fs::rename(&deleted, &target)?;
-        self.files.insert(id, (target, start));
-        Ok(())
+        let renamed = target.and_then(|target| fs::rename(&deleted, &target).map(|()| target));
+        match renamed {
+            Ok(target) => {
+                self.files.insert(id, (target, start));
+                Ok(())
+            }
+            // The next start removes the file: the run must not stay in it alone.
+            Err(error) => {
+                let Some(run) = read_run(&deleted) else {
+                    self.deleted = Some((id, path, start, deleted));
+                    return Err(error);
+                };
+                if self.save_or_hold(&run).is_ok() {
+                    let _ = fs::remove_file(&deleted);
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Deletes every listed run for good, and the one kept for undo. Files that are not runs
@@ -904,7 +863,7 @@ impl Runs {
             && let Ok(entries) = fs::read_dir(&dir)
         {
             for path in entries.flatten().map(|entry| entry.path()) {
-                if file_name(&path).ends_with(OPEN) {
+                if file_name(&path).ends_with(OPEN) && read_run(&path).is_some() {
                     let _ = fs::remove_file(path);
                 }
             }
@@ -932,12 +891,6 @@ impl Runs {
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
     }
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -1575,6 +1528,71 @@ mod tests {
         assert!(files(&dir).is_empty());
         // Deleting a run without a file is nothing.
         runs.delete(RunId::from_u128(42)).expect("nothing");
+    }
+
+    /// Sets whether files can be made, renamed and removed in `dir`.
+    #[cfg(unix)]
+    fn set_writable(dir: &Path, on: bool) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = if on { 0o755 } else { 0o555 };
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).expect("set");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_undo_whose_file_cannot_be_renamed_does_not_lose_the_run() {
+        let (dir, mut runs) = store();
+        let wanted = run(1, 0, 40);
+        let id = wanted.info.id;
+        runs.save(&wanted).expect("saved");
+        runs.delete(id).expect("deleted");
+        set_writable(&dir, false);
+        runs.restore(id).expect("held");
+        assert!(runs.holds_unsaved());
+        assert_eq!(runs.load_run(id).as_ref(), Some(&wanted));
+        set_writable(&dir, true);
+        assert_eq!(runs.save_held(), 1);
+        let (list, _) = Runs::new(Some(dir)).load_index();
+        assert_eq!(list, [wanted.info]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_undo_whose_file_can_be_neither_renamed_nor_read_can_be_tried_again() {
+        let (dir, mut runs) = store();
+        let id = RunId::from_u128(1);
+        runs.save(&run(1, 0, 2)).expect("saved");
+        runs.delete(id).expect("deleted");
+        let deleted = dir.join("run-20261209-073015.json.deleted");
+        let text = fs::read_to_string(&deleted).expect("read");
+        fs::write(&deleted, "for now").expect("written");
+        set_writable(&dir, false);
+        assert!(runs.restore(id).is_err());
+        set_writable(&dir, true);
+        fs::write(&deleted, text).expect("written");
+        runs.restore(id).expect("restored");
+        assert!(runs.load_run(id).is_some());
+    }
+
+    #[test]
+    fn a_run_file_with_a_byte_order_mark_is_listed_and_read() {
+        let (dir, mut runs) = store();
+        let saved = run(1, 0, 2);
+        fs::create_dir_all(&dir).expect("made");
+        let text = to_text(&saved).expect("text");
+        fs::write(dir.join("edited.json"), format!("\u{feff}{text}")).expect("written");
+        assert_eq!(runs.load_index().0.len(), 1);
+        assert_eq!(runs.load_run(saved.info.id), Some(saved));
+    }
+
+    #[test]
+    fn delete_all_leaves_an_open_copy_of_a_newer_version() {
+        let (dir, mut runs) = store();
+        runs.keep(&run(1, 0, 2)).expect("kept");
+        let newer = dir.join("00000000000000000000000000000002.open");
+        fs::write(&newer, r#"{"version":2}"#).expect("written");
+        runs.delete_all().expect("deleted");
+        assert_eq!(files(&dir), [file_name(&newer)]);
     }
 
     #[test]

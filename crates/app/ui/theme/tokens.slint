@@ -187,6 +187,10 @@ export global Theme {
 
     out property <length> sidebar-width: (dense ? 196px : 232px) * zoom;
     out property <length> rail-width: (dense ? 56px : 76px) * zoom;
+    // What the navigation takes of the window's width, and what is left for a page. From the
+    // window, not from the page's element (that would loop through the layout).
+    out property <length> nav-width: small ? 0px : window-width < rail-breakpoint ? rail-width : sidebar-width;
+    out property <length> page-width: window-width - nav-width;
     out property <length> step-bar-height: small ? 22px : 28px;
     out property <length> icon-size: (dense ? 18px : 24px) * zoom;
     out property <length> icon-size-small: (dense ? 14px : 18px) * zoom;

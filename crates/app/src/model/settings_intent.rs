@@ -107,11 +107,7 @@ impl App {
 
     /// Applies a change to the heart-rate zones and stores them if they changed.
     pub(super) fn change_hr_zones(&mut self, change: impl FnOnce(&mut zones::HrZones)) {
-        let before = self.settings.hr_zones;
-        change(&mut self.settings.hr_zones);
-        if self.settings.hr_zones != before {
-            self.save();
-        }
+        self.change_settings(|s| change(&mut s.hr_zones));
     }
 
     /// Ramp rate: clamped to [`RAMP_RATE_RANGE`], stored, and applied to the live belt
@@ -158,15 +154,12 @@ impl App {
     /// in progress keeps the distance it started with, as with the other auto lap choices.
     pub(super) fn change_custom_lap(&mut self, delta: i32) {
         let (low, high) = CUSTOM_LAP_RANGE;
-        let next = self
-            .settings
-            .auto_lap_custom_m
-            .saturating_add_signed(delta)
-            .clamp(low, high);
-        if next != self.settings.auto_lap_custom_m {
-            self.settings.auto_lap_custom_m = next;
-            self.save();
-        }
+        self.change_settings(|s| {
+            s.auto_lap_custom_m = s
+                .auto_lap_custom_m
+                .saturating_add_signed(delta)
+                .clamp(low, high);
+        });
     }
 
     /// The whole of [`CAP_SPEED_RANGE`] can be set, with or without a machine and whatever
@@ -183,7 +176,8 @@ impl App {
     /// number changes nothing.
     pub(super) fn type_value(&mut self, target: typed::Target, text: &str) {
         use typed::{Scale, Target, stepper_value};
-        let units = self.settings.units;
+        // A speed typed with its unit is read in that one, as in the workout editor.
+        let (_, units) = super::fields::typed_speed_unit(text, self.settings.units);
         match target {
             Target::CapSpeed => {
                 let (low, high) = CAP_SPEED_RANGE;

@@ -50,8 +50,11 @@ use fennecpace_core::workout::model::{StepEnd, StepKind, Target};
 
 use serde::{Deserialize, Serialize};
 
+use super::fields;
+use super::text::counted;
 use super::toasts::Axis;
 use super::types::Units;
+use crate::ext::StrExt as _;
 
 /// What a sentence says: every sentence the voice queues is one of these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -420,13 +423,13 @@ pub fn step_sentence(info: &StepInfo, new_round: bool, units: Units) -> String {
     let repeat = new_round
         .then(|| repeat_words(info))
         .flatten()
-        .map(|r| format!("{}. ", capitalized(&r)))
+        .map(|r| format!("{}. ", r.capitalized()))
         .unwrap_or_default();
     let body = body(info, units);
     let main = match (kind_words(info.kind), body.is_empty()) {
         (Some(kind), true) => kind.to_owned(),
         (Some(kind), false) => format!("{kind}, {body}"),
-        (None, false) => capitalized(&body),
+        (None, false) => body.capitalized(),
         (None, true) => "Next step".to_owned(),
     };
     format!("{repeat}{main}.")
@@ -513,15 +516,6 @@ fn target_words(info: &StepInfo, units: Units) -> Option<String> {
     }
 }
 
-/// "1", "2 seconds": a count and its noun, singular for one.
-fn count(n: u64, one: &str, many: &str) -> String {
-    if n == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{n} {many}")
-    }
-}
-
 /// "45 seconds", "1 minute", "1 minute 30 seconds", "1 hour 5 minutes"; "0 seconds" for
 /// nothing. Parts below a second are dropped.
 #[must_use]
@@ -530,13 +524,13 @@ pub fn duration_words(time: Duration) -> String {
     let (hours, minutes, seconds) = (secs / 3600, secs / 60 % 60, secs % 60);
     let mut parts = Vec::new();
     if hours > 0 {
-        parts.push(count(hours, "hour", "hours"));
+        parts.push(counted(hours, "hour", "hours"));
     }
     if minutes > 0 {
-        parts.push(count(minutes, "minute", "minutes"));
+        parts.push(counted(minutes, "minute", "minutes"));
     }
     if seconds > 0 || parts.is_empty() {
-        parts.push(count(seconds, "second", "seconds"));
+        parts.push(counted(seconds, "second", "seconds"));
     }
     parts.join(" ")
 }
@@ -547,9 +541,9 @@ pub fn duration_words(time: Duration) -> String {
 pub fn distance_words(distance: Distance) -> String {
     let m = distance.metres();
     if m < 1000 {
-        return count(u64::from(m), "metre", "metres");
+        return counted(u64::from(m), "metre", "metres");
     }
-    let km = decimal(u64::from(m), 3);
+    let km = fields::fixed(u64::from(m), 3);
     if m == 1000 {
         format!("{km} kilometre")
     } else {
@@ -568,9 +562,9 @@ pub fn pace_words(pace: Pace, units: Units) -> String {
     };
     let (minutes, seconds) = (secs / 60, secs % 60);
     let amount = match (minutes, seconds) {
-        (0, s) => count(s, "second", "seconds"),
-        (m, 0) => count(m, "minute", "minutes"),
-        (m, s) => format!("{} {s}", count(m, "minute", "minutes")),
+        (0, s) => counted(s, "second", "seconds"),
+        (m, 0) => counted(m, "minute", "minutes"),
+        (m, s) => format!("{} {s}", counted(m, "minute", "minutes")),
     };
     format!("{amount} {per}")
 }
@@ -593,7 +587,7 @@ pub fn speed_words(speed: Speed, units: Units) -> String {
     if tenths == 10 {
         format!("1 {one}")
     } else {
-        format!("{} {many}", decimal(tenths, 1))
+        format!("{} {many}", fields::fixed(tenths, 1))
     }
 }
 
@@ -607,32 +601,8 @@ pub fn incline_words(incline: Incline) -> String {
     let sign = if deci < 0 { "minus " } else { "" };
     format!(
         "incline {sign}{} percent",
-        decimal(u64::from(deci.unsigned_abs()), 1)
+        fields::fixed(u64::from(deci.unsigned_abs()), 1)
     )
-}
-
-/// `value` with `scale` implied decimals, trailing zeros and a bare point dropped.
-fn decimal(value: u64, scale: u32) -> String {
-    let unit = 10u64.pow(scale);
-    let (whole, mut frac) = (value / unit, value % unit);
-    if frac == 0 {
-        return whole.to_string();
-    }
-    let mut digits = scale;
-    while frac.is_multiple_of(10) {
-        frac /= 10;
-        digits -= 1;
-    }
-    let width = usize::try_from(digits).unwrap_or(0);
-    format!("{whole}.{frac:0width$}")
-}
-
-/// `text` with its first letter in upper case.
-fn capitalized(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 #[cfg(test)]

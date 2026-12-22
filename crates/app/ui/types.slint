@@ -133,6 +133,12 @@ export enum QuickAxis { speed, incline }
 // Which Settings stepper a typed value is for (`Settings.type-value`).
 export enum SteppedValue { cap-speed, cap-incline, ramp-rate, gentle-stop-speed, custom-lap, hr-max, hr-zone-upper, quick-speed, quick-incline }
 
+// Whether a stepper's value can go down and up from where it is (host decides every limit).
+export struct StepRoom {
+    lower: bool,
+    raise: bool,
+}
+
 // The quick button editor for one list (host decides every limit). `selected`: place of the
 // chosen button; each `can-` says whether that edit would change the list.
 export struct QuickEdit {
@@ -529,9 +535,6 @@ export struct RunFinished {
     workout: bool,            // the run was a workout
     belt-may-move: bool,      // the machine has not said that the belt stands: warn
     detail: RunDetail,        // what the History shows for this run
-    plan: [ProfileBar],       // the workout's planned profile; empty after a free run
-    plan-peak: int,           // fastest planned belt speed, 0.01 km/h
-    plan-note: string,        // "stopped in step 7 of 12"; "" after a free run
 }
 
 // ---------------------------------------------------------------- settings
@@ -700,4 +703,11 @@ export enum TransferReceive {
     open,      // the codes scanned so far, and the field for a pasted link
     reading,   // the set is complete and being read
     failed,    // nothing was received
+}
+
+// One file in the desktop's chooser of a file to import (`FileChooser`).
+export struct ImportFileRow {
+    name: string,
+    // "Wed 9 Dec 14:05 · 2.3 MB"
+    detail: string,
 }

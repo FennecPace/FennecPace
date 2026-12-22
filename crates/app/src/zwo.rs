@@ -46,8 +46,9 @@ use fennecpace_core::workout::zones::THRESHOLD_BOUNDS;
 use roxmltree::{Document, Node, ParsingOptions};
 use serde::{Deserialize, Serialize};
 
+use crate::ext::StrExt as _;
 use crate::model::fields::{MAX_NAME_CHARS, MAX_NOTE_CHARS, cut};
-use crate::workout_file::{MAX_FILE_BYTES, check_blocks};
+use crate::workout_file::check_blocks;
 
 /// The file's extension, without the dot.
 pub const EXTENSION: &str = "zwo";
@@ -155,9 +156,7 @@ const MAX_RAMP_STEPS: u32 = 10;
 /// Whether `file_name` has this file's extension.
 #[must_use]
 pub fn is_zwo_file_name(file_name: &str) -> bool {
-    file_name
-        .rsplit_once('.')
-        .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case(EXTENSION))
+    file_name.has_extension(EXTENSION)
 }
 
 /// The file name for a workout called `name`: `5-x-1-km.zwo`. Letters outside ASCII and signs
@@ -482,20 +481,8 @@ fn decimal(millionths: u64) -> String {
 /// Text for an element or an attribute; control characters, which XML cannot hold, are
 /// dropped.
 fn escaped(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars().filter(|c| !c.is_control()) {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            // Not characters of XML 1.0.
-            '\u{fffe}' | '\u{ffff}' => {}
-            c => out.push(c),
-        }
-    }
-    out
+    let plain: String = text.chars().filter(|c| !c.is_control()).collect();
+    fennecpace_fit::tcx::escape(&plain)
 }
 
 // --- reading ------------------------------------------------------------------------------------
@@ -550,16 +537,7 @@ pub struct Zwo {
 ///
 /// It cannot be read, is too big, is not text or fails [`parse`].
 pub fn read(path: &Path) -> Result<Zwo, String> {
-    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if size > MAX_FILE_BYTES {
-        return Err(format!(
-            "the file is too big for a workout file ({} kB; at most {} kB)",
-            size.div_ceil(1024),
-            MAX_FILE_BYTES / 1024
-        ));
-    }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let text = String::from_utf8(bytes).map_err(|_| NOT_ZWO.to_owned())?;
+    let text = crate::workout_file::read_text(path, NOT_ZWO)?;
     parse(&text)
 }
 

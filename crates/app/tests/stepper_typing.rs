@@ -21,42 +21,19 @@
 mod support;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
+use fennecpace::attach;
 use fennecpace::ui::{AppWindow, Nav, Page, SettingOption, Settings};
-use fennecpace::{Options, attach};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, LogicalSize};
+use support::temp_dir;
 
 const LIMIT: Duration = Duration::from_secs(60);
 /// Ticks to wait before deciding that nothing changed.
 const QUIET: u32 = 10;
-
-fn temp_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "fennecpace-stepper-typing-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
-
-/// No display to keep on in this test.
-#[derive(Debug)]
-struct NoScreen;
-
-impl fennecpace::screen::ScreenKeeper for NoScreen {
-    fn keep_on(&self, _on: bool) -> Result<(), String> {
-        Ok(())
-    }
-}
 
 /// The value of the maximum heart rate stepper.
 fn spinbox(window: &AppWindow) -> Option<ElementHandle> {
@@ -362,24 +339,10 @@ struct Walk {
 
 #[test]
 fn a_stepper_value_is_typed_with_the_keyboard() {
-    let dir = temp_dir();
+    let dir = temp_dir("stepper-typing");
     i_slint_backend_testing::init_integration_test_with_system_time();
     let window = AppWindow::new().expect("window");
-    let controller = attach(
-        &window,
-        Options {
-            settings_path: Some(support::agreed(&dir.join("settings.json"))),
-            features: None,
-            exporter: None,
-            import_from: None,
-            screen: Some(Arc::new(NoScreen)),
-            speaker: None,
-            foot_pod: None,
-            zone: None,
-            scanner: None,
-        },
-    )
-    .expect("controller");
+    let controller = attach(&window, support::options(&dir)).expect("controller");
     window.window().set_size(LogicalSize::new(1024.0, 9000.0));
     window.show().expect("shown");
     window.global::<Nav>().set_page(Page::Settings);

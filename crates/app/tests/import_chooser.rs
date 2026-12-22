@@ -13,10 +13,9 @@
 mod support;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use fennecpace::backup::pick::{Picked, SystemDialog};
 use fennecpace::model::settings::Settings;
@@ -25,30 +24,9 @@ use fennecpace::ui::{AppWindow, YourData};
 use fennecpace::{Options, attach, backup};
 use fennecpace_core::session::UnixMillis;
 use slint::{ComponentHandle, Model};
+use support::temp_dir;
 
 const LIMIT: Duration = Duration::from_secs(30);
-
-fn temp_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "fennecpace-import-chooser-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
-
-/// No display to keep on in this test.
-#[derive(Debug)]
-struct NoScreen;
-
-impl fennecpace::screen::ScreenKeeper for NoScreen {
-    fn keep_on(&self, _on: bool) -> Result<(), String> {
-        Ok(())
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -62,7 +40,7 @@ enum Stage {
 
 #[test]
 fn a_file_chosen_in_the_list_is_checked_and_a_cancelled_list_says_nothing() {
-    let dir = temp_dir();
+    let dir = temp_dir("import-chooser");
     let folder = dir.join("Documents");
     std::fs::create_dir_all(&folder).expect("folder");
     let mut source = Store::new(None);
@@ -87,15 +65,8 @@ fn a_file_chosen_in_the_list_is_checked_and_a_cancelled_list_says_nothing() {
     let controller = attach(
         &window,
         Options {
-            settings_path: Some(support::agreed(&dir.join("settings.json"))),
-            features: None,
-            exporter: None,
             import_from: Some(Arc::new(picker)),
-            screen: Some(Arc::new(NoScreen)),
-            speaker: None,
-            foot_pod: None,
-            zone: None,
-            scanner: None,
+            ..support::options(&dir)
         },
     )
     .expect("controller");

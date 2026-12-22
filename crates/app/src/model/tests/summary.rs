@@ -67,7 +67,10 @@ fn stop_keeps_the_run_screen_until_the_belt_stands_then_shows_the_summary() {
     assert!(detail.max_speed >= 1000);
     assert!(!detail.chart.is_empty());
     assert_eq!(detail.laps.len(), 1);
-    assert!(view.run.finished.plan.is_empty(), "a free run has no plan");
+    assert!(
+        view.run.finished.detail.plan.is_empty(),
+        "a free run has no plan"
+    );
 }
 
 #[test]
@@ -297,10 +300,10 @@ fn a_workout_summary_shows_the_plan_and_how_much_of_it_was_done() {
     let finished = rig.view().run.finished;
     assert!(finished.visible);
     assert!(finished.workout);
-    assert!(!finished.plan.is_empty());
-    assert_eq!(finished.plan_peak, 1091, "the plan's fastest step");
+    assert!(!finished.detail.plan.is_empty());
+    assert_eq!(finished.detail.plan_peak, 1091, "the plan's fastest step");
     // One step skipped, stopped in the second.
-    assert_eq!(finished.plan_note, "stopped in step 2 of 21");
+    assert_eq!(finished.detail.plan_note, "stopped in step 2 of 21");
     assert!(finished.detail.title.ends_with("Anaerobic intervals"));
 }
 

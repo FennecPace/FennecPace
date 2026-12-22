@@ -1,5 +1,5 @@
 // Device transfer (feature `phone-transfer`, see `PhoneTransfer` and `model::transfer`): the
-// two sheets. The host places each over a `Scrim`.
+// two sheets. The host places each in a `SheetOverlay`.
 //
 // `SendToPhoneSheet` (any device, "Send to another device"): the QR codes that hold the
 // settings and workouts, one at a time, "Code 1 of 3" between Back and Next; what is included
@@ -13,10 +13,11 @@
 // `SendChoiceSheet` (first, before any code): what the codes carry. "Everything" (the settings
 // and all workouts, which replace the other device's) or "Workouts only" (the saved workouts in
 // a list with a tick each, "All" and "None"; the other device adds them). Under the choice one
-// box of fixed height: what everything carries, or the list, which scrolls in it; then the
-// line on what is chosen and the codes it makes, or why nothing can be sent, in a slot of
-// fixed height; then Close and "Show codes", always in view. Nothing moves between the two
-// choices or as ticks change.
+// box, as high as the list needs up to what the window allows: what everything carries, or the
+// list, which scrolls in it, or at its middle that there are no workouts; then the line on what
+// is chosen and the codes it makes, or why nothing can be sent; then Close and "Show codes",
+// always in view. Nothing moves between the two choices or as ticks change; only the long text
+// on too many codes makes the sheet higher.
 //
 // `ReceiveSheet` (the device that scans: a phone, or a computer with a camera): the codes of
 // the set scanned so far in fixed slots ("2 of 3 codes scanned"), the field for a pasted link,
@@ -28,8 +29,8 @@
 import { Theme } from "../theme/tokens.slint";
 import { TransferReceive, TransferSend } from "../types.slint";
 import {
-    Body, Button, ButtonKind, ButtonSize, CheckBox, Chip, ListRow, ListView, QrCode, Segmented, Sheet, Small, Switch,
-    TextField, Tone,
+    Body, Button, ButtonMetrics, ButtonSize, CheckBox, Chip, ListRow, ListView, QrCode, Segmented, Sheet, Small, Switch,
+    TextField, Tone, SheetActions, ConfirmButton, SmallButton,
 } from "../components/kit.slint";
 
 export component SendChoiceSheet {
@@ -43,8 +44,13 @@ export component SendChoiceSheet {
     in property <string> summary;
     in property <bool> summary-warning;
     in property <bool> can-make;
-    // The height of the box under the choice: the host gives what its window allows.
+    // The most the box under the choice may take: the host gives what its window allows.
     in property <length> box-height: 320px * Theme.zoom;
+    property <bool> none: root.names.length == 0;
+    // Room for the text of "Everything", and for the list with its two buttons.
+    property <length> text-room: Theme.font-body * (Theme.small ? 9 : 4.5);
+    property <length> list-room: root.none ? 0px
+        : ButtonMetrics.height(ButtonSize.small) + Theme.gap + root.names.length * max(Theme.row-height, Theme.height-sm + 2 * Theme.row-pad);
     callback choose-what(/* workouts only */ bool);
     callback pick(/* index */ int, bool);
     callback pick-all(/* all */ bool);
@@ -66,7 +72,7 @@ export component SendChoiceSheet {
 
         // What everything carries, or the list of workouts: one box, one height.
         Rectangle {
-            height: root.box-height;
+            height: min(root.box-height, max(root.text-room, root.list-room));
             vertical-stretch: 0;
 
             if !root.workouts-only: VerticalLayout {
@@ -79,27 +85,36 @@ export component SendChoiceSheet {
                 }
             }
 
-            if root.workouts-only: VerticalLayout {
+            // The line under the box is empty then: the text stands at the middle of both.
+            if root.workouts-only && root.none: VerticalLayout {
+                padding-top: Theme.gap + Theme.font-small * 2.8;
+                alignment: center;
+
+                Body {
+                    text: root.summary;
+                    color: Theme.text-secondary;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.workouts-only && !root.none: VerticalLayout {
                 spacing: Theme.gap;
 
                 HorizontalLayout {
                     spacing: Theme.gap;
 
-                    Button {
+                    SmallButton {
                         text: "All";
-                        size: ButtonSize.small;
                         fill: true;
-                        enabled: root.names.length > 0;
                         clicked => {
                             root.pick-all(true);
                         }
                     }
 
-                    Button {
+                    SmallButton {
                         text: "None";
-                        size: ButtonSize.small;
                         fill: true;
-                        enabled: root.names.length > 0;
                         clicked => {
                             root.pick-all(false);
                         }
@@ -129,41 +144,23 @@ export component SendChoiceSheet {
             }
         }
 
-        // What is chosen and the codes it makes, or why nothing can be sent: one slot.
-        Rectangle {
-            height: Theme.font-small * 6;
-            vertical-stretch: 0;
-
-            VerticalLayout {
-                alignment: start;
-
-                Small {
-                    text: root.summary;
-                    color: root.summary-warning ? Theme.warning-text : Theme.text-secondary;
-                    wrap: word-wrap;
-                }
-            }
+        // What is chosen and the codes it makes, or why nothing can be sent: two lines of room.
+        Small {
+            min-height: max(self.font-size * 2.8, self.preferred-height);
+            text: root.workouts-only && root.none ? "" : root.summary;
+            color: root.summary-warning ? Theme.warning-text : Theme.text-secondary;
+            wrap: word-wrap;
         }
 
-        HorizontalLayout {
-            spacing: Theme.gap;
-
-            Button {
-                text: "Close";
-                fill: true;
-                clicked => {
-                    root.close();
-                }
+        SheetActions {
+            cancel-text: "Close";
+            confirm-text: "Show codes";
+            confirm-enabled: root.can-make;
+            cancel => {
+                root.close();
             }
-
-            Button {
-                text: "Show codes";
-                kind: ButtonKind.primary;
-                fill: true;
-                enabled: root.can-make;
-                clicked => {
-                    root.make();
-                }
+            confirm => {
+                root.make();
             }
         }
     }
@@ -317,10 +314,8 @@ export component SendToPhoneSheet {
                         }
                     }
 
-                    if root.stage == TransferSend.too-much: Button {
+                    if root.stage == TransferSend.too-much: ConfirmButton {
                         text: "Send without workouts";
-                        kind: ButtonKind.primary;
-                        fill: true;
                         enabled: root.can-leave-out;
                         clicked => {
                             root.leave-out();
@@ -347,6 +342,7 @@ export component ReceiveSheet {
     in property <int> have;
     in property <int> count;
     // About the last link, or why nothing was received.
+    in property <string> failed-title;
     in property <string> message;
     // This device has a camera scanner of the app's own.
     in property <bool> can-scan;
@@ -369,7 +365,7 @@ export component ReceiveSheet {
     }
 
     Sheet {
-        title: root.stage == TransferReceive.failed ? "Data not received" : "Receive from another device";
+        title: root.stage == TransferReceive.failed ? root.failed-title : "Receive from another device";
         text: root.stage == TransferReceive.failed ? root.message
             : root.stage == TransferReceive.reading ? "All codes are scanned. Reading the data…"
             : root.count == 0 ? "On the other device open Settings, Data, Send to another device. " + (root.scanning ? "Tap Scan codes and point the camera at the codes; with several, the pages there turn by themselves." : "This device has no camera to scan them with: paste the link of each code below, or receive them on a device with a camera.")
@@ -430,24 +426,14 @@ export component ReceiveSheet {
             }
         }
 
-        HorizontalLayout {
-            spacing: Theme.gap;
-
-            Button {
-                text: root.stage == TransferReceive.failed ? "Close" : "Cancel";
-                fill: true;
-                clicked => {
-                    root.close();
-                }
+        SheetActions {
+            cancel-text: root.stage == TransferReceive.failed ? "Close" : "Cancel";
+            confirm-text: root.scanning ? "Scan codes" : "";
+            cancel => {
+                root.close();
             }
-
-            if root.scanning: Button {
-                text: "Scan codes";
-                kind: ButtonKind.primary;
-                fill: true;
-                clicked => {
-                    root.scan();
-                }
+            confirm => {
+                root.scan();
             }
         }
     }

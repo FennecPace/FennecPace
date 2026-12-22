@@ -6,8 +6,8 @@ import { Theme } from "../../theme/tokens.slint";
 import { Format } from "../../format.slint";
 import { EditorField, EditorRow, EditorRowKind, StepEnd, StepKind, TargetMode } from "../../types.slint";
 import {
-    Body, Button, ButtonKind, ButtonSize, Caption, Chip, Choice, Icon, IconName, ListRow, ListRowStyle, Small, StepColors,
-    Stepper, Switch, TextField, Tone,
+    Body, Button, ButtonKind, ButtonSize, Caption, Chip, Choice, Icon, IconName, ListRow, ListRowStyle, Small,
+    StepColors, Stepper, Switch, TextField, Tone, SmallButton,
 } from "../../components/kit.slint";
 
 export enum RowMode { wide, two-line, three-line, stacked }
@@ -446,8 +446,7 @@ export component EditorLine inherits VerticalLayout {
             spacing: Theme.space-sm;
 
             // Two buttons do not fit a small phone's card with their whole names.
-            Button {
-                size: ButtonSize.small;
+            SmallButton {
                 icon: IconName.plus;
                 text: root.stacked && !root.data.in-outer ? "Step" : "Step in repeat";
                 label: "Step in repeat";
@@ -457,8 +456,7 @@ export component EditorLine inherits VerticalLayout {
             }
 
             // A group in a group: only one level down, so not on a group that is in one.
-            if !root.data.in-outer: Button {
-                size: ButtonSize.small;
+            if !root.data.in-outer: SmallButton {
                 icon: IconName.repeat;
                 text: root.stacked ? "Repeat" : root.data.outer ? "Repeat in repeat" : "Repeat this";
                 label: root.data.outer ? "Repeat in repeat" : "Repeat this repeat";
@@ -468,8 +466,7 @@ export component EditorLine inherits VerticalLayout {
             }
 
             // Each round as steps of its own, to give every round its own speed and incline.
-            if !root.data.in-outer: Button {
-                size: ButtonSize.small;
+            if !root.data.in-outer: SmallButton {
                 text: root.stacked ? "Split" : "Split rounds";
                 label: "Split the rounds into steps of their own";
                 enabled: root.data.repeat-count > 1;
@@ -718,9 +715,8 @@ export component EditorStatus inherits GridLayout {
         col: 2;
         alignment: center;
 
-        Button {
+        SmallButton {
             text: "Change limits";
-            size: ButtonSize.small;
             clicked => {
                 root.open-caps();
             }

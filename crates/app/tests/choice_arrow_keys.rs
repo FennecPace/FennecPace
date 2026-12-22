@@ -14,43 +14,20 @@
 mod support;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
+use fennecpace::attach;
 use fennecpace::ui::{AppWindow, Nav, Page, TargetMode, Workouts};
-use fennecpace::{Options, attach};
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, LogicalSize, Model};
+use support::temp_dir;
 
 const LIMIT: Duration = Duration::from_secs(120);
 /// Ticks between two keys, for focus and the model to settle.
 const SETTLE: u32 = 8;
 /// Keys (Tab and Up in turn) before giving up on reaching the Target drop-down.
 const MAX_TABS: u32 = 240;
-
-fn temp_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "fennecpace-choice-keys-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
-
-/// No display to keep on in this test.
-#[derive(Debug)]
-struct NoScreen;
-
-impl fennecpace::screen::ScreenKeeper for NoScreen {
-    fn keep_on(&self, _on: bool) -> Result<(), String> {
-        Ok(())
-    }
-}
 
 fn key(window: &AppWindow, key: Key) {
     let text: slint::SharedString = char::from(key).to_string().into();
@@ -171,24 +148,10 @@ impl Walk {
 
 #[test]
 fn arrow_keys_set_a_focused_drop_down() {
-    let dir = temp_dir();
+    let dir = temp_dir("choice-keys");
     i_slint_backend_testing::init_integration_test_with_system_time();
     let window = AppWindow::new().expect("window");
-    let controller = attach(
-        &window,
-        Options {
-            settings_path: Some(support::agreed(&dir.join("settings.json"))),
-            features: None,
-            exporter: None,
-            import_from: None,
-            screen: Some(Arc::new(NoScreen)),
-            speaker: None,
-            foot_pod: None,
-            zone: None,
-            scanner: None,
-        },
-    )
-    .expect("controller");
+    let controller = attach(&window, support::options(&dir)).expect("controller");
     window.window().set_size(LogicalSize::new(1536.0, 864.0));
     window.show().expect("shown");
     window.global::<Nav>().set_page(Page::Workouts);

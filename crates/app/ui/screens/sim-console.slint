@@ -15,7 +15,7 @@
 
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
-import { Button, ButtonKind, ButtonSize, Overline, StatusLine, Tone } from "../components/kit.slint";
+import { ButtonKind, Overline, StatusLine, Tone, SmallButton } from "../components/kit.slint";
 
 // Shared with `AppRoot`, which places the panel.
 export global SimConsoleMetrics {
@@ -196,17 +196,15 @@ export component SimConsolePanel inherits Rectangle {
                 }
             }
 
-            Button {
+            SmallButton {
                 text: "Reset";
-                size: ButtonSize.small;
                 clicked => {
                     root.reset-position();
                 }
             }
 
-            Button {
+            SmallButton {
                 text: "Hide";
-                size: ButtonSize.small;
                 clicked => {
                     root.hide();
                 }
@@ -241,9 +239,8 @@ export component SimConsolePanel inherits Rectangle {
                 }
             }
 
-            for i in root.touch ? [row * 2, row * 2 + 1] : row == 0 ? [0, 1, 2, 3, 4, 5] : [6, 7, 8, 9]: Button {
+            for i in root.touch ? [row * 2, row * 2 + 1] : row == 0 ? [0, 1, 2, 3, 4, 5] : [6, 7, 8, 9]: SmallButton {
                 fill: true;
-                size: ButtonSize.small;
                 text: root.label(i);
                 kind: root.danger(i) ? ButtonKind.danger : ButtonKind.secondary;
                 enabled: root.usable(i);
@@ -252,10 +249,9 @@ export component SimConsolePanel inherits Rectangle {
                 }
             }
 
-            if !root.touch: Button {
+            if !root.touch: SmallButton {
                 width: hide-w.preferred-width;
                 text: row == 0 ? "Hide" : "Reset";
-                size: ButtonSize.small;
                 clicked => {
                     if (row == 0) {
                         root.hide();
@@ -268,9 +264,8 @@ export component SimConsolePanel inherits Rectangle {
     }
 
     // Measures the wider of Hide and Reset, so both rows end in the same column.
-    hide-w := Button {
+    hide-w := SmallButton {
         visible: false;
         text: "Reset";
-        size: ButtonSize.small;
     }
 }

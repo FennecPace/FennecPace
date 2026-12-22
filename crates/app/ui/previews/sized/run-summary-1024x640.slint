@@ -8,13 +8,13 @@ export component Preview inherits Window {
     height: 640px;
 
     init => {
+        History.detail.plan = Workouts.workouts[0].profile;
+        History.detail.plan-peak = Workouts.workouts[0].peak-speed;
+        History.detail.plan-note = "all 21 steps done";
         Run.finished = {
             visible: true,
             workout: true,
             detail: History.detail,
-            plan: Workouts.workouts[0].profile,
-            plan-peak: Workouts.workouts[0].peak-speed,
-            plan-note: "all 21 steps done",
         };
     }
 

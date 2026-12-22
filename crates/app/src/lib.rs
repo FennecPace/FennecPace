@@ -100,6 +100,7 @@ pub mod ui {
 
 #[cfg(target_os = "linux")]
 pub mod appimage;
+mod background;
 pub mod backup;
 mod bind;
 #[cfg(any(windows, target_os = "linux"))]
@@ -108,8 +109,10 @@ pub mod camera;
 pub mod desktop_entry;
 mod driver;
 pub mod export;
+pub mod ext;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod file_dialog;
+mod first_error;
 pub mod foot_pod;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod handoff;
@@ -128,6 +131,8 @@ pub mod simulator;
 pub mod sound;
 pub mod speech;
 pub mod stop_touch;
+#[cfg(test)]
+mod test_dir;
 pub mod third_party;
 pub mod transfer;
 pub mod update;
@@ -467,44 +472,22 @@ pub fn attach_with_updates(
     };
     let mut store = Store::new(options.settings_path);
     let (settings, loaded) = store.load();
-    match &loaded {
-        Loaded::Read(_) | Loaded::Missing => {}
-        Loaded::Corrupt { error, backup } => match backup {
-            Some(backup) => eprintln!(
-                "fennecpace: settings file unreadable ({error}); moved to {}, using defaults",
-                backup.display()
-            ),
-            None => eprintln!(
-                "fennecpace: settings file unreadable ({error}) and could not be moved; using \
-                 defaults and not saving this session"
-            ),
-        },
-        Loaded::Unreadable(error) => eprintln!(
-            "fennecpace: settings file could not be read ({error}); using defaults and not \
-             saving this session"
-        ),
-    }
+    report_load("settings", &loaded);
     let settings_problem = match &loaded {
         Loaded::Read(_) | Loaded::Missing => None,
         Loaded::Corrupt { .. } => Some(
             "The settings file was damaged. All settings are at their defaults, also your speed and incline limits.",
         ),
-        Loaded::Unreadable(_) => Some(
+        Loaded::Newer { .. } | Loaded::Unreadable(_) => Some(
             "The settings file could not be read. All settings are at their defaults for now, also your speed and incline limits.",
         ),
     };
     let (saved, loaded) = store.load_workouts();
-    report_workouts(&loaded);
-    let workouts_lost = !matches!(
-        loaded,
-        persist::workouts::Loaded::Read(_) | persist::workouts::Loaded::Missing
-    );
+    report_load("workouts", &loaded);
+    let workouts_lost = !matches!(loaded, Loaded::Read(_) | Loaded::Missing);
     let (devices, loaded) = store.load_devices();
-    report_devices(&loaded);
-    let devices_lost = !matches!(
-        loaded,
-        persist::devices::Loaded::Read(_) | persist::devices::Loaded::Missing
-    );
+    report_load("devices", &loaded);
+    let devices_lost = !matches!(loaded, Loaded::Read(_) | Loaded::Missing);
     let keeper = options.screen.or_else(screen::platform);
     let speaker = options
         .speaker
@@ -633,66 +616,33 @@ pub fn attach_with_updates(
     })
 }
 
-/// Says on stderr why the saved devices were not loaded.
-fn report_devices(loaded: &persist::devices::Loaded) {
-    use persist::devices::Loaded;
-    match loaded {
-        Loaded::Read(_) | Loaded::Missing => {}
+/// Says on stderr why the file of `what` ("settings", "workouts", "devices") was not loaded.
+fn report_load<T>(what: &str, loaded: &Loaded<T>) {
+    let why = match loaded {
+        Loaded::Read(_) | Loaded::Missing => return,
         Loaded::Corrupt {
             error,
             backup: Some(backup),
-        } => eprintln!(
-            "fennecpace: devices file unreadable ({error}); moved to {}, starting with no saved \
-             devices",
+        } => format!(
+            "is damaged ({error}); moved to {}, starting without it",
             backup.display()
         ),
         Loaded::Corrupt {
             error,
             backup: None,
-        } => eprintln!(
-            "fennecpace: devices file unreadable ({error}) and could not be moved; not saving \
-             devices this session"
+        } => format!(
+            "is damaged ({error}) and could not be moved; starting without it and not saving \
+             {what} this session"
         ),
-        Loaded::Newer { version } => eprintln!(
-            "fennecpace: devices file has version {version}, newer than this FennecPace \
-             understands; not loading it and not overwriting it this session"
+        Loaded::Newer { version } => format!(
+            "has version {version}, newer than this FennecPace understands; starting without it \
+             and not saving {what} this session"
         ),
-        Loaded::Unreadable(error) => eprintln!(
-            "fennecpace: devices file could not be read ({error}); not saving devices this \
-             session"
+        Loaded::Unreadable(error) => format!(
+            "could not be read ({error}); starting without it and not saving {what} this session"
         ),
-    }
-}
-
-/// Says on stderr why saved workouts were not loaded.
-fn report_workouts(loaded: &persist::workouts::Loaded) {
-    use persist::workouts::Loaded;
-    match loaded {
-        Loaded::Read(_) | Loaded::Missing => {}
-        Loaded::Corrupt {
-            error,
-            backup: Some(backup),
-        } => eprintln!(
-            "fennecpace: workouts file unreadable ({error}); moved to {}, starting with no saved \
-             workouts",
-            backup.display()
-        ),
-        Loaded::Corrupt {
-            error,
-            backup: None,
-        } => eprintln!(
-            "fennecpace: workouts file unreadable ({error}) and could not be moved; not saving \
-             workouts this session"
-        ),
-        Loaded::Newer { version } => eprintln!(
-            "fennecpace: workouts file has version {version}, newer than this FennecPace \
-             understands; not loading it and not overwriting it this session"
-        ),
-        Loaded::Unreadable(error) => eprintln!(
-            "fennecpace: workouts file could not be read ({error}); not saving workouts this \
-             session"
-        ),
-    }
+    };
+    eprintln!("fennecpace: the {what} file {why}");
 }
 
 /// Opens the main window and runs the UI event loop until the window closes. No file is

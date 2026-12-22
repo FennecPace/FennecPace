@@ -21,6 +21,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::ext::env_path;
+
 /// File name of the entry: the window's app id plus `.desktop`.
 const ENTRY: &str = "fennecpace.desktop";
 /// Marks an entry written here, as a key of the entry.
@@ -57,12 +59,12 @@ impl Places {
     /// From the environment; `None` without a home directory or a program path.
     #[must_use]
     pub fn from_env() -> Option<Self> {
-        let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
-        let user_data = match var("XDG_DATA_HOME") {
-            Some(dir) => PathBuf::from(dir),
-            None => PathBuf::from(var("HOME")?).join(".local/share"),
+        // A relative path counts as not set (XDG Base Directory Specification).
+        let user_data = match env_path("XDG_DATA_HOME") {
+            Some(dir) => dir,
+            None => env_path("HOME")?.join(".local/share"),
         };
-        let system_data = match var("XDG_DATA_DIRS") {
+        let system_data = match std::env::var_os("XDG_DATA_DIRS").filter(|v| !v.is_empty()) {
             Some(dirs) => std::env::split_paths(&dirs).collect(),
             None => vec![
                 PathBuf::from("/usr/local/share"),

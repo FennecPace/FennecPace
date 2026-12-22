@@ -2,20 +2,20 @@
 // on a treadmill the app cannot stop (then with a warning that the belt may move). The run is
 // saved in the History by then; Finish only closes this screen, Discard deletes the run after
 // a confirmation. The figures, the chart and the laps are the History's detail of the run
-// (`DetailColumn`), so both always show the same thing. After a workout the planned profile
-// stands above them, with how much of it was done.
+// (`DetailColumn`), so both always show the same thing; after a workout that includes the plan
+// and how much of it was done.
 //
 // Nothing here talks to the treadmill: no Stop, no targets.
 //
 //   compact                         phone layout
-//   workout                         the run was a workout (titles, the plan)
-//   finished                        the run's detail and plan (`Run.finished`)
+//   workout                         the run was a workout (titles)
+//   finished                        the run's detail (`Run.finished`)
 //   export-busy/-ok/-message        the FIT export of this run (`History.export-*`)
 //   finish(), discard(), export-fit()
 
 import { HrZone, RunFinished } from "../../types.slint";
 import {
-    Theme, Banner, Tone, Button, ButtonKind, ButtonSize, PageHeader, Panel, SheetOverlay, Sheet, Small, WorkoutProfile,
+    Theme, Banner, Tone, Button, ButtonKind, ButtonSize, PageHeader, Small, QuestionSheet, ConfirmButton,
 } from "../../components/kit.slint";
 import { DetailColumn } from "../history/parts.slint";
 
@@ -41,7 +41,6 @@ export component RunSummaryScreen inherits Rectangle {
         : root.export-message == "" ? "This \{root.noun} is saved in the History."
         : root.export-ok ? "FIT file exported. " + root.export-message
         : "FIT file not exported. " + root.export-message;
-    property <length> sheet-width: min(root.width - 2 * Theme.space-page, 480px);
 
     background: Theme.background;
     accessible-role: main;
@@ -65,20 +64,6 @@ export component RunSummaryScreen inherits Rectangle {
             tone: Tone.danger;
         }
 
-        if root.finished.plan.length > 0: Panel {
-            // The detail below takes the spare height, and scrolls.
-            vertical-stretch: 0;
-            max-height: self.preferred-height;
-            title: "Plan";
-            note: root.finished.plan-note;
-
-            WorkoutProfile {
-                height: 4 * Theme.space-lg;
-                bars: root.finished.plan;
-                peak: root.finished.plan-peak;
-            }
-        }
-
         DetailColumn {
             vertical-stretch: 1;
             detail: root.finished.detail;
@@ -92,17 +77,15 @@ export component RunSummaryScreen inherits Rectangle {
 
         Small {
             text: root.status;
-            color: root.export-message != "" && !root.export-ok && !root.export-busy ? Theme.stop : Theme.text-muted;
+            color: root.export-message != "" && !root.export-ok && !root.export-busy ? Theme.danger-text : Theme.text-muted;
             wrap: word-wrap;
             accessible-role: text;
         }
 
         // Phone: Finish alone in the first row, the rest below it.
-        if root.compact: Button {
+        if root.compact: ConfirmButton {
             text: "Finish \{root.noun}";
-            kind: ButtonKind.primary;
             size: ButtonSize.large;
-            fill: true;
             clicked => { root.finish(); }
         }
 
@@ -137,36 +120,18 @@ export component RunSummaryScreen inherits Rectangle {
 
     // ---------------------------------------------------------------- discard
 
-    if root.confirm-discard: SheetOverlay {
-        compact: root.compact;
-        max-sheet-width: 480px;
-        escaped => {
+    if root.confirm-discard: QuestionSheet {
+        title: "Discard this \{root.noun}?";
+        text: "It is deleted from the History and cannot be brought back.";
+        cancel-text: "Keep";
+        confirm-text: "Discard \{root.noun}";
+        danger: true;
+        cancel => {
             root.confirm-discard = false;
         }
-
-        Sheet {
-            title: "Discard this \{root.noun}?";
-            text: "It is deleted from the History and cannot be brought back.";
-
-            HorizontalLayout {
-                spacing: Theme.gap;
-
-                Button {
-                    text: "Keep";
-                    fill: true;
-                    clicked => { root.confirm-discard = false; }
-                }
-
-                Button {
-                    text: "Discard \{root.noun}";
-                    kind: ButtonKind.danger;
-                    fill: true;
-                    clicked => {
-                        root.confirm-discard = false;
-                        root.discard();
-                    }
-                }
-            }
+        confirm => {
+            root.confirm-discard = false;
+            root.discard();
         }
     }
 }

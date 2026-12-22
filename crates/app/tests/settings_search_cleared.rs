@@ -10,19 +10,16 @@
     reason = "test code: a failed expectation is a failed test"
 )]
 
+mod support;
+
 use fennecpace::ui::{AppWindow, Nav, Page, Run, RunMode, Settings};
 use i_slint_backend_testing::ElementHandle;
 use slint::{ComponentHandle, LogicalSize};
+use support::render::settle;
 
 const FIELD: &str = "Search settings";
 /// The tab open before the search: Treadmill.
 const TAB: i32 = 3;
-
-fn settle() {
-    for _ in 0..3 {
-        slint::platform::update_timers_and_animations();
-    }
-}
 
 fn field(window: &AppWindow) -> ElementHandle {
     ElementHandle::find_by_accessible_label(window, FIELD)

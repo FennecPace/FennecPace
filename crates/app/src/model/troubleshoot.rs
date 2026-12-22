@@ -11,12 +11,14 @@
 use std::time::Duration;
 
 use fennecpace_core::features::Feature;
+use fennecpace_core::units::{Incline, Speed};
+use fennecpace_core::workout::engine::{FinishReason, Phase as EnginePhase};
 use fennecpace_scan::runlog::{DeviceInfo, DeviceKind, Record, scrub};
 use serde_json::{Value, json};
 
-use super::types::{Command, DeviceId, FoundKind};
+use super::types::{Command, DeviceId, FoundKind, Units};
 use super::view::{LogStatus, Support, TroubleshootingView};
-use super::{App, Link};
+use super::{App, Link, journal};
 
 /// Value of `format` in `info.json`.
 pub const INFO_FORMAT: &str = "fennecpace-debug-info";
@@ -76,13 +78,10 @@ impl App {
     /// choice move together, so one switch shows and sets both. With the environment
     /// override `run-log` the flag stays on for the session; the choice still governs.
     pub(super) fn set_record_logs(&mut self, on: bool) {
-        let flag = self.settings.flags().is_enabled(Feature::RunLog);
-        if self.settings.record_logs == on && flag == on {
-            return;
-        }
-        self.settings.record_logs = on;
-        let _known = self.settings.set_feature(Feature::RunLog.key(), on);
-        self.save();
+        self.change_settings(|s| {
+            s.record_logs = on;
+            let _known = s.set_feature(Feature::RunLog.key(), on);
+        });
     }
 
     /// Writes the debug zip. Always offered: without a session log it still holds the
@@ -123,17 +122,7 @@ impl App {
             },
             DeviceId::Ble(id) => DeviceInfo {
                 kind: DeviceKind::Treadmill,
-                name: self
-                    .found
-                    .iter()
-                    .find(|f| &f.id == id)
-                    .and_then(|f| f.name.clone())
-                    .or_else(|| {
-                        self.saved
-                            .get(id)
-                            .map(|d| d.name.clone())
-                            .filter(|n| !n.is_empty())
-                    }),
+                name: self.device_name(id),
                 simulated: false,
             },
         }
@@ -239,6 +228,80 @@ impl App {
             exporting,
             export_ok,
             export_message,
+        }
+    }
+}
+
+impl App {
+    /// The facts the journal looks at after an input. Reads only.
+    pub(super) fn journal_facts(&self) -> journal::Facts<'_> {
+        use fennecpace_scan::runlog::RunKind;
+        let link_ok = self.link_ok();
+        let run = self.run.as_ref().map(|run| journal::RunFacts {
+            kind: if self.check.is_testing() {
+                RunKind::Check
+            } else if run.workout.is_some() {
+                RunKind::Workout
+            } else {
+                RunKind::Free
+            },
+            workout: run
+                .workout
+                .as_ref()
+                .map(|w| (w.workout.name.as_str(), &w.engine)),
+            confirmed: run.workout.as_ref().is_none_or(|w| w.confirmed),
+            stopping: run.stopping,
+            completed: run.workout.as_ref().is_some_and(|w| {
+                w.engine.phase() == EnginePhase::Finished(FinishReason::Completed)
+            }),
+        });
+        let phase = match &self.run {
+            None => "idle",
+            Some(run) if run.stopping => "stopping",
+            Some(run) if run.workout.as_ref().is_some_and(|w| !w.confirmed) => "start_sheet",
+            Some(_) if !link_ok => "link_lost",
+            Some(run) if run.held_by_user => "paused",
+            Some(run) if run.timers_running => "running",
+            Some(_) => "waiting",
+        };
+        let machine = self.belt.machine();
+        journal::Facts {
+            gate: self.belt.gate(),
+            stop: self.belt.stop_state(),
+            stop_expired: self.belt.stop_expired(),
+            link_up: self.link == Link::Up,
+            link_ok,
+            lost: match self.link {
+                Link::Lost { retry_in, attempt } => Some((attempt, retry_in)),
+                Link::Idle | Link::Connecting { .. } | Link::Up => None,
+            },
+            cap_speed: self.settings.cap_speed,
+            cap_incline: self.settings.cap_incline,
+            ramp_rate: self.live_ramp_rate(),
+            gentle_stop: if self.settings.gentle_stop {
+                self.settings.gentle_stop_speed
+            } else {
+                0
+            },
+            imperial: self.settings.units == Units::Imperial,
+            flags: Feature::ALL
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| self.feature(**f))
+                .fold(0, |mask, (i, _)| mask | (1 << i)),
+            capabilities: self.capabilities,
+            mode: self.belt.mode(),
+            control: self.belt.control(),
+            run,
+            speed: machine.measured_speed().map(Speed::centi_kmh),
+            incline: machine.measured_incline().map(Incline::deci_percent),
+            heart_rate: self.heart_rate(),
+            // Through the one place that names the source, not a further read of the sensor.
+            heart_rate_from_sensor: self
+                .heart_rate_source()
+                .is_some_and(|source| source != "treadmill"),
+            phase,
+            timers_running: self.run.as_ref().is_some_and(|run| run.timers_running),
         }
     }
 }

@@ -14,43 +14,23 @@
 use std::sync::{Mutex, PoisonError};
 
 use fennecpace::LinkOpener;
+use fennecpace::open_with::Door;
 use jni::EnvUnowned;
 use jni::objects::{JObject, JString};
 
-/// The way to the controller once there is one, and a link that came before it. One link
-/// waits at most: a later one replaces it.
-struct Door {
-    opener: Option<LinkOpener>,
-    waiting: Option<String>,
-}
-
-static DOOR: Mutex<Door> = Mutex::new(Door {
-    opener: None,
-    waiting: None,
-});
+/// The way to the controller once there is one, and a link that came before it.
+static DOOR: Mutex<Door<String>> = Mutex::new(Door::new(drop));
 
 /// Links go to `opener` from now on; one that waited goes there at once.
 pub fn attach(opener: LinkOpener) {
-    let mut door = DOOR.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(link) = door.waiting.take() {
-        opener.open(&link);
-    }
-    door.opener = Some(opener);
+    DOOR.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .attach(Box::new(move |link| opener.open(&link)));
 }
 
 /// The controller is going away: a link that comes now waits for the next one.
 pub fn detach() {
-    let mut door = DOOR.lock().unwrap_or_else(PoisonError::into_inner);
-    door.opener = None;
-    door.waiting = None;
-}
-
-fn arrived(link: String) {
-    let mut door = DOOR.lock().unwrap_or_else(PoisonError::into_inner);
-    match &door.opener {
-        Some(opener) => opener.open(&link),
-        None => door.waiting = Some(link),
-    }
+    DOOR.lock().unwrap_or_else(PoisonError::into_inner).detach();
 }
 
 /// Called by `MainActivity.nativeTransferLink(String)` with the text of a link the system
@@ -65,10 +45,9 @@ extern "system" fn Java_io_fennecpace_app_MainActivity_nativeTransferLink<'calle
     _this: JObject<'caller>,
     link: JString<'caller>,
 ) {
-    let text = env
-        .with_env(|env| -> jni::errors::Result<_> { Ok(Some(link.try_to_string(env)?)) })
-        .resolve::<jni::errors::LogErrorAndDefault>();
-    if let Some(text) = text {
-        arrived(text);
+    if let Some(link) = crate::activity::text(&mut env, &link) {
+        DOOR.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .arrived(link);
     }
 }

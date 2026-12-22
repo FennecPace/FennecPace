@@ -21,11 +21,11 @@
 use std::sync::{Mutex, PoisonError};
 
 use fennecpace::backup::pick::{Picked, PickedFile};
-use fennecpace::open_with::{Door, WorkoutFileOpener};
+use fennecpace::open_with::{Door, WorkoutFileOpener, discard};
 use jni::EnvUnowned;
 use jni::objects::{JObject, JString};
 
-static DOOR: Mutex<Door> = Mutex::new(Door::new());
+static DOOR: Mutex<Door<Picked>> = Mutex::new(Door::new(discard));
 
 /// Files go to `opener` from now on; one that waited goes there at once.
 pub fn attach(opener: WorkoutFileOpener) {

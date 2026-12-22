@@ -11,6 +11,7 @@
 //! "Wed 9 Dec (UTC)" for a date, a trailing `Z` (`20261209-223000Z`) in a file name.
 
 use fennecpace_core::session::UnixMillis;
+pub use fennecpace_scan::time::civil_from_days;
 
 /// The largest offset accepted, either way: 18 h. Real ones lie between -12:00 and +14:00.
 pub const MAX_OFFSET_S: i32 = 18 * 3600;
@@ -137,22 +138,6 @@ pub fn stamp(at: UnixMillis, offset: Option<UtcOffset>) -> String {
         c.second,
         if offset.is_some() { "" } else { "Z" }
     )
-}
-
-/// Year, month (1-12) and day (1-31) of a day count since 1970-01-01, proleptic Gregorian.
-/// The days-from-civil inverse in its well-known form, for non-negative day counts.
-#[must_use]
-pub fn civil_from_days(days: u64) -> (u64, u64, u64) {
-    let z = days + 719_468;
-    let era = z / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + u64::from(month <= 2);
-    (year, month, day)
 }
 
 #[cfg(test)]

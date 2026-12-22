@@ -26,10 +26,10 @@ use std::sync::{Mutex, PoisonError};
 
 use fennecpace::backup::pick::{ImportPicker, PickDone, Picked, PickedFile};
 use jni::objects::{JObject, JString};
-use jni::{EnvUnowned, jni_sig, jni_str};
+use jni::{EnvUnowned, jni_str};
 use slint::android::AndroidApp;
 
-use crate::activity::call_activity;
+use crate::activity::{Activity, text};
 
 /// Largest document copied and read for an import: 128 MB. An export of 500 one-hour runs (the
 /// run bound) is 30 to 60 MB. `MAX_IMPORT_BYTES` in `MainActivity.kt` is the same number.
@@ -39,19 +39,16 @@ pub const MAX_DOCUMENT_BYTES: u64 = 128 * 1024 * 1024;
 static WAITING: Mutex<Option<PickDone>> = Mutex::new(None);
 
 /// The system's document picker, opened by `MainActivity`.
+#[derive(Debug)]
 pub struct DocumentPicker {
-    app: AndroidApp,
+    activity: Activity,
 }
 
 impl DocumentPicker {
     pub fn new(app: AndroidApp) -> Self {
-        Self { app }
-    }
-}
-
-impl std::fmt::Debug for DocumentPicker {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DocumentPicker").finish_non_exhaustive()
+        Self {
+            activity: Activity(app),
+        }
     }
 }
 
@@ -64,7 +61,7 @@ impl ImportPicker for DocumentPicker {
         if let Some(older) = older {
             older(Picked::Cancelled);
         }
-        if let Err(error) = open_picker(&self.app) {
+        if let Err(error) = self.activity.call(jni_str!("pickDataFile")) {
             answer(Picked::Failed(format!(
                 "The file picker could not be opened: {error}"
             )));
@@ -88,22 +85,8 @@ fn answer(picked: Picked) {
         .take();
     match waiting {
         Some(done) => done(picked),
-        None => {
-            if let Picked::File(file) = picked
-                && file.copy
-            {
-                let _ = std::fs::remove_file(file.path);
-            }
-        }
+        None => fennecpace::open_with::discard(picked),
     }
-}
-
-/// Calls `MainActivity.pickDataFile()`. Runs on the controller thread.
-fn open_picker(app: &AndroidApp) -> jni::errors::Result<()> {
-    call_activity(app, |env, activity| {
-        env.call_method(activity, jni_str!("pickDataFile"), jni_sig!("()V"), &[])?;
-        Ok(())
-    })
 }
 
 /// The Java strings as Rust strings; `None` if one cannot be read (logged).
@@ -112,10 +95,7 @@ pub(crate) fn strings<'caller>(
     a: &JString<'caller>,
     b: &JString<'caller>,
 ) -> Option<(String, String)> {
-    env.with_env(|env| -> jni::errors::Result<_> {
-        Ok(Some((a.try_to_string(env)?, b.try_to_string(env)?)))
-    })
-    .resolve::<jni::errors::LogErrorAndDefault>()
+    Some((text(env, a)?, text(env, b)?))
 }
 
 /// Called by `MainActivity.nativeDataFilePicked(String, String)` with the path of the copy in

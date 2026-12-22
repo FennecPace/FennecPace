@@ -11,57 +11,28 @@
 
 import { HrZone, ReplayView, RunDetail, RunSummary } from "../types.slint";
 import {
-    Theme, IconName, Banner, Button, ButtonKind, ButtonSize, ListRow, ListRowStyle, PageHeader, Panel, SheetOverlay, Sheet, Title, Tone,
+    Theme, EmptyState, SmallButton, IconButton, IconName, ListPane, PageHeader, Panel, QuestionSheet, Title,
 } from "../components/kit.slint";
-import { DeleteRunButton, DetailColumn, DetailWide, ExportRunButton, HistoryEmpty, ReplayRunButton, RunList } from "history/parts.slint";
+import { DeleteRunButton, DetailColumn, DetailWide, ExportRunButton, ReplayRunButton, RunList } from "history/parts.slint";
 import { ReplayScreen } from "history/replay.slint";
 
-// The undo notice after a run was deleted.
-component UndoBanner inherits Banner {
-    callback undo();
-    callback dismiss();
-
-    tone: Tone.neutral;
-
-    Button {
-        text: "Undo";
-        size: ButtonSize.small;
-        fill: Theme.small;
-        clicked => {
-            root.undo();
-        }
-    }
-
-    Button {
-        round: true;
-        icon: IconName.cross;
-        kind: ButtonKind.ghost;
-        size: ButtonSize.small;
-        label: "Dismiss";
-        clicked => {
-            root.dismiss();
-        }
-    }
+component NoRuns inherits EmptyState {
+    vertical-stretch: 1;
+    icon: IconName.history;
+    title: "No runs yet";
+    text: "Finished runs show up here with their chart, laps and heart rate. They are saved on this device.";
 }
 
 // "Import run" in the page header: a run file from a coach's athlete or another device.
-component ImportRunButton inherits Button {
+component ImportRunButton inherits SmallButton {
     text: Theme.small ? "Import" : "Import run";
     label: "Import a run from a file";
-    size: ButtonSize.small;
 }
 
 // "Delete all" in the page header.
-component DeleteAllButton inherits Button {
+component DeleteAllButton inherits SmallButton {
     text: "Delete all";
     label: "Delete all runs";
-    size: ButtonSize.small;
-}
-
-// One kind of file in the export sheet: what it is called and what it is for.
-component ExportRow inherits ListRow {
-    style: ListRowStyle.card;
-    clickable: true;
 }
 
 export component HistoryPage inherits Rectangle {
@@ -75,26 +46,13 @@ export component HistoryPage inherits Rectangle {
     in property <bool> hr-zones-enabled;
     // Phone: the detail of the selected run is open (Back returns to the list).
     in-out property <bool> detail-open;
-    // The undo notice after a delete, "" = none.
-    in property <string> undo-text;
     // The "Delete all runs?" confirmation is open.
     in-out property <bool> confirm-all;
     callback select(int);
     callback delete-run(int);
-    callback undo-delete();
-    callback dismiss-undo();
     callback delete-all();
-    // Export of the selected run: the sheet is open; a file is being written; the result
-    // ("" before an export). `export-run(0)` FIT, `export-run(1)` TCX.
+    // The export sheet of the selected run is open (`RunExportSheet`, over the whole window).
     in-out property <bool> export-open;
-    in property <bool> export-busy;
-    in property <bool> export-ok;
-    in property <string> export-message;
-    callback export-run(/* format */ int);
-    callback dismiss-export();
-    // The run can go into a Zwift workout file; `export-zwo` asks for the pace first.
-    in property <bool> can-export-zwo;
-    callback export-zwo();
     // "Import run" in the header: picks a run file and lists its run.
     callback import-run();
     // Replay of the selected run, and its speed sheet.
@@ -108,14 +66,12 @@ export component HistoryPage inherits Rectangle {
     callback replay-seek(int);
 
     // Page width from the window (not from this element, which would loop through layout).
-    property <length> page-width: Theme.window-width - (Theme.window-width < Theme.rail-breakpoint ? Theme.rail-width : Theme.sidebar-width);
-    property <length> content-width: root.page-width - 2 * Theme.space-page;
+    property <length> content-width: Theme.page-width - 2 * Theme.space-page;
     property <bool> wide: root.content-width / Theme.zoom >= 1600px;
-    property <length> list-width: (root.wide ? 440px : root.content-width / Theme.zoom >= 1100px ? 360px : 300px) * Theme.zoom;
+    property <length> list-width: ListPane.width;
     property <length> detail-width: root.content-width - root.list-width - Theme.space-section;
     property <bool> empty: root.runs.length == 0;
     property <string> note: "Saved on this device";
-    property <length> sheet-width: min(root.width - 2 * Theme.space-page, 480px * Theme.zoom);
 
     function open(i: int) {
         root.selected-index = i;
@@ -125,11 +81,6 @@ export component HistoryPage inherits Rectangle {
     function delete-selected() {
         root.detail-open = false;
         root.delete-run(root.selected-index);
-    }
-
-    function close-export() {
-        root.export-open = false;
-        root.dismiss-export();
     }
 
     accessible-role: main;
@@ -164,19 +115,7 @@ export component HistoryPage inherits Rectangle {
             }
         }
 
-        if root.empty: HistoryEmpty {
-            vertical-stretch: 1;
-        }
-
-        if root.empty && root.undo-text != "": UndoBanner {
-            title: root.undo-text;
-            undo => {
-                root.undo-delete();
-            }
-            dismiss => {
-                root.dismiss-undo();
-            }
-        }
+        if root.empty: NoRuns { }
 
         if !root.empty: HorizontalLayout {
             spacing: Theme.space-section;
@@ -194,18 +133,6 @@ export component HistoryPage inherits Rectangle {
                     selected-index: root.selected-index;
                     select(i) => {
                         root.open(i);
-                    }
-                }
-
-                // Undo notice after a delete, under the list (the list shrinks; nothing else
-                // moves).
-                if root.undo-text != "": UndoBanner {
-                    title: root.undo-text;
-                    undo => {
-                        root.undo-delete();
-                    }
-                    dismiss => {
-                        root.dismiss-undo();
                     }
                 }
             }
@@ -277,9 +204,7 @@ export component HistoryPage inherits Rectangle {
             }
         }
 
-        if root.empty: HistoryEmpty {
-            vertical-stretch: 1;
-        }
+        if root.empty: NoRuns { }
 
         if !root.empty: RunList {
             vertical-stretch: 1;
@@ -290,16 +215,6 @@ export component HistoryPage inherits Rectangle {
             select(i) => {
                 root.open(i);
                 root.detail-open = true;
-            }
-        }
-
-        if root.undo-text != "": UndoBanner {
-            title: root.undo-text;
-            undo => {
-                root.undo-delete();
-            }
-            dismiss => {
-                root.dismiss-undo();
             }
         }
     }
@@ -319,11 +234,8 @@ export component HistoryPage inherits Rectangle {
             padding-bottom: self.padding-top;
 
             // The arrow alone: with three buttons beside it there is no room for a word at 360 px.
-            Button {
-                round: true;
+            IconButton {
                 icon: IconName.back;
-                kind: ButtonKind.ghost;
-                size: ButtonSize.small;
                 label: "Back to the run list";
                 clicked => {
                     root.detail-open = false;
@@ -368,109 +280,19 @@ export component HistoryPage inherits Rectangle {
         }
     }
 
-    // ---------------------------------------------------------------- export
-
-    if root.export-open && !root.empty: SheetOverlay {
-        compact: root.compact;
-        max-sheet-width: 480px * Theme.zoom;
-        escaped => {
-            root.close-export();
-        }
-
-        Sheet {
-            title: "Export this run";
-
-            VerticalLayout {
-                spacing: Theme.space-sm;
-
-                ExportRow {
-                    title: "FIT";
-                    subtitle: "For most training apps";
-                    enabled: !root.export-busy;
-                    clicked => {
-                        root.export-run(0);
-                    }
-                }
-
-                ExportRow {
-                    title: "TCX";
-                    subtitle: "The same run as XML";
-                    enabled: !root.export-busy;
-                    clicked => {
-                        root.export-run(1);
-                    }
-                }
-
-                // For another FennecPace: the run as the History shows it, its plan included.
-                ExportRow {
-                    title: "FennecPace";
-                    subtitle: "The whole run, with its plan";
-                    enabled: !root.export-busy;
-                    clicked => {
-                        root.export-run(2);
-                    }
-                }
-
-                // The run as it was done, as steps to run again: such a file holds nothing else.
-                if root.can-export-zwo: ExportRow {
-                    title: "Zwift workout";
-                    subtitle: "Your run as a workout, to run it again in Zwift";
-                    enabled: !root.export-busy;
-                    clicked => {
-                        root.close-export();
-                        root.export-zwo();
-                    }
-                }
-            }
-
-            // Once a format is picked: what happens, then where the file went or why
-            // there is none (pick a format again to retry).
-            if root.export-busy || root.export-message != "": Banner {
-                tone: root.export-busy ? Tone.neutral
-                    : root.export-ok ? Tone.ok : Tone.danger;
-                title: root.export-busy ? "Writing the file…"
-                    : root.export-ok ? "Exported" : "Not exported";
-                text: root.export-busy ? "This takes a moment." : root.export-message;
-            }
-
-            Button {
-                text: "Close";
-                kind: ButtonKind.ghost;
-                clicked => {
-                    root.close-export();
-                }
-            }
-        }
-    }
-
     // ---------------------------------------------------------------- delete all
 
-    if root.confirm-all: SheetOverlay {
-        compact: root.compact;
-        max-sheet-width: 480px * Theme.zoom;
-        escaped => {
+    if root.confirm-all: QuestionSheet {
+        title: "Delete all runs?";
+        text: root.runs.length == 1 ? "The one saved run is deleted from this device. This cannot be undone." : "All \{root.runs.length} saved runs are deleted from this device. This cannot be undone.";
+        confirm-text: "Delete all";
+        danger: true;
+        cancel => {
             root.confirm-all = false;
         }
-
-        Sheet {
-            title: "Delete all runs?";
-            text: root.runs.length == 1 ? "The one saved run is deleted from this device. This cannot be undone." : "All \{root.runs.length} saved runs are deleted from this device. This cannot be undone.";
-
-            Button {
-                text: "Delete all runs";
-                kind: ButtonKind.danger;
-                clicked => {
-                    root.confirm-all = false;
-                    root.delete-all();
-                }
-            }
-
-            Button {
-                text: "Cancel";
-                clicked => {
-                    root.confirm-all = false;
-                }
-            }
+        confirm => {
+            root.confirm-all = false;
+            root.delete-all();
         }
     }
 

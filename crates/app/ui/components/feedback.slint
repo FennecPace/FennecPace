@@ -17,6 +17,8 @@ export component Banner inherits Rectangle {
     in property <string> title;
     in property <string> text;
     in property <Tone> tone: Tone.warning;
+    // Lines of the title at most; a longer one elides.
+    in property <int> title-lines: 1000;
     in property <float> scale: 1;
     property <float> s: max(1, root.scale);
 
@@ -42,12 +44,19 @@ export component Banner inherits Rectangle {
             col: 0;
             spacing: Theme.space-xs;
             horizontal-stretch: 1;
+            // A long word (a name typed by the user) breaks; it never pushes the actions out.
+            min-width: 0;
             alignment: center;
 
             Lead {
                 text: root.title;
                 font-size: Theme.font-lead * root.s;
                 wrap: word-wrap;
+                max-lines: root.title-lines;
+                overflow: elide;
+                // Said outright, for the text below too: a page that squeezes the notice measures
+                // the lines without the actions beside them, and the last line would hang out.
+                min-height: self.preferred-height;
             }
 
             if root.text != "": Small {
@@ -57,18 +66,25 @@ export component Banner inherits Rectangle {
                     : root.tone == Tone.warning ? Theme.warning-text
                     : Theme.text-secondary;
                 wrap: word-wrap;
+                min-height: self.preferred-height;
             }
         }
 
-        actions := HorizontalLayout {
+        // Beside a text of several lines the actions stand at its middle.
+        VerticalLayout {
             row: root.beside ? 0 : 1;
             col: root.beside ? 1 : 0;
-            spacing: Theme.space-sm;
-            alignment: root.beside ? end : stretch;
+            alignment: center;
             horizontal-stretch: root.beside ? 0 : 1;
             // An empty layout would cap the shared column at 0 px and squeeze the text.
             max-width: 100000px;
-            @children
+            min-width: root.beside ? actions.preferred-width : 0;
+
+            actions := HorizontalLayout {
+                spacing: Theme.space-sm;
+                alignment: root.beside ? end : stretch;
+                @children
+            }
         }
     }
 }
@@ -76,12 +92,6 @@ export component Banner inherits Rectangle {
 // Dims everything behind a sheet and swallows its input. Safety sheets do not close on a tap
 // outside: the user has to choose.
 export component Scrim inherits Rectangle {
-    // The backdrop takes the focus when it appears: a field that was being typed in under it
-    // loses the focus, which ends the edit and closes the on-screen keyboard. Off by default
-    // and never set on the run screen: there the shortcut scope must keep the focus, or
-    // holding S would no longer stop the belt.
-    in property <bool> takes-focus: false;
-
     background: Theme.scrim;
     accessible-role: none;
 
@@ -91,18 +101,10 @@ export component Scrim inherits Rectangle {
             accept
         }
     }
-
-    if root.takes-focus: FocusScope {
-        focus-on-click: false;
-        focus-on-tab-navigation: false;
-        init => {
-            self.focus();
-        }
-    }
 }
 
 // Bottom sheet (phone) or centred dialog (desktop) body. Children (actions, key-value lines)
-// go below the text. The caller places it over a `Scrim`.
+// go below the text. The caller places it in a `SheetOverlay`, or over a `Scrim` during a run.
 //   title, text
 //   scale  run screen only: multiplies text and padding with the window (never below 1)
 //
@@ -146,76 +148,136 @@ export component Sheet inherits Rectangle {
     }
 }
 
-// A sheet over a page: the dimmed cover, the sheet's place (at the bottom of a phone, centred on
-// a desktop) and the keyboard. The child is the `Sheet`, or a component with one in it. It
-// covers its parent and stands under an `if`: opening is creating. The phone's on-screen
-// keyboard lifts the sheet, so the field being typed into stays in view.
-//
-// Keyboard (only while `Theme.keyboard-nav`, so never during a run, where the shortcut scope
-// keeps the focus): the focus goes into the sheet when it opens, Tab and Shift+Tab stay in it,
-// Escape asks for `escaped`, and no key reaches what lies behind.
-//   compact          at the bottom, as on a phone
-//   max-sheet-width  the sheet's width where the window has room; `sheet-width` (out) is in use
-//   margin           kept free around the sheet
-//   fill-height      the sheet takes the whole height it is given
-//   covered          another sheet lies over this one; the focus comes back when it goes
-//   escaped()        what the sheet's Cancel, Keep or Close does
-//
-//     if root.asking: SheetOverlay { compact: root.compact; escaped => { root.keep(); }
-//         Sheet { title: "Delete all runs?"; ... } }
-export component SheetOverlay inherits Rectangle {
-    in property <bool> compact;
-    in property <length> max-sheet-width: 520px * Theme.zoom;
-    in property <length> margin: Theme.space-page;
-    in property <bool> fill-height;
+// The keyboard of something that covers a page (only while `Theme.keyboard-nav`, so never during
+// a run, where the shortcut scope keeps the focus): the focus goes into it when it opens, Tab and
+// Shift+Tab stay in it, Escape asks for `escaped`, and no key reaches what lies behind.
+//   covered     something else lies over this one; the focus comes back when that goes
+//   escaped()   what its Cancel, Keep or Close does
+component FocusRoom inherits FocusScope {
     in property <bool> covered;
-    // How much of the overlay the on-screen keyboard covers: the sheet stands above it.
-    property <length> under-keyboard: Theme.keyboard-top <= 0px ? 0px
-        : clamp(root.absolute-position.y + root.height - Theme.keyboard-top, 0px, root.height);
-    out property <length> sheet-width: min(root.width - 2 * root.margin, root.max-sheet-width);
     callback escaped();
 
-    changed covered => {
-        if (!root.covered && Theme.keyboard-nav) {
+    property <bool> open: Theme.keyboard-nav && !root.covered;
+    changed open => {
+        if (root.open) {
             first.focus();
         }
     }
 
-    Scrim { }
+    x: 0;
+    y: 0;
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
 
-    FocusScope {
-        x: 0;
-        y: 0;
-        focus-on-click: false;
-        focus-on-tab-navigation: false;
-
-        key-pressed(event) => {
-            // Tab moves on; the phone's Back goes to the window.
-            if (event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.Back) {
-                return reject;
-            }
-            if (event.text == Key.Escape) {
-                root.escaped();
-            }
-            accept
+    key-pressed(event) => {
+        // Tab moves on; the phone's Back goes to the window.
+        if (event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.Back) {
+            return reject;
         }
+        if (event.text == Key.Escape) {
+            root.escaped();
+        }
+        accept
+    }
 
-        // Two stops without a look, before and after the sheet's controls, close the ring.
-        first := FocusScope {
-            width: 0px;
-            height: 0px;
-            enabled: Theme.keyboard-nav;
-            focus-on-click: false;
-            init => {
+    // Two stops without a look, before and after the controls, close the ring.
+    first := FocusScope {
+        width: 0px;
+        height: 0px;
+        enabled: Theme.keyboard-nav;
+        focus-on-click: false;
+        init => {
+            if (root.open) {
                 self.focus();
             }
-            key-pressed(event) => {
-                if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) {
-                    last.focus();
-                    return accept;
-                }
-                reject
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) {
+                last.focus();
+                return accept;
             }
+            reject
+        }
+    }
+
+    @children
+
+    last := FocusScope {
+        width: 0px;
+        height: 0px;
+        enabled: Theme.keyboard-nav;
+        focus-on-click: false;
+        focus-gained(reason) => {
+            if (reason == FocusReason.tab-navigation) {
+                first.focus();
+            }
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Tab && !event.modifiers.shift) {
+                first.focus();
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+// A screen of its own over the whole page (the replay, the treadmill check): no press, wheel or
+// key reaches what lies behind. `covered` and `escaped` as in `FocusRoom`.
+export component PageCover inherits Rectangle {
+    in property <bool> covered;
+    callback escaped();
+
+    background: Theme.background;
+    accessible-role: main;
+
+    TouchArea {
+        scroll-event(event) => {
+            accept
+        }
+    }
+
+    FocusRoom {
+        covered: root.covered;
+        escaped => {
+            root.escaped();
+        }
+
+        @children
+    }
+}
+
+// A sheet over a page: the dimmed cover, the sheet's place (at the bottom of a phone, centred on
+// a desktop) and the keyboard (see `FocusRoom`). The child is the `Sheet`, or a component with
+// one in it. It covers its parent and stands under an `if`: opening is creating. The phone's
+// on-screen keyboard lifts the sheet, so the field being typed into stays in view.
+//   max-sheet-width  the sheet's width where the window has room; `sheet-width` (out) is in use,
+//                    `content-width` (out) is what the sheet's padding leaves of it
+//   fill-height      the sheet takes the whole height it is given
+//   covered          another sheet lies over this one; the focus comes back when it goes
+//   escaped()        what the sheet's Cancel, Keep or Close does
+//
+//     if root.asking: SheetOverlay { escaped => { root.keep(); }
+//         Sheet { title: "Delete all runs?"; ... } }
+export component SheetOverlay inherits Rectangle {
+    in property <length> max-sheet-width: 520px * Theme.zoom;
+    in property <bool> fill-height;
+    in property <bool> covered;
+    // Kept free around the sheet.
+    property <length> margin: Theme.small ? Theme.space-md : Theme.space-page;
+    // How much of the overlay the on-screen keyboard covers: the sheet stands above it.
+    property <length> under-keyboard: Theme.keyboard-top <= 0px ? 0px
+        : clamp(root.absolute-position.y + root.height - Theme.keyboard-top, 0px, root.height);
+    out property <length> sheet-width: min(root.width - 2 * root.margin, root.max-sheet-width);
+    out property <length> content-width: root.sheet-width - 2 * (Theme.small ? Theme.space-lg : Theme.space-2xl);
+    callback escaped();
+
+    Scrim { }
+
+    FocusRoom {
+        covered: root.covered;
+        escaped => {
+            root.escaped();
         }
 
         // At a place of its own, so the sheet never sizes the page under it.
@@ -224,31 +286,12 @@ export component SheetOverlay inherits Rectangle {
             y: 0;
             width: root.width;
             height: root.height - root.under-keyboard;
-            alignment: root.fill-height ? stretch : root.compact ? end : center;
+            alignment: root.fill-height ? stretch : Theme.small ? end : center;
             padding: root.margin;
             padding-left: (root.width - root.sheet-width) / 2;
             padding-right: self.padding-left;
 
             @children
-        }
-
-        last := FocusScope {
-            width: 0px;
-            height: 0px;
-            enabled: Theme.keyboard-nav;
-            focus-on-click: false;
-            focus-gained(reason) => {
-                if (reason == FocusReason.tab-navigation) {
-                    first.focus();
-                }
-            }
-            key-pressed(event) => {
-                if (event.text == Key.Tab && !event.modifiers.shift) {
-                    first.focus();
-                    return accept;
-                }
-                reject
-            }
         }
     }
 }

@@ -1,8 +1,9 @@
 //! What the Workouts page asks for: list, names, editor, paste, and leaving a draft.
 
+use super::editor::row_ref;
 use super::types::{Command, UiIntent};
 use super::workouts::Leave;
-use super::{App, editor, row_ref, view, workouts};
+use super::{App, editor, view, workouts};
 
 impl App {
     /// Something that leaves the workout being edited: done now without unsaved changes, else

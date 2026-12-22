@@ -16,12 +16,14 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, sync_channel};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 use fennecpace_scan::runlog::{
     DEFAULT_BOUND, DEFAULT_RESERVE, FILE_PREFIX, FILE_SUFFIX, Limits, LinkEvent, Record, RunEvent,
     RunLogWriter, file_name, purge,
 };
+
+use crate::ext::SystemTimeExt as _;
 
 use super::{CHANNEL_CAPACITY, Msg, Shared, Sink};
 
@@ -59,9 +61,7 @@ pub fn purge_at_start(dir: PathBuf) {
     let _ = std::thread::Builder::new()
         .name("fennecpace-log-purge".to_owned())
         .spawn(move || {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
+            let now = SystemTime::now().unix_secs().unwrap_or(0);
             let _ = purge(&dir, limits(KEEP), now, None);
         });
 }
@@ -119,9 +119,7 @@ pub fn spawn(config: Config) -> Option<Sink> {
 }
 
 fn run(config: &Config, incoming: &Receiver<Msg>, shared: &Shared) {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let secs = SystemTime::now().unix_secs().unwrap_or(0);
     let Ok((file, path)) = open(&config.dir, secs) else {
         shared.set_stopped();
         return;

@@ -1,0 +1,30 @@
+// Preview only: Check my treadmill on the phone, the window is closed during the belt test of a
+// treadmill that can only be slowed. Stop stays in reach under the sheet.
+
+import { Theme } from "../theme/tokens.slint";
+import { Check, Nav, Notices, Run } from "../globals.slint";
+import { CheckStage, CloseAsk, Page, RunMode } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Nav.page = Page.devices;
+        Check.enabled = true;
+        Check.open = true;
+        Run.mode = RunMode.free;
+        Check.stage = CheckStage.testing;
+        Check.device-name = "Treadmill";
+        Check.test-speed = 148;
+        Check.test-message = "Stay next to the treadmill. Hold Stop at any time.";
+        Check.test-stopping = true;
+        Notices.close = { visible: true, ask: CloseAsk.stop-and-quit, slows-only: true };
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

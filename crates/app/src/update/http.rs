@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use fennecpace_update::url::Policy;
 
+use crate::ext::SystemTimeExt as _;
+
 /// Most redirects followed for one request.
 const MAX_HOPS: usize = 5;
 
@@ -184,10 +186,7 @@ impl Client {
                 };
                 let retry_after = header("retry-after").map(Duration::from_secs).or_else(|| {
                     let reset = header("x-ratelimit-reset")?;
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .ok()?
-                        .as_secs();
+                    let now = std::time::SystemTime::now().unix_secs()?;
                     Some(Duration::from_secs(reset.saturating_sub(now)))
                 });
                 return Err(HttpError::Status {

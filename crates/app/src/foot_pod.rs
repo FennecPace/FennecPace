@@ -19,6 +19,8 @@
 use std::fmt::Debug;
 use std::sync::Arc;
 
+use crate::first_error::FirstError;
+
 pub use crate::model::foot_pod::{PodHint, PodState};
 
 /// What the platform's pod reports.
@@ -184,7 +186,7 @@ impl FootPodLink for NoFootPod {
 #[derive(Debug)]
 pub struct Pod {
     link: Arc<dyn FootPodLink>,
-    reported: bool,
+    errors: FirstError,
 }
 
 impl Pod {
@@ -193,7 +195,7 @@ impl Pod {
     pub fn new(link: Arc<dyn FootPodLink>) -> Self {
         Self {
             link,
-            reported: false,
+            errors: FirstError::of("foot pod"),
         }
     }
 
@@ -206,28 +208,18 @@ impl Pod {
 
     /// Stops the pod. A failure is reported once and otherwise ignored.
     pub fn stop(&mut self) {
-        let result = self.link.stop();
-        self.report(result);
+        self.errors.note(self.link.stop());
     }
 
     /// Sends one measurement. A failure is reported once and otherwise ignored.
     pub fn send(&mut self, measurement: &[u8]) {
-        let result = self.link.send(measurement);
-        self.report(result);
+        self.errors.note(self.link.send(measurement));
     }
 
     /// Whether a failure has been reported on stderr.
     #[must_use]
     pub const fn failed(&self) -> bool {
-        self.reported
-    }
-
-    fn report(&mut self, result: Result<(), String>) {
-        if let Err(error) = result
-            && !std::mem::replace(&mut self.reported, true)
-        {
-            eprintln!("fennecpace: foot pod: {error}");
-        }
+        self.errors.reported()
     }
 }
 

@@ -55,6 +55,7 @@ mod workout;
 mod workout_share;
 
 use std::collections::VecDeque;
+use std::path::Path;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -68,7 +69,7 @@ use fennecpace_sim::{Effort, SimConfig, SimHeartRateLink, SimLink, SimulatedHear
 
 use super::sensor::SensorId;
 use super::settings::Settings;
-use super::view::View;
+use super::view::{ToastTone, View};
 use super::{App, Command, DeviceId, GattResult, Input, ScanFailure, SimOp, UiIntent};
 use crate::driver::check as check_task;
 use crate::simulator::{SimDevice, apply_sensor};
@@ -86,6 +87,66 @@ fn ready<T>(poll: Poll<Result<T, TransportError>>) -> Result<T, TransportError> 
         // Every simulator operation but `next_notification` completes on the first poll.
         Poll::Pending => panic!("simulator operation did not complete"),
     }
+}
+
+/// The speeds among these control point writes, 0.01 km/h, in order.
+fn speed_writes(writes: &[Request]) -> Vec<u16> {
+    writes
+        .iter()
+        .filter_map(|r| match r {
+            Request::SetTargetSpeed(speed) => Some(*speed),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The newest notice: title, text and tone; empty without one.
+fn last_toast(rig: &Rig) -> (String, String, ToastTone) {
+    let toast = rig
+        .view()
+        .notices
+        .toasts
+        .last()
+        .cloned()
+        .unwrap_or_default();
+    (toast.title, toast.message, toast.tone)
+}
+
+/// Every source file of the app but its test modules in `tests` folders: path and text, for
+/// the tests that look for what no source may do.
+fn app_sources() -> Vec<(String, String)> {
+    fn sources(dir: &Path, out: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).expect("src readable") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n == "tests") {
+                    continue;
+                }
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).expect("readable");
+                out.push((path.display().to_string(), text));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    sources(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    assert!(files.len() > 5);
+    files
+}
+
+/// The part of [`app_sources`] that is the app model.
+fn model_sources() -> Vec<(String, String)> {
+    let model = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("model");
+    let mut files = app_sources();
+    files.retain(|(path, _)| Path::new(path).starts_with(&model));
+    assert!(files.len() > 10, "the model's sources were found");
+    files
 }
 
 /// The model wired to a simulated treadmill.
@@ -151,7 +212,7 @@ pub struct Rig {
     /// What a search for a data file to import finds.
     /// What `FindImport` lists for the app's own chooser; `None`: it answers with
     /// [`Rig::import_ready`] as a system picker would.
-    pub import_choices: Option<crate::model::data::ImportChoices>,
+    pub import_choices: Option<crate::model::found_files::FileChoices>,
     /// Every `OpenImport` asked for: the path and the name.
     pub opened: Vec<(std::path::PathBuf, String)>,
     /// What an `OpenImport` answers.
@@ -170,6 +231,8 @@ pub struct Rig {
     pub export_later: bool,
     /// Every workout file exported: its bytes, as the driver's export writes them.
     pub workout_files: Vec<Vec<u8>>,
+    /// An export to Zwift is not answered: the test does it.
+    pub hold_zwo: bool,
     /// What a pick of a workout file answers; `None`: no answer yet (the test sends it).
     pub workout_pick: Option<super::workout_share::FileAnswer>,
     /// What the next pick of a run file is answered with; `None`: the pick is cancelled.
@@ -287,6 +350,7 @@ impl Rig {
             import_later: false,
             export_later: false,
             workout_files: Vec::new(),
+            hold_zwo: false,
             workout_pick: None,
             run_pick: None,
         }
@@ -427,7 +491,16 @@ impl Rig {
                     files: std::sync::Mutex::default(),
                     error: self.run_export_error.clone(),
                 };
-                let result = crate::run_export::export(&info, samples.as_deref(), format, &shelf);
+                let result = crate::run_export::prepare(&info, samples.as_deref(), format)
+                    .and_then(|(name, bytes)| {
+                        crate::export::ReportExporter::export_bytes(
+                            &shelf,
+                            crate::export::FileKind::Run,
+                            &name,
+                            &bytes,
+                            format.mime(),
+                        )
+                    });
                 self.run_files
                     .extend(shelf.files.into_inner().expect("lock"));
                 vec![Input::RunExported(result)]
@@ -483,6 +556,7 @@ impl Rig {
                 };
                 vec![Input::CodesRead(answer)]
             }
+            Command::ExportZwo(..) if self.hold_zwo => Vec::new(),
             Command::ExportZwo(workout, own) => {
                 let result = crate::zwo::export(&workout, own).map(|bytes| {
                     self.workout_files.push(bytes);
@@ -876,6 +950,18 @@ pub fn inspect_simulator(
 
 pub fn secs(s: u64) -> Duration {
     Duration::from_secs(s)
+}
+
+/// A rig with these settings, connected, with the belt running.
+fn rig_with(settings: Settings) -> Rig {
+    let mut rig = Rig::with(
+        settings,
+        Some("simulated-treadmill"),
+        SimConfig::full_control(),
+    );
+    rig.connect();
+    rig.start_belt();
+    rig
 }
 
 /// A treadmill that takes speed and incline but has no Start, Stop or Pause for the app.

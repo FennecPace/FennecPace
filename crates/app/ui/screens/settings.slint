@@ -36,16 +36,19 @@
 
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
-import { AutoLap, Density, FeatureFlag, HrZone, MuteConfirm, QuickAxis, QuickButton, QuickEdit, SettingOption, SteppedValue, UnitSystem, VoiceMessage, Volume } from "../types.slint";
+import { StepRoom, AutoLap, Density, FeatureFlag, HrZone, MuteConfirm, QuickAxis, QuickButton, QuickEdit, SettingOption, SteppedValue, UnitSystem, VoiceMessage, Volume } from "../types.slint";
 import { LicenceRow } from "../types.slint";
 import { HrSuggestion, PaceAction, PaceZoneRow } from "../types.slint";
 import { HrSuggestSheet, PaceSuggestSheet, PaceZoneSheet, ThresholdActions } from "pace-zones.slint";
 import { LicencesSheet } from "licences.slint";
 import { SafetyNoticeSheet } from "safety-notice.slint";
 import { QuickButtonsSheet } from "settings/quick-buttons.slint";
-import { ImportChooserSheet } from "import-chooser.slint";
-import { ImportFileRow } from "../globals.slint";
-import { Banner, Body, Button, ButtonKind, ButtonSize, Chip, Choice, IconName, ListRow, PageHeader, Panel, SheetOverlay, ScrollThumb, SearchField, Segmented, Sheet, Small, Stepper, Switch, Tabs, Tone, ToneStyle, Caption } from "../components/kit.slint";
+import { ImportFileRow } from "../types.slint";
+import {
+    Banner, Body, ButtonKind, ButtonSize, Chip, Choice, IconName, ListRow, PaceStepper, PageHeader, Panel, RaceNames,
+    ScrollThumb, SearchField, Segmented, SheetOverlay, Small, Stepper, SwitchRow, Tabs, Tone, ToneStyle, Caption,
+    FileChooser, QuestionSheet, SmallButton,
+} from "../components/kit.slint";
 
 // What the search reads of a row, and the tab it lives in.
 struct SettingText {
@@ -94,9 +97,8 @@ component QuickListRow inherits ListRow {
             alignment: center;
             horizontal-stretch: 0;
 
-            Button {
+            SmallButton {
                 text: "Edit";
-                size: ButtonSize.small;
                 label: "Edit " + root.title;
                 clicked => {
                     root.edit();
@@ -122,8 +124,7 @@ export component SettingsPage inherits Rectangle {
     in property <UnitSystem> units;
     in property <AutoLap> auto-lap;
     in property <int> auto-lap-custom-m;
-    in property <bool> auto-lap-can-lower: true;
-    in property <bool> auto-lap-can-raise: true;
+    in property <StepRoom> auto-lap-room: { lower: true, raise: true };
     in property <bool> lap-sound;
     in property <bool> auto-lap-in-workouts;
     in property <bool> countdown-beeps;
@@ -164,8 +165,7 @@ export component SettingsPage inherits Rectangle {
     in property <bool> pin-app-supported;
     in property <bool> gentle-stop;
     in property <int> gentle-stop-speed: 300;
-    in property <bool> gentle-stop-can-lower: true;
-    in property <bool> gentle-stop-can-raise: true;
+    in property <StepRoom> gentle-stop-room: { lower: true, raise: true };
     in property <bool> ramp-lead;
     in property <bool> export-fit-on-finish;
     // `.zwo` workout files, and the race pace they count in ("": not set).
@@ -183,8 +183,11 @@ export component SettingsPage inherits Rectangle {
     in property <string> ramp-rate-text;
     // Its number alone, for typing over it.
     in property <string> ramp-rate-number;
-    in property <bool> ramp-can-lower: true;
-    in property <bool> ramp-can-raise: true;
+    in property <StepRoom> ramp-room: { lower: true, raise: true };
+    in property <StepRoom> cap-speed-room: { lower: true, raise: true };
+    in property <StepRoom> cap-incline-room: { lower: true, raise: true };
+    in property <StepRoom> hr-max-room: { lower: true, raise: true };
+    in property <StepRoom> threshold-hr-room: { lower: true, raise: true };
     // "Custom" is picked: the stepper shows. Starts from the stored rate each time the page
     // opens, so a custom rate equal to a preset shows that preset next time.
     property <bool> ramp-custom;
@@ -293,7 +296,7 @@ export component SettingsPage inherits Rectangle {
     callback import-data();
     callback confirm-import();
     callback cancel-import();
-    // The desktop's chooser of the file to import (see `ImportChooserSheet`).
+    // The desktop's chooser of the file to import (see `FileChooser`).
     in property <bool> data-choose-open;
     in property <[ImportFileRow]> data-choose-files;
     in property <string> data-choose-empty;
@@ -342,11 +345,9 @@ export component SettingsPage inherits Rectangle {
     // ------------------------------------------------------------------ geometry
     //
     // From the window width, not from this element (that would loop through the layout).
-    property <length> page-width: root.compact ? Theme.window-width
-        : Theme.window-width - (Theme.window-width < Theme.rail-breakpoint ? Theme.rail-width : Theme.sidebar-width);
     // One column, never wider than a comfortable reading width; extra room becomes margin.
-    property <length> col-w: min(Theme.reading-width, root.page-width - 2 * Theme.space-page);
-    property <length> margin: (root.page-width - root.col-w) / 2;
+    property <length> col-w: min(Theme.reading-width, Theme.page-width - 2 * Theme.space-page);
+    property <length> margin: (Theme.page-width - root.col-w) / 2;
     // Trailing control slot: fits a small stepper and a four-option segmented control.
     property <length> control-width: (Theme.dense ? 260px : 300px) * Theme.zoom;
     // Narrow column (phone): wide controls go under their text.
@@ -744,8 +745,8 @@ export component SettingsPage inherits Rectangle {
                             edit-text: root.auto-lap-custom-m;
                             unit: "m";
                             value-width: root.stepper-value;
-                            can-decrease: root.auto-lap-can-lower;
-                            can-increase: root.auto-lap-can-raise;
+                            can-decrease: root.auto-lap-room.lower;
+                            can-increase: root.auto-lap-room.raise;
                             decrement => {
                                 root.change-custom-lap(-100);
                             }
@@ -758,60 +759,41 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(4): auto-lap-in-workouts := ListRow {
+                    if root.shown(4): auto-lap-in-workouts := SwitchRow {
                         title: root.rows[4].title;
                         subtitle: root.rows[4].sub;
-                        subtitle-lines: 0;
-
-                        Switch {
-                            label: "Auto lap in workouts";
-                            checked: root.auto-lap-in-workouts;
-                            toggled(on) => {
-                                root.set-option(SettingOption.auto-lap-in-workouts, on);
-                            }
+                        checked: root.auto-lap-in-workouts;
+                        toggled(on) => {
+                            root.set-option(SettingOption.auto-lap-in-workouts, on);
                         }
                     }
 
-                    if root.shown(5): keep-screen-on := ListRow {
+                    if root.shown(5): keep-screen-on := SwitchRow {
                         title: root.rows[5].title;
                         subtitle: root.rows[5].sub;
-                        subtitle-lines: 0;
-
-                        Switch {
-                            label: "Keep the screen on";
-                            checked: root.keep-screen-on;
-                            enabled: root.keep-screen-on-supported;
-                            toggled(on) => {
-                                root.set-option(SettingOption.keep-screen-on, on);
-                            }
+                        checked: root.keep-screen-on;
+                        available: root.keep-screen-on-supported;
+                        toggled(on) => {
+                            root.set-option(SettingOption.keep-screen-on, on);
                         }
                     }
 
-                    if root.shown(37): pin-app-row := ListRow {
+                    if root.shown(37): pin-app-row := SwitchRow {
                         title: root.rows[37].title;
                         subtitle: root.pin-sub;
-                        subtitle-lines: 0;
-
-                        Switch {
-                            label: "Pin the app during a run";
-                            checked: root.pin-app;
-                            toggled(on) => {
-                                root.set-option(SettingOption.pin-app, on);
-                            }
+                        checked: root.pin-app;
+                        toggled(on) => {
+                            root.set-option(SettingOption.pin-app, on);
                         }
                     }
 
-                    if root.shown(6): export-fit := ListRow {
+                    if root.shown(6): export-fit := SwitchRow {
                         title: root.rows[6].title;
                         subtitle: root.rows[6].sub;
-                        subtitle-lines: 0;
-
-                        Switch {
-                            label: "Export a FIT file when a run is finished";
-                            checked: root.export-fit-on-finish;
-                            toggled(on) => {
-                                root.set-option(SettingOption.export-fit-on-finish, on);
-                            }
+                        label: "Export a FIT file when a run is finished";
+                        checked: root.export-fit-on-finish;
+                        toggled(on) => {
+                            root.set-option(SettingOption.export-fit-on-finish, on);
                         }
                     }
 
@@ -841,17 +823,12 @@ export component SettingsPage inherits Rectangle {
                     note: root.sound-available ? "" : "On screen only";
                     inner-spacing: Theme.space-sm * Theme.zoom;
 
-                    if root.shown(8): sounds := ListRow {
+                    if root.shown(8): sounds := SwitchRow {
                         title: root.rows[8].title;
                         subtitle: root.rows[8].sub;
-                        subtitle-lines: 0;
-
-                        Switch {
-                            label: "Sounds";
-                            checked: root.sounds;
-                            toggled(on) => {
-                                root.set-option(SettingOption.sounds, on);
-                            }
+                        checked: root.sounds;
+                        toggled(on) => {
+                            root.set-option(SettingOption.sounds, on);
                         }
                     }
 
@@ -874,46 +851,31 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(10): countdown-beeps := ListRow {
+                    if root.shown(10): countdown-beeps := SwitchRow {
                         title: root.rows[10].title;
                         subtitle: root.rows[10].sub;
-                        subtitle-lines: 0;
-
-                        Switch {
-                            label: "Countdown beeps";
-                            checked: root.countdown-beeps;
-                            toggled(on) => {
-                                root.set-option(SettingOption.countdown-beeps, on);
-                            }
+                        checked: root.countdown-beeps;
+                        toggled(on) => {
+                            root.set-option(SettingOption.countdown-beeps, on);
                         }
                     }
 
-                    if root.shown(11): lap-sound := ListRow {
+                    if root.shown(11): lap-sound := SwitchRow {
                         title: root.rows[11].title;
                         subtitle: root.rows[11].sub;
-                        subtitle-lines: 0;
-
-                        Switch {
-                            label: "Sound on lap";
-                            checked: root.lap-sound;
-                            toggled(on) => {
-                                root.set-option(SettingOption.lap-sound, on);
-                            }
+                        checked: root.lap-sound;
+                        toggled(on) => {
+                            root.set-option(SettingOption.lap-sound, on);
                         }
                     }
 
-                    if root.shown(12): voice-cues := ListRow {
+                    if root.shown(12): voice-cues := SwitchRow {
                         title: root.rows[12].title;
                         subtitle: root.rows[12].sub;
-                        subtitle-lines: 0;
-
-                        Switch {
-                            label: "Voice cues";
-                            enabled: root.voice-available;
-                            checked: root.voice-available && root.voice-cues;
-                            toggled(on) => {
-                                root.set-option(SettingOption.voice-cues, on);
-                            }
+                        available: root.voice-available;
+                        checked: root.voice-available && root.voice-cues;
+                        toggled(on) => {
+                            root.set-option(SettingOption.voice-cues, on);
                         }
                     }
 
@@ -943,19 +905,17 @@ export component SettingsPage inherits Rectangle {
                                 }
                             }
 
-                            if root.voice-action != "": Button {
+                            if root.voice-action != "": SmallButton {
                                 text: root.voice-action;
-                                size: ButtonSize.small;
                                 clicked => {
                                     root.voice-action-clicked();
                                 }
                             }
 
-                            Button {
+                            SmallButton {
                                 icon: IconName.play;
                                 round: true;
                                 label: "Test the voice";
-                                size: ButtonSize.small;
                                 enabled: root.voice-test-enabled;
                                 clicked => {
                                     root.test-voice();
@@ -971,19 +931,13 @@ export component SettingsPage inherits Rectangle {
                         for message[i] in root.voice-messages: VerticalLayout {
                             padding-top: i > 0 && root.voice-shown(i) ? Theme.space-xs : 0;
 
-                            if root.voice-shown(i): voice-kind := ListRow {
+                            if root.voice-shown(i): voice-kind := SwitchRow {
                                 title: message.title;
                                 subtitle: message.description;
-                                subtitle-lines: 0;
                                 enabled: root.voice-on;
-
-                                Switch {
-                                    label: message.title;
-                                    enabled: root.voice-on;
-                                    checked: message.on;
-                                    toggled(on) => {
-                                        root.set-voice-message(i, on);
-                                    }
+                                checked: message.on;
+                                toggled(on) => {
+                                    root.set-voice-message(i, on);
                                 }
                             }
                         }
@@ -1004,10 +958,9 @@ export component SettingsPage inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
 
-                            Button {
+                            SmallButton {
                                 text: "Test";
                                 icon: IconName.play;
-                                size: ButtonSize.small;
                                 enabled: root.sound-available;
                                 clicked => {
                                     root.test-sound();
@@ -1022,35 +975,24 @@ export component SettingsPage inherits Rectangle {
                     title: root.searching ? root.tab-names[2] : "";
                     inner-spacing: Theme.space-sm * Theme.zoom;
 
-                    if root.shown(15): heart-rate-sensors := ListRow {
+                    if root.shown(15): heart-rate-sensors := SwitchRow {
                         title: root.rows[15].title;
                         subtitle: root.rows[15].sub;
-                        subtitle-lines: 0;
-
-                        Switch {
-                            label: "Heart-rate sensors";
-                            checked: root.heart-rate-sensors;
-                            toggled(on) => {
-                                root.set-option(SettingOption.heart-rate-sensors, on);
-                            }
+                        checked: root.heart-rate-sensors;
+                        toggled(on) => {
+                            root.set-option(SettingOption.heart-rate-sensors, on);
                         }
                     }
 
-                    if root.shown(16): heart-rate-zones := ListRow {
+                    if root.shown(16): heart-rate-zones := SwitchRow {
                         title: root.rows[16].title;
                         subtitle: root.rows[16].sub;
                         // Keeps the height of the longer text, so switching sensors moves nothing.
                         subtitle-reserve: "Five zones from your maximum heart rate, in runs and history.";
-                        subtitle-lines: 0;
                         enabled: root.heart-rate-sensors;
-
-                        Switch {
-                            label: "Heart-rate zones";
-                            enabled: root.heart-rate-sensors;
-                            checked: root.hr;
-                            toggled(on) => {
-                                root.set-option(SettingOption.heart-rate-zones, on);
-                            }
+                        checked: root.hr;
+                        toggled(on) => {
+                            root.set-option(SettingOption.heart-rate-zones, on);
                         }
                     }
 
@@ -1066,6 +1008,8 @@ export component SettingsPage inherits Rectangle {
                             size: ButtonSize.small;
                             label: "Max heart rate";
                             editable: true;
+                            can-decrease: root.hr-max-room.lower;
+                            can-increase: root.hr-max-room.raise;
                             value: "\{root.hr-max} bpm";
                             edit-text: "\{root.hr-max}";
                             unit: "bpm";
@@ -1145,6 +1089,10 @@ export component SettingsPage inherits Rectangle {
                                 value: "\{z.high}";
                                 whole: true;
                                 value-width: root.stack ? Theme.height-md : root.stepper-value;
+                                // Every zone keeps one beat: the upper limit moves between its own
+                                // low and the high of the zone above.
+                                can-decrease: z.high > z.low;
+                                can-increase: root.hr-zones[z.number].low < root.hr-zones[z.number].high;
                                 decrement => {
                                     root.change-hr-zone-upper(z.number, -1);
                                 }
@@ -1167,9 +1115,8 @@ export component SettingsPage inherits Rectangle {
                             padding-top: Theme.space-sm;
                             alignment: end;
 
-                            Button {
+                            SmallButton {
                                 text: "Reset zones";
-                                size: ButtonSize.small;
                                 clicked => {
                                     root.reset-hr-zones();
                                 }
@@ -1195,10 +1142,9 @@ export component SettingsPage inherits Rectangle {
                         HorizontalLayout {
                             alignment: root.stack ? stretch : end;
 
-                            add-zone := Button {
+                            add-zone := SmallButton {
                                 text: "Add zone";
                                 icon: IconName.plus;
-                                size: ButtonSize.small;
                                 fill: root.stack;
                                 enabled: root.pace-can-add;
                                 clicked => {
@@ -1215,10 +1161,9 @@ export component SettingsPage inherits Rectangle {
                             title: z.name;
                             subtitle: z.range + " · " + z.speeds;
 
-                            Button {
+                            SmallButton {
                                 text: "Edit";
                                 label: "Edit zone " + z.name;
-                                size: ButtonSize.small;
                                 clicked => {
                                     root.pace-edit = i;
                                 }
@@ -1233,15 +1178,10 @@ export component SettingsPage inherits Rectangle {
                         trailing-width: root.slot;
                         stacked: root.stack;
 
-                        Stepper {
-                            size: ButtonSize.small;
+                        PaceStepper {
                             label: "Threshold pace";
-                            editable: true;
-                            // The number pad on a phone: "4.25" and "425" are read as 4:25.
-                            value: root.threshold-pace == "" ? "Not set" : root.threshold-pace + " " + root.pace-unit;
-                            edit-text: root.threshold-pace;
+                            pace: root.threshold-pace;
                             unit: root.pace-unit;
-                            value-color: root.threshold-pace == "" ? Theme.text-muted : Theme.speed-text;
                             value-width: root.stepper-value;
                             decrement => {
                                 root.pace-zone(PaceAction.threshold-pace-step, 0, -1, "");
@@ -1293,6 +1233,8 @@ export component SettingsPage inherits Rectangle {
                             size: ButtonSize.small;
                             label: "Threshold heart rate";
                             editable: true;
+                            can-decrease: root.threshold-hr-room.lower;
+                            can-increase: root.threshold-hr-room.raise;
                             whole: true;
                             value: root.threshold-hr <= 0 ? "Not set" : "\{root.threshold-hr} bpm";
                             edit-text: root.threshold-hr <= 0 ? "" : "\{root.threshold-hr}";
@@ -1343,6 +1285,8 @@ export component SettingsPage inherits Rectangle {
                             size: ButtonSize.small;
                             label: "Max speed";
                             editable: true;
+                            can-decrease: root.cap-speed-room.lower;
+                            can-increase: root.cap-speed-room.raise;
                             value: Format.speed(root.cap-speed) + " " + Format.speed-unit();
                             edit-text: Format.speed(root.cap-speed);
                             unit: Format.speed-unit();
@@ -1371,6 +1315,8 @@ export component SettingsPage inherits Rectangle {
                             size: ButtonSize.small;
                             label: "Max incline";
                             editable: true;
+                            can-decrease: root.cap-incline-room.lower;
+                            can-increase: root.cap-incline-room.raise;
                             value: Format.incline-short(root.cap-incline) + " %";
                             edit-text: Format.incline-short(root.cap-incline);
                             unit: "%";
@@ -1425,8 +1371,8 @@ export component SettingsPage inherits Rectangle {
                                 unit: Format.speed-unit() + "/s";
                                 value-color: Theme.speed-text;
                                 value-width: root.stepper-value;
-                                can-decrease: root.ramp-can-lower;
-                                can-increase: root.ramp-can-raise;
+                                can-decrease: root.ramp-room.lower;
+                                can-increase: root.ramp-room.raise;
                                 decrement => {
                                     root.ramp-custom = true;
                                     root.change-ramp-rate(-10);
@@ -1443,31 +1389,21 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(22): ramp-lead := ListRow {
+                    if root.shown(22): ramp-lead := SwitchRow {
                         title: root.rows[22].title;
                         subtitle: root.rows[22].sub;
-                        subtitle-lines: 0;
-
-                        Switch {
-                            label: "Ramp lead";
-                            checked: root.ramp-lead;
-                            toggled(on) => {
-                                root.set-option(SettingOption.ramp-lead, on);
-                            }
+                        checked: root.ramp-lead;
+                        toggled(on) => {
+                            root.set-option(SettingOption.ramp-lead, on);
                         }
                     }
 
-                    if root.shown(23): gentle-stop := ListRow {
+                    if root.shown(23): gentle-stop := SwitchRow {
                         title: root.rows[23].title;
                         subtitle: root.rows[23].sub;
-                        subtitle-lines: 0;
-
-                        Switch {
-                            label: "Gentle stop";
-                            checked: root.gentle-stop;
-                            toggled(on) => {
-                                root.set-option(SettingOption.gentle-stop, on);
-                            }
+                        checked: root.gentle-stop;
+                        toggled(on) => {
+                            root.set-option(SettingOption.gentle-stop, on);
                         }
                     }
 
@@ -1489,8 +1425,8 @@ export component SettingsPage inherits Rectangle {
                             unit: Format.speed-unit();
                             value-color: Theme.speed-text;
                             value-width: root.stepper-value;
-                            can-decrease: root.gentle-stop-can-lower;
-                            can-increase: root.gentle-stop-can-raise;
+                            can-decrease: root.gentle-stop-room.lower;
+                            can-increase: root.gentle-stop-room.raise;
                             decrement => {
                                 root.change-gentle-stop-speed(-50);
                             }
@@ -1503,17 +1439,12 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(24): machine-check := ListRow {
+                    if root.shown(24): machine-check := SwitchRow {
                         title: root.rows[24].title;
                         subtitle: root.rows[24].sub;
-                        subtitle-lines: 0;
-
-                        Switch {
-                            label: "Check my treadmill";
-                            checked: root.machine-check;
-                            toggled(on) => {
-                                root.set-feature("machine-check", on);
-                            }
+                        checked: root.machine-check;
+                        toggled(on) => {
+                            root.set-feature("machine-check", on);
                         }
                     }
                 }
@@ -1528,10 +1459,9 @@ export component SettingsPage inherits Rectangle {
                         subtitle: root.rows[25].sub;
                         subtitle-lines: 0;
 
-                        Button {
+                        SmallButton {
                             width: root.action;
                             text: "Export";
-                            size: ButtonSize.small;
                             enabled: !root.data-busy;
                             clicked => {
                                 root.data-export-open = true;
@@ -1544,10 +1474,9 @@ export component SettingsPage inherits Rectangle {
                         subtitle: root.rows[26].sub;
                         subtitle-lines: 0;
 
-                        Button {
+                        SmallButton {
                             width: root.action;
                             text: "Import";
-                            size: ButtonSize.small;
                             enabled: !root.data-busy;
                             clicked => {
                                 root.import-data();
@@ -1560,10 +1489,9 @@ export component SettingsPage inherits Rectangle {
                         subtitle: root.send-sub;
                         subtitle-lines: 0;
 
-                        Button {
+                        SmallButton {
                             width: root.action;
                             text: "Send";
-                            size: ButtonSize.small;
                             enabled: !root.data-busy;
                             clicked => {
                                 root.send-to-phone();
@@ -1582,20 +1510,18 @@ export component SettingsPage inherits Rectangle {
                             spacing: Theme.space-xs;
                             alignment: center;
 
-                            Button {
+                            SmallButton {
                                 width: root.action;
                                 text: "Receive";
-                                size: ButtonSize.small;
                                 enabled: !root.data-busy;
                                 clicked => {
                                     root.receive-data();
                                 }
                             }
 
-                            if root.transfer-scan: scan-codes := Button {
+                            if root.transfer-scan: scan-codes := SmallButton {
                                 width: root.action;
                                 text: "Scan codes";
-                                size: ButtonSize.small;
                                 enabled: !root.data-busy;
                                 clicked => {
                                     root.scan-codes();
@@ -1604,17 +1530,12 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(40): zwift-row := ListRow {
+                    if root.shown(40): zwift-row := SwitchRow {
                         title: root.rows[40].title;
                         subtitle: root.rows[40].sub;
-                        subtitle-lines: 0;
-
-                        Switch {
-                            label: "Zwift workouts";
-                            checked: root.zwo-workouts;
-                            toggled(on) => {
-                                root.set-option(SettingOption.zwo-workouts, on);
-                            }
+                        checked: root.zwo-workouts;
+                        toggled(on) => {
+                            root.set-option(SettingOption.zwo-workouts, on);
                         }
                     }
 
@@ -1632,7 +1553,7 @@ export component SettingsPage inherits Rectangle {
                             Choice {
                                 label: "Zwift race distance";
                                 enabled: root.zwo-workouts;
-                                options: ["1 mile", "5 km", "10 km", "Half marathon", "Marathon"];
+                                options: RaceNames.full;
                                 selected: root.zwo-race;
                                 activated(i) => {
                                     // A pace still being typed belongs to the race before.
@@ -1641,15 +1562,11 @@ export component SettingsPage inherits Rectangle {
                                 }
                             }
 
-                            zwift-stepper := Stepper {
+                            zwift-stepper := PaceStepper {
                                 enabled: root.zwo-workouts;
-                                size: ButtonSize.small;
                                 label: "Zwift pace";
-                                editable: true;
-                                value: root.zwo-pace == "" ? "Not set" : root.zwo-pace + " " + root.pace-unit;
-                                edit-text: root.zwo-pace;
+                                pace: root.zwo-pace;
                                 unit: root.pace-unit;
-                                value-color: root.zwo-pace == "" ? Theme.text-muted : Theme.speed-text;
                                 value-width: root.stepper-value;
                                 decrement => {
                                     root.step-zwo-pace(-1);
@@ -1671,10 +1588,9 @@ export component SettingsPage inherits Rectangle {
                         subtitle: root.rows[27].sub;
                         subtitle-lines: 0;
 
-                        Button {
+                        SmallButton {
                             // The other buttons' width, whichever text it shows.
                             width: root.action;
-                            size: ButtonSize.small;
                             fill: true;
                             text: root.log-exporting ? "Exporting…" : "Export";
                             label: "Export debug info";
@@ -1714,10 +1630,9 @@ export component SettingsPage inherits Rectangle {
                             subtitle: root.app-version;
                             subtitle-lines: 1;
 
-                            Button {
+                            SmallButton {
                                 width: root.action;
                                 text: "Check now";
-                                size: ButtonSize.small;
                                 enabled: root.update-can-check;
                                 clicked => {
                                     root.check-updates();
@@ -1743,9 +1658,8 @@ export component SettingsPage inherits Rectangle {
                         HorizontalLayout {
                             spacing: Theme.gap;
 
-                            Button {
+                            SmallButton {
                                 text: "Release page";
-                                size: ButtonSize.small;
                                 fill: true;
                                 enabled: root.update-has-page;
                                 clicked => {
@@ -1753,10 +1667,9 @@ export component SettingsPage inherits Rectangle {
                                 }
                             }
 
-                            Button {
+                            SmallButton {
                                 text: root.update-restart ? "Restart" : "Update now";
                                 kind: ButtonKind.primary;
-                                size: ButtonSize.small;
                                 fill: true;
                                 enabled: root.update-can-update;
                                 clicked => {
@@ -1766,17 +1679,12 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    if root.shown(29): update-checks := ListRow {
+                    if root.shown(29): update-checks := SwitchRow {
                         title: root.rows[29].title;
                         subtitle: root.rows[29].sub;
-                        subtitle-lines: 0;
-
-                        Switch {
-                            label: "Check for updates";
-                            checked: root.update-enabled;
-                            toggled(on) => {
-                                root.set-update-checks(on);
-                            }
+                        checked: root.update-enabled;
+                        toggled(on) => {
+                            root.set-update-checks(on);
                         }
                     }
 
@@ -1785,11 +1693,10 @@ export component SettingsPage inherits Rectangle {
                         subtitle: root.rows[39].sub;
                         subtitle-lines: 0;
 
-                        Button {
+                        SmallButton {
                             width: root.action;
                             text: "Join";
                             label: "Join the Discord server";
-                            size: ButtonSize.small;
                             clicked => {
                                 root.open-discord();
                             }
@@ -1801,10 +1708,9 @@ export component SettingsPage inherits Rectangle {
                         subtitle: root.licences-sub;
                         subtitle-lines: 0;
 
-                        Button {
+                        SmallButton {
                             width: root.action;
                             text: "Show";
-                            size: ButtonSize.small;
                             clicked => {
                                 root.licences-open = true;
                             }
@@ -1816,10 +1722,9 @@ export component SettingsPage inherits Rectangle {
                         subtitle: root.safety-sub;
                         subtitle-lines: 0;
 
-                        Button {
+                        SmallButton {
                             width: root.action;
                             text: "Show";
-                            size: ButtonSize.small;
                             label: "Show the safety notice";
                             clicked => {
                                 root.safety-open = true;
@@ -1850,17 +1755,12 @@ export component SettingsPage inherits Rectangle {
                         for f[i] in root.features: VerticalLayout {
                             padding-top: root.feature-shown(f) ? Theme.space-xs : 0;
 
-                            if root.feature-shown(f): experimental-row := ListRow {
+                            if root.feature-shown(f): experimental-row := SwitchRow {
                                 title: f.name;
                                 subtitle: f.description;
-                                subtitle-lines: 0;
-
-                                Switch {
-                                    label: f.name;
-                                    checked: f.enabled;
-                                    toggled(on) => {
-                                        root.set-feature(f.key, on);
-                                    }
+                                checked: f.enabled;
+                                toggled(on) => {
+                                    root.set-feature(f.key, on);
                                 }
                             }
                         }
@@ -1880,17 +1780,12 @@ export component SettingsPage inherits Rectangle {
                         for f[i] in root.developer-features: VerticalLayout {
                             padding-top: i > 0 && root.feature-shown(f) ? Theme.space-xs : 0;
 
-                            if root.feature-shown(f): developer-row := ListRow {
+                            if root.feature-shown(f): developer-row := SwitchRow {
                                 title: f.name;
                                 subtitle: f.description;
-                                subtitle-lines: 0;
-
-                                Switch {
-                                    label: f.name;
-                                    checked: f.enabled;
-                                    toggled(on) => {
-                                        root.set-feature(f.key, on);
-                                    }
+                                checked: f.enabled;
+                                toggled(on) => {
+                                    root.set-feature(f.key, on);
                                 }
                             }
                         }
@@ -1936,98 +1831,50 @@ export component SettingsPage inherits Rectangle {
     }
 
     // ---------------------------------------------------- sheets of "Your data"
-    property <length> sheet-width: min(root.width - 2 * Theme.space-page, 520px * Theme.zoom);
-
-    if root.data-export-open: SheetOverlay {
-        compact: root.compact;
-        escaped => {
+    if root.data-export-open: QuestionSheet {
+        title: "Export your data?";
+        text: "The file holds your settings, workouts and every run with its heart rate, and the Bluetooth ids of your saved devices, so they are recognised after an import. Keep it private.";
+        confirm-text: "Export";
+        cancel => {
             root.data-export-open = false;
         }
-
-        Sheet {
-            title: "Export your data?";
-            text: "The file holds your settings, workouts and every run with its heart rate, and the Bluetooth ids of your saved devices, so they are recognised after an import. Keep it private.";
-
-            HorizontalLayout {
-                spacing: Theme.gap;
-
-                Button {
-                    text: "Cancel";
-                    fill: true;
-                    clicked => {
-                        root.data-export-open = false;
-                    }
-                }
-
-                Button {
-                    text: "Export";
-                    kind: ButtonKind.primary;
-                    fill: true;
-                    clicked => {
-                        root.data-export-open = false;
-                        root.export-data();
-                    }
-                }
-            }
+        confirm => {
+            root.data-export-open = false;
+            root.export-data();
         }
     }
 
-    if root.data-confirm-open: SheetOverlay {
-        compact: root.compact;
-        escaped => {
+    if root.data-confirm-open: QuestionSheet {
+        title: "Import this data?";
+        text: root.data-confirm-partial ? "Settings with pace and heart-rate zones, and " + root.data-confirm-counts + ", from " + root.data-confirm-file + "."
+            : root.data-confirm-counts + " in " + root.data-confirm-file + ".";
+        confirm-text: "Import";
+        cancel => {
             root.cancel-import();
         }
+        confirm => {
+            root.confirm-import();
+        }
 
-        Sheet {
-            title: "Import this data?";
-            text: root.data-confirm-partial ? "Settings with pace and heart-rate zones, and " + root.data-confirm-counts + ", from " + root.data-confirm-file + "."
-                : root.data-confirm-counts + " in " + root.data-confirm-file + ".";
-
-            Small {
-                text: root.data-confirm-partial ? "Your settings (with the pace and heart-rate zones) and your workouts are replaced by these. Your runs and saved devices stay as they are. Your current settings file is kept as a backup."
-                    : "Your settings and workouts are replaced by the file's. Saved devices are merged; the file's entry wins. Runs are added; runs you have stay, nothing is doubled, and beyond 500 runs the oldest go. Your current settings file is kept as a backup.";
-                color: Theme.text-secondary;
-                wrap: word-wrap;
-            }
-
-            HorizontalLayout {
-                spacing: Theme.gap;
-
-                Button {
-                    text: "Cancel";
-                    fill: true;
-                    clicked => {
-                        root.cancel-import();
-                    }
-                }
-
-                Button {
-                    text: "Import";
-                    kind: ButtonKind.primary;
-                    fill: true;
-                    clicked => {
-                        root.confirm-import();
-                    }
-                }
-            }
+        Small {
+            text: root.data-confirm-partial ? "Your settings (with the pace and heart-rate zones) and your workouts are replaced by these. Your runs and saved devices stay as they are. Your current settings file is kept as a backup."
+                : "Your settings and workouts are replaced by the file's. Saved devices are merged; the file's entry wins. Runs are added; runs you have stay, nothing is doubled, and beyond 500 runs the oldest go. Your current settings file is kept as a backup.";
+            color: Theme.text-secondary;
+            wrap: word-wrap;
         }
     }
 
-    if root.data-choose-open: SheetOverlay {
-        compact: root.compact;
-        escaped => {
-            root.cancel-import-choice();
+    if root.data-choose-open: FileChooser {
+        title: "Choose a data file";
+        text: "Newest first. Nothing is changed before you confirm.";
+        list-label: "Data files";
+        files: root.data-choose-files;
+        empty-text: root.data-choose-empty;
+        chosen(i) => {
+            root.choose-import(i);
         }
-
-        ImportChooserSheet {
-            files: root.data-choose-files;
-            empty-text: root.data-choose-empty;
-            chosen(i) => {
-                root.choose-import(i);
-            }
-            cancel => {
-                root.cancel-import-choice();
-            }
+        cancel => {
+            root.cancel-import-choice();
         }
     }
 
@@ -2039,7 +1886,6 @@ export component SettingsPage inherits Rectangle {
     property <string> licence-query;
 
     if root.licences-open: SheetOverlay {
-        compact: root.compact;
         escaped => {
             root.licences-open = false;
         }
@@ -2069,7 +1915,6 @@ export component SettingsPage inherits Rectangle {
     // ---------------------------------------------------- About, "Safety notice"
     // The notice of the first start, to read again: the same text, Close alone.
     if root.safety-open: SheetOverlay {
-        compact: root.compact;
         escaped => {
             root.safety-open = false;
         }
@@ -2088,43 +1933,23 @@ export component SettingsPage inherits Rectangle {
     }
 
     // ---------------------------------------------------- before a safety cue goes off
-    if root.mute-confirm.visible: SheetOverlay {
-        compact: root.compact;
-        escaped => {
+    if root.mute-confirm.visible: QuestionSheet {
+        title: root.mute-confirm.title;
+        text: root.mute-confirm.text;
+        cancel-text: "Keep on";
+        keep-first: true;
+        confirm-text: "Switch off";
+        danger: true;
+        cancel => {
             root.keep-cue();
         }
-
-        Sheet {
-            title: root.mute-confirm.title;
-            text: root.mute-confirm.text;
-
-            HorizontalLayout {
-                spacing: Theme.gap;
-
-                Button {
-                    text: "Keep on";
-                    kind: ButtonKind.primary;
-                    fill: true;
-                    clicked => {
-                        root.keep-cue();
-                    }
-                }
-
-                Button {
-                    text: "Switch off";
-                    kind: ButtonKind.danger;
-                    fill: true;
-                    clicked => {
-                        root.confirm-mute();
-                    }
-                }
-            }
+        confirm => {
+            root.confirm-mute();
         }
     }
 
     // ---------------------------------------------------- Pace: zone and suggestions
-    if root.pace-edit >= 0 && root.pace-edit < root.pace-zones.length: SheetOverlay {
-        compact: root.compact;
+    if root.pace-edit >= 0 && root.pace-edit < root.pace-zones.length: pace-overlay := SheetOverlay {
         escaped => {
             root.pace-edit = -1;
         }
@@ -2133,7 +1958,7 @@ export component SettingsPage inherits Rectangle {
             zone: root.pace-zones[root.pace-edit];
             unit: root.pace-unit;
             error: root.pace-error;
-            value-width: root.sheet-width - 2 * (Theme.small ? Theme.space-lg : Theme.space-2xl) - 2 * Theme.height-sm - 2 * Theme.gap;
+            value-width: pace-overlay.content-width - 2 * Theme.height-sm - 2 * Theme.gap;
             rename(t) => {
                 root.pace-zone(PaceAction.rename, root.pace-edit, 0, t);
             }
@@ -2162,7 +1987,6 @@ export component SettingsPage inherits Rectangle {
     }
 
     if root.pace-suggest-open: SheetOverlay {
-        compact: root.compact;
         escaped => {
             root.pace-suggest-open = false;
         }
@@ -2182,7 +2006,6 @@ export component SettingsPage inherits Rectangle {
     }
 
     if root.hr-suggest-open: SheetOverlay {
-        compact: root.compact;
         escaped => {
             root.hr-suggest-open = false;
         }
@@ -2204,8 +2027,7 @@ export component SettingsPage inherits Rectangle {
     // ---------------------------------------------------- quick button editor
     property <bool> quick-incline: root.quick-sheet-axis == QuickAxis.incline;
 
-    if root.quick-sheet-open: SheetOverlay {
-        compact: root.compact;
+    if root.quick-sheet-open: quick-overlay := SheetOverlay {
         escaped => {
             root.quick-sheet-open = false;
         }
@@ -2214,7 +2036,7 @@ export component SettingsPage inherits Rectangle {
             incline: root.quick-incline;
             buttons: root.quick-incline ? root.quick-inclines : root.quick-speeds;
             edit: root.quick-incline ? root.quick-incline-edit : root.quick-speed-edit;
-            sheet-width: root.sheet-width;
+            content-width: quick-overlay.content-width;
             select(i) => {
                 root.quick-select(root.quick-sheet-axis, i);
             }

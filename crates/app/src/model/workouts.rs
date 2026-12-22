@@ -14,6 +14,7 @@
 //! Methods that change the saved workouts themselves (delete, undo) return `true`; the caller
 //! then stores them. Closing or killing the app drops a draft: it is never written.
 
+use std::collections::HashSet;
 use std::num::NonZeroU16;
 use std::time::Duration;
 
@@ -28,11 +29,16 @@ use fennecpace_core::workout::target::{PaceTable, TodayOffset, resolve};
 use fennecpace_core::workout::templates::{Template, library};
 use fennecpace_core::workout::zones::ZoneRef;
 
+use crate::ext::StrExt as _;
+
 use super::editor::{self, MAX_EDITOR_STEPS};
 use super::fields::{self, MAX_NAME_CHARS};
+use super::pace_zones::set_zone_speeds;
+use super::toasts::UNDO_LIFETIME;
 use super::typed;
 use super::types::Units;
 use super::view::{self, EditorField, ProfileBar, TargetMode, WorkoutSummary, int};
+use super::workout_share::{free_name, name_key};
 
 /// Most steps of an expanded plan that are looked at for summaries and shown in lists. A repeat
 /// count can reach 65535, so the expanded list is cut here; runs are not affected.
@@ -74,6 +80,8 @@ pub fn id_key(id: WorkoutId) -> String {
 struct Deleted {
     index: usize,
     workout: Workout,
+    /// How long ago; the undo ends at [`UNDO_LIFETIME`].
+    age: Duration,
 }
 
 /// The workout being edited: a copy of the saved workout at `index`, or (`new`) a workout that
@@ -217,13 +225,7 @@ impl Catalogue {
     /// exactly as changed or unchanged as before.
     pub fn apply_zones(&mut self, speed_of: impl Fn(ZoneRef) -> Option<Speed>) {
         let apply = |workout: &mut Workout| {
-            for step in workout.steps_mut() {
-                if let Target::Zone { zone, speed } = &mut step.target
-                    && let Some(current) = speed_of(*zone)
-                {
-                    *speed = current;
-                }
-            }
+            set_zone_speeds(workout.steps_mut(), &speed_of);
         };
         self.saved.iter_mut().for_each(apply);
         self.templates
@@ -604,22 +606,13 @@ impl Catalogue {
         }
     }
 
-    /// `base`, or `base 2`, `base 3`, ...: the first name no entry has, cut to fit
-    /// [`MAX_NAME_CHARS`].
+    /// `base` cut to [`MAX_NAME_CHARS`], or the first free `base #2`, `base #3`, ...: the rule
+    /// of the import ([`free_name`]).
     fn unique_name(&self, base: &str) -> String {
-        let taken = |name: &str| self.entries().any(|e| e.workout.name == name);
-        (1..=self.len() + 1)
-            .map(|n| {
-                let suffix = if n == 1 {
-                    String::new()
-                } else {
-                    format!(" {n}")
-                };
-                let room = MAX_NAME_CHARS.saturating_sub(suffix.chars().count());
-                format!("{}{suffix}", fields::cut(base, room).trim_end())
-            })
-            .find(|name| !taken(name))
-            .unwrap_or_else(|| fields::cut(base, MAX_NAME_CHARS))
+        let taken: HashSet<String> = self.entries().map(|e| name_key(&e.workout.name)).collect();
+        free_name(&fields::cut(base, MAX_NAME_CHARS), &|name| {
+            taken.contains(&name_key(name))
+        })
     }
 
     /// A new workout (a draft, not saved) after the saved ones, selected. The templates are
@@ -718,7 +711,13 @@ impl Catalogue {
     /// selected workout that is deleted passes the selection to the entry now at its index if
     /// that is saved, else to the previous saved one, else to the first shown template, else to
     /// nothing. Another selection stays on its workout.
+    ///
+    /// Nothing is deleted while a save is written: the list stored next would lack the edit
+    /// that is on its way, and the edit would land on another workout.
     pub fn delete(&mut self, index: i32) -> bool {
+        if self.saving() {
+            return false;
+        }
         if self
             .draft
             .as_ref()
@@ -733,7 +732,11 @@ impl Catalogue {
         };
         let workout = self.saved.remove(index);
         self.rekey();
-        self.deleted = Some(Deleted { index, workout });
+        self.deleted = Some(Deleted {
+            index,
+            workout,
+            age: Duration::ZERO,
+        });
         if self
             .draft
             .as_ref()
@@ -758,9 +761,13 @@ impl Catalogue {
         true
     }
 
-    /// Restores the last deleted workout at its old place and selects it.
+    /// Restores the last deleted workout at its old place and selects it. Not while a save is
+    /// written, as for [`Self::delete`]; the undo stays on offer.
     pub fn undo_delete(&mut self) -> bool {
-        let Some(Deleted { index, workout }) = self.deleted.take() else {
+        if self.saving() {
+            return false;
+        }
+        let Some(Deleted { index, workout, .. }) = self.deleted.take() else {
             return false;
         };
         let index = index.min(self.saved.len());
@@ -773,6 +780,24 @@ impl Catalogue {
     /// Hides the undo notice.
     pub fn dismiss_undo(&mut self) {
         self.deleted = None;
+    }
+
+    /// Time passes: the undo notice goes once it is [`UNDO_LIFETIME`] old. An undo that waits
+    /// for the answer about unsaved changes, or for the save that answer started, keeps its
+    /// workout.
+    pub fn undo_tick(&mut self, elapsed: Duration) {
+        let waits = |then: Option<&Leave>| then == Some(&Leave::UndoDelete);
+        if waits(self.held.as_ref())
+            || waits(self.saving.as_ref().and_then(|saving| saving.then.as_ref()))
+        {
+            return;
+        }
+        if let Some(deleted) = &mut self.deleted {
+            deleted.age = deleted.age.saturating_add(elapsed);
+            if deleted.age >= UNDO_LIFETIME {
+                self.deleted = None;
+            }
+        }
     }
 
     /// The selected workout's draft, made from the saved workout on the first edit; `None`
@@ -938,10 +963,7 @@ impl Catalogue {
 
 /// "expected '@' at position 6" as "Expected '@' at position 6."
 fn sentence(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        format!("{}{}.", first.to_uppercase(), chars.as_str())
-    })
+    format!("{}.", text.capitalized())
 }
 
 /// The shorthand of a workout's blocks.

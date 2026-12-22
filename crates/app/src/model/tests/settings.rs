@@ -4,7 +4,7 @@ use fennecpace_core::units::Distance;
 use fennecpace_ftms::codec::control_point::Request;
 use fennecpace_sim::SimConfig;
 
-use super::{Rig, secs};
+use super::{Rig, secs, speed_writes};
 use crate::model::settings::{DEFAULT_RAMP_RATE, RAMP_RATE_RANGE, RampPreset, Settings};
 use crate::model::{AutoLapChoice, Command, Density, UiIntent};
 
@@ -17,8 +17,8 @@ fn simulator_entry_needs_the_feature_flag() {
     rig.ui(UiIntent::SetFeature("simulated-treadmill".to_owned(), true));
     assert!(rig.view().connection.simulator_enabled);
     let settings = rig.view().settings;
-    assert_eq!(settings.developer_features[0].key, "simulated-treadmill");
-    assert!(settings.developer_features[0].enabled);
+    assert_eq!(settings.developer_features[1].key, "simulated-treadmill");
+    assert!(settings.developer_features[1].enabled);
     assert!(
         settings
             .features
@@ -30,6 +30,44 @@ fn simulator_entry_needs_the_feature_flag() {
         c,
         Command::SaveSettings(s) if s.features == ["simulated-treadmill"]
     )));
+}
+
+#[test]
+fn switching_the_simulator_off_disconnects_its_treadmill_and_sensor() {
+    let mut rig = Rig::with(Settings::default(), None, SimConfig::full_control());
+    let switch = |on| UiIntent::SetFeature("simulated-treadmill".to_owned(), on);
+    rig.ui(switch(true));
+    rig.connect();
+    rig.ui(UiIntent::Connect(
+        crate::model::sensor::SIM_SENSOR_KEY.to_owned(),
+    ));
+    rig.commands.clear();
+    // Another switch leaves the links alone.
+    rig.ui(UiIntent::SetFeature("workout-sharing".to_owned(), false));
+    assert!(!rig.commands.contains(&Command::Disconnect));
+
+    rig.ui(switch(false));
+    assert!(rig.commands.contains(&Command::Disconnect));
+    assert!(rig.commands.contains(&Command::DisconnectSensor));
+    assert!(!rig.view().sim.visible, "no simulator console");
+    // Nothing is locked: a device can be connected again.
+    rig.ui(switch(true));
+    rig.commands.clear();
+    rig.ui(UiIntent::ConnectSimulator);
+    assert!(matches!(rig.commands.first(), Some(Command::Connect(_))));
+}
+
+#[test]
+fn switching_the_simulator_off_while_it_connects_ends_the_attempt() {
+    let mut rig = Rig::with(Settings::default(), None, SimConfig::full_control());
+    let switch = |on| UiIntent::SetFeature("simulated-treadmill".to_owned(), on);
+    rig.ui(switch(true));
+    // Without the driver's answer: the connect stays under way.
+    rig.app
+        .handle(crate::model::Input::Ui(UiIntent::ConnectSimulator));
+    rig.commands.clear();
+    rig.ui(switch(false));
+    assert!(rig.commands.contains(&Command::Disconnect));
 }
 
 #[test]
@@ -70,7 +108,7 @@ fn the_switch_lists_follow_each_features_stage() {
     // another stage or changing its default needs no edit of this test.
     use fennecpace_core::features::{Feature, Stage};
     let view = Rig::new(SimConfig::full_control()).view().settings;
-    let developer = [Feature::SimulatedTreadmill, Feature::RunLog];
+    let developer = [Feature::RunLog, Feature::SimulatedTreadmill];
     let keys = |list: &[crate::model::view::FeatureFlag]| {
         list.iter().map(|f| f.key.clone()).collect::<Vec<_>>()
     };
@@ -397,16 +435,6 @@ fn ramp_rate_change_is_saved_and_applied_at_once_without_a_treadmill() {
 }
 
 /// The speed targets written since `from`.
-fn speed_writes(rig: &Rig, from: usize) -> Vec<u16> {
-    rig.writes_since(from)
-        .iter()
-        .filter_map(|r| match r {
-            Request::SetTargetSpeed(v) => Some(*v),
-            _ => None,
-        })
-        .collect()
-}
-
 #[test]
 fn ramp_rate_change_mid_run_applies_to_the_next_write_without_a_jump() {
     let mut rig = Rig::connected();
@@ -416,7 +444,7 @@ fn ramp_rate_change_mid_run_applies_to_the_next_write_without_a_jump() {
     rig.ui(UiIntent::RequestSpeed(1200));
     rig.advance(secs(3));
     let at_change = rig.write_count();
-    let before = speed_writes(&rig, start);
+    let before = speed_writes(rig.writes_since(start));
     assert!(before.len() >= 2, "{before:?}");
     assert!(before.windows(2).all(|w| w[1] - w[0] <= 100), "{before:?}");
 
@@ -429,7 +457,7 @@ fn ramp_rate_change_mid_run_applies_to_the_next_write_without_a_jump() {
     assert!(view.notices.toasts.is_empty(), "nothing to announce");
     rig.advance(secs(30));
     // From the target the machine holds, in steps of at most 2.0 km/h: no jump.
-    let after = speed_writes(&rig, at_change);
+    let after = speed_writes(rig.writes_since(at_change));
     let mut from = before.last().copied().into_iter().collect::<Vec<_>>();
     from.extend(&after);
     assert!(from.windows(2).all(|w| w[1] - w[0] <= 200), "{from:?}");
@@ -449,7 +477,7 @@ fn ramp_rate_change_survives_a_reconnect() {
     let before = rig.write_count();
     rig.ui(UiIntent::RequestSpeed(1200));
     rig.advance(secs(30));
-    let speeds = speed_writes(&rig, before);
+    let speeds = speed_writes(rig.writes_since(before));
     assert!(speeds.windows(2).all(|w| w[1] - w[0] <= 200), "{speeds:?}");
     assert!(speeds.windows(2).any(|w| w[1] - w[0] > 100), "{speeds:?}");
     assert_eq!(speeds.last(), Some(&1200));
@@ -529,14 +557,14 @@ fn gentle_stop_speed_steps_to_both_limits_and_holds_there() {
     rig.ui(UiIntent::ChangeGentleStopSpeed(i32::MIN));
     let view = rig.view().settings;
     assert_eq!(view.gentle_stop_speed, 100);
-    assert!(!view.gentle_stop_can_lower && view.gentle_stop_can_raise);
+    assert!(!view.gentle_stop_room.lower && view.gentle_stop_room.raise);
     let saves = rig.commands.len();
     rig.ui(UiIntent::ChangeGentleStopSpeed(-50));
     assert_eq!(rig.commands.len(), saves, "nothing stored at the limit");
     rig.ui(UiIntent::ChangeGentleStopSpeed(i32::MAX));
     let view = rig.view().settings;
     assert_eq!(view.gentle_stop_speed, 600);
-    assert!(view.gentle_stop_can_lower && !view.gentle_stop_can_raise);
+    assert!(view.gentle_stop_room.lower && !view.gentle_stop_room.raise);
     assert!(rig.commands.iter().any(|c| matches!(
         c,
         Command::SaveSettings(s) if s.gentle_stop_speed == 600
@@ -629,8 +657,8 @@ fn custom_ramp_rate_accepts_both_limits_and_holds_there() {
     rig.ui(UiIntent::ChangeRampRate(-10));
     let view = rig.view().settings;
     assert_eq!(view.ramp_rate, 10, "0.1 km/h per second is accepted");
-    assert!(!view.ramp_can_lower);
-    assert!(view.ramp_can_raise);
+    assert!(!view.ramp_room.lower);
+    assert!(view.ramp_room.raise);
     let saves = rig.commands.len();
     rig.ui(UiIntent::ChangeRampRate(-10));
     rig.ui(UiIntent::ChangeRampRate(i32::MIN));
@@ -639,7 +667,7 @@ fn custom_ramp_rate_accepts_both_limits_and_holds_there() {
     rig.ui(UiIntent::ChangeRampRate(i32::MAX));
     let view = rig.view().settings;
     assert_eq!(view.ramp_rate, 300, "3.0 km/h per second is accepted");
-    assert!(!view.ramp_can_raise);
+    assert!(!view.ramp_room.raise);
     rig.ui(UiIntent::ChangeRampRate(10));
     assert_eq!(rig.view().settings.ramp_rate, 300, "3.1 is clamped to 3.0");
     assert_eq!(rig.view().run.ramp_rate, 300);
@@ -774,14 +802,14 @@ fn custom_lap_distance_steps_to_both_limits_and_holds_there() {
     rig.ui(UiIntent::ChangeCustomLap(i32::MIN));
     let view = rig.view().settings;
     assert_eq!(view.auto_lap_custom_m, 100);
-    assert!(!view.auto_lap_can_lower && view.auto_lap_can_raise);
+    assert!(!view.auto_lap_room.lower && view.auto_lap_room.raise);
     let saves = rig.commands.len();
     rig.ui(UiIntent::ChangeCustomLap(-100));
     assert_eq!(rig.commands.len(), saves, "nothing stored at the limit");
     rig.ui(UiIntent::ChangeCustomLap(i32::MAX));
     let view = rig.view().settings;
     assert_eq!(view.auto_lap_custom_m, 100_000);
-    assert!(view.auto_lap_can_lower && !view.auto_lap_can_raise);
+    assert!(view.auto_lap_room.lower && !view.auto_lap_room.raise);
 }
 
 #[test]
@@ -803,4 +831,41 @@ fn a_typed_custom_lap_distance_lands_on_ten_metres_and_in_range() {
         ));
         assert_eq!(rig.view().settings.auto_lap_custom_m, metres, "{text}");
     }
+}
+
+#[test]
+fn the_steppers_of_the_limits_stop_at_the_ends_of_their_ranges() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::ChangeCapSpeed(i32::MAX));
+    rig.ui(UiIntent::ChangeCapIncline(i32::MIN));
+    let view = rig.view().settings;
+    assert!(view.cap_speed_room.lower && !view.cap_speed_room.raise);
+    assert!(!view.cap_incline_room.lower && view.cap_incline_room.raise);
+    // No threshold set: either button gives it a first value.
+    assert_eq!(view.threshold_hr, 0);
+    assert!(view.threshold_hr_room.lower && view.threshold_hr_room.raise);
+}
+
+#[test]
+fn the_maximum_heart_rate_stops_at_the_low_of_a_custom_zone_five() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::ChangeHrZoneUpper(4, -1));
+    rig.ui(UiIntent::ChangeHrMax(i32::MIN));
+    let view = rig.view().settings;
+    assert!(!view.hr_max_room.lower && view.hr_max_room.raise);
+}
+
+#[test]
+fn a_speed_typed_with_its_unit_is_read_in_that_unit() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    let mut typed = |text: &str| {
+        rig.ui(UiIntent::TypeValue(
+            crate::model::typed::Target::CapSpeed,
+            text.to_owned(),
+        ));
+        rig.view().settings.cap_speed
+    };
+    assert_eq!(typed("10 mph"), 1600);
+    assert_eq!(typed("16 km/h"), 1600);
+    assert_eq!(typed("12"), 1200);
 }

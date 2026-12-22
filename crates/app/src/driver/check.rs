@@ -15,6 +15,7 @@ use fennecpace_scan::abort::Abort;
 use fennecpace_scan::inspect::{
     DEFAULT_RESPONSE_TIMEOUT, InspectOptions, PACKET_LOG_LIMIT, Stage, inspect_read_only,
 };
+use fennecpace_scan::link;
 use fennecpace_scan::report::{AdapterEntry, Report, Settings, StepError, Tool};
 use fennecpace_scan::sim::{self, Profile, SimTransport};
 use fennecpace_scan::verdict::Facts;
@@ -23,16 +24,13 @@ use fennecpace_sim::{SimConfig, SimulatedTreadmill};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::Event;
+use crate::ext::DurationExt as _;
 use crate::model::Input;
 use crate::model::check::{CheckDone, LISTEN};
 
 /// How long a Bluetooth connect is retried after: the app's own link to the same device may
 /// still be closing when the check starts.
 const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
-
-fn millis(duration: std::time::Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-}
 
 /// An empty report of this app for a check that starts now.
 #[must_use]
@@ -46,9 +44,9 @@ pub fn new_report(profile: Option<Profile>) -> Report {
             simulator_profile: profile.map(|p| p.name().to_owned()),
             control: false,
             settings: Settings {
-                scan_ms: millis(super::ble::SCAN_TIME),
-                listen_ms: millis(LISTEN),
-                response_timeout_ms: millis(DEFAULT_RESPONSE_TIMEOUT),
+                scan_ms: super::ble::SCAN_TIME.whole_millis(),
+                listen_ms: LISTEN.whole_millis(),
+                response_timeout_ms: DEFAULT_RESPONSE_TIMEOUT.whole_millis(),
                 device_filter: None,
                 adapter_filter: None,
             },
@@ -178,7 +176,7 @@ pub(super) async fn run_bluetooth(
         report.errors.push(StepError::new("mtu", reason));
     }
     let mut stage = stage_sender(generation, &events);
-    let done = inspect(
+    let mut done = inspect(
         &mut connection.transport,
         &connection.gatt,
         report,
@@ -186,47 +184,10 @@ pub(super) async fn run_bluetooth(
         &mut stage,
     )
     .await;
-    let mut done = done;
-    link_notes(&connection.transport, &mut done.report);
-    done.report.link_trace = trace_lines(mark);
+    let notes = link::notes(&connection.transport);
+    done.report.errors.extend(notes);
+    done.report.link_trace = link::trace_lines(mark);
     send(Input::CheckDone(Box::new(done)));
-}
-
-/// Most lines of the Bluetooth trace in one report: a check is a few dozen steps, so this only
-/// bounds the file when something loops.
-const TRACE_LINES: usize = 500;
-
-/// The Bluetooth trace since `mark` for the report: addresses removed, at most [`TRACE_LINES`]
-/// lines, the newest kept (the end of a link is what a report is read for).
-fn trace_lines(mark: u64) -> Vec<String> {
-    let lines = fennecpace_ble::trace::lines(&fennecpace_ble::trace::since(mark));
-    let skipped = lines.len().saturating_sub(TRACE_LINES);
-    let mut kept: Vec<String> = Vec::new();
-    if skipped > 0 {
-        kept.push(format!("({skipped} earlier line(s) left out)"));
-    }
-    kept.extend(
-        lines
-            .iter()
-            .skip(skipped)
-            .map(|line| fennecpace_scan::runlog::scrub(line)),
-    );
-    kept
-}
-
-/// Adds what the transport knows about the link's end to the report: without it a report says
-/// only that the link was gone.
-fn link_notes(transport: &fennecpace_ble::BleTransport, report: &mut Report) {
-    if let Some(why) = transport.link_end() {
-        report.errors.push(StepError::new("link ended", why));
-    }
-    let stale = transport.stale_disconnect_events();
-    if stale > 0 {
-        report.errors.push(StepError::new(
-            "link",
-            format!("ignored {stale} disconnect event(s) of an earlier link; the link was up"),
-        ));
-    }
 }
 
 #[cfg(test)]

@@ -13,47 +13,20 @@
     reason = "test code: a failed expectation is a failed test"
 )]
 
+mod support;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use fennecpace::ui::{AppWindow, Nav, Page, PhoneTransfer, Theme, TransferSend};
-use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use i_slint_backend_testing::AccessibleRole;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, WindowAdapter};
-use slint::{ComponentHandle, LogicalPosition, LogicalSize, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, LogicalSize, ModelRc, SharedString, VecModel};
+use support::render::{Headless, settle};
+use support::{all, at, one};
 
 /// A small phone, a phone held upright and a desktop window.
 const SIZES: [(u32, u32, bool); 3] = [(360, 640, true), (360, 900, true), (1545, 1100, false)];
-
-struct Headless(Rc<MinimalSoftwareWindow>);
-
-impl Platform for Headless {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(Rc::clone(&self.0) as Rc<dyn WindowAdapter>)
-    }
-}
-
-fn settle() {
-    for _ in 0..3 {
-        slint::platform::update_timers_and_animations();
-    }
-}
-
-fn found(app: &AppWindow, label: &str, role: AccessibleRole) -> Vec<ElementHandle> {
-    ElementHandle::find_by_accessible_label(app, label)
-        .filter(|e| e.accessible_role() == Some(role))
-        .collect()
-}
-
-fn one(app: &AppWindow, label: &str, role: AccessibleRole) -> ElementHandle {
-    let mut all = found(app, label, role);
-    assert_eq!(all.len(), 1, "{label:?}: {} found", all.len());
-    all.remove(0)
-}
-
-fn at(element: &ElementHandle) -> (LogicalPosition, LogicalSize) {
-    (element.absolute_position(), element.size())
-}
 
 /// One state of the choice: what the model would set.
 struct State {
@@ -64,7 +37,21 @@ struct State {
     can_make: bool,
 }
 
-const STATES: [State; 4] = [
+const STATES: [State; 6] = [
+    State {
+        name: "everything, no workouts",
+        workouts_only: false,
+        workouts: 0,
+        picked: false,
+        can_make: true,
+    },
+    State {
+        name: "no workouts",
+        workouts_only: true,
+        workouts: 0,
+        picked: false,
+        can_make: false,
+    },
     State {
         name: "everything",
         workouts_only: false,
@@ -132,9 +119,8 @@ fn the_choice_keeps_its_controls_in_place_and_reaches_the_model() {
         app.window()
             .set_size(LogicalSize::new(width as f32, height as f32));
 
-        let mut choice_at = None;
-        let mut close_at = None;
-        let mut make_at = None;
+        // The sheet is as high as its list needs: one place for each number of workouts.
+        let mut places = std::collections::HashMap::new();
         for state in &STATES {
             transfer.set_send(TransferSend::Choose);
             transfer.set_send_workouts_only(state.workouts_only);
@@ -156,30 +142,50 @@ fn the_choice_keeps_its_controls_in_place_and_reaches_the_model() {
             let choice = one(&app, "What to send", AccessibleRole::RadioGroup);
             let close = one(&app, "Close", AccessibleRole::Button);
             let make = one(&app, "Show codes", AccessibleRole::Button);
-            assert_eq!(*choice_at.get_or_insert(at(&choice)), at(&choice), "{here}");
-            assert_eq!(*close_at.get_or_insert(at(&close)), at(&close), "{here}");
-            assert_eq!(*make_at.get_or_insert(at(&make)), at(&make), "{here}");
+            let now = (at(&choice), at(&close), at(&make));
+            assert_eq!(*places.entry(state.workouts).or_insert(now), now, "{here}");
             assert_eq!(make.accessible_enabled(), Some(state.can_make), "{here}");
             let (pos, size) = at(&make);
             assert!(
                 pos.y + size.height <= height as f32 && pos.y >= 0.0,
                 "{here}: Show codes in the window at {pos:?}"
             );
-            let ticks = found(&app, "Send Workout 1", AccessibleRole::Checkbox);
+            let ticks = all(&app, "Send Workout 1", AccessibleRole::Checkbox);
             if state.workouts_only {
-                assert_eq!(ticks.len(), 1, "{here}");
+                assert_eq!(ticks.len(), state.workouts.min(1), "{here}");
+            }
+            if state.workouts_only && state.workouts > 0 {
                 assert_eq!(ticks[0].accessible_checked(), Some(state.picked), "{here}");
             } else {
-                assert!(ticks.is_empty(), "{here}: no list for everything");
+                assert!(ticks.is_empty(), "{here}: no list");
+                assert!(
+                    all(&app, "None", AccessibleRole::Button).is_empty(),
+                    "{here}"
+                );
             }
             if state.workouts == 40 && state.workouts_only {
                 // The list scrolls in its box: the last workout is not laid out in view.
-                let last = found(&app, "Send Workout 40", AccessibleRole::Checkbox);
+                let last = all(&app, "Send Workout 40", AccessibleRole::Checkbox);
                 assert!(
                     last.iter().all(|e| e.absolute_position().y > pos.y),
                     "{here}: the last workout sits under Show codes or is not made"
                 );
             }
+        }
+
+        let from_choice_to_buttons = |workouts: usize| {
+            let (choice, _, make) = places[&workouts];
+            make.0.y - choice.0.y
+        };
+        assert!(
+            from_choice_to_buttons(0) <= from_choice_to_buttons(40),
+            "{width}x{height}"
+        );
+        if !phone {
+            assert!(
+                from_choice_to_buttons(0) < from_choice_to_buttons(40) / 2.0,
+                "{width}x{height}: no room is kept for a list that is not there"
+            );
         }
 
         // Workouts only, all ticked: a tick, "None", "All" and "Show codes" reach the model.
@@ -217,5 +223,5 @@ fn the_choice_keeps_its_controls_in_place_and_reaches_the_model() {
     assert_eq!(*asked.borrow(), ["library"]);
     transfer.set_send_offered(false);
     settle();
-    assert!(found(&app, "Send to another device", AccessibleRole::Button).is_empty());
+    assert!(all(&app, "Send to another device", AccessibleRole::Button).is_empty());
 }

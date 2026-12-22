@@ -8,6 +8,7 @@ use fennecpace_sim::SimConfig;
 
 use super::Rig;
 use crate::model::settings::Settings;
+use crate::model::toasts::UNDO_LIFETIME;
 use crate::model::types::Units;
 use crate::model::view::{self, EditorField, EditorRowKind, RunMode, TargetMode};
 use crate::model::workouts::NAME_REQUIRED;
@@ -216,7 +217,7 @@ fn new_workouts_get_unique_names_and_one_default_step() {
     rig.ui(UiIntent::NewWorkout);
     let view = rig.view().workouts;
     assert_eq!(view.workouts[0].name, "New workout");
-    assert_eq!(view.workouts[1].name, "New workout 2");
+    assert_eq!(view.workouts[1].name, "New workout #2");
     assert_eq!(view.selected_index, 1);
     assert_eq!(view.editor_rows.len(), 1);
     let row = &view.editor_rows[0];
@@ -242,7 +243,7 @@ fn duplicate_copies_a_template_under_its_name_and_hides_the_templates() {
     let view = rig.view().workouts;
     assert_eq!(view.workouts.len(), 2);
     assert_eq!(view.workouts[0].name, "5 × 1 km");
-    assert_eq!(view.workouts[1].name, "5 × 1 km 2");
+    assert_eq!(view.workouts[1].name, "5 × 1 km #2");
     assert_eq!(view.selected_index, 1);
     assert!(!view.selected_builtin);
     rig.ui(UiIntent::SaveWorkout);
@@ -325,6 +326,23 @@ fn a_new_delete_replaces_the_undo_and_dismiss_clears_it() {
     assert_eq!(names(&rig), ["B"]);
     rig.ui(UiIntent::DeleteWorkout(0));
     rig.ui(UiIntent::DismissUndo);
+    assert_eq!(rig.view().workouts.undo_text, "");
+    rig.ui(UiIntent::UndoDelete);
+    assert!(names(&rig).is_empty());
+}
+
+#[test]
+fn the_undo_of_a_deleted_workout_goes_by_itself() {
+    let mut rig = rig_with(vec![saved(0x100, "A"), saved(0x101, "B")]);
+    let short = Duration::from_millis(100);
+    rig.ui(UiIntent::DeleteWorkout(0));
+    rig.advance(UNDO_LIFETIME.saturating_sub(short));
+    assert_eq!(rig.view().workouts.undo_text, "Deleted “A”");
+    // The next delete starts its own time.
+    rig.ui(UiIntent::DeleteWorkout(0));
+    rig.advance(UNDO_LIFETIME.saturating_sub(short));
+    assert_eq!(rig.view().workouts.undo_text, "Deleted “B”");
+    rig.advance(short);
     assert_eq!(rig.view().workouts.undo_text, "");
     rig.ui(UiIntent::UndoDelete);
     assert!(names(&rig).is_empty());

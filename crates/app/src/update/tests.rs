@@ -118,15 +118,7 @@ fn serve(stream: TcpStream, routes: &[(String, Answer)]) {
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "fennecpace-update-io-{tag}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("dir");
-    dir
+    crate::test_dir::temp_dir(&format!("update-io-{tag}"))
 }
 
 const NAME: &str = "fennecpace-0.7.2-linux-x86_64.tar.gz";
@@ -516,11 +508,7 @@ fn only_the_checked_download_is_applied_and_only_unchanged() {
         server.policy(),
     )
     .trusting(keys());
-    let last = |effect: Effect| {
-        let reports = std::cell::RefCell::new(Vec::new());
-        updates.perform(effect, &|report| reports.borrow_mut().push(report));
-        reports.into_inner().pop().expect("a report")
-    };
+    let last = |effect: Effect| updates.perform(effect, &|_| {});
     let apply = |staged: &Path| {
         last(Effect::Apply {
             staged: staged.to_path_buf(),
@@ -556,6 +544,46 @@ fn only_the_checked_download_is_applied_and_only_unchanged() {
     assert_eq!(apply(&staged), Report::Applied(Ok(())));
     assert_eq!(count(), 1);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An installer that breaks down.
+#[derive(Debug)]
+struct Breaks;
+
+impl Installer for Breaks {
+    fn kind(&self) -> fennecpace_update::Kind {
+        fennecpace_update::Kind::ReadOnly
+    }
+
+    fn staging(&self) -> Option<PathBuf> {
+        None
+    }
+
+    fn apply(&self, _: &Path, _: &str, _: &str) -> Result<(), Failure> {
+        panic!("on purpose")
+    }
+
+    fn open_page(&self, _: &str) -> Result<(), String> {
+        panic!("on purpose")
+    }
+
+    fn restart(&self) -> Result<(), String> {
+        panic!("on purpose")
+    }
+}
+
+#[test]
+fn an_installer_that_panics_still_reports_a_failure() {
+    let updates = Updates::with_policy(Arc::new(Breaks), Policy::default());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let report = move |report| {
+        let _ = tx.send(report);
+    };
+    let last = || rx.recv_timeout(Duration::from_secs(10)).expect("a report");
+    updates.spawn(Effect::Restart, report.clone());
+    assert!(matches!(last(), Report::Restarted(Err(_))));
+    updates.open_discord(report);
+    assert!(matches!(last(), Report::PageFailed(_)));
 }
 
 #[test]

@@ -160,13 +160,7 @@ mod tests {
 
     #[test]
     fn the_voice_folders_notice_wins_and_the_built_in_one_is_the_fallback() {
-        let dir = std::env::temp_dir().join(format!(
-            "fennecpace-licences-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
+        let dir = crate::test_dir::temp_dir("licences");
         let empty = dir.join("empty");
         let full = dir.join("full");
         std::fs::create_dir_all(&empty).expect("dir");

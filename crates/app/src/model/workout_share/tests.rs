@@ -144,7 +144,7 @@ fn a_typed_name_that_is_taken_or_empty_blocks_the_import() {
     assert!(share.can_confirm(&saved));
     share.rename(0, "   ".to_owned());
     let view = share.view(true, &[], &ctx(&saved));
-    assert_eq!(view.rows[0].name_note, NAME_EMPTY);
+    assert_eq!(view.rows[0].name_note, NAME_REQUIRED);
     assert!(!view.can_confirm);
     share.rename(0, "y".repeat(MAX_NAME_CHARS + 1));
     assert!(!share.can_confirm(&saved));
@@ -237,6 +237,25 @@ fn a_workout_above_the_limits_is_noted_and_not_changed() {
     roomy.caps = UserCaps::new(Speed::from_centi_kmh(2500), Incline::from_deci_percent(100));
     assert_eq!(slow.view(true, &[], &roomy).rows[0].note, "");
     slow.cancel();
+}
+
+#[test]
+fn the_note_names_the_lower_of_the_two_limits() {
+    let fast = WorkoutFile {
+        workouts: vec![Incoming {
+            name: "Fast".to_owned(),
+            blocks: Ok(blocks(2400)),
+        }],
+    };
+    // Above the user's limit of 12 km/h and above the machine's maximum of 10 km/h: the belt
+    // stops at the machine's.
+    let mut both = ctx(&[]);
+    both.machine.speed_max = Some(1000);
+    let view = review(fast, &[]).view(true, &[], &both);
+    assert_eq!(
+        view.rows[0].note,
+        "Goes up to 24.0 km/h. Your treadmill goes up to 10.0 km/h: the belt stops rising there."
+    );
 }
 
 #[test]

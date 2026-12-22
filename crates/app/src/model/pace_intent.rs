@@ -17,11 +17,15 @@ use std::borrow::Cow;
 use fennecpace_core::features::Feature;
 use fennecpace_core::workout::model::{StepRef, Target};
 
-use super::pace_zones::PaceZones;
+use super::pace_zones::{PaceZones, THRESHOLD_HR_RANGE, threshold_pace_refused};
+use super::typed::{Scale, stepper_value};
 use super::types::PaceAction;
 use super::view::HrSuggestion;
 use super::zones::ZONE_NAMES;
 use super::{App, fields};
+
+/// Said when a zone cannot be deleted just now.
+const WORKOUTS_BUSY: &str = "A workout is being saved. Try again in a moment.";
 
 impl App {
     /// The pace zones in force: the user's, or the default table while the feature is off.
@@ -85,6 +89,11 @@ impl App {
             PaceAction::Add => {
                 zones.add();
             }
+            // The workouts of the zone are stored again, and they would lack an edit that is
+            // being written.
+            PaceAction::Delete if self.catalogue.saving() => {
+                WORKOUTS_BUSY.clone_into(&mut self.pace_error);
+            }
             PaceAction::Delete => deleted = zones.delete(at),
             PaceAction::ThresholdPaceStep => zones.change_threshold_pace(steps, units),
             PaceAction::ThresholdPaceTyped if text.trim().is_empty() => {
@@ -92,8 +101,8 @@ impl App {
             }
             PaceAction::ThresholdPaceTyped => match fields::parse_pace(text, units) {
                 Ok(pace) => {
-                    if let Err(refused) = zones.set_threshold_pace(Some(pace)) {
-                        refused.clone_into(&mut self.pace_error);
+                    if zones.set_threshold_pace(Some(pace)).is_err() {
+                        self.pace_error = threshold_pace_refused(units);
                     }
                 }
                 Err(message) => self.pace_error = message,
@@ -103,11 +112,13 @@ impl App {
             }
             PaceAction::ThresholdHrStep => zones.change_threshold_hr(steps),
             PaceAction::ThresholdHrTyped => {
-                let digits = text.trim();
-                if digits.is_empty() {
+                let (low, high) = THRESHOLD_HR_RANGE;
+                if text.trim().is_empty() {
                     zones.set_threshold_hr(None);
-                } else if let Ok(bpm) = digits.parse::<i64>() {
-                    zones.set_threshold_hr(Some(bpm));
+                } else if let Some(bpm) =
+                    stepper_value(text, Scale::ONE, 1, i32::from(low), i32::from(high))
+                {
+                    zones.set_threshold_hr(Some(i64::from(bpm)));
                 }
             }
             PaceAction::ThresholdHrClear => zones.set_threshold_hr(None),

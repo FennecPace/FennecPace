@@ -37,12 +37,12 @@
 //! overwritten this session.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use fennecpace_core::session::UnixMillis;
 use serde::{Deserialize, Serialize};
 
-use super::{Unread, read_text, write_atomic};
+use super::{check_version, load_with, write_atomic};
 use crate::model::saved::Learned;
 use crate::model::saved::{SavedDevice, SavedDevices};
 use crate::model::steering::{ControlFacts, way_name, way_of};
@@ -55,34 +55,8 @@ pub const FILE_NAME: &str = "devices.json";
 /// The format this version writes and reads.
 pub const FORMAT_VERSION: u32 = 1;
 
-/// What loading found.
-#[derive(Debug)]
-pub enum Loaded {
-    /// The file was read.
-    Read(SavedDevices),
-    /// There is no file yet: no saved devices.
-    Missing,
-    /// The file could not be parsed: no saved devices. It was moved to `backup`, or, if
-    /// `backup` is `None`, it could not be moved and must not be overwritten.
-    Corrupt {
-        /// Why.
-        error: String,
-        /// Where the original now is.
-        backup: Option<PathBuf>,
-    },
-    /// The file is from a newer version: not loaded, and must not be overwritten.
-    Newer {
-        /// The version found.
-        version: u64,
-    },
-    /// The file exists but could not be read: must not be overwritten.
-    Unreadable(io::Error),
-}
-
-#[derive(Deserialize)]
-struct Envelope {
-    version: u64,
-}
+/// What loading found; without a file there are no saved devices.
+pub type Loaded = super::Loaded<SavedDevices>;
 
 #[derive(Serialize, Deserialize)]
 struct FileDto {
@@ -276,12 +250,8 @@ pub fn to_text(devices: &[SavedDevice]) -> Result<String, serde_json::Error> {
 
 /// Parses the file's text. `Ok(Err(version))`: a newer format.
 pub(crate) fn from_text(text: &str) -> Result<Result<SavedDevices, u64>, String> {
-    let envelope: Envelope = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    if envelope.version > u64::from(FORMAT_VERSION) {
-        return Ok(Err(envelope.version));
-    }
-    if envelope.version < u64::from(FORMAT_VERSION) {
-        return Err(format!("unknown version {}", envelope.version));
+    if let Err(newer) = check_version(text, FORMAT_VERSION, FORMAT_VERSION)? {
+        return Ok(Err(newer));
     }
     let file: FileDto = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let list = file
@@ -309,25 +279,7 @@ pub(crate) fn from_text(text: &str) -> Result<Result<SavedDevices, u64>, String>
 /// Reads and parses the file at `path`; moves a corrupt one aside.
 #[must_use]
 pub fn load(path: &Path) -> Loaded {
-    let text = match read_text(path) {
-        Ok(text) => text,
-        Err(unread) => return unread.into(),
-    };
-    match from_text(&text) {
-        Ok(Ok(devices)) => Loaded::Read(devices),
-        Ok(Err(version)) => Loaded::Newer { version },
-        Err(error) => Unread::corrupt(path, error).into(),
-    }
-}
-
-impl From<Unread> for Loaded {
-    fn from(unread: Unread) -> Self {
-        match unread {
-            Unread::Missing => Self::Missing,
-            Unread::Corrupt { error, backup } => Self::Corrupt { error, backup },
-            Unread::Unreadable(e) => Self::Unreadable(e),
-        }
-    }
+    load_with(path, from_text)
 }
 
 /// Writes the devices: temporary file, then rename.

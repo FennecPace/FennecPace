@@ -30,10 +30,7 @@ impl Place {
     /// either.
     #[must_use]
     pub fn from_env() -> Option<Self> {
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .filter(|dir| dir.is_absolute());
-        let dir = runtime.or_else(|| {
+        let dir = crate::ext::env_path("XDG_RUNTIME_DIR").or_else(|| {
             crate::persist::settings_path()?
                 .parent()
                 .map(Path::to_path_buf)

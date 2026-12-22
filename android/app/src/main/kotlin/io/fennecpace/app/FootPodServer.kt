@@ -426,6 +426,8 @@ object FootPodServer {
         seen.clear()
         notesLeft = MAX_NOTES_PER_START
         hintGiven = false
+        distanceOffset = 0L
+        lastTotal = 0L
         this.context = context
         try {
             val manager = context.getSystemService(BluetoothManager::class.java)
@@ -457,10 +459,17 @@ object FootPodServer {
                     }
                 }
             }
-        } catch (e: SecurityException) {
+        } catch (e: RuntimeException) {
+            gaveUp(e)
+        }
+    }
+
+    /** A call into the system's Bluetooth threw, for example because it was just switched off. */
+    private fun gaveUp(e: RuntimeException) {
+        if (e is SecurityException) {
             stopNow()
             report(STATE_PERMISSION_REFUSED, "")
-        } catch (e: RuntimeException) {
+        } else {
             failed(e.message ?: e.javaClass.simpleName)
         }
     }
@@ -759,7 +768,11 @@ object FootPodServer {
         advertisedWithName = withName
         note("advertising requested (name in scan response: ${yesNo(withName)})")
         val response = AdvertiseData.Builder().setIncludeDeviceName(withName).build()
-        le.startAdvertising(settings, data, response, advertiseCallback)
+        try {
+            le.startAdvertising(settings, data, response, advertiseCallback)
+        } catch (e: RuntimeException) {
+            gaveUp(e)
+        }
     }
 
     private val advertiseCallback = object : AdvertiseCallback() {
@@ -934,8 +947,12 @@ object FootPodServer {
                     RSC_SERVICE -> {
                         measurementCharacteristic = service.getCharacteristic(RSC_MEASUREMENT)
                         controlPointCharacteristic = service.getCharacteristic(SC_CONTROL_POINT)
-                        if (!open.addService(deviceInformation())) {
-                            failed("the device information could not be added")
+                        try {
+                            if (!open.addService(deviceInformation())) {
+                                failed("the device information could not be added")
+                            }
+                        } catch (e: RuntimeException) {
+                            gaveUp(e)
                         }
                     }
                     DEVICE_INFORMATION -> advertise()

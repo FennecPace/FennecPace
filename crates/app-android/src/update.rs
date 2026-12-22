@@ -17,26 +17,17 @@ use fennecpace::update::Installer;
 use fennecpace_update::Kind;
 use fennecpace_update::asset::{self, Facts, Os};
 use fennecpace_update::checker::Failure;
-use jni::objects::JValue;
-use jni::{jni_sig, jni_str};
+use jni::jni_str;
 use slint::android::AndroidApp;
 
-use crate::activity::call_activity;
+use crate::activity::Activity;
 
 /// Hands a checked APK to the system installer.
+#[derive(Debug)]
 pub struct ApkInstaller {
-    app: AndroidApp,
+    activity: Activity,
     staging: Option<PathBuf>,
     kind: Kind,
-}
-
-impl std::fmt::Debug for ApkInstaller {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ApkInstaller")
-            .field("staging", &self.staging)
-            .field("kind", &self.kind)
-            .finish_non_exhaustive()
-    }
 }
 
 impl ApkInstaller {
@@ -56,26 +47,12 @@ impl ApkInstaller {
             uninstaller: false,
             writable: true,
         });
-        Self { app, staging, kind }
+        Self {
+            activity: Activity(app),
+            staging,
+            kind,
+        }
     }
-}
-
-/// Calls `MainActivity.<method>(String)` with `text`. Runs on an updater thread.
-fn call_with_string(app: &AndroidApp, method: &'static str, text: &str) -> jni::errors::Result<()> {
-    call_activity(app, |env, activity| {
-        let text = env.new_string(text)?;
-        let name = match method {
-            "installUpdate" => jni_str!("installUpdate"),
-            _ => jni_str!("openUrl"),
-        };
-        env.call_method(
-            activity,
-            name,
-            jni_sig!("(Ljava/lang/String;)V"),
-            &[JValue::Object(&text)],
-        )?;
-        Ok(())
-    })
 }
 
 impl Installer for ApkInstaller {
@@ -92,11 +69,15 @@ impl Installer for ApkInstaller {
             return Err(Failure::Failed);
         }
         let path = staged.to_str().ok_or(Failure::Failed)?;
-        call_with_string(&self.app, "installUpdate", path).map_err(|_| Failure::Failed)
+        self.activity
+            .call_with_text(jni_str!("installUpdate"), path)
+            .map_err(|_| Failure::Failed)
     }
 
     fn open_page(&self, url: &str) -> Result<(), String> {
-        call_with_string(&self.app, "openUrl", url).map_err(|e| e.to_string())
+        self.activity
+            .call_with_text(jni_str!("openUrl"), url)
+            .map_err(|e| e.to_string())
     }
 
     fn restart(&self) -> Result<(), String> {

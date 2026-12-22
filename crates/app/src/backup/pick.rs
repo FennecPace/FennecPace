@@ -48,6 +48,34 @@ pub enum Picked {
     Unavailable(String),
 }
 
+impl Picked {
+    /// What `read` makes of the picked file. `None`: the pick was cancelled. A copy made for
+    /// the pick is removed, read or not.
+    ///
+    /// # Errors
+    ///
+    /// No file was picked (the picker's reason), or `read` refused it: "`name` cannot be
+    /// imported: why".
+    pub fn read<T>(
+        self,
+        read: impl FnOnce(&PickedFile) -> Result<T, String>,
+    ) -> Option<Result<T, String>> {
+        let file = match self {
+            Self::Cancelled => return None,
+            Self::Failed(why) => return Some(Err(why)),
+            Self::Unavailable(why) => {
+                return Some(Err(format!("No file dialog could be opened: {why}")));
+            }
+            Self::File(file) => file,
+        };
+        let result = read(&file);
+        if file.copy {
+            let _ = fs::remove_file(&file.path);
+        }
+        Some(result.map_err(|why| format!("{} cannot be imported: {why}", file.name)))
+    }
+}
+
 /// Called exactly once with the outcome of a pick, on any thread.
 pub type PickDone = Box<dyn FnOnce(Picked) + Send>;
 
@@ -182,32 +210,22 @@ impl SystemDialog {
     }
 }
 
+/// Opens `dialog` on a thread of its own.
+fn ask(dialog: OpenDialog, done: PickDone) {
+    crate::background::on_own_thread("fennecpace-open-dialog", dialog, done, Picked::Unavailable);
+}
+
 impl ImportPicker for SystemDialog {
     fn pick(&self, done: PickDone) {
-        crate::export::on_own_thread(
-            "fennecpace-open-dialog",
-            self.open,
-            done,
-            Picked::Unavailable,
-        );
+        ask(self.open, done);
     }
 
     fn pick_workouts(&self, done: PickDone) {
-        crate::export::on_own_thread(
-            "fennecpace-open-dialog",
-            self.open_workouts,
-            done,
-            Picked::Unavailable,
-        );
+        ask(self.open_workouts, done);
     }
 
     fn pick_runs(&self, done: PickDone) {
-        crate::export::on_own_thread(
-            "fennecpace-open-dialog",
-            self.open_runs,
-            done,
-            Picked::Unavailable,
-        );
+        ask(self.open_runs, done);
     }
 
     fn hint(&self) -> String {
@@ -228,21 +246,10 @@ impl ImportPicker for SystemDialog {
 /// [`super::parse`]: "`name` cannot be imported: why".
 #[must_use]
 pub fn open(picked: Picked, max_bytes: u64) -> Option<Result<(String, DataFile), String>> {
-    let file = match picked {
-        Picked::Cancelled => return None,
-        Picked::Failed(why) => return Some(Err(why)),
-        Picked::Unavailable(why) => {
-            return Some(Err(format!("No file dialog could be opened: {why}")));
-        }
-        Picked::File(file) => file,
-    };
-    let result = super::read_at_most(&file.path, max_bytes);
-    if file.copy {
-        let _ = fs::remove_file(&file.path);
-    }
-    Some(
-        result
-            .map(|data| (file.name.clone(), data))
-            .map_err(|why| format!("{} cannot be imported: {why}", file.name)),
-    )
+    picked.read(|file| {
+        Ok((
+            file.name.clone(),
+            super::read_at_most(&file.path, max_bytes)?,
+        ))
+    })
 }

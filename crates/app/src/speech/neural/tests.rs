@@ -341,6 +341,32 @@ fn a_sentence_overtaken_while_it_was_made_is_not_played() {
     );
 }
 
+#[test]
+fn a_sentence_that_fails_after_a_stop_is_not_said_by_the_old_voice() {
+    let (entered, entered_rx) = mpsc::channel();
+    let (release_tx, release) = mpsc::channel();
+    let gate = Mutex::new(Some((entered, release)));
+    let rig = rig_with(
+        move |_, log| {
+            Ok(Box::new(Fake {
+                log,
+                gate: gate.lock().expect("lock").take(),
+            }))
+        },
+        false,
+    );
+    rig.voice.prepare();
+    wait_for_ready(&rig.voice);
+    rig.voice.speak("Hello.").expect("posted");
+    entered_rx.recv().expect("model busy");
+    rig.voice.stop().expect("stopped");
+    release_tx.send(()).expect("model waits");
+    rig.voice.speak("one").expect("posted");
+    let log = wait_until(&rig.log, has("play 3 samples at 22050 Normal"));
+    assert!(log.contains(&"made Hello.".to_owned()), "{log:?}");
+    assert!(!log.contains(&"old Hello.".to_owned()), "{log:?}");
+}
+
 /// A loader that logs which voice it loads and fails for the voices in `broken`.
 fn loading(
     broken: &'static [VoiceChoice],

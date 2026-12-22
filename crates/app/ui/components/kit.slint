@@ -9,6 +9,10 @@
 // - Text through the text styles (`Caption`, `Overline`, `Small`, `Body`, `Lead`, `Title`,
 //   `Heading`, `Numeral`, `Mono`, `SectionLabel`); no `font-size`/`font-weight` literals. The
 //   run screen may scale a token with the window (`Theme.font-hero * k`).
+// - What two pages have in common is one component (`sheets.slint`): a question is a
+//   `QuestionSheet`, a sheet ends in `SheetActions`, a page with nothing in it shows an
+//   `EmptyState`, a delete is undone from the one `UndoNotice` of the app root. A sheet stands in
+//   a `SheetOverlay`, a screen over a page is a `PageCover`.
 // - Sizes, spacing, corners and colours from `Theme` (`theme/tokens.slint`), never literals.
 // - Nothing aimed at moves: widths of controls and live values never follow their text
 //   (`fill: true`, `StatTile`, fixed slots).
@@ -27,8 +31,11 @@ export { Segmented, Slider, Switch, CheckBox, Stepper } from "controls.slint";
 export { TextField, SearchField, Choice } from "fields.slint";
 export { Tabs } from "tabs.slint";
 export { Tone, ToneStyle, Panel, Chip, ChipSlot, ListRow, ListRowStyle, StatTile, StatusLine, KeyValue, ProgressBar, StepColors, StepBar } from "display.slint";
-export { Banner, Scrim, Sheet, SheetOverlay, LapFlashCard } from "feedback.slint";
-export { ToastCard, ToastStack, RecentNotices } from "toasts.slint";
+export { Banner, Scrim, Sheet, SheetOverlay, PageCover, LapFlashCard } from "feedback.slint";
+export { CloseSheet } from "close-sheet.slint";
+export { SwitchRow, PaceStepper, RaceNames } from "rows.slint";
+export { CancelButton, ConfirmButton, DangerButton, SmallButton, IconButton, SheetActions, QuestionSheet, FileChooser, EmptyState, ListPane } from "sheets.slint";
+export { ToastCard, ToastStack, UndoNotice, RecentNotices } from "toasts.slint";
 export { PageHeader, ScrollColumn, ScrollThumb, ScrollText } from "page.slint";
 export { ListView, ListLine } from "list.slint";
 export { Pager } from "pager.slint";

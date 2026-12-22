@@ -311,7 +311,8 @@ class MainActivity : NativeActivity() {
     /**
      * Called by the native library (on its own thread) with a file it wrote below
      * `files/reports/`, the file's MIME type and its kind (`check`: a report of the check,
-     * `debug`: the debug info zip, `run`: a run as FIT or TCX, `data`: the user's data file;
+     * `debug`: the debug info zip, `run`: a run as FIT or TCX, `data`: the user's data file,
+     * `workouts`: workouts to share;
      * the keys of `FileKind` in `crates/app/src/export.rs`; `licences`: the list of every
      * licence text, from Settings, About, "Licences"): opens the system share sheet for
      * it. The kind only picks the sheet's title; the folder was chosen by the native library.
@@ -337,6 +338,7 @@ class MainActivity : NativeActivity() {
                 "debug" -> R.string.share_debug
                 "run" -> R.string.share_run
                 "data" -> R.string.share_data
+                "workouts" -> R.string.share_workouts
                 "licences" -> R.string.share_licences
                 else -> R.string.share_file
             }

@@ -31,7 +31,7 @@ use jni::objects::{JObject, JString, JValue};
 use jni::{EnvUnowned, jni_sig, jni_str};
 use slint::android::AndroidApp;
 
-use crate::activity::call_activity;
+use crate::activity::{self, Activity, call_activity};
 
 /// The way to the controller while there is one. Codes and events that come without one are
 /// dropped: the scanner was opened by an earlier controller.
@@ -52,35 +52,30 @@ fn door() -> Option<ScanDoor> {
 }
 
 /// The app's scanner, opened by `MainActivity`.
+#[derive(Debug)]
 pub struct CameraScanner {
-    app: AndroidApp,
+    activity: Activity,
 }
 
 impl CameraScanner {
     pub fn new(app: AndroidApp) -> Self {
-        Self { app }
-    }
-}
-
-impl std::fmt::Debug for CameraScanner {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CameraScanner").finish_non_exhaustive()
+        Self {
+            activity: Activity(app),
+        }
     }
 }
 
 impl CodeScanner for CameraScanner {
     fn open(&self) -> Result<(), String> {
-        call_activity(&self.app, |env, activity| {
-            env.call_method(activity, jni_str!("openScanner"), jni_sig!("()V"), &[])?;
-            Ok(())
-        })
-        .map_err(|error| format!("the scanner could not be asked to open ({error})"))
+        self.activity
+            .call(jni_str!("openScanner"))
+            .map_err(|error| format!("the scanner could not be asked to open ({error})"))
     }
 
     fn answer(&self, answer: &ScanAnswer) {
         let line = answer.line.clone();
         let finish = answer.finish;
-        let shown = call_activity(&self.app, |env, activity| {
+        let shown = call_activity(&self.activity.0, |env, activity| {
             let line = env.new_string(&line)?;
             env.call_method(
                 activity,
@@ -122,10 +117,7 @@ extern "system" fn Java_io_fennecpace_app_CodeScan_nativeScanned<'caller>(
     text: JString<'caller>,
 ) {
     let now = Instant::now();
-    let text = env
-        .with_env(|env| -> jni::errors::Result<_> { Ok(Some(text.try_to_string(env)?)) })
-        .resolve::<jni::errors::LogErrorAndDefault>();
-    if let (Some(text), Some(door)) = (text, door()) {
+    if let (Some(text), Some(door)) = (activity::text(&mut env, &text), door()) {
         door.decoded(&text, now);
     }
 }

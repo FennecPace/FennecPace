@@ -24,7 +24,10 @@
 //! The agreement belongs to this device: a data export does not carry it and an import keeps
 //! this device's own (see [`crate::backup`]).
 
-use super::types::UiIntent;
+use super::App;
+use super::toasts::ToastKey;
+use super::types::{Command, UiIntent};
+use super::view::ToastTone;
 
 /// Version of the notice's text. Raise it with every change of any text below (see the module
 /// documentation), and pin the new digest in the test.
@@ -122,6 +125,47 @@ impl Notice {
             due: due(agreed),
             logged: false,
             writing: None,
+        }
+    }
+}
+
+impl App {
+    /// Whether the safety notice is up: due from the start and not agreed to in this session.
+    /// Never while a run is open (none can be opened while it is due).
+    #[must_use]
+    pub const fn safety_notice_shown(&self) -> bool {
+        self.safety.due && self.run.is_none()
+    }
+
+    /// "I understand and agree": the notice goes, and its version is written to the settings
+    /// file at once ([`Command::SaveAgreement`]; the answer is [`Self::agreement_saved`]).
+    pub(super) fn agree_safety_notice(&mut self) {
+        if !self.safety.due {
+            return;
+        }
+        self.safety.due = false;
+        self.safety.writing = Some(self.settings.safety_notice);
+        // A newer version agreed to before (an older app after a newer one) is kept.
+        self.settings.safety_notice = self.settings.safety_notice.max(VERSION);
+        self.journal.safety_notice(&true, &VERSION);
+        self.out.push(Command::SaveAgreement(self.settings.clone()));
+    }
+
+    /// The store's answer to the agreement. On a failure the notice stays away for this
+    /// session, a toast says the agreement was not saved, and the version in force goes back
+    /// to the one before, so no later write stores it: the notice shows at the next start.
+    pub(super) fn agreement_saved(&mut self, result: Result<(), String>) {
+        let Some(before) = self.safety.writing.take() else {
+            return;
+        };
+        if let Err(why) = result {
+            self.settings.safety_notice = before;
+            self.toasts.push(
+                ToastKey::SettingsNotSaved,
+                "Agreement not saved",
+                &format!("The safety notice will show again at the next start. ({why})"),
+                ToastTone::Warning,
+            );
         }
     }
 }

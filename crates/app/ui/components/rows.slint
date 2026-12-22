@@ -1,0 +1,47 @@
+// Rows and values that more than one page or sheet shows the same way.
+//
+//   SwitchRow     a `ListRow` that ends in a `Switch`; `label` names the switch (the row's title
+//                 unless it says more). `available: false` turns off the switch alone, `enabled:
+//                 false` the row with it.
+//   PaceStepper   a `Stepper` of a pace in "m:ss"; plus is slower. "" shows as "Not set"
+//   RaceNames     the race distances of a Zwift pace, in the host's order
+
+import { Theme } from "../theme/tokens.slint";
+import { ButtonSize } from "button.slint";
+import { Stepper, Switch } from "controls.slint";
+import { ListRow } from "display.slint";
+
+export component SwitchRow inherits ListRow {
+    in property <string> label: root.title;
+    in property <bool> available: true;
+    in property <bool> checked;
+    callback toggled(bool);
+
+    subtitle-lines: 0;
+
+    Switch {
+        label: root.label;
+        enabled: root.enabled && root.available;
+        checked: root.checked;
+        toggled(on) => {
+            root.toggled(on);
+        }
+    }
+}
+
+export component PaceStepper inherits Stepper {
+    in property <string> pace;
+
+    size: ButtonSize.small;
+    editable: true;
+    // The number pad on a phone: "4.25" and "425" are read as 4:25.
+    value: root.pace == "" ? "Not set" : root.pace + " " + root.unit;
+    edit-text: root.pace;
+    value-color: root.pace == "" ? Theme.text-muted : Theme.speed-text;
+}
+
+export global RaceNames {
+    out property <[string]> full: ["1 mile", "5 km", "10 km", "Half marathon", "Marathon"];
+    // Side by side in one row.
+    out property <[string]> short: ["1 mile", "5 km", "10 km", "Half", "Marathon"];
+}

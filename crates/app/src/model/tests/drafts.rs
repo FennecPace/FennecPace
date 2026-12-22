@@ -8,9 +8,10 @@ use fennecpace_sim::SimConfig;
 
 use super::Rig;
 use crate::model::settings::Settings;
+use crate::model::toasts::UNDO_LIFETIME;
 use crate::model::view::{EditorField, LeavePrompt, Page};
 use crate::model::workouts::SAVE_FAILED;
-use crate::model::{App, Command, UiIntent};
+use crate::model::{App, Command, Input, UiIntent};
 
 fn saved(id: u128, name: &str) -> Workout {
     Workout {
@@ -243,6 +244,71 @@ fn every_leave_path_asks_with_changes() {
             "{leave:?}"
         );
     }
+}
+
+#[test]
+fn an_undo_that_waits_for_an_answer_does_not_run_out() {
+    let mut rig = rig();
+    rig.ui(UiIntent::DeleteWorkout(1));
+    rig.ui(UiIntent::SelectWorkout(0));
+    edit(&mut rig);
+    rig.ui(UiIntent::UndoDelete);
+    assert_eq!(prompt(&rig), LeavePrompt::Leave);
+    rig.advance(UNDO_LIFETIME * 2);
+    rig.ui(UiIntent::DiscardWorkout);
+    assert_eq!(rig.view().workouts.workouts.len(), 2, "back in the list");
+}
+
+/// Saves the edit of A with B deleted before, and leaves the store's answers to the test.
+fn saving_with_an_undo_waiting() -> Rig {
+    let mut rig = rig();
+    rig.ui(UiIntent::DeleteWorkout(1));
+    edit(&mut rig);
+    rig.ui(UiIntent::UndoDelete);
+    assert_ne!(prompt(&rig), LeavePrompt::None);
+    let _unanswered = rig.app.handle(Input::Ui(UiIntent::SaveWorkout));
+    rig
+}
+
+#[test]
+fn an_undo_that_waits_for_the_save_does_not_run_out() {
+    let mut rig = saving_with_an_undo_waiting();
+    rig.advance(UNDO_LIFETIME + Duration::from_secs(1));
+    rig.input(Input::WorkoutsSaved(Ok(())));
+    let view = rig.view().workouts;
+    let names: Vec<&str> = view.workouts.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(names, ["A", "B"]);
+}
+
+#[test]
+fn nothing_is_deleted_while_a_save_is_written() {
+    let mut rig = rig();
+    rig.ui(UiIntent::SelectWorkout(1));
+    edit(&mut rig);
+    let _unanswered = rig.app.handle(Input::Ui(UiIntent::SaveWorkout));
+    rig.ui(UiIntent::DeleteWorkout(0));
+    assert!(
+        saves(&rig).is_empty(),
+        "no list without the edit follows the save"
+    );
+    assert_eq!(rig.view().workouts.workouts.len(), 2);
+    rig.input(Input::WorkoutsSaved(Ok(())));
+    rig.ui(UiIntent::DeleteWorkout(0));
+    let stored = saves(&rig);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].len(), 1);
+    assert_eq!(stored[0][0].name, "B");
+    assert_eq!(
+        stored[0][0].blocks,
+        {
+            let mut b = saved(0x101, "B").blocks;
+            if let Block::Step(step) = &mut b[0] {
+                step.end = StepEnd::Time(Duration::from_secs(150));
+            }
+            b
+        },
+        "with the edit"
+    );
 }
 
 #[test]

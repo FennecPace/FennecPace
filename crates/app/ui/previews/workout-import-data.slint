@@ -6,7 +6,7 @@ export global ImportPreview {
     // "normal", "conflict", "taken", "limit"
     public function fill(state: string) {
         WorkoutShare.review-open = true;
-        WorkoutShare.review-file = "from-coach.fpworkouts";
+        WorkoutShare.review-text = "From from-coach.fpworkouts. Tick the workouts you want and check their names: an import only adds workouts, it never changes yours.";
         WorkoutShare.can-confirm = state != "taken";
         WorkoutShare.confirm-text = state == "conflict" ? "Import 3 workouts" : "Import 2 workouts";
         if (state == "normal") {

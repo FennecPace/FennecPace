@@ -1,5 +1,6 @@
 //! Applying an imported data file: when it is refused, and what it replaces.
 
+use super::text::counted;
 use super::types::Command;
 use super::workouts::Catalogue;
 use super::{App, Link, data};
@@ -77,10 +78,7 @@ impl App {
             self.data.imported(Ok(format!(
                 "Imported the settings and {}. Runs and saved devices were not changed. Your \
                  previous settings were kept as a backup file.",
-                match self.catalogue.saved().len() {
-                    1 => "1 workout".to_owned(),
-                    n => format!("{n} workouts"),
-                }
+                counted(self.catalogue.saved().len(), "workout", "workouts")
             )));
             return;
         }

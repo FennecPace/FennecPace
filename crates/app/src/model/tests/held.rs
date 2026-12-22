@@ -7,41 +7,19 @@ use std::time::Duration;
 use fennecpace_core::safety::caps::UserCaps;
 use fennecpace_core::units::{Incline, Speed};
 use fennecpace_ftms::codec::control_point::Request;
-use fennecpace_sim::SimConfig;
 
-use super::{Rig, secs};
+use super::{Rig, rig_with, secs, speed_writes};
 use crate::model::UiIntent;
 use crate::model::settings::Settings;
 use crate::model::types::Units;
 use crate::model::view::RunMode;
 use crate::model::workouts::Hold;
 
-fn rig_with(settings: Settings) -> Rig {
-    let mut rig = Rig::with(
-        settings,
-        Some("simulated-treadmill"),
-        SimConfig::full_control(),
-    );
-    rig.connect();
-    rig.start_belt();
-    rig
-}
-
 /// Pastes `shorthand` as a saved workout and opens its start sheet.
 fn open(rig: &mut Rig, shorthand: &str) {
     rig.ui(UiIntent::PasteApply(shorthand.to_owned()));
     rig.ui(UiIntent::SaveWorkout);
     rig.ui(UiIntent::StartSelected);
-}
-
-fn speeds(writes: &[Request]) -> Vec<u16> {
-    writes
-        .iter()
-        .filter_map(|r| match r {
-            Request::SetTargetSpeed(v) => Some(*v),
-            _ => None,
-        })
-        .collect()
 }
 
 fn inclines(writes: &[Request]) -> Vec<i16> {
@@ -86,7 +64,7 @@ fn a_step_above_the_user_limit_starts_and_runs_held_at_the_limit() {
     let run = rig.view().run;
     assert_eq!(run.workout.step_index, 1);
     assert_eq!(
-        speeds(rig.writes_since(before)).into_iter().max(),
+        speed_writes(rig.writes_since(before)).into_iter().max(),
         Some(1200)
     );
     assert_eq!(rig.sim_target(), 1200);
@@ -107,7 +85,11 @@ fn a_step_above_the_user_limit_starts_and_runs_held_at_the_limit() {
     rig.advance(secs(45));
     assert_eq!(rig.view().run.mode, RunMode::None, "finished");
     // Nothing was ever written above the limit, and the limit is as it was.
-    assert!(speeds(rig.writes_since(before)).iter().all(|&v| v <= 1200));
+    assert!(
+        speed_writes(rig.writes_since(before))
+            .iter()
+            .all(|&v| v <= 1200)
+    );
     assert_eq!(rig.view().settings.cap_speed, 1200);
 }
 
@@ -129,7 +111,7 @@ fn with_a_limit_above_the_machine_the_step_is_held_at_the_machine_maximum() {
     rig.ui(UiIntent::ConfirmStart);
     rig.advance(secs(115));
     assert_eq!(
-        speeds(rig.writes_since(before)).into_iter().max(),
+        speed_writes(rig.writes_since(before)).into_iter().max(),
         Some(2000)
     );
     assert_eq!(rig.sim_target(), 2000);
@@ -209,7 +191,7 @@ fn ramp_lead_goes_no_higher_than_the_limit_before_a_held_step() {
         0,
         "step times do not change"
     );
-    let led = speeds(rig.writes_since(before));
+    let led = speed_writes(rig.writes_since(before));
     assert!(
         led.iter().any(|&v| v > 800),
         "the rise began early: {led:?}"
@@ -223,13 +205,17 @@ fn ramp_lead_goes_no_higher_than_the_limit_before_a_held_step() {
     let held = rig.write_count();
     rig.advance(secs(100));
     assert_eq!(rig.view().run.workout.step_index, 2);
-    assert_eq!(speeds(rig.writes_since(held)), [] as [u16; 0]);
+    assert_eq!(speed_writes(rig.writes_since(held)), [] as [u16; 0]);
     assert_eq!(rig.sim_target(), 1200);
     rig.advance(secs(25));
     assert_eq!(rig.view().run.workout.step_index, 3);
     rig.advance(secs(20));
     assert_eq!(rig.sim_target(), 800);
-    assert!(speeds(rig.writes_since(before)).iter().all(|&v| v <= 1200));
+    assert!(
+        speed_writes(rig.writes_since(before))
+            .iter()
+            .all(|&v| v <= 1200)
+    );
 }
 
 #[test]

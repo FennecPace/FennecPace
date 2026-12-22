@@ -5,10 +5,10 @@
 use std::sync::{Mutex, PoisonError};
 
 use fennecpace::ui;
-use jni::{jni_sig, jni_str};
+use jni::jni_str;
 use slint::android::AndroidApp;
 
-use crate::activity::call_activity;
+use crate::activity::Activity;
 
 static DOOR: Mutex<Option<(slint::Weak<ui::AppWindow>, AndroidApp)>> = Mutex::new(None);
 
@@ -40,18 +40,10 @@ extern "system" fn Java_io_fennecpace_app_MainActivity_nativeBack(
     window
         .upgrade_in_event_loop(move |window| {
             if !window.invoke_go_back()
-                && let Err(e) = leave_app(&app)
+                && let Err(e) = Activity(app).call(jni_str!("leaveApp"))
             {
                 eprintln!("fennecpace: Back could not leave the app: {e}");
             }
         })
         .is_ok()
-}
-
-/// Calls `MainActivity.leaveApp()`. Runs in the event loop.
-fn leave_app(app: &AndroidApp) -> jni::errors::Result<()> {
-    call_activity(app, |env, activity| {
-        env.call_method(activity, jni_str!("leaveApp"), jni_sig!("()V"), &[])?;
-        Ok(())
-    })
 }

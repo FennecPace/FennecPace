@@ -30,6 +30,8 @@ use fennecpace_update::{Effect, Kind, sums};
 
 pub use http::{Client, HttpError};
 
+use crate::background::on_own_thread;
+
 /// Name of the folder downloads go to, next to the settings file (desktop) or in the app's
 /// files (Android).
 pub const STAGING_DIR: &str = "updates";
@@ -168,16 +170,21 @@ impl Updates {
         self.client.policy()
     }
 
-    /// Does `effect` on a thread of its own and reports through `report` (from that thread).
-    /// Returns at once.
-    pub fn spawn(&self, effect: Effect, report: impl Fn(Report) + Send + 'static) {
+    /// Does `effect` on a thread of its own and reports through `report` (from that thread);
+    /// the last report always comes. Returns at once.
+    pub fn spawn(&self, effect: Effect, report: impl Fn(Report) + Clone + Send + 'static) {
         let this = self.clone();
-        let spawned = std::thread::Builder::new()
-            .name("fennecpace-update".to_owned())
-            .spawn(move || this.perform(effect, &report));
-        if let Err(error) = spawned {
-            eprintln!("fennecpace: the updater thread could not start: {error}");
-        }
+        let failure = failure_of(&effect);
+        let progress = report.clone();
+        on_own_thread(
+            "fennecpace-update",
+            move || this.perform(effect, &progress),
+            report,
+            move |why| {
+                eprintln!("fennecpace: the updater: {why}");
+                failure
+            },
+        );
     }
 
     /// Opens a release page, on a thread of its own.
@@ -194,18 +201,22 @@ impl Updates {
 
     fn browse(&self, url: String, report: impl Fn(Report) + Send + 'static) {
         let installer = Arc::clone(&self.installer);
-        let _ = std::thread::Builder::new()
-            .name("fennecpace-update-page".to_owned())
-            .spawn(move || {
-                if let Err(reason) = installer.open_page(&url) {
+        on_own_thread(
+            "fennecpace-update-page",
+            move || installer.open_page(&url),
+            move |opened| {
+                if let Err(reason) = opened {
                     report(Report::PageFailed(reason));
                 }
-            });
+            },
+            Err,
+        );
     }
 
-    fn perform(&self, effect: Effect, report: &dyn Fn(Report)) {
+    /// Does `effect` and gives its last report; `progress` gets the ones before it.
+    fn perform(&self, effect: Effect, progress: &dyn Fn(Report)) -> Report {
         match effect {
-            Effect::Check { url, list } => report(Report::Checked(check(&self.client, &url, list))),
+            Effect::Check { url, list } => Report::Checked(check(&self.client, &url, list)),
             Effect::Download {
                 file,
                 sums,
@@ -219,14 +230,14 @@ impl Updates {
                 };
                 let result = match self.installer.staging() {
                     Some(dir) => download(&self.client, &file, &from, &dir, &mut |done| {
-                        report(Report::Progress(done, file.size));
+                        progress(Report::Progress(done, file.size));
                     }),
                     None => Err(Failure::Failed),
                 };
                 let mut checked = self.checked.lock().unwrap_or_else(PoisonError::into_inner);
                 *checked = result.as_ref().ok().cloned();
                 drop(checked);
-                report(Report::Downloaded(result.map(|(path, _)| path)));
+                Report::Downloaded(result.map(|(path, _)| path))
             }
             Effect::Apply {
                 staged,
@@ -239,10 +250,20 @@ impl Updates {
                     let _ = std::fs::remove_file(&staged);
                     Err(Failure::Damaged)
                 };
-                report(Report::Applied(result));
+                Report::Applied(result)
             }
-            Effect::Restart => report(Report::Restarted(self.installer.restart())),
+            Effect::Restart => Report::Restarted(self.installer.restart()),
         }
+    }
+}
+
+/// The last report of an `effect` that could not be done at all.
+fn failure_of(effect: &Effect) -> Report {
+    match effect {
+        Effect::Check { .. } => Report::Checked(Err(CheckError::Failed)),
+        Effect::Download { .. } => Report::Downloaded(Err(Failure::Failed)),
+        Effect::Apply { .. } => Report::Applied(Err(Failure::Failed)),
+        Effect::Restart => Report::Restarted(Err("the new version did not start".to_owned())),
     }
 }
 

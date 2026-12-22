@@ -14,19 +14,19 @@
     reason = "test code: a failed expectation is a failed test"
 )]
 
+mod support;
+
 use std::cell::Cell;
-use std::io::Write;
-use std::path::Path;
 use std::rc::Rc;
 
 use fennecpace::model::safety_notice;
 use fennecpace::ui::{AppWindow, Connection, Nav, Page, SafetyNotice, Settings};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
-use slint::platform::software_renderer::{
-    MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
-};
-use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::WindowEvent;
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::{ComponentHandle, LogicalPosition, LogicalSize, SharedString};
+use support::render::{Headless, draw, settle};
+use support::{rect, visible};
 
 /// Phones held upright, a low desktop window and a common desktop.
 const SIZES: [(u32, u32, bool); 4] = [
@@ -38,97 +38,14 @@ const SIZES: [(u32, u32, bool); 4] = [
 /// The least touch target on a phone, px.
 const TOUCH: f32 = 44.0;
 
-struct Headless(Rc<MinimalSoftwareWindow>);
-
-impl Platform for Headless {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(Rc::clone(&self.0) as Rc<dyn WindowAdapter>)
-    }
-}
-
-fn crc(bytes: &[u8]) -> u32 {
-    let mut c = flate2::Crc::new();
-    c.update(bytes);
-    c.sum()
-}
-
-fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
-    out.extend_from_slice(&u32::try_from(data.len()).expect("small").to_be_bytes());
-    let mut body = kind.to_vec();
-    body.extend_from_slice(data);
-    out.extend_from_slice(&body);
-    out.extend_from_slice(&crc(&body).to_be_bytes());
-}
-
-fn write_png(path: &Path, width: u32, height: u32, pixels: &[PremultipliedRgbaColor]) {
-    let mut raw = Vec::with_capacity(pixels.len() * 3 + height as usize);
-    for row in pixels.chunks(width as usize) {
-        raw.push(0);
-        for p in row {
-            raw.extend_from_slice(&[p.red, p.green, p.blue]);
-        }
-    }
-    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    z.write_all(&raw).expect("compress");
-    let data = z.finish().expect("compress");
-    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-    let mut head = Vec::new();
-    head.extend_from_slice(&width.to_be_bytes());
-    head.extend_from_slice(&height.to_be_bytes());
-    head.extend_from_slice(&[8, 2, 0, 0, 0]);
-    chunk(&mut out, b"IHDR", &head);
-    chunk(&mut out, b"IDAT", &data);
-    chunk(&mut out, b"IEND", &[]);
-    std::fs::write(path, out).expect("write png");
-}
-
-fn settle() {
-    for _ in 0..3 {
-        slint::platform::update_timers_and_animations();
-    }
-}
-
-fn draw(window: &MinimalSoftwareWindow, path: &Path, (width, height): (u32, u32)) {
-    settle();
-    let mut pixels = vec![PremultipliedRgbaColor::default(); (width * height) as usize];
-    window.request_redraw();
-    window.draw_if_needed(|renderer| {
-        renderer.render(&mut pixels, width as usize);
-    });
-    write_png(path, width, height, &pixels);
-    println!("{}", path.display());
-}
-
-fn all(app: &AppWindow, label: &str, role: AccessibleRole) -> Vec<ElementHandle> {
-    ElementHandle::find_by_accessible_label(app, label)
-        .filter(|e| e.accessible_role() == Some(role))
-        .filter(|e| e.size().width > 0.0 && e.size().height > 0.0)
-        .collect()
-}
-
 fn one(app: &AppWindow, label: &str, role: AccessibleRole) -> ElementHandle {
-    let mut found = all(app, label, role);
+    let mut found = visible(app, label, role);
     assert_eq!(found.len(), 1, "{role:?} {label:?}");
     found.remove(0)
 }
 
-/// Left, top, right, bottom.
-fn rect(e: &ElementHandle) -> (f32, f32, f32, f32) {
-    let (p, s) = (e.absolute_position(), e.size());
-    (p.x, p.y, p.x + s.width, p.y + s.height)
-}
-
 fn click(app: &AppWindow, at: LogicalPosition) {
-    let w = app.window();
-    w.dispatch_event(WindowEvent::PointerMoved { position: at });
-    w.dispatch_event(WindowEvent::PointerPressed {
-        position: at,
-        button: PointerEventButton::Left,
-    });
-    w.dispatch_event(WindowEvent::PointerReleased {
-        position: at,
-        button: PointerEventButton::Left,
-    });
+    support::click(app, at);
     settle();
 }
 
@@ -247,9 +164,9 @@ fn the_notice_fits_covers_the_pages_and_keeps_the_keyboard() {
         // button stay as they are under the scrim (where the sheet itself does not lie over
         // them).
         let frame = rect(&one(&app, safety_notice::TITLE, AccessibleRole::Groupbox));
-        let mut targets = all(&app, "Workouts", AccessibleRole::Button);
-        targets.extend(all(&app, "Stop scan", AccessibleRole::Button));
-        targets.extend(all(&app, "Scan", AccessibleRole::Button));
+        let mut targets = visible(&app, "Workouts", AccessibleRole::Button);
+        targets.extend(visible(&app, "Stop scan", AccessibleRole::Button));
+        targets.extend(visible(&app, "Scan", AccessibleRole::Button));
         let mut clicked = 0;
         for e in &targets {
             let (l, t, r, b) = rect(e);
@@ -305,8 +222,8 @@ fn the_notice_fits_covers_the_pages_and_keeps_the_keyboard() {
         // The host takes it away; the page is usable again.
         notice.set_shown(false);
         settle();
-        assert!(all(&app, safety_notice::AGREE, AccessibleRole::Button).is_empty());
-        let entry = all(&app, "Workouts", AccessibleRole::Button);
+        assert!(visible(&app, safety_notice::AGREE, AccessibleRole::Button).is_empty());
+        let entry = visible(&app, "Workouts", AccessibleRole::Button);
         let (l, t, r, b) = rect(&entry[0]);
         click(
             &app,
@@ -329,8 +246,8 @@ fn the_notice_fits_covers_the_pages_and_keeps_the_keyboard() {
         settle();
         assert!(notice.get_reading());
         check_fits(&app, (width, height), &[safety_notice::CLOSE], height > 700);
-        assert!(all(&app, safety_notice::AGREE, AccessibleRole::Button).is_empty());
-        assert!(all(&app, safety_notice::QUIT, AccessibleRole::Button).is_empty());
+        assert!(visible(&app, safety_notice::AGREE, AccessibleRole::Button).is_empty());
+        assert!(visible(&app, safety_notice::QUIT, AccessibleRole::Button).is_empty());
         if let Some(out) = &out {
             draw(
                 &window,
@@ -341,7 +258,7 @@ fn the_notice_fits_covers_the_pages_and_keeps_the_keyboard() {
         one(&app, safety_notice::CLOSE, AccessibleRole::Button).invoke_accessible_default_action();
         settle();
         assert!(!notice.get_reading());
-        assert!(all(&app, safety_notice::TITLE, AccessibleRole::Groupbox).is_empty());
+        assert!(visible(&app, safety_notice::TITLE, AccessibleRole::Groupbox).is_empty());
     }
     assert_eq!(quit.get(), SIZES.len() as i32);
 }

@@ -59,6 +59,7 @@ use fennecpace_core::workout::model::Workout;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
+use crate::ext::PathExt as _;
 use crate::model::history::StoredRun;
 use crate::model::local_time::{self, UtcOffset};
 use crate::model::saved::{SavedDevice, SavedDevices};
@@ -77,9 +78,6 @@ pub const MIME: &str = "application/json";
 /// Largest file read for an import. 500 runs of 24 h would be far bigger; 500 runs of 2 h are
 /// about 100 MB.
 pub const MAX_IMPORT_BYTES: u64 = 512 * 1024 * 1024;
-
-/// One megabyte, as sizes are shown.
-const MB: u64 = 1024 * 1024;
 
 /// Suffix of the copy of the settings file kept by an import.
 pub const BEFORE_IMPORT: &str = ".before-import";
@@ -293,19 +291,15 @@ pub fn read(path: &Path) -> Result<DataFile, String> {
 ///
 /// It cannot be read, has more than `max_bytes`, or fails [`parse`].
 pub fn read_at_most(path: &Path, max_bytes: u64) -> Result<DataFile, String> {
-    let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if size > max_bytes {
-        return Err(format!(
-            "the file is too big ({} MB; at most {} MB)",
-            size.div_ceil(MB),
-            max_bytes / MB
-        ));
-    }
-    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = path.read_text(
+        max_bytes,
+        "a data file",
+        "this is not a FennecPace data file (not text)",
+    )?;
     parse(&text)
 }
 
-/// A `fennecpace-data-*.json` file found in a folder.
+/// A file found in a folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     /// Where it is.
@@ -322,14 +316,19 @@ pub struct Found {
 #[must_use]
 pub fn list_data_files(folders: &[PathBuf]) -> Vec<Found> {
     let prefix = format!("{FORMAT}-");
+    find_files(folders, |name| {
+        name.starts_with(&prefix) && name.ends_with(".json")
+    })
+}
+
+/// The files in `folders` (not their subfolders) with a name `wanted` takes, in no particular
+/// order. A folder that cannot be read is skipped. Nothing is opened.
+pub(crate) fn find_files(folders: &[PathBuf], wanted: impl Fn(&str) -> bool) -> Vec<Found> {
     folders
         .iter()
         .filter_map(|folder| fs::read_dir(folder).ok())
         .flat_map(|entries| entries.filter_map(Result::ok))
-        .filter(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            name.starts_with(&prefix) && name.ends_with(".json")
-        })
+        .filter(|entry| wanted(&entry.file_name().to_string_lossy()))
         .filter_map(|entry| {
             let meta = entry.metadata().ok()?;
             meta.is_file().then(|| Found {

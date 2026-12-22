@@ -16,15 +16,15 @@ mod support;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use fennecpace::ui::{AppWindow, Nav, Page, Settings};
 use fennecpace::{Options, attach};
 use i_slint_backend_testing::ElementHandle;
 use slint::{ComponentHandle, LogicalSize};
+use support::{Voices, temp_dir};
 
 const LIMIT: Duration = Duration::from_secs(120);
 const SIZES: [(f32, f32); 2] = [(360.0, 9000.0), (1536.0, 9000.0)];
@@ -280,51 +280,6 @@ const CASES: [Case; 39] = [
     },
 ];
 
-fn temp_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "fennecpace-settings-search-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
-
-/// No display to keep on in this test.
-#[derive(Debug)]
-struct NoScreen;
-
-impl fennecpace::screen::ScreenKeeper for NoScreen {
-    fn keep_on(&self, _on: bool) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-/// A platform that speaks and offers the voice choice (as with the built-in voice installed),
-/// so the Voice row is there. Says nothing.
-#[derive(Debug)]
-struct Voices;
-
-impl fennecpace::speech::Speaker for Voices {
-    fn available(&self) -> bool {
-        true
-    }
-
-    fn voices(&self) -> bool {
-        true
-    }
-
-    fn speak(&self, _text: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn stop(&self) -> Result<(), String> {
-        Ok(())
-    }
-}
-
 /// How many of each id are shown.
 fn count(window: &AppWindow) -> BTreeMap<&'static str, usize> {
     IDS.iter()
@@ -353,23 +308,16 @@ struct Walk {
 
 #[test]
 fn settings_search_finds_exactly_the_matching_rows() {
-    let dir = temp_dir();
+    let dir = temp_dir("settings-search");
     i_slint_backend_testing::init_integration_test_with_system_time();
     let window = AppWindow::new().expect("window");
     window.global::<Settings>().set_pin_app_supported(true);
     let controller = attach(
         &window,
         Options {
-            settings_path: Some(support::agreed(&dir.join("settings.json"))),
             // No feature named: the transfer's two rows are there without a switch.
-            features: None,
-            exporter: None,
-            import_from: None,
-            screen: Some(Arc::new(NoScreen)),
             speaker: Some(Arc::new(Voices)),
-            foot_pod: None,
-            zone: None,
-            scanner: None,
+            ..support::options(&dir)
         },
     )
     .expect("controller");

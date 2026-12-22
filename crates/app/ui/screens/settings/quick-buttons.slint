@@ -3,14 +3,16 @@
 import { Theme } from "../../theme/tokens.slint";
 import { Format } from "../../format.slint";
 import { QuickButton, QuickEdit } from "../../types.slint";
-import { Button, ButtonKind, ButtonMetrics, ButtonSize, ButtonTint, IconName, Sheet, Stepper } from "../../components/kit.slint";
+import {
+    Button, ButtonMetrics, ButtonSize, ButtonTint, IconName, Sheet, Stepper, ConfirmButton, SmallButton,
+} from "../../components/kit.slint";
 
 export component QuickButtonsSheet inherits Sheet {
     in property <bool> incline;
     in property <[QuickButton]> buttons;
     in property <QuickEdit> edit;
-    // Width of the sheet, from the window (not read from the layout).
-    in property <length> sheet-width;
+    // Width inside the sheet, from the window (not read from the layout).
+    in property <length> content-width;
     callback select(int);
     callback add();
     // Steps of 0.1 km/h or mph, or 0.5 %.
@@ -36,10 +38,9 @@ export component QuickButtonsSheet inherits Sheet {
     GridLayout {
         spacing: Theme.space-sm * Theme.zoom;
 
-        for b[i] in root.buttons: Button {
+        for b[i] in root.buttons: SmallButton {
             row: floor(i / 4);
             col: mod(i, 4);
-            size: ButtonSize.small;
             fill: true;
             tint: root.incline ? ButtonTint.incline : ButtonTint.speed;
             text: root.incline ? Format.incline-short(b.value) : Format.speed-short(b.value);
@@ -61,9 +62,8 @@ export component QuickButtonsSheet inherits Sheet {
             border-width: k == 0 ? 0 : Theme.border-width;
             border-color: Theme.border;
 
-            if k == 0: Button {
+            if k == 0: SmallButton {
                 width: 100%;
-                size: ButtonSize.small;
                 fill: true;
                 icon: IconName.plus;
                 label: "Add a button";
@@ -79,9 +79,8 @@ export component QuickButtonsSheet inherits Sheet {
     HorizontalLayout {
         spacing: Theme.gap;
 
-        Button {
+        SmallButton {
             width: root.coarse-w;
-            size: ButtonSize.small;
             text: "−1";
             label: "Decrease by 1";
             enabled: root.edit.can-lower;
@@ -101,7 +100,7 @@ export component QuickButtonsSheet inherits Sheet {
             unit: root.unit;
             signed: root.incline;
             value-color: root.incline ? Theme.incline-text : Theme.speed-text;
-            value-width: root.sheet-width - 2 * (Theme.small ? Theme.space-lg : Theme.space-2xl) - 2 * Theme.height-sm - 2 * root.coarse-w - 4 * Theme.gap;
+            value-width: root.content-width - 2 * Theme.height-sm - 2 * root.coarse-w - 4 * Theme.gap;
             can-decrease: root.edit.can-lower;
             can-increase: root.edit.can-raise;
             decrement => {
@@ -115,9 +114,8 @@ export component QuickButtonsSheet inherits Sheet {
             }
         }
 
-        Button {
+        SmallButton {
             width: root.coarse-w;
-            size: ButtonSize.small;
             text: "+1";
             label: "Increase by 1";
             enabled: root.edit.can-raise;
@@ -151,10 +149,8 @@ export component QuickButtonsSheet inherits Sheet {
             }
         }
 
-        Button {
+        ConfirmButton {
             text: "Done";
-            kind: ButtonKind.primary;
-            fill: true;
             clicked => {
                 stepper.commit();
                 root.done();

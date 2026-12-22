@@ -108,10 +108,10 @@ impl App {
         let selected = self.select_finished();
         self.finished = None;
         self.history.dismiss_export();
-        if selected
-            && self.settings.export_fit_on_finish
-            && let Some((info, samples)) = self.history.start_export()
-        {
+        if !selected || !self.settings.export_fit_on_finish {
+            return;
+        }
+        if let Some((info, samples)) = self.history.start_export() {
             self.finish_export = true;
             self.out.push(Command::ExportRun {
                 info: Box::new(info),
@@ -119,6 +119,13 @@ impl App {
                 format: RunFormat::Fit,
                 ask: false,
             });
+        } else {
+            self.toasts.push(
+                ToastKey::RunExport,
+                "FIT file not exported",
+                "Another run is being exported. Export this one from the History.",
+                ToastTone::Warning,
+            );
         }
     }
 

@@ -626,6 +626,7 @@ fn the_zip_opens_and_holds_info_report_and_logs_newest_first() {
         "{\"a\":1}\n",
         Some("{\"report\":true}\n"),
         1 << 20,
+        &[],
     )
     .expect("built");
     let entries = unzip(&bytes);
@@ -653,7 +654,7 @@ fn the_zip_respects_the_size_cap_on_logs() {
     let picked = |budget| -> Vec<u64> {
         bundle::pick_logs(&dir, budget)
             .iter()
-            .map(|(_, _, size)| *size)
+            .map(|log| log.size)
             .collect()
     };
     assert_eq!(picked(6000), [3000, 2000, 1000], "exactly at the cap: all");
@@ -666,7 +667,7 @@ fn the_zip_respects_the_size_cap_on_logs() {
     );
     assert_eq!(picked(0), Vec::<u64>::new());
     assert_eq!(picked(u64::MAX), [3000, 2000, 1000]);
-    let bytes = bundle::build(Some(&dir), "{}", None, 5999).unwrap();
+    let bytes = bundle::build(Some(&dir), "{}", None, 5999, &[]).unwrap();
     let entries = unzip(&bytes);
     assert_eq!(
         names(&entries),
@@ -686,17 +687,16 @@ fn the_zip_respects_the_size_cap_on_logs() {
 fn the_zip_without_logs_holds_the_app_facts_alone() {
     let empty = scratch("empty");
     for logs in [None, Some(empty.join("missing")), Some(empty.clone())] {
-        let bytes = bundle::build(logs.as_deref(), "{}", None, 1 << 20).unwrap();
+        let bytes = bundle::build(logs.as_deref(), "{}", None, 1 << 20, &[]).unwrap();
         assert_eq!(names(&unzip(&bytes)), [INFO_NAME]);
     }
     let _ = std::fs::remove_dir_all(empty);
 }
 
-/// Keeps what is exported, or refuses.
+/// Keeps what is exported.
 #[derive(Debug, Default)]
 struct Kept {
     files: Mutex<Vec<(String, Vec<u8>, String)>>,
-    refuse: Mutex<Option<String>>,
 }
 
 impl ReportExporter for Kept {
@@ -711,9 +711,6 @@ impl ReportExporter for Kept {
         contents: &[u8],
         mime: &str,
     ) -> Result<String, String> {
-        if let Some(reason) = self.refuse.lock().unwrap().clone() {
-            return Err(reason);
-        }
         self.files
             .lock()
             .unwrap()
@@ -723,32 +720,20 @@ impl ReportExporter for Kept {
 }
 
 #[test]
-fn the_export_hands_the_zip_to_the_exporter_and_passes_a_failure_on() {
+fn a_log_writer_that_is_gone_does_not_hold_up_the_zip() {
     let dir = three_logs("export");
-    let job = |flushed| Job {
+    let (ack, flushed) = std::sync::mpsc::channel::<()>();
+    drop(ack);
+    let zip = bundle::zip(Job {
         logs: Some(dir.clone()),
         file_name: "fennecpace-debug-20260101-000000.zip".to_owned(),
         info: "{}".to_owned(),
         check_report: None,
-        flushed,
-    };
-    let kept = Kept::default();
-    // A writer that never answers the flush is not waited for beyond its bound; one that is
-    // gone is not waited for at all.
-    let (ack, flushed) = std::sync::mpsc::channel::<()>();
-    drop(ack);
-    assert_eq!(
-        bundle::export(job(Some(flushed)), &kept),
-        Ok("Kept fennecpace-debug-20260101-000000.zip".to_owned())
-    );
-    {
-        let files = kept.files.lock().unwrap();
-        assert_eq!(files[0].2, "application/zip");
-        // The app facts, the Bluetooth trace and the three logs.
-        assert_eq!(unzip(&files[0].1).len(), 5);
-    }
-    *kept.refuse.lock().unwrap() = Some("no room".to_owned());
-    assert_eq!(bundle::export(job(None), &kept), Err("no room".to_owned()));
+        flushed: Some(flushed),
+    })
+    .expect("built");
+    // The app facts, the Bluetooth trace and the three logs.
+    assert_eq!(unzip(&zip).len(), 5);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -759,7 +744,7 @@ fn further_texts_sit_between_the_report_and_the_logs() {
         ("bluetooth-trace.txt".to_owned(), "one\ntwo\n".to_owned()),
         ("system-log.txt".to_owned(), String::new()),
     ];
-    let bytes = bundle::build_with(Some(&dir), "{}", Some("{}"), 1 << 20, &texts).expect("built");
+    let bytes = bundle::build(Some(&dir), "{}", Some("{}"), 1 << 20, &texts).expect("built");
     let entries = unzip(&bytes);
     assert_eq!(
         names(&entries)[..4],
@@ -794,7 +779,7 @@ fn the_texts_gathered_at_export_always_hold_the_bluetooth_trace() {
 fn the_desktop_exporter_writes_the_zip_as_a_file() {
     let dir = scratch("desktop");
     let exporter = FileExporter::new(vec![dir.clone()]);
-    let bytes = bundle::build(None, "{}", None, 0).unwrap();
+    let bytes = bundle::build(None, "{}", None, 0, &[]).unwrap();
     let said = exporter
         .export_bytes(
             crate::export::FileKind::DebugInfo,
@@ -828,7 +813,7 @@ fn an_exporter_for_text_only_refuses_a_zip_in_plain_words() {
         ),
         Ok("a.json: 2".to_owned())
     );
-    let zip = bundle::build(None, "{}", None, 0).unwrap();
+    let zip = bundle::build(None, "{}", None, 0, &[]).unwrap();
     assert_eq!(
         TextOnly.export_bytes(
             crate::export::FileKind::DebugInfo,

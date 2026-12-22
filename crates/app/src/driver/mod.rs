@@ -31,7 +31,8 @@ pub(crate) mod share;
 mod tests;
 
 use std::collections::{HashMap, VecDeque};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
 
 use fennecpace_ble::{Adapter, Advertisement, BleTransport};
 use fennecpace_core::session::UnixMillis;
@@ -39,13 +40,17 @@ use fennecpace_ftms::session::{Action, GattFailure};
 use fennecpace_scan::abort::{Abort, AbortHandle};
 use fennecpace_scan::sim::Profile;
 use fennecpace_sim::{Effort, SimConfig, SimulatedHeartRateSensor};
+use tokio::sync::mpsc::error::SendError;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::backup::Found;
 use crate::backup::pick::{self, ImportPicker, Picked};
 use crate::export::{Contents, FileKind, ReportExporter, SaveDone};
+use crate::ext::SystemTimeExt as _;
 use crate::local_time::Zone;
+use crate::model::found_files::{FileChoices, FoundFile};
 use crate::model::history::StoredRun;
 use crate::model::local_time::UtcOffset;
 use crate::model::sensor::SensorId;
@@ -145,7 +150,10 @@ struct Driver<P> {
     import: Option<std::sync::Arc<dyn ImportPicker>>,
     /// The checked data file waiting for the user's confirmation.
     pending_import: Option<Box<crate::backup::DataFile>>,
-    scan: Option<JoinHandle<()>>,
+    /// The scan under way and what stops it.
+    scan: Option<(AbortHandle, JoinHandle<()>)>,
+    /// A stopped scan, until the adapter has ended it: the next one waits for that.
+    ending_scan: Option<JoinHandle<()>>,
     queue: VecDeque<Input>,
     /// Cue sounds; never blocks.
     player: Box<dyn CuePlayer>,
@@ -177,6 +185,12 @@ struct Driver<P> {
     save_again_at: Instant,
 }
 
+/// Said where the platform has no picker.
+const NO_PICKER: &str = "This device has no place to import from.";
+
+/// How long the end of the driver waits for the adapter to stop scanning.
+const SCAN_END_WAIT: Duration = Duration::from_millis(500);
+
 /// How long the driver waits before it tries again to save a run.
 const SAVE_AGAIN: Duration = if cfg!(test) {
     Duration::from_millis(300)
@@ -190,10 +204,7 @@ const CLOSE_LINKS: Duration = Duration::from_secs(2);
 
 /// Wall clock in ms since the Unix epoch; 0 if the clock is before it.
 fn wall_clock() -> UnixMillis {
-    let ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    UnixMillis(ms)
+    SystemTime::now().unix_millis().unwrap_or(UnixMillis(0))
 }
 
 /// Records on stderr how a close during a run ended, so that it is on file after the window
@@ -311,6 +322,7 @@ pub fn run<P: FnMut(View)>(
         import,
         pending_import: None,
         scan: None,
+        ending_scan: None,
         queue: VecDeque::new(),
         player,
         voice,
@@ -461,8 +473,17 @@ impl<P: FnMut(View)> Driver<P> {
         if let Some(check) = self.check_abort.take() {
             check.abort();
         }
-        if let Some(scan) = self.scan.take() {
-            scan.abort();
+        self.stop_scan();
+        if let Some(scan) = self.ending_scan.take() {
+            // Bounded: an adapter that does not answer must not hold the window open.
+            let _ = tokio::time::timeout(SCAN_END_WAIT, scan).await;
+        }
+        // A connect that ended just before the end: its link is still in the queue.
+        events.close();
+        while let Ok(event) = events.try_recv() {
+            if let Event::BleConnected(_, transport) = event {
+                close_unwanted(transport, self.open_links.clone());
+            }
         }
         // Last of all: the log file is finished, with a bounded wait for its writer.
         self.tap.close(self.log_ms());
@@ -496,13 +517,26 @@ impl<P: FnMut(View)> Driver<P> {
         view
     }
 
-    /// The adapter that saw this device in the last scan.
-    fn adapter_of(&self, id: &str) -> Option<Adapter> {
-        let index = self.seen.get(id)?.adapter_index;
-        self.adapters.iter().find(|a| a.index() == index).cloned()
+    /// The adapter that saw this device in the last scan, and what the device advertised.
+    fn known(&self, id: &str) -> Option<(Adapter, Advertisement)> {
+        let advertisement = self.seen.get(id)?;
+        let adapter = self
+            .adapters
+            .iter()
+            .find(|a| a.index() == advertisement.adapter_index)?;
+        Some((adapter.clone(), advertisement.clone()))
     }
 
     /// Ends the running check, if any: its link closes and what it still reports is outdated.
+    /// Stops the scan under way, if there is one. Its task ends by itself, once the adapter has
+    /// stopped scanning: aborting the task would leave a phone scanning.
+    fn stop_scan(&mut self) {
+        if let Some((stop, task)) = self.scan.take() {
+            stop.abort();
+            self.ending_scan = Some(task);
+        }
+    }
+
     fn cancel_check(&mut self) {
         self.check_generation = self.check_generation.wrapping_add(1);
         if let Some(check) = self.check_abort.take() {
@@ -527,41 +561,23 @@ impl<P: FnMut(View)> Driver<P> {
                 ));
             }
             DeviceId::Ble(id) => {
-                let found = self.adapter_of(&id).zip(self.seen.get(&id).cloned());
-                if let Some((adapter, advertisement)) = found {
-                    tokio::spawn(check::run_bluetooth(
-                        adapter,
-                        advertisement,
-                        generation,
-                        abort,
-                        events,
-                    ));
-                } else {
-                    // A saved treadmill no scan found: look for it first.
-                    let cancel = abort.clone();
-                    tokio::spawn(async move {
-                        match ble::find(&id, FoundKind::Treadmill, &cancel).await {
-                            Ok(located) => {
-                                let adapter = located.adapter.clone();
-                                let advertisement = located.advertisement.clone();
-                                let _ = events.send(Event::Located(Box::new(located)));
-                                check::run_bluetooth(
-                                    adapter,
-                                    advertisement,
-                                    generation,
-                                    abort,
-                                    events,
-                                )
+                let known = self.known(&id);
+                let open = self.open_links.clone();
+                tokio::spawn(async move {
+                    let _open = open;
+                    // A saved treadmill no scan found is looked for first.
+                    match locate(known, &id, FoundKind::Treadmill, &events, &abort).await {
+                        Ok((adapter, advertisement)) => {
+                            check::run_bluetooth(adapter, advertisement, generation, abort, events)
                                 .await;
-                            }
-                            Err(reason) => {
-                                // As below: only a driver that is shutting down stops listening.
-                                let _ = events
-                                    .send(Event::Check(generation, Input::CheckFailed(reason)));
-                            }
                         }
-                    });
-                }
+                        Err(reason) => {
+                            // Only a driver that is shutting down stops listening.
+                            let _ =
+                                events.send(Event::Check(generation, Input::CheckFailed(reason)));
+                        }
+                    }
+                });
             }
         }
         self.check_abort = Some(handle);
@@ -582,7 +598,7 @@ impl<P: FnMut(View)> Driver<P> {
                 } else {
                     // Cancelled or replaced while it was being made: nobody wants it. Dropping
                     // a Bluetooth link does not close it on every platform, so it is closed.
-                    close_unwanted(transport);
+                    close_unwanted(transport, self.open_links.clone());
                 }
             }
             Event::Sensor(generation, input) => {
@@ -732,21 +748,25 @@ impl<P: FnMut(View)> Driver<P> {
                 self.end_link();
                 let (handle, abort) = Abort::new();
                 self.connect_abort = Some(handle);
-                let known = self.adapter_of(&id);
+                let known = self.known(&id);
                 let events = self.events.clone();
                 let generation = self.generation;
+                let open = self.open_links.clone();
                 tokio::spawn(async move {
                     let located = locate(known, &id, FoundKind::Treadmill, &events, &abort).await;
                     let event = match located {
-                        Ok(adapter) => ble::connect(adapter, id, &abort).await,
+                        Ok((adapter, _)) => ble::connect(adapter, id, &abort).await,
                         Err(reason) => Err(reason),
                     };
                     let event = match event {
                         Ok(transport) => Event::BleConnected(generation, transport),
                         Err(reason) => Event::Input(generation, Input::ConnectFailed(reason)),
                     };
-                    // A closed receiver means the driver is shutting down; nobody is left to tell.
-                    let _ = events.send(event);
+                    // A closed receiver means the driver is shutting down: nobody is left to
+                    // take the link, so it is closed here.
+                    if let Err(SendError(Event::BleConnected(_, transport))) = events.send(event) {
+                        close_unwanted(transport, open);
+                    }
                 });
             }
             Command::Disconnect => {
@@ -757,17 +777,21 @@ impl<P: FnMut(View)> Driver<P> {
             Command::StartScan => {
                 if self.scan.is_none() {
                     let events = self.events.clone();
-                    self.scan = Some(tokio::spawn(async move {
-                        // As above: only a driver that is shutting down stops listening.
-                        let _ = events.send(Event::ScanDone(ble::scan().await));
-                    }));
+                    let before = self.ending_scan.take();
+                    let (stop, abort) = Abort::new();
+                    let task = tokio::spawn(async move {
+                        if let Some(before) = before {
+                            let _ = before.await;
+                        }
+                        if let Some(done) = ble::scan(&abort).await {
+                            // As above: only a driver that is shutting down stops listening.
+                            let _ = events.send(Event::ScanDone(done));
+                        }
+                    });
+                    self.scan = Some((stop, task));
                 }
             }
-            Command::StopScan => {
-                if let Some(scan) = self.scan.take() {
-                    scan.abort();
-                }
-            }
+            Command::StopScan => self.stop_scan(),
             Command::ConnectSensor(id) => self.connect_sensor(id),
             Command::DisconnectSensor => {
                 // The task disconnects when its close sender is dropped (also a link that is
@@ -858,18 +882,12 @@ impl<P: FnMut(View)> Driver<P> {
             // never holds this loop.
             Command::Update(effect) => {
                 if let Some(updates) = &self.updates {
-                    let events = self.events.clone();
-                    updates.spawn(effect, move |report| {
-                        let _ = events.send(Event::Update(report));
-                    });
+                    updates.spawn(effect, update_report(&self.events));
                 }
             }
             Command::DownloadVoice(voice) => {
                 if let Some(voices) = &self.voices {
-                    let events = self.events.clone();
-                    voices.download(voice, move |report| {
-                        let _ = events.send(Event::Voice(report));
-                    });
+                    voices.download(voice, voice_report(&self.events));
                 }
             }
             Command::CancelVoiceDownload(voice) => {
@@ -879,26 +897,17 @@ impl<P: FnMut(View)> Driver<P> {
             }
             Command::RemoveVoice(voice) => {
                 if let Some(voices) = &self.voices {
-                    let events = self.events.clone();
-                    voices.remove(voice, move |report| {
-                        let _ = events.send(Event::Voice(report));
-                    });
+                    voices.remove(voice, voice_report(&self.events));
                 }
             }
             Command::OpenReleasePage(url) => {
                 if let Some(updates) = &self.updates {
-                    let events = self.events.clone();
-                    updates.open_page(url, move |report| {
-                        let _ = events.send(Event::Update(report));
-                    });
+                    updates.open_page(url, update_report(&self.events));
                 }
             }
             Command::OpenDiscord => {
                 if let Some(updates) = &self.updates {
-                    let events = self.events.clone();
-                    updates.open_discord(move |report| {
-                        let _ = events.send(Event::Update(report));
-                    });
+                    updates.open_discord(update_report(&self.events));
                 }
             }
             Command::ExportReport {
@@ -927,32 +936,27 @@ impl<P: FnMut(View)> Driver<P> {
                 };
                 let exporter = std::sync::Arc::clone(&self.exporter);
                 let events = self.events.clone();
-                let spawned = std::thread::Builder::new()
-                    .name("fennecpace-debug-export".to_owned())
-                    .spawn(move || {
-                        let file_name = job.file_name.clone();
-                        match runlog::bundle::zip(job) {
+                let name = job.file_name.clone();
+                crate::background::on_own_thread(
+                    "fennecpace-debug-export",
+                    move || runlog::bundle::zip(job),
+                    move |zip| {
+                        let done = saved_as(events, FileKind::DebugInfo, String::new());
+                        match zip {
                             Ok(bytes) => exporter.save(
                                 FileKind::DebugInfo,
-                                &file_name,
+                                &name,
                                 Contents::Bytes {
                                     bytes,
                                     mime: runlog::bundle::MIME.to_owned(),
                                 },
-                                saved_as(events, FileKind::DebugInfo, String::new()),
+                                done,
                             ),
-                            // As elsewhere: only a driver that is shutting down stops
-                            // listening.
-                            Err(why) => {
-                                let _ =
-                                    events.send(Event::Saved(FileKind::DebugInfo, Some(Err(why))));
-                            }
+                            Err(why) => done(Some(Err(why))),
                         }
-                    });
-                if let Err(error) = spawned {
-                    self.queue
-                        .push_back(Input::DebugExported(Err(error.to_string())));
-                }
+                    },
+                    Err,
+                );
             }
             Command::ExportRun {
                 info,
@@ -1013,7 +1017,8 @@ impl<P: FnMut(View)> Driver<P> {
                 match &self.import {
                     // The desktop: the files for the app's own chooser.
                     Some(picker) if let Some(listing) = picker.list() => {
-                        let choices = import_choices(listing, self.zone.as_ref());
+                        let choices =
+                            file_choices(listing.files, &listing.folders, self.zone.as_ref());
                         self.queue.push_back(Input::ImportChoices(choices));
                     }
                     Some(picker) => {
@@ -1025,9 +1030,9 @@ impl<P: FnMut(View)> Driver<P> {
                             let _ = events.send(Event::ImportPicked(picked, max_bytes));
                         }));
                     }
-                    None => self.queue.push_back(Input::ImportReady(Err(
-                        "This device has no place to import from.".to_owned(),
-                    ))),
+                    None => self
+                        .queue
+                        .push_back(Input::ImportReady(Err(NO_PICKER.to_owned()))),
                 }
             }
             Command::OpenImport { path, name } => {
@@ -1123,9 +1128,9 @@ impl<P: FnMut(View)> Driver<P> {
                         }
                     }));
                 }
-                None => self.queue.push_back(Input::RunFile(Err(
-                    "This device has no place to import from.".to_owned(),
-                ))),
+                None => self
+                    .queue
+                    .push_back(Input::RunFile(Err(NO_PICKER.to_owned()))),
             },
             Command::OpenRunFile { path, name, copy } => {
                 let picked = Picked::File(pick::PickedFile { path, name, copy });
@@ -1147,7 +1152,7 @@ impl<P: FnMut(View)> Driver<P> {
                     share::UserPick::Nothing => {
                         self.queue
                             .push_back(Input::WorkoutFile(FileAnswer::Read(Err(
-                                "This device has no place to import from.".to_owned(),
+                                NO_PICKER.to_owned()
                             ))));
                     }
                 }
@@ -1222,7 +1227,7 @@ impl<P: FnMut(View)> Driver<P> {
             && let Some(listing) = self.import.as_ref().and_then(|p| p.fallback())
         {
             eprintln!("fennecpace: no file dialog ({why}); the app's own list instead");
-            let choices = import_choices(listing, self.zone.as_ref());
+            let choices = file_choices(listing.files, &listing.folders, self.zone.as_ref());
             self.queue.push_back(Input::ImportChoices(choices));
             return;
         }
@@ -1288,7 +1293,7 @@ impl<P: FnMut(View)> Driver<P> {
                 )),
             },
             SensorId::Ble(id) => {
-                let known = self.adapter_of(&id);
+                let known = self.known(&id);
                 let (handle, abort) = Abort::new();
                 self.sensor_abort = Some(handle);
                 let open = self.open_links.clone();
@@ -1297,7 +1302,7 @@ impl<P: FnMut(View)> Driver<P> {
                     let located =
                         locate(known, &id, FoundKind::HeartRateSensor, &events, &abort).await;
                     let connected = match located {
-                        Ok(adapter) => ble::connect(adapter, id, &abort).await,
+                        Ok((adapter, _)) => ble::connect(adapter, id, &abort).await,
                         Err(reason) => Err(reason),
                     };
                     match connected {
@@ -1348,35 +1353,37 @@ pub(crate) fn log_op(action: &Action) -> runlog::Op<'_> {
     }
 }
 
-/// The adapter to connect `id` with: `known` (a scan of this session saw it), or else the one
-/// that sees it when looked for; that is reported to the driver as [`Event::Located`]. Fails
+/// The adapter to connect `id` with, and what `id` advertises: `known` (a scan of this session
+/// saw it), or else the one that sees it when looked for; that is reported to the driver as [`Event::Located`]. Fails
 /// with the plain reason (`NOT_FOUND` when it was not seen).
 async fn locate(
-    known: Option<Adapter>,
+    known: Option<(Adapter, Advertisement)>,
     id: &str,
     kind: FoundKind,
     events: &UnboundedSender<Event>,
     cancel: &Abort,
-) -> Result<Adapter, String> {
-    if let Some(adapter) = known {
-        return Ok(adapter);
+) -> Result<(Adapter, Advertisement), String> {
+    if let Some(known) = known {
+        return Ok(known);
     }
     let located = ble::find(id, kind, cancel).await?;
-    let adapter = located.adapter.clone();
+    let known = (located.adapter.clone(), located.advertisement.clone());
     // A closed receiver means the driver is shutting down; nothing is left to tell.
     let _ = events.send(Event::Located(Box::new(located)));
-    Ok(adapter)
+    Ok(known)
 }
 
 /// Closes a link that was made after the model stopped wanting it (cancelled or replaced while
-/// connecting), on a task of its own so the driver loop never waits for it.
-fn close_unwanted<T>(mut transport: T)
+/// connecting), on a task of its own so the driver loop never waits for it. `open` counts it
+/// for [`wait_for_links`] until then.
+fn close_unwanted<T>(mut transport: T, open: mpsc::Sender<()>)
 where
     T: fennecpace_ftms::transport::Transport + Send + 'static,
 {
     tokio::spawn(async move {
         // Best effort: a link that is already gone changes nothing.
         let _ = transport.disconnect().await;
+        drop(open);
     });
 }
 
@@ -1403,6 +1410,28 @@ fn data_file(
     ))
 }
 
+/// Where the updater's threads report to.
+fn update_report(
+    events: &UnboundedSender<Event>,
+) -> impl Fn(crate::update::Report) + Clone + Send + use<> {
+    let events = events.clone();
+    move |report| {
+        // As elsewhere: only a driver that is shutting down stops listening.
+        let _ = events.send(Event::Update(report));
+    }
+}
+
+/// Where the voice downloads and removals report to.
+fn voice_report(
+    events: &UnboundedSender<Event>,
+) -> impl Fn(crate::model::voices::VoiceReport) + Clone + Send + use<> {
+    let events = events.clone();
+    move |report| {
+        // As above.
+        let _ = events.send(Event::Voice(report));
+    }
+}
+
 /// Where the answer of a save goes: an event of `kind`, `note` added to where the file went.
 fn saved_as(events: UnboundedSender<Event>, kind: FileKind, note: String) -> SaveDone {
     Box::new(move |saved| {
@@ -1424,18 +1453,14 @@ fn saved_input(kind: FileKind, saved: Option<Result<String, String>>) -> Input {
     }
 }
 
-/// The chooser's list from what the picker found: names, times with their local offset,
+/// The chooser's list from what was found in `folders`: names, times with their local offset,
 /// sizes, and where it looked.
-fn import_choices(listing: pick::Listing, zone: &dyn Zone) -> crate::model::data::ImportChoices {
-    let files = listing
-        .files
+fn file_choices(found: Vec<Found>, folders: &[PathBuf], zone: &dyn Zone) -> FileChoices {
+    let files = found
         .into_iter()
         .map(|found| {
-            let modified = found
-                .modified
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| UnixMillis(u64::try_from(d.as_millis()).unwrap_or(u64::MAX)));
-            crate::model::data::ImportFile {
+            let modified = found.modified.and_then(SystemTime::unix_millis);
+            FoundFile {
                 name: found
                     .path
                     .file_name()
@@ -1448,13 +1473,9 @@ fn import_choices(listing: pick::Listing, zone: &dyn Zone) -> crate::model::data
             }
         })
         .collect();
-    crate::model::data::ImportChoices {
+    FileChoices {
         files,
-        folders: listing
-            .folders
-            .iter()
-            .map(|f| f.display().to_string())
-            .collect(),
+        folders: folders.iter().map(|f| f.display().to_string()).collect(),
     }
 }
 

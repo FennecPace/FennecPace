@@ -2,13 +2,12 @@
 //! the machine wins, confirm a plan's first change, ramp, every write surfaced), proven on the
 //! model.
 
-use std::path::Path;
 use std::time::Duration;
 
 use fennecpace_ftms::codec::control_point::{Request, StopKind};
 use fennecpace_sim::{BeltState, SimConfig};
 
-use super::{Rig, no_machine_stop, running_free, running_free_on, secs};
+use super::{Rig, app_sources, no_machine_stop, running_free, running_free_on, secs};
 use crate::model::settings::Settings;
 use crate::model::view::{PendingWrite, RunMode, TargetKind};
 use crate::model::{SimOp, UiIntent};
@@ -28,26 +27,7 @@ fn drop_and_restore(rig: &mut Rig) {
 /// app source builds an FTMS request.
 #[test]
 fn only_the_belt_controller_reaches_the_control_point() {
-    fn sources(dir: &Path, out: &mut Vec<(String, String)>) {
-        for entry in std::fs::read_dir(dir).expect("src readable") {
-            let path = entry.expect("entry").path();
-            if path.is_dir() {
-                if path.file_name().is_some_and(|n| n == "tests") {
-                    continue;
-                }
-                sources(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                let text = std::fs::read_to_string(&path).expect("readable");
-                out.push((path.display().to_string(), text));
-            }
-        }
-    }
-    let mut files = Vec::new();
-    sources(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
-    );
-    assert!(files.len() > 5);
+    let files = app_sources();
     let request = ["Request", "::"].concat();
     // The write gate belongs to the belt controller: no app source asks it for anything.
     let gate = ["Link", "Gate"].concat();
@@ -81,7 +61,7 @@ fn only_the_belt_controller_reaches_the_control_point() {
             );
         }
     }
-    // model/mod.rs forwards; the driver matches on it once.
+    // model/belt_effects.rs forwards; the driver matches on it once.
     assert_eq!(
         issued, 2,
         "Command::Gatt is built in one place and performed in one place"

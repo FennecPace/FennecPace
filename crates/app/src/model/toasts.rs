@@ -28,6 +28,8 @@ pub const FREE_CHARS: usize = 60;
 pub const PER_EXTRA_CHAR: Duration = Duration::from_millis(50);
 /// Longest lifetime.
 pub const MAX_LIFETIME: Duration = Duration::from_secs(10);
+/// How long a delete can be undone: the notice with "Undo" goes by itself then.
+pub const UNDO_LIFETIME: Duration = Duration::from_secs(10);
 /// Most toasts shown at once.
 pub const MAX_SHOWN: usize = 3;
 /// Length of the recent list.

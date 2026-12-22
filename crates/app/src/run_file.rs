@@ -14,6 +14,7 @@ use std::path::Path;
 use fennecpace_core::session::Sample;
 
 use crate::backup::pick::Picked;
+use crate::ext::{PathExt as _, StrExt as _};
 use crate::model::history::{RunInfo, StoredRun};
 use crate::persist::runs;
 
@@ -26,9 +27,7 @@ pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// Whether `file_name` has the run file's extension.
 #[must_use]
 pub fn is_run_file_name(file_name: &str) -> bool {
-    file_name
-        .rsplit_once('.')
-        .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case(EXTENSION))
+    file_name.has_extension(EXTENSION)
 }
 
 /// The run as the file's text. A run that was itself imported is written as a plain run.
@@ -65,14 +64,7 @@ pub fn parse(text: &str) -> Result<StoredRun, String> {
 }
 
 fn read_path(path: &Path) -> Result<StoredRun, String> {
-    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if size > MAX_BYTES {
-        return Err(format!(
-            "the file is too big (at most {} MB)",
-            MAX_BYTES / (1024 * 1024)
-        ));
-    }
-    let text = std::fs::read_to_string(path).map_err(|_| "it cannot be read as text".to_owned())?;
+    let text = path.read_text(MAX_BYTES, "a run file", "it cannot be read as text")?;
     parse(&text)
 }
 
@@ -80,22 +72,13 @@ fn read_path(path: &Path) -> Result<StoredRun, String> {
 /// for the pick is removed.
 #[must_use]
 pub fn read(picked: Picked) -> Option<Result<StoredRun, String>> {
-    let file = match picked {
-        Picked::Cancelled => return None,
-        Picked::Failed(why) => return Some(Err(why)),
-        Picked::Unavailable(why) => {
-            return Some(Err(format!(
-                "No file dialog could be opened ({why}). Open the file with FennecPace from your \
-                 file manager instead."
-            )));
-        }
-        Picked::File(file) => file,
-    };
-    let result = read_path(&file.path);
-    if file.copy {
-        let _ = std::fs::remove_file(&file.path);
+    if let Picked::Unavailable(why) = picked {
+        return Some(Err(format!(
+            "No file dialog could be opened ({why}). Open the file with FennecPace from your \
+             file manager instead."
+        )));
     }
-    Some(result.map_err(|why| format!("{} cannot be imported: {why}.", file.name)))
+    picked.read(|file| read_path(&file.path).map_err(|why| format!("{why}.")))
 }
 
 #[cfg(test)]

@@ -29,17 +29,17 @@ fn copy(dir: &std::path::Path, name: &str) -> Picked {
 }
 
 /// A sink that keeps what it is handed.
-fn recorder() -> (Sink, Arc<Mutex<Vec<Picked>>>) {
+fn recorder() -> (Sink<Picked>, Arc<Mutex<Vec<Picked>>>) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let keep = Arc::clone(&seen);
-    let sink: Sink = Box::new(move |picked| keep.lock().expect("lock").push(picked));
+    let sink: Sink<Picked> = Box::new(move |picked| keep.lock().expect("lock").push(picked));
     (sink, seen)
 }
 
 #[test]
 fn a_file_before_the_controller_waits_and_goes_there_on_attach() {
     let dir = scratch("waits");
-    let mut door = Door::new();
+    let mut door = Door::new(discard);
     let first = copy(&dir, "a.fpworkouts");
     door.arrived(first.clone());
     assert!(door.waiting());
@@ -53,7 +53,7 @@ fn a_file_before_the_controller_waits_and_goes_there_on_attach() {
 #[test]
 fn a_second_file_before_the_controller_replaces_the_first_and_removes_its_copy() {
     let dir = scratch("second");
-    let mut door = Door::new();
+    let mut door = Door::new(discard);
     door.arrived(copy(&dir, "a.fpworkouts"));
     let second = copy(&dir, "b.fpworkouts");
     door.arrived(second.clone());
@@ -71,7 +71,7 @@ fn a_second_file_before_the_controller_replaces_the_first_and_removes_its_copy()
 #[test]
 fn a_file_after_attach_goes_straight_through() {
     let dir = scratch("straight");
-    let mut door = Door::new();
+    let mut door = Door::new(discard);
     let (sink, seen) = recorder();
     door.attach(sink);
     let file = copy(&dir, "a.fpworkouts");
@@ -87,7 +87,7 @@ fn a_file_after_attach_goes_straight_through() {
 #[test]
 fn detach_lets_a_waiting_file_go_and_the_next_one_waits_again() {
     let dir = scratch("detach");
-    let mut door = Door::new();
+    let mut door = Door::new(discard);
     let (sink, seen) = recorder();
     door.attach(sink);
     door.detach();

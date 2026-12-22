@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use fennecpace::backup::pick::{ImportPicker, PickDone, Picked, PickedFile};
 use fennecpace::model::settings::Settings;
@@ -26,20 +26,9 @@ use fennecpace::ui::{AppWindow, YourData};
 use fennecpace::{Options, attach, backup};
 use fennecpace_core::session::UnixMillis;
 use slint::ComponentHandle;
+use support::temp_dir;
 
 const LIMIT: Duration = Duration::from_secs(30);
-
-fn temp_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "fennecpace-import-picker-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
 
 /// Answers each pick from a thread of its own, a little later: first with a copy of a data
 /// file, then with "cancelled".
@@ -75,16 +64,6 @@ impl ImportPicker for LaterPicker {
     }
 }
 
-/// No display to keep on in this test.
-#[derive(Debug)]
-struct NoScreen;
-
-impl fennecpace::screen::ScreenKeeper for NoScreen {
-    fn keep_on(&self, _on: bool) -> Result<(), String> {
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Start,
@@ -97,7 +76,7 @@ enum Stage {
 
 #[test]
 fn a_file_picked_later_is_checked_and_confirmed_and_a_cancel_says_nothing() {
-    let dir = temp_dir();
+    let dir = temp_dir("import-picker");
     let mut source = Store::new(None);
     let exported = backup::export(
         &Settings::default(),
@@ -119,15 +98,8 @@ fn a_file_picked_later_is_checked_and_confirmed_and_a_cancel_says_nothing() {
     let controller = attach(
         &window,
         Options {
-            settings_path: Some(support::agreed(&dir.join("settings.json"))),
-            features: None,
-            exporter: None,
             import_from: Some(picker),
-            screen: Some(Arc::new(NoScreen)),
-            speaker: None,
-            foot_pod: None,
-            zone: None,
-            scanner: None,
+            ..support::options(&dir)
         },
     )
     .expect("controller");

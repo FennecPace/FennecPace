@@ -23,8 +23,9 @@ import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
 import { EditorDraft, EditorField, LeavePrompt, EditorRow, EditorRowKind, StepEnd, StepKind, TargetMode, WorkoutSummary } from "../types.slint";
 import {
-    Banner, Body, Button, ButtonKind, ButtonSize, CheckBox, Chip, Heading, Icon, IconName, ListRow, ListRowStyle, Mono, Overline, PageHeader,
-    Panel, SheetOverlay, ScrollColumn, SectionLabel, Sheet, Small, StatTile, TextField, Tone, WorkoutProfile,
+    Body, Button, ButtonKind, ButtonSize, CheckBox, Chip, IconName, ListRow, ListRowStyle, Mono, Overline,
+    PageHeader, Panel, SheetOverlay, ScrollColumn, SectionLabel, Sheet, Small, StatTile, TextField, Tone,
+    WorkoutProfile, EmptyState, SmallButton, IconButton, ListPane, SheetActions, ConfirmButton, DangerButton,
 } from "../components/kit.slint";
 import { Columns, EditorStatus, EditorText, PasteBox, RowMode, StepRows } from "workouts/editor-line.slint";
 
@@ -50,7 +51,6 @@ export component WorkoutsPage inherits Rectangle {
     in property <string> name-error;
     in property <string> shorthand;
     in property <string> paste-error;
-    in property <string> undo-text;
     // The user's speed cap (0.01 km/h): the dashed line on the chart; 0 = no line.
     in property <int> cap-speed;
     // Phone: the editor page is open (else the list).
@@ -75,8 +75,6 @@ export component WorkoutsPage inherits Rectangle {
     callback duplicate(int);
     callback rename(int, string);
     callback delete(int);
-    callback undo-delete();
-    callback dismiss-undo();
     callback add-step();
     callback add-repeat();
     callback add-step-to-repeat(int);
@@ -132,10 +130,9 @@ export component WorkoutsPage inherits Rectangle {
     property <WorkoutSummary> current: root.workouts[root.selected-index];
 
     // Size class from the window (this element's laid-out width would loop).
-    property <length> page-width: Theme.window-width - (Theme.window-width < Theme.rail-breakpoint ? Theme.rail-width : Theme.sidebar-width);
-    property <bool> wide: !root.compact && root.page-width / Theme.zoom >= 1500px;
-    property <length> list-width: root.wide ? min(400px * Theme.zoom, max(300px * Theme.zoom, root.page-width * 0.16)) : (Theme.dense ? 250px : 280px) * Theme.zoom;
-    property <length> table-width: root.page-width - 2 * Theme.space-page - root.list-width - Theme.space-section - 2 * Theme.inset;
+    property <bool> wide: !root.compact && ListPane.wide;
+    property <length> list-width: ListPane.width;
+    property <length> table-width: Theme.page-width - 2 * Theme.space-page - root.list-width - Theme.space-section - 2 * Theme.inset;
     property <RowMode> row-mode: root.compact ? RowMode.stacked : root.table-width < Columns.two-line-min ? RowMode.three-line
         : root.wide && root.table-width >= Columns.wide-min ? RowMode.wide : RowMode.two-line;
     // Wide pages with room to spare put the shorthand beside the table, else under the steps.
@@ -290,11 +287,10 @@ export component WorkoutsPage inherits Rectangle {
             PageHeader {
                 title: "Workouts";
 
-                if !root.selecting: Button {
+                if !root.selecting: SmallButton {
                     text: "New";
                     icon: IconName.plus;
                     kind: ButtonKind.primary;
-                    size: ButtonSize.small;
                     clicked => {
                         root.flush();
                         root.new-workout();
@@ -302,18 +298,16 @@ export component WorkoutsPage inherits Rectangle {
                     }
                 }
 
-                if root.selecting: Button {
+                if root.selecting: SmallButton {
                     text: "Cancel";
-                    size: ButtonSize.small;
                     clicked => {
                         root.cancel-selecting();
                     }
                 }
 
-                if root.selecting: Button {
+                if root.selecting: SmallButton {
                     text: root.export-label;
                     kind: ButtonKind.primary;
-                    size: ButtonSize.small;
                     enabled: root.can-export-selected;
                     clicked => {
                         root.export-selected();
@@ -435,11 +429,10 @@ export component WorkoutsPage inherits Rectangle {
                         padding-bottom: Theme.space-section;
 
                         // A button with its shape, like every other action of the page.
-                        Button {
+                        SmallButton {
                             text: root.templates-shown ? "Hide templates" : "From template";
                             icon: root.templates-shown ? IconName.up : IconName.down;
                             kind: ButtonKind.secondary;
-                            size: ButtonSize.small;
                             fill: true;
                             clicked => {
                                 root.flush();
@@ -456,10 +449,9 @@ export component WorkoutsPage inherits Rectangle {
                     padding-bottom: Theme.space-section;
                     spacing: Theme.gap;
 
-                    if root.share-enabled: Button {
+                    if root.share-enabled: SmallButton {
                         text: "Export workouts";
                         kind: ButtonKind.secondary;
-                        size: ButtonSize.small;
                         fill: true;
                         enabled: root.workouts.length > 0;
                         clicked => {
@@ -468,10 +460,9 @@ export component WorkoutsPage inherits Rectangle {
                         }
                     }
 
-                    if root.share-enabled: Button {
+                    if root.share-enabled: SmallButton {
                         text: "Import workouts";
                         kind: ButtonKind.secondary;
-                        size: ButtonSize.small;
                         fill: true;
                         clicked => {
                             root.flush();
@@ -479,10 +470,9 @@ export component WorkoutsPage inherits Rectangle {
                         }
                     }
 
-                    if root.transfer-offered: Button {
+                    if root.transfer-offered: SmallButton {
                         text: "Send to another device";
                         kind: ButtonKind.secondary;
-                        size: ButtonSize.small;
                         fill: true;
                         enabled: root.has-saved;
                         clicked => {
@@ -496,72 +486,16 @@ export component WorkoutsPage inherits Rectangle {
                     vertical-stretch: 1;
                 }
             }
-
-            // Undo notice after a delete.
-            if root.undo-text != "": Banner {
-                title: root.undo-text;
-                tone: Tone.neutral;
-
-                Button {
-                    text: "Undo";
-                    size: ButtonSize.small;
-                    fill: Theme.small;
-                    clicked => {
-                        root.flush();
-                        root.undo-delete();
-                    }
-                }
-
-                Button {
-                    round: true;
-                    icon: IconName.cross;
-                    kind: ButtonKind.ghost;
-                    size: ButtonSize.small;
-                    label: "Dismiss";
-                    clicked => {
-                        root.dismiss-undo();
-                    }
-                }
-            }
         }
 
         // ---------------------------------------------------------------- editor
         // Nothing selected (empty list): a hint in place of the editor.
-        if !root.compact && !root.has-selection: VerticalLayout {
+        if !root.compact && !root.has-selection: EmptyState {
             horizontal-stretch: 1;
             min-width: 0;
-
-            alignment: center;
-            spacing: Theme.space-md;
-
-            HorizontalLayout {
-                alignment: center;
-
-                Rectangle {
-                    width: (Theme.dense ? 2.5 : 2) * Theme.height-md;
-                    height: self.width;
-                    border-radius: self.width / 2;
-                    background: Theme.primary-tint;
-
-                    Icon {
-                        name: IconName.workouts;
-                        size: parent.width / 2;
-                        color: Theme.primary-text;
-                    }
-                }
-            }
-
-            Heading {
-                text: "No workout selected";
-                horizontal-alignment: center;
-            }
-
-            Body {
-                text: "Make a new workout, or start from a template.";
-                color: Theme.text-secondary;
-                horizontal-alignment: center;
-                wrap: word-wrap;
-            }
+            icon: IconName.workouts;
+            title: "No workout selected";
+            text: "Make a new workout, or start from a template.";
         }
 
         // Wide and medium pages: name and actions, status, the chart, then the step table in
@@ -744,30 +678,27 @@ export component WorkoutsPage inherits Rectangle {
                             }
                         }
 
-                        if root.selected-builtin: Button {
+                        if root.selected-builtin: SmallButton {
                             text: "Use template";
                             kind: ButtonKind.primary;
-                            size: ButtonSize.small;
                             clicked => {
                                 root.duplicate(root.selected-index);
                             }
                         }
 
                         // The incline that stands in for the air outdoors, by each step's speed.
-                        if !root.selected-builtin: Button {
+                        if !root.selected-builtin: SmallButton {
                             text: "Suggest incline";
                             label: "Suggest an incline for every step, as if running outdoors";
-                            size: ButtonSize.small;
                             clicked => {
                                 root.flush();
                                 root.suggest-inclines();
                             }
                         }
 
-                        for b[i] in root.selected-builtin ? [] : ["Step", "Repeat"]: Button {
+                        for b[i] in root.selected-builtin ? [] : ["Step", "Repeat"]: SmallButton {
                             text: b;
                             icon: i == 0 ? IconName.plus : IconName.repeat;
-                            size: ButtonSize.small;
                             clicked => {
                                 root.flush();
                                 if (i == 0) {
@@ -856,9 +787,8 @@ export component WorkoutsPage inherits Rectangle {
                             alignment: start;
 
                             // Same width, so "Copied" never moves Paste.
-                            Button {
+                            SmallButton {
                                 width: 12 * Theme.font-small;
-                                size: ButtonSize.small;
                                 text: root.copied ? "Copied" : "Copy shorthand";
                                 enabled: root.shorthand != "";
                                 clicked => {
@@ -866,9 +796,8 @@ export component WorkoutsPage inherits Rectangle {
                                 }
                             }
 
-                            Button {
+                            SmallButton {
                                 width: 12 * Theme.font-small;
-                                size: ButtonSize.small;
                                 selected: root.paste-open;
                                 text: "Paste shorthand";
                                 clicked => {
@@ -876,9 +805,8 @@ export component WorkoutsPage inherits Rectangle {
                                 }
                             }
 
-                            if root.share-enabled: Button {
+                            if root.share-enabled: SmallButton {
                                 width: 12 * Theme.font-small;
-                                size: ButtonSize.small;
                                 text: "Export file";
                                 clicked => {
                                     root.flush();
@@ -893,9 +821,8 @@ export component WorkoutsPage inherits Rectangle {
                             spacing: Theme.gap;
                             alignment: start;
 
-                            for b[i] in ["Duplicate", "Delete"]: Button {
+                            for b[i] in ["Duplicate", "Delete"]: SmallButton {
                                 width: 12 * Theme.font-small;
-                                size: ButtonSize.small;
                                 text: b;
                                 kind: i == 1 ? ButtonKind.danger : ButtonKind.secondary;
                                 enabled: i == 0 || !root.selected-builtin;
@@ -948,9 +875,8 @@ export component WorkoutsPage inherits Rectangle {
                         alignment: start;
                         spacing: Theme.gap;
 
-                        Button {
+                        SmallButton {
                             width: 12 * Theme.font-small;
-                            size: ButtonSize.small;
                             text: root.copied ? "Copied" : "Copy shorthand";
                             enabled: root.shorthand != "";
                             clicked => {
@@ -958,9 +884,8 @@ export component WorkoutsPage inherits Rectangle {
                             }
                         }
 
-                        if root.share-enabled: Button {
+                        if root.share-enabled: SmallButton {
                             width: 12 * Theme.font-small;
-                            size: ButtonSize.small;
                             text: "Export file";
                             clicked => {
                                 root.flush();
@@ -1007,11 +932,8 @@ export component WorkoutsPage inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
 
-                    Button {
-                        round: true;
+                    IconButton {
                         icon: IconName.back;
-                        kind: ButtonKind.ghost;
-                        size: ButtonSize.small;
                         label: "Back to the workouts";
                         clicked => {
                             root.flush();
@@ -1042,10 +964,9 @@ export component WorkoutsPage inherits Rectangle {
                 if !root.selected-builtin: VerticalLayout {
                     alignment: center;
 
-                    Button {
+                    SmallButton {
                         text: "Save";
                         kind: ButtonKind.primary;
-                        size: ButtonSize.small;
                         enabled: root.save-on;
                         clicked => {
                             root.flush();
@@ -1120,19 +1041,17 @@ export component WorkoutsPage inherits Rectangle {
                             }
                         }
 
-                        if root.selected-builtin: Button {
+                        if root.selected-builtin: SmallButton {
                             text: "Use template";
                             kind: ButtonKind.primary;
-                            size: ButtonSize.small;
                             clicked => {
                                 root.duplicate(root.selected-index);
                             }
                         }
 
-                        for b[i] in root.selected-builtin ? [] : ["Step", "Repeat"]: Button {
+                        for b[i] in root.selected-builtin ? [] : ["Step", "Repeat"]: SmallButton {
                             text: b;
                             icon: i == 0 ? IconName.plus : IconName.repeat;
-                            size: ButtonSize.small;
                             clicked => {
                                 root.flush();
                                 if (i == 0) {
@@ -1235,10 +1154,8 @@ export component WorkoutsPage inherits Rectangle {
                         }
                     }
 
-                    Button {
-                        fill: true;
+                    DangerButton {
                         text: "Delete";
-                        kind: ButtonKind.danger;
                         enabled: !root.selected-builtin;
                         clicked => {
                             root.flush();
@@ -1249,13 +1166,11 @@ export component WorkoutsPage inherits Rectangle {
                 }
             }
 
-            Button {
-                fill: true;
+            ConfirmButton {
                 size: ButtonSize.large;
                 text: "Start";
                 caption: !root.can-start ? "Not ready" : root.over-cap ? "Held at your limit" : root.selected-name;
                 icon: IconName.play;
-                kind: ButtonKind.primary;
                 enabled: root.can-start;
                 clicked => {
                     root.flush();
@@ -1269,11 +1184,8 @@ export component WorkoutsPage inherits Rectangle {
     // Before leaving unsaved changes: Save, Discard or Keep editing; before Start: Save and
     // start or Keep editing. It never closes on a tap outside.
     property <bool> asking: root.leave-prompt != LeavePrompt.none;
-    property <length> sheet-width: min(root.width - 2 * Theme.space-page, 480px * Theme.zoom);
 
     if root.asking: SheetOverlay {
-        compact: root.compact;
-        max-sheet-width: 480px * Theme.zoom;
         escaped => {
             root.keep-editing();
         }
@@ -1294,24 +1206,15 @@ export component WorkoutsPage inherits Rectangle {
                 }
             }
 
-            HorizontalLayout {
-                spacing: Theme.gap;
-
-                Button {
-                    text: "Keep editing";
-                    fill: true;
-                    clicked => {
-                        root.keep-editing();
-                    }
+            SheetActions {
+                cancel-text: "Keep editing";
+                confirm-text: root.leave-prompt == LeavePrompt.leave ? "Discard" : "";
+                danger: true;
+                cancel => {
+                    root.keep-editing();
                 }
-
-                if root.leave-prompt == LeavePrompt.leave: Button {
-                    text: "Discard";
-                    kind: ButtonKind.danger;
-                    fill: true;
-                    clicked => {
-                        root.discard();
-                    }
+                confirm => {
+                    root.discard();
                 }
             }
         }

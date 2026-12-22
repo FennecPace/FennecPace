@@ -14,10 +14,9 @@
 mod support;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use fennecpace::backup::pick::DataFolders;
 use fennecpace::ui::{AppWindow, WorkoutShare, Workouts};
@@ -25,29 +24,9 @@ use fennecpace::{Options, attach, persist, workout_file};
 use fennecpace_core::units::Speed;
 use fennecpace_core::workout::model::{Block, Step, StepEnd, StepKind, Target, Workout, WorkoutId};
 use slint::{ComponentHandle, Model};
+use support::temp_dir;
 
 const LIMIT: Duration = Duration::from_secs(30);
-
-fn temp_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "fennecpace-workout-import-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
-
-#[derive(Debug)]
-struct NoScreen;
-
-impl fennecpace::screen::ScreenKeeper for NoScreen {
-    fn keep_on(&self, _on: bool) -> Result<(), String> {
-        Ok(())
-    }
-}
 
 fn workout(id: u128, name: &str, centi_kmh: u16) -> Workout {
     Workout {
@@ -72,7 +51,7 @@ enum Stage {
 
 #[test]
 fn ticked_workouts_are_added_under_their_names() {
-    let dir = temp_dir();
+    let dir = temp_dir("workout-import");
     let folder = dir.join("Documents");
     std::fs::create_dir_all(&folder).expect("folder");
     let own = workout(0x100, "Hills", 900);
@@ -93,15 +72,8 @@ fn ticked_workouts_are_added_under_their_names() {
     let controller = attach(
         &window,
         Options {
-            settings_path: Some(support::agreed(&dir.join("settings.json"))),
-            features: None,
-            exporter: None,
             import_from: Some(Arc::new(picker)),
-            screen: Some(Arc::new(NoScreen)),
-            speaker: None,
-            foot_pod: None,
-            zone: None,
-            scanner: None,
+            ..support::options(&dir)
         },
     )
     .expect("controller");

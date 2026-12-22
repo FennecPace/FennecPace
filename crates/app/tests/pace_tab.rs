@@ -15,15 +15,14 @@
 mod support;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
+use fennecpace::attach;
 use fennecpace::ui::{AppWindow, Nav, PaceAction, PaceZoneRow, Page, Settings};
-use fennecpace::{Options, attach};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use slint::{ComponentHandle, LogicalSize, Model};
+use support::temp_dir;
 
 const LIMIT: Duration = Duration::from_secs(120);
 /// A phone and a desktop window, tall enough to hold the whole tab unscrolled: only elements
@@ -32,28 +31,6 @@ const SIZES: [(f32, f32); 2] = [(360.0, 3000.0), (1024.0, 3000.0)];
 const TEMPO: usize = 3;
 const INTERVAL: usize = 5;
 const NEW_NAME: &str = "Comfortably hard";
-
-fn temp_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "fennecpace-pace-tab-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
-
-/// No display to keep on in this test.
-#[derive(Debug)]
-struct NoScreen;
-
-impl fennecpace::screen::ScreenKeeper for NoScreen {
-    fn keep_on(&self, _on: bool) -> Result<(), String> {
-        Ok(())
-    }
-}
 
 fn find(window: &AppWindow, label: &str, role: AccessibleRole) -> Option<ElementHandle> {
     ElementHandle::find_by_accessible_label(window, label)
@@ -262,24 +239,10 @@ struct Walk {
 
 #[test]
 fn a_zone_is_edited_and_a_suggestion_is_taken_only_when_confirmed() {
-    let dir = temp_dir();
+    let dir = temp_dir("pace-tab");
     i_slint_backend_testing::init_integration_test_with_system_time();
     let window = AppWindow::new().expect("window");
-    let controller = attach(
-        &window,
-        Options {
-            settings_path: Some(support::agreed(&dir.join("settings.json"))),
-            features: None,
-            exporter: None,
-            import_from: None,
-            screen: Some(Arc::new(NoScreen)),
-            speaker: None,
-            foot_pod: None,
-            zone: None,
-            scanner: None,
-        },
-    )
-    .expect("controller");
+    let controller = attach(&window, support::options(&dir)).expect("controller");
     window
         .window()
         .set_size(LogicalSize::new(SIZES[0].0, SIZES[0].1));

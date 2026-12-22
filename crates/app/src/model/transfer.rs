@@ -68,10 +68,12 @@ use fennecpace_core::features::Feature;
 use fennecpace_core::workout::model::{Workout, WorkoutId};
 
 use super::data::Preview;
+use super::text::counted;
 use super::toasts::ToastKey;
 use super::types::{Command, UiIntent};
 use super::view::{Page, ToastTone, TransferReceive, TransferSend, TransferView, int};
 use super::{App, data};
+use crate::ext::StrExt as _;
 use crate::transfer::collect::{Collector, Taken};
 use crate::transfer::link::{LinkError, LinkText, Part};
 use crate::transfer::scan::{Closed, ScanAnswer, ScanEvent};
@@ -210,8 +212,18 @@ pub const SCANNER_FAILED: &str = "The camera could not be used. The phone's came
                                   scan the codes instead.";
 
 const TITLE_NOT_RECEIVED: &str = "Data not received";
+const TITLE_DISCONNECT: &str = "Disconnect the treadmill first";
 const TITLE_NO_CAMERA: &str = "Camera not allowed";
 const TITLE_SCANNER_FAILED: &str = "Scanner not available";
+
+/// The title over `why` nothing was received: what to do, where one thing is in the way.
+fn not_received_title(why: &str) -> &'static str {
+    if why == data::REFUSED {
+        TITLE_DISCONNECT
+    } else {
+        TITLE_NOT_RECEIVED
+    }
+}
 
 impl PhoneTransfer {
     /// Whether neither sheet is open.
@@ -285,6 +297,7 @@ impl PhoneTransfer {
             Receiving::Reading => view.receive = TransferReceive::Reading,
             Receiving::Failed(why) => {
                 view.receive = TransferReceive::Failed;
+                not_received_title(why).clone_into(&mut view.receive_title);
                 view.receive_message.clone_from(why);
             }
         }
@@ -294,19 +307,10 @@ impl PhoneTransfer {
 
 /// "1 workout", "3 workouts", "no workouts".
 fn workouts_text(n: usize) -> String {
-    match n {
-        0 => "no workouts".to_owned(),
-        1 => "1 workout".to_owned(),
-        n => format!("{n} workouts"),
-    }
-}
-
-/// "1 code", "3 codes".
-fn codes_text(n: usize) -> String {
-    if n == 1 {
-        "1 code".to_owned()
+    if n == 0 {
+        "no workouts".to_owned()
     } else {
-        format!("{n} codes")
+        counted(n, "workout", "workouts")
     }
 }
 
@@ -316,28 +320,28 @@ fn contents(what: Contents) -> String {
         Contents::Everything(workouts) => {
             let what = match workouts {
                 None => "Settings with pace and heart-rate zones; workouts left out.".to_owned(),
-                Some(1) => "Settings with pace and heart-rate zones, and 1 workout.".to_owned(),
-                Some(n) => format!("Settings with pace and heart-rate zones, and {n} workouts."),
+                Some(n) => format!(
+                    "Settings with pace and heart-rate zones, and {}.",
+                    workouts_text(n)
+                ),
             };
             format!("{what} Runs and saved devices are not included.")
         }
         Contents::Workouts(n) => format!(
             "{}, without settings. The other device adds them to its own; nothing else \
              changes there.",
-            capitalised(&workouts_text(n))
+            workouts_text(n).capitalized()
         ),
     }
 }
 
-fn capitalised(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
-}
-
 /// The choice "Everything": what it carries and does on the other device.
 fn everything_text(saved: usize) -> String {
+    if saved == 0 {
+        return "Your settings with the pace and heart-rate zones. You have no workouts, so the \
+                other device's workouts are removed; its runs and saved devices stay as they are."
+            .to_owned();
+    }
     format!(
         "Your settings with the pace and heart-rate zones, and your {}. On the other device \
          they replace its settings and workouts; its runs and saved devices stay as they are.",
@@ -380,7 +384,7 @@ pub const NO_WORKOUTS: &str = "You have no workouts of your own to send.";
 fn summary(choice: &Choice, saved: usize) -> (String, bool) {
     if !choice.workouts_only {
         return match choice.codes {
-            Ok(codes) => (format!("Makes {}.", codes_text(codes)), false),
+            Ok(codes) => (format!("Makes {}.", counted(codes, "code", "codes")), false),
             Err(TooMuch::Codes(codes)) => (too_much_text(codes, false), true),
             Err(TooMuch::Empty) => ("The codes could not be made.".to_owned(), true),
         };
@@ -391,7 +395,10 @@ fn summary(choice: &Choice, saved: usize) -> (String, bool) {
     let chosen = format!("{} of {saved} chosen", choice.chosen.len());
     match choice.codes {
         _ if choice.chosen.is_empty() => (NONE_CHOSEN.to_owned(), true),
-        Ok(codes) => (format!("{chosen}: {}.", codes_text(codes)), false),
+        Ok(codes) => (
+            format!("{chosen}: {}.", counted(codes, "code", "codes")),
+            false,
+        ),
         Err(TooMuch::Codes(codes)) => (format!("{chosen}. {}", too_much_text(codes, true)), true),
         Err(TooMuch::Empty) => (NONE_CHOSEN.to_owned(), true),
     }
@@ -430,13 +437,28 @@ impl App {
             .view(self.feature(Feature::PhoneTransfer), self.catalogue.saved())
     }
 
+    /// Whether a run or the summary of one is on screen.
+    pub(super) const fn run_on_screen(&self) -> bool {
+        self.run.is_some() || self.finished.is_some()
+    }
+
+    /// Why nothing that was received may open now, if so: a check is open, or a run or its
+    /// summary is on screen. The check comes first: its control test opens a run of its own.
+    fn screen_taken(&self) -> Option<&'static str> {
+        if self.check.is_open() {
+            Some(NOT_IN_A_CHECK)
+        } else if self.run_on_screen() {
+            Some(NOT_IN_A_RUN)
+        } else {
+            None
+        }
+    }
+
     /// Why nothing may be received now, if so: a run or its summary on screen, a check open,
     /// a treadmill connected or connecting (the ordinary import's rule), or "Your data" busy.
     fn receive_refused(&self) -> Option<&'static str> {
-        if self.run.is_some() || self.finished.is_some() {
-            Some(NOT_IN_A_RUN)
-        } else if self.check.is_open() {
-            Some(NOT_IN_A_CHECK)
+        if let Some(why) = self.screen_taken() {
+            Some(why)
         } else if self.import_refused() {
             Some(data::REFUSED)
         } else if !self.data.idle() {
@@ -722,7 +744,7 @@ impl App {
             } else if !scanned || end {
                 app.toasts.push(
                     ToastKey::Transfer,
-                    TITLE_NOT_RECEIVED,
+                    not_received_title(why),
                     why,
                     ToastTone::Warning,
                 );
@@ -937,13 +959,7 @@ impl App {
             Ok(Received::Workouts(file)) => self.workouts_received(file),
             Ok(Received::Everything(preview)) => {
                 self.transfer.receiving = Receiving::Closed;
-                if let Some(why) = (self.check.is_open() || self.run.is_some()).then(|| {
-                    if self.check.is_open() {
-                        NOT_IN_A_CHECK
-                    } else {
-                        NOT_IN_A_RUN
-                    }
-                }) {
+                if let Some(why) = self.screen_taken() {
                     self.journal.transfer("import not offered: not now");
                     self.out.push(Command::ForgetImport);
                     self.data.nothing_picked();
@@ -976,15 +992,9 @@ impl App {
         self.transfer.receiving = Receiving::Closed;
         // Nothing is kept by the driver for these: "Your data" is free again.
         self.data.nothing_picked();
-        let refused = if self.check.is_open() {
-            Some(NOT_IN_A_CHECK)
-        } else if self.run.is_some() {
-            Some(NOT_IN_A_RUN)
-        } else if !self.share.idle() {
-            Some(BUSY)
-        } else {
-            None
-        };
+        let refused = self
+            .screen_taken()
+            .or_else(|| (!self.share.idle()).then_some(BUSY));
         if let Some(why) = refused {
             self.journal.transfer("import not offered: not now");
             self.transfer.receiving = Receiving::Failed(why.to_owned());

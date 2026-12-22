@@ -1,7 +1,7 @@
 // The sheets of the Pace tab in Settings (feature `pace-zones`): one zone's name and range,
 // and the two suggestions (pace zones from the threshold pace, heart-rate zones from the
 // threshold heart rate), each shown beside the values in force and taken only on confirm.
-// The caller places each over a `Scrim` and owns whether it is open.
+// The caller places each in a `SheetOverlay` and owns whether it is open.
 //
 // Every text follows the display unit and comes preformatted from the host. A pace stepper's
 // plus button makes the number larger, that is the pace slower.
@@ -9,7 +9,10 @@
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
 import { HrSuggestion, PaceZoneRow } from "../types.slint";
-import { Button, ButtonKind, ButtonSize, Caption, Sheet, Small, Stepper, TextField } from "../components/kit.slint";
+import {
+    Button, ButtonSize, Caption, PaceStepper, Sheet, Small, TextField, SheetActions, ConfirmButton, DangerButton,
+    SmallButton,
+} from "../components/kit.slint";
 
 // One zone: name, slow end, fast end. Built-in zones can be reset, own zones deleted.
 //   zone, unit ("/km"), error (why the last typed value was refused, "" = fine)
@@ -51,15 +54,10 @@ export component PaceZoneSheet inherits Sheet {
             color: Theme.text-muted;
         }
 
-        slow := Stepper {
-            size: ButtonSize.small;
+        slow := PaceStepper {
             label: "Slow end of the zone";
-            editable: true;
-            // The number pad on a phone: "4.25" and "425" are read as 4:25.
-            value: root.zone.slow + " " + root.unit;
-            edit-text: root.zone.slow;
+            pace: root.zone.slow;
             unit: root.unit;
-            value-color: Theme.speed-text;
             value-width: root.value-width;
             decrement => {
                 root.step-slow(-1);
@@ -81,14 +79,10 @@ export component PaceZoneSheet inherits Sheet {
             color: Theme.text-muted;
         }
 
-        fast := Stepper {
-            size: ButtonSize.small;
+        fast := PaceStepper {
             label: "Fast end of the zone";
-            editable: true;
-            value: root.zone.fast + " " + root.unit;
-            edit-text: root.zone.fast;
+            pace: root.zone.fast;
             unit: root.unit;
-            value-color: Theme.speed-text;
             value-width: root.value-width;
             decrement => {
                 root.step-fast(-1);
@@ -132,19 +126,15 @@ export component PaceZoneSheet inherits Sheet {
             }
         }
 
-        if !root.zone.builtin: Button {
+        if !root.zone.builtin: DangerButton {
             text: "Delete";
-            kind: ButtonKind.danger;
-            fill: true;
             clicked => {
                 root.delete();
             }
         }
 
-        Button {
+        ConfirmButton {
             text: "Done";
-            kind: ButtonKind.primary;
-            fill: true;
             clicked => {
                 slow.commit();
                 fast.commit();
@@ -228,24 +218,13 @@ export component PaceSuggestSheet inherits Sheet {
         }
     }
 
-    HorizontalLayout {
-        spacing: Theme.gap;
-
-        Button {
-            text: "Cancel";
-            fill: true;
-            clicked => {
-                root.cancel();
-            }
+    SheetActions {
+        confirm-text: "Apply";
+        cancel => {
+            root.cancel();
         }
-
-        Button {
-            text: "Apply";
-            kind: ButtonKind.primary;
-            fill: true;
-            clicked => {
-                root.apply();
-            }
+        confirm => {
+            root.apply();
         }
     }
 }
@@ -282,24 +261,14 @@ export component HrSuggestSheet inherits Sheet {
         }
     }
 
-    HorizontalLayout {
-        spacing: Theme.gap;
-
-        Button {
-            text: root.note == "" ? "Cancel" : "Close";
-            fill: true;
-            clicked => {
-                root.cancel();
-            }
+    SheetActions {
+        cancel-text: root.note == "" ? "Cancel" : "Close";
+        confirm-text: root.note == "" ? "Apply" : "";
+        cancel => {
+            root.cancel();
         }
-
-        if root.note == "": Button {
-            text: "Apply";
-            kind: ButtonKind.primary;
-            fill: true;
-            clicked => {
-                root.apply();
-            }
+        confirm => {
+            root.apply();
         }
     }
 }
@@ -328,22 +297,20 @@ export component ThresholdActions inherits HorizontalLayout {
         horizontal-stretch: root.stacked ? 0 : 1;
     }
 
-    Button {
+    SmallButton {
         width: (root.stacked ? root.width - 2 * Theme.gap : root.slot - Theme.gap) / 2;
         text: "Clear";
         label: "Clear " + root.what;
-        size: ButtonSize.small;
         enabled: root.available;
         clicked => {
             root.clear();
         }
     }
 
-    Button {
+    SmallButton {
         width: (root.stacked ? root.width - 2 * Theme.gap : root.slot - Theme.gap) / 2;
         text: root.suggest-text;
         label: root.suggest-label;
-        size: ButtonSize.small;
         enabled: root.available;
         clicked => {
             root.suggest();

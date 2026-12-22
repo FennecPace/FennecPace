@@ -28,6 +28,20 @@ fn path_of_len(len: usize) -> PathBuf {
     PathBuf::from(text)
 }
 
+// --- waiting for the receiver ----------------------------------------------------------------
+
+#[test]
+fn a_receiver_that_never_answers_is_not_waited_for() {
+    let (release, hangs) = std::sync::mpsc::channel::<()>();
+    let started = std::time::Instant::now();
+    let taken = answered_within(Duration::from_millis(50), move || hangs.recv().is_err());
+    assert!(!taken);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    drop(release);
+    assert!(answered_within(Duration::from_secs(5), || true));
+    assert!(!answered_within(Duration::from_secs(5), || false));
+}
+
 // --- arguments -------------------------------------------------------------------------------
 
 #[test]

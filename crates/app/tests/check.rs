@@ -15,10 +15,9 @@
 mod support;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use fennecpace::export::ReportExporter;
 use fennecpace::ui::{
@@ -26,6 +25,7 @@ use fennecpace::ui::{
 };
 use fennecpace::{Options, attach};
 use slint::{ComponentHandle, Model};
+use support::temp_dir;
 
 const LIMIT: Duration = Duration::from_secs(400);
 
@@ -67,43 +67,18 @@ impl ReportExporter for Kept {
     }
 }
 
-/// Leaves the desktop's display alone.
-#[derive(Debug)]
-struct NoScreen;
-
-impl fennecpace::screen::ScreenKeeper for NoScreen {
-    fn keep_on(&self, _on: bool) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-fn temp_settings() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir()
-        .join(format!("fennecpace-check-{}-{nanos}", std::process::id()))
-        .join("settings.json")
-}
-
 #[test]
 fn check_export_and_control_test_with_the_simulator_in_the_real_window() {
     i_slint_backend_testing::init_integration_test_with_system_time();
     let window = AppWindow::new().expect("window");
-    let settings = temp_settings();
+    let dir = temp_dir("check");
     let kept = Arc::new(Kept::default());
     let controller = attach(
         &window,
         Options {
-            settings_path: Some(support::agreed(&settings)),
             features: Some("simulated-treadmill,machine-check".to_owned()),
             exporter: Some(Arc::clone(&kept) as Arc<dyn ReportExporter>),
-            import_from: None,
-            screen: Some(Arc::new(NoScreen)),
-            speaker: None,
-            foot_pod: None,
-            zone: None,
-            scanner: None,
+            ..support::options(&dir)
         },
     )
     .expect("controller");
@@ -241,7 +216,5 @@ fn check_export_and_control_test_with_the_simulator_in_the_real_window() {
     assert_eq!(second["app"]["control_test"]["ended_by"], "completed");
     assert_eq!(second["app"]["verdict"], "works");
     assert!(kept[1].0.starts_with("fennecpace-check-") && kept[1].0.ends_with(".json"));
-    if let Some(dir) = settings.parent() {
-        let _ = std::fs::remove_dir_all(dir);
-    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

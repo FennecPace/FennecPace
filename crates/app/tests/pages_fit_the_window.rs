@@ -17,47 +17,21 @@
 mod support;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
+use fennecpace::attach;
 use fennecpace::ui::{
     AppWindow, ChartPoint, History, Lap, Nav, Page, ProfileBar, RunDetail, RunSummary, ZoneTime,
 };
-use fennecpace::{Options, attach};
 use i_slint_backend_testing::ElementHandle;
 use slint::{ComponentHandle, LogicalSize, ModelRc};
+use support::{SLACK, temp_dir};
 
 const LIMIT: Duration = Duration::from_secs(120);
 /// Window sizes (logical px): History in its wide form (twice) and in its column form.
 const SIZES: [(f32, f32); 3] = [(2560.0, 1360.0), (2560.0, 800.0), (1440.0, 700.0)];
 const PAGES: [Page; 4] = [Page::Devices, Page::Workouts, Page::History, Page::Settings];
-/// Rounding of the layout.
-const SLACK: f32 = 0.5;
-
-fn temp_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "fennecpace-pages-fit-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
-
-/// No display to keep on in this test.
-#[derive(Debug)]
-struct NoScreen;
-
-impl fennecpace::screen::ScreenKeeper for NoScreen {
-    fn keep_on(&self, _on: bool) -> Result<(), String> {
-        Ok(())
-    }
-}
-
 /// A saved run with everything History can show of one.
 fn show_full_run(window: &AppWindow) {
     let history = window.global::<History>();
@@ -95,24 +69,10 @@ fn show_full_run(window: &AppWindow) {
 
 #[test]
 fn the_sidebar_ends_at_the_bottom_of_the_window_on_every_page() {
-    let dir = temp_dir();
+    let dir = temp_dir("pages-fit");
     i_slint_backend_testing::init_integration_test_with_system_time();
     let window = AppWindow::new().expect("window");
-    let controller = attach(
-        &window,
-        Options {
-            settings_path: Some(support::agreed(&dir.join("settings.json"))),
-            features: None,
-            exporter: None,
-            import_from: None,
-            screen: Some(Arc::new(NoScreen)),
-            speaker: None,
-            foot_pod: None,
-            zone: None,
-            scanner: None,
-        },
-    )
-    .expect("controller");
+    let controller = attach(&window, support::options(&dir)).expect("controller");
     window
         .window()
         .set_size(LogicalSize::new(SIZES[0].0, SIZES[0].1));

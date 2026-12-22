@@ -24,7 +24,7 @@ pub const MAX_NAME_CHARS: usize = 60;
 
 /// `value` with `scale` implied decimals, trailing zeros and a bare point dropped: `1250, 2`
 /// gives "12.5".
-fn fixed(value: u64, scale: u32) -> String {
+pub(super) fn fixed(value: u64, scale: u32) -> String {
     let unit = 10u64.pow(scale);
     let whole = value / unit;
     let mut frac = value % unit;
@@ -201,6 +201,16 @@ fn strip_suffix_ci<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
     tail.eq_ignore_ascii_case(suffix).then_some(head)
 }
 
+/// `text` trimmed and without the unit typed behind it, and the units to read it in: those of
+/// the typed unit, else `shown`, the display units.
+fn typed_unit<'a>(text: &'a str, shown: Units, suffixes: &[(&str, Units)]) -> (&'a str, Units) {
+    let text = text.trim();
+    suffixes
+        .iter()
+        .find_map(|&(suffix, units)| Some((strip_suffix_ci(text, suffix)?.trim_end(), units)))
+        .unwrap_or((text, shown))
+}
+
 /// Step time: "m:ss", "h:mm:ss" or whole minutes.
 ///
 /// A number pad has no colon, so a point or a comma separates as well ("6.30" is 6:30, not six
@@ -269,19 +279,19 @@ pub fn parse_distance(text: &str) -> Result<Distance, String> {
 ///
 /// A number pad has no colon, so a point or a comma separates as well ("4.25" is 4:25, not
 /// four and a quarter minutes), and three or four digits alone end in the seconds ("425" is
-/// 4:25, "1030" is 10:30). One or two digits are whole minutes.
+/// 4:25, "1030" is 10:30). One or two digits are whole minutes. A unit typed behind it
+/// ("5:30 /km", "8:51 /mi") wins over `units`.
 ///
 /// # Errors
 ///
 /// A message for junk, 0:00, a pace too fast for any belt speed, or one too slow to store.
 pub fn parse_pace(text: &str, units: Units) -> Result<Pace, String> {
     const JUNK: &str = "Pace: type minutes and seconds, for example 5:30, 5.30 or 530.";
-    let mut text = text.trim();
-    for suffix in ["/km", "/mi"] {
-        if let Some(head) = strip_suffix_ci(text, suffix) {
-            text = head.trim_end();
-        }
-    }
+    let (text, units) = typed_unit(
+        text,
+        units,
+        &[("/km", Units::Metric), ("/mi", Units::Imperial)],
+    );
     let digits_only = (3..=4).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit());
     let parts = if digits_only {
         Some(text.split_at(text.len() - 2))
@@ -312,20 +322,25 @@ pub fn parse_pace(text: &str, units: Units) -> Result<Pace, String> {
     Ok(pace)
 }
 
-/// Speed in km/h (metric) or mph (imperial), at most two decimals.
+/// [`typed_unit`] of a speed: "km/h", "kmh" or "mph".
+pub(super) fn typed_speed_unit(text: &str, shown: Units) -> (&str, Units) {
+    const SUFFIXES: [(&str, Units); 3] = [
+        ("km/h", Units::Metric),
+        ("kmh", Units::Metric),
+        ("mph", Units::Imperial),
+    ];
+    typed_unit(text, shown, &SUFFIXES)
+}
+
+/// Speed in km/h (metric) or mph (imperial), at most two decimals. A unit typed behind it
+/// ("12 km/h", "7.5 mph") wins over `units`.
 ///
 /// # Errors
 ///
 /// A message for junk or a speed above the FTMS range (655.35 km/h).
 pub fn parse_speed(text: &str, units: Units) -> Result<Speed, String> {
     const JUNK: &str = "Speed: type a number such as 12.5.";
-    let mut text = text.trim();
-    for suffix in ["km/h", "kmh", "mph"] {
-        if let Some(head) = strip_suffix_ci(text, suffix) {
-            text = head.trim_end();
-            break;
-        }
-    }
+    let (text, units) = typed_speed_unit(text, units);
     let centi = decimal(text, 2).ok_or_else(|| JUNK.to_owned())?;
     let centi_kmh = match units {
         Units::Metric => Some(centi),
@@ -384,6 +399,19 @@ mod tests {
         assert_eq!(ramp_rate_label(20, Units::Imperial), "0.12 mph/s");
         assert_eq!(ramp_rate_label(100, Units::Imperial), "0.62 mph/s");
         assert_eq!(ramp_rate_label(300, Units::Imperial), "1.86 mph/s");
+    }
+
+    #[test]
+    fn a_typed_unit_wins_over_the_display_units() {
+        let pace = |text, units| parse_pace(text, units).map(Pace::secs_per_km);
+        assert_eq!(pace("5:00/km", Units::Imperial), Ok(300));
+        assert_eq!(pace("8:51 /mi", Units::Metric), Ok(330));
+        assert_eq!(pace("5:00", Units::Metric), Ok(300));
+        let speed = |text, units| parse_speed(text, units).map(Speed::centi_kmh);
+        assert_eq!(speed("12 km/h", Units::Imperial), Ok(1200));
+        assert_eq!(speed("12KMH", Units::Imperial), Ok(1200));
+        assert_eq!(speed("10 mph", Units::Metric), Ok(1609));
+        assert_eq!(speed("10", Units::Imperial), Ok(1609));
     }
 
     #[test]

@@ -41,13 +41,26 @@ fn failure(error: &BleError) -> ScanFailure {
 }
 
 /// Scans every adapter for devices that advertise the Fitness Machine Service (treadmills) or
-/// only the Heart Rate Service (heart-rate sensors).
-pub async fn scan() -> ScanDone {
+/// only the Heart Rate Service (heart-rate sensors). `None`: `cancel` was raised, and the scan
+/// is stopped.
+pub async fn scan(cancel: &Abort) -> Option<ScanDone> {
+    match scan_all(cancel).await {
+        _ if cancel.is_set() => None,
+        done => Some(done),
+    }
+}
+
+async fn scan_all(cancel: &Abort) -> ScanDone {
     let adapters = fennecpace_ble::adapters().await.map_err(|e| failure(&e))?;
     let mut found = Vec::new();
     let mut last_error = None;
     for adapter in &adapters {
-        match adapter.scan(SCAN_TIME).await {
+        let mut abort = cancel.clone();
+        match adapter
+            .scan_unless(SCAN_TIME, async move { abort.wait().await })
+            .await
+        {
+            Err(BleError::Cancelled) => break,
             Ok(list) => found.extend(list.into_iter().filter_map(|ad| {
                 let kind = match ad.kind()? {
                     DeviceKind::FitnessMachine => FoundKind::Treadmill,

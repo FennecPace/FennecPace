@@ -223,17 +223,6 @@ export component SafetyNoticeOverlay inherits FocusScope {
         height: root.height;
     }
 
-    // The scrim takes clicks; the wheel stops here too, so nothing behind scrolls.
-    TouchArea {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-        scroll-event(event) => {
-            accept
-        }
-    }
-
     VerticalLayout {
         x: 0;
         y: 0;

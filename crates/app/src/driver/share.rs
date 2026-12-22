@@ -3,14 +3,15 @@
 //! ([`pick_user_file`]) and read it.
 
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
 
 use fennecpace_core::session::UnixMillis;
 use fennecpace_core::workout::model::Workout;
 
+use super::file_choices;
 use crate::backup::pick::{ImportPicker, Picked};
 use crate::local_time::Zone;
-use crate::model::workout_share::{FileAnswer, FileChoices, FoundFile};
+use crate::model::found_files::FileChoices;
+use crate::model::workout_share::FileAnswer;
 use crate::{workout_file, zwo};
 
 /// What a pick of a file to open led to.
@@ -34,7 +35,8 @@ pub fn pick_user_file(
 ) -> UserPick {
     match picker {
         Some(picker) if let Some(listing) = picker.list() => {
-            UserPick::Choices(choices(&listing, zone))
+            let found = workout_file::list_files(&listing.folders);
+            UserPick::Choices(file_choices(found, &listing.folders, zone))
         }
         Some(picker) => {
             picker.pick_workouts(done);
@@ -51,39 +53,8 @@ pub fn fallback_choices(
     zone: &dyn Zone,
 ) -> Option<FileChoices> {
     let listing = picker?.fallback()?;
-    Some(choices(&listing, zone))
-}
-
-/// The workout files of the listing's folders, for the app's own chooser.
-fn choices(listing: &crate::backup::pick::Listing, zone: &dyn Zone) -> FileChoices {
     let found = workout_file::list_files(&listing.folders);
-    FileChoices {
-        files: found
-            .into_iter()
-            .map(|found| {
-                let modified = found
-                    .modified
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| UnixMillis(u64::try_from(d.as_millis()).unwrap_or(u64::MAX)));
-                FoundFile {
-                    name: found
-                        .path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                    path: found.path,
-                    utc_offset: modified.and_then(|at| zone.offset_at(at)),
-                    modified,
-                    bytes: found.bytes,
-                }
-            })
-            .collect(),
-        folders: listing
-            .folders
-            .iter()
-            .map(|f| f.display().to_string())
-            .collect(),
-    }
+    Some(file_choices(found, &listing.folders, zone))
 }
 
 /// The workout file of `workouts`, before it is handed to the exporter: its name and bytes.
@@ -104,23 +75,19 @@ pub fn file(
 /// Reads and checks what was picked. A copy made for the pick is removed, read or not.
 #[must_use]
 pub fn open(picked: Picked) -> FileAnswer {
-    let file = match picked {
-        Picked::Cancelled => return FileAnswer::Cancelled,
-        Picked::Failed(why) | Picked::Unavailable(why) => return FileAnswer::Read(Err(why)),
-        Picked::File(file) => file,
-    };
-    let result = if zwo::is_zwo_file_name(&file.name) {
-        zwo::read(&file.path).map(|content| FileAnswer::Zwo(file.name.clone(), content))
-    } else {
-        workout_file::read(&file.path)
-            .map(|content| FileAnswer::Read(Ok((file.name.clone(), content))))
-    };
-    if file.copy {
-        let _ = std::fs::remove_file(&file.path);
+    let read = picked.read(|file| {
+        let name = file.name.clone();
+        if zwo::is_zwo_file_name(&name) {
+            zwo::read(&file.path).map(|content| FileAnswer::Zwo(name, content))
+        } else {
+            workout_file::read(&file.path).map(|content| FileAnswer::Read(Ok((name, content))))
+        }
+    });
+    match read {
+        None => FileAnswer::Cancelled,
+        Some(Ok(answer)) => answer,
+        Some(Err(why)) => FileAnswer::Read(Err(why)),
     }
-    result.unwrap_or_else(|why| {
-        FileAnswer::Read(Err(format!("{} cannot be imported: {why}", file.name)))
-    })
 }
 
 #[cfg(test)]

@@ -29,6 +29,7 @@
 use std::fmt::Debug;
 use std::sync::Arc;
 
+use crate::first_error::FirstError;
 use crate::model::Volume;
 use crate::model::voices::VoiceChoice;
 
@@ -242,7 +243,7 @@ impl Speaker for NoSpeech {
 #[derive(Debug)]
 pub struct Voice {
     speaker: Arc<dyn Speaker>,
-    reported: bool,
+    errors: FirstError,
 }
 
 impl Voice {
@@ -251,15 +252,14 @@ impl Voice {
     pub fn new(speaker: Arc<dyn Speaker>) -> Self {
         Self {
             speaker,
-            reported: false,
+            errors: FirstError::of("voice cues"),
         }
     }
 
     /// Says `text` at the cue `volume`. A failure is reported once and otherwise ignored.
     pub fn speak(&mut self, text: &str, volume: Volume) {
         self.speaker.set_volume(volume);
-        let result = self.speaker.speak(text);
-        self.report(result);
+        self.errors.note(self.speaker.speak(text));
     }
 
     /// Which voice speaks from now on (see [`Speaker::use_voice`]).
@@ -274,22 +274,13 @@ impl Voice {
 
     /// Stops speaking. A failure is reported once and otherwise ignored.
     pub fn stop(&mut self) {
-        let result = self.speaker.stop();
-        self.report(result);
+        self.errors.note(self.speaker.stop());
     }
 
     /// Whether a failure has been reported.
     #[must_use]
     pub const fn failed(&self) -> bool {
-        self.reported
-    }
-
-    fn report(&mut self, result: Result<(), String>) {
-        if let Err(error) = result
-            && !std::mem::replace(&mut self.reported, true)
-        {
-            eprintln!("fennecpace: voice cues: {error}");
-        }
+        self.errors.reported()
     }
 }
 

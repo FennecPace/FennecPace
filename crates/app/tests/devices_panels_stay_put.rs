@@ -30,10 +30,8 @@
 mod support;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use fennecpace::ui::{
     AppWindow, Check, Connection, ControlResult, DeviceStatus, LinkState, Nav, Page, Watch,
@@ -42,6 +40,7 @@ use fennecpace::ui::{
 use fennecpace::{Options, attach};
 use i_slint_backend_testing::ElementHandle;
 use slint::{ComponentHandle, LogicalSize};
+use support::{SLACK, temp_dir};
 
 const LIMIT: Duration = Duration::from_secs(90);
 /// Window sizes (logical px): a phone, and desktop windows in touch density (1024, 1536) and
@@ -62,32 +61,8 @@ const PHONE: [&str; 4] = [
     "phone-machine",
     "phone-heart",
 ];
-/// Rounding of the layout.
-const SLACK: f32 = 0.5;
 /// Name of the Watch card in a [`Layout`].
 const WATCH_CARD: &str = "watch card";
-
-fn temp_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "fennecpace-devices-panels-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
-
-/// No display to keep on in this test.
-#[derive(Debug)]
-struct NoScreen;
-
-impl fennecpace::screen::ScreenKeeper for NoScreen {
-    fn keep_on(&self, _on: bool) -> Result<(), String> {
-        Ok(())
-    }
-}
 
 /// Name, left, top and height of each measured element.
 type Layout = Vec<(String, f32, f32, f32)>;
@@ -363,23 +338,16 @@ struct Walk {
 
 #[test]
 fn devices_panels_stay_in_place_whatever_a_device_does() {
-    let dir = temp_dir();
+    let dir = temp_dir("devices-panels");
     i_slint_backend_testing::init_integration_test_with_system_time();
     let window = AppWindow::new().expect("window");
     let controller = attach(
         &window,
         Options {
-            settings_path: Some(support::agreed(&dir.join("settings.json"))),
             features: Some(
                 "simulated-treadmill,machine-check,heart-rate-sensor,foot-pod".to_owned(),
             ),
-            exporter: None,
-            import_from: None,
-            screen: Some(Arc::new(NoScreen)),
-            speaker: None,
-            foot_pod: None,
-            zone: None,
-            scanner: None,
+            ..support::options(&dir)
         },
     )
     .expect("controller");

@@ -1,12 +1,12 @@
 // Building blocks of the History page: the run list, the summary tiles, the lap table, the
-// time-in-zones summary, the empty state and the run detail in its two arrangements. Layout
+// time-in-zones summary and the run detail in its two arrangements. Layout
 // composites only: every row, tile, panel and button is a kit component.
 
 import { Format } from "../../format.slint";
 import { HrZone, Lap, RunDetail, RunSummary, ZoneTime } from "../../types.slint";
 import {
-    Theme, Icon, IconName, Caption, Overline, Small, Body, Title, Heading, Panel, ListRow, ListRowStyle, StatTile, ScrollColumn,
-    RunChart, WorkoutProfile, HrZoneColors, Button, ButtonKind, ButtonSize, Tone,
+    Theme, Caption, Overline, Small, Body, Title, Panel, ListRow, ListRowStyle, StatTile, ScrollColumn, RunChart,
+    WorkoutProfile, HrZoneColors, ButtonKind, Tone, SmallButton,
 } from "../../components/kit.slint";
 
 // Shared formulas of the detail.
@@ -316,76 +316,25 @@ export component ZoneSummary {
     }
 }
 
-// Shown instead of the list and detail while no run has been recorded.
-export component HistoryEmpty {
-    accessible-role: AccessibleRole.text;
-    accessible-label: "No runs yet. Finished runs are saved on this device and show up here.";
-
-    VerticalLayout {
-        alignment: center;
-        spacing: Theme.space-md;
-        padding: Theme.space-2xl;
-
-        HorizontalLayout {
-            alignment: center;
-
-            Rectangle {
-                width: (Theme.dense ? 2.5 : 2) * Theme.height-md;
-                height: self.width;
-                border-radius: self.width / 2;
-                background: Theme.primary-tint;
-
-                Icon {
-                    name: IconName.history;
-                    size: parent.width / 2;
-                    color: Theme.primary-text;
-                }
-            }
-        }
-
-        Heading {
-            text: "No runs yet";
-            horizontal-alignment: center;
-        }
-
-        HorizontalLayout {
-            alignment: center;
-
-            Body {
-                text: "Finished runs show up here with their chart, laps and heart rate. They are saved on this device.";
-                color: Theme.text-secondary;
-                horizontal-alignment: center;
-                wrap: word-wrap;
-                max-width: Theme.reading-width * 0.75;
-            }
-        }
-    }
-}
-
 // The Delete button of a run's detail: destructive (red outline), small, beside Export.
-export component DeleteRunButton inherits Button {
+export component DeleteRunButton inherits SmallButton {
     text: "Delete";
     label: "Delete this run";
     kind: ButtonKind.danger;
-    size: ButtonSize.small;
     min-width: 6 * Theme.font-small;
 }
 
 // "Replay" on the run detail: plays the recorded run back (`ReplayScreen`).
-export component ReplayRunButton inherits Button {
+export component ReplayRunButton inherits SmallButton {
     text: "Replay";
     label: "Play this run back";
-    kind: ButtonKind.secondary;
-    size: ButtonSize.small;
     min-width: 6 * Theme.font-small;
 }
 
 // The Export button of a run's detail: opens the sheet that offers FIT and TCX.
-export component ExportRunButton inherits Button {
+export component ExportRunButton inherits SmallButton {
     text: "Export";
     label: "Export this run as a file";
-    kind: ButtonKind.secondary;
-    size: ButtonSize.small;
     min-width: 6 * Theme.font-small;
 }
 
@@ -472,6 +421,52 @@ export component RunPlan inherits Panel {
     }
 }
 
+// `filled`: beside another panel, whose height it takes. `max-rows` laps show at once, more
+// scroll; 0 shows them all.
+component LapsPanel inherits Panel {
+    in property <[Lap]> laps;
+    in property <bool> filled;
+    in property <int> max-rows;
+
+    title: "Laps";
+    note: "\{root.laps.length}";
+    horizontal-stretch: 1;
+
+    if root.max-rows == 0: LapTable {
+        laps: root.laps;
+    }
+
+    if root.max-rows > 0: ScrollColumn {
+        inner-spacing: 0;
+        // The header and the laps.
+        height: (min(root.max-rows, max(1, root.laps.length)) + 1) * LapColumns.row;
+
+        LapTable {
+            laps: root.laps;
+        }
+    }
+
+    if root.filled: Rectangle {
+        vertical-stretch: 1;
+    }
+}
+
+component ZonesPanel inherits Panel {
+    in property <[ZoneTime]> zones;
+    in property <bool> filled;
+
+    title: "Time in zones";
+    horizontal-stretch: 1;
+
+    ZoneSummary {
+        zones: root.zones;
+    }
+
+    if root.filled: Rectangle {
+        vertical-stretch: 1;
+    }
+}
+
 // Run detail stacked in one scrolling column: phone and narrow desktop windows. Laps and zones
 // sit side by side when `side-by-side` is set.
 export component DetailColumn inherits ScrollColumn {
@@ -529,49 +524,23 @@ export component DetailColumn inherits ScrollColumn {
     if root.side-by-side: HorizontalLayout {
         spacing: Theme.gap;
 
-        Panel {
-            title: "Laps";
-            note: "\{root.detail.laps.length}";
-            horizontal-stretch: 1;
-
-            LapTable {
-                laps: root.detail.laps;
-            }
-
-            Rectangle {
-                vertical-stretch: 1;
-            }
-        }
-
-        if root.detail.zone-times.length > 0: Panel {
-            title: "Time in zones";
-            horizontal-stretch: 1;
-
-            ZoneSummary {
-                zones: root.detail.zone-times;
-            }
-
-            Rectangle {
-                vertical-stretch: 1;
-            }
-        }
-    }
-
-    if !root.side-by-side && root.detail.zone-times.length > 0: Panel {
-        title: "Time in zones";
-
-        ZoneSummary {
-            zones: root.detail.zone-times;
-        }
-    }
-
-    if !root.side-by-side: Panel {
-        title: "Laps";
-        note: "\{root.detail.laps.length}";
-
-        LapTable {
+        LapsPanel {
             laps: root.detail.laps;
+            filled: true;
         }
+
+        if root.detail.zone-times.length > 0: ZonesPanel {
+            zones: root.detail.zone-times;
+            filled: true;
+        }
+    }
+
+    if !root.side-by-side && root.detail.zone-times.length > 0: ZonesPanel {
+        zones: root.detail.zone-times;
+    }
+
+    if !root.side-by-side: LapsPanel {
+        laps: root.detail.laps;
     }
 }
 
@@ -631,37 +600,15 @@ export component DetailWide inherits ScrollColumn {
         spacing: Theme.gap;
         vertical-stretch: 0;
 
-        Panel {
-            title: "Laps";
-            note: "\{root.detail.laps.length}";
-            horizontal-stretch: 1;
-
-            ScrollColumn {
-                inner-spacing: 0;
-                // Header and up to `lap-rows` laps; more laps scroll.
-                height: (min(root.lap-rows, max(1, root.detail.laps.length)) + 1) * LapColumns.row;
-
-                LapTable {
-                    laps: root.detail.laps;
-                }
-            }
-
-            Rectangle {
-                vertical-stretch: 1;
-            }
+        LapsPanel {
+            laps: root.detail.laps;
+            filled: true;
+            max-rows: root.lap-rows;
         }
 
-        if root.zones: Panel {
-            title: "Time in zones";
-            horizontal-stretch: 1;
-
-            ZoneSummary {
-                zones: root.detail.zone-times;
-            }
-
-            Rectangle {
-                vertical-stretch: 1;
-            }
+        if root.zones: ZonesPanel {
+            zones: root.detail.zone-times;
+            filled: true;
         }
     }
 }

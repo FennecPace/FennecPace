@@ -39,8 +39,10 @@ use fennecpace_scan::runlog::{
     Gap, Link, LinkEvent, LogStart, Record, Rx, RxSource, Tx, TxOp, TxResult, char_text,
 };
 
+use crate::ext::SystemTimeExt as _;
 use crate::model::view::LogStatus;
 use crate::model::{GattResult, Input};
+use fennecpace_ble::trace::hex;
 
 /// Records the channel to the writer holds. At a few records a second this is minutes of
 /// slack; a writer that falls further behind loses records, counted.
@@ -506,17 +508,6 @@ fn failure(failure: GattFailure) -> String {
 /// Wall clock, Unix milliseconds; 0 if the clock is before the epoch.
 fn wall_ms() -> i64 {
     std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
-
-/// Lower-case hex.
-#[must_use]
-pub fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+        .unix_millis()
+        .map_or(0, |at| i64::try_from(at.0).unwrap_or(i64::MAX))
 }

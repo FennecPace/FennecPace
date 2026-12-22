@@ -32,7 +32,7 @@
 //!   camera scanner (`scan`, `ScannerActivity.kt`) where the phone has a camera; its codes
 //!   take the same way to the same collection.
 //! - "Send speed to a watch" (feature `foot-pod`) runs the app's own GATT server and advertiser
-//!   (`foot_pod`, `FootPodServer.kt`): the phone acts as a foot pod. Desktops have none.
+//!   (`foot_pod`, `FootPodServer.kt`): the phone acts as a foot pod.
 //! - Updates (Settings, "About"): the APK of a newer release is downloaded into the app's own
 //!   storage, checked against the release's `SHA256SUMS` and handed to the system installer
 //!   (`update`); the user confirms there.

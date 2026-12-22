@@ -14,13 +14,16 @@ use fennecpace_ftms::codec::treadmill_data::SINT16_NOT_AVAILABLE;
 use fennecpace_ftms::session::{CommandOutcome, ControlState, NoControl, SessionState};
 
 /// Experiments for developers only: listed in the collapsed "Developer" section of Settings,
-/// not under "Experimental".
-const DEVELOPER_FEATURES: [Feature; 2] = [Feature::SimulatedTreadmill, Feature::RunLog];
+/// not under "Experimental". The simulator is last: the choice of its machine follows its row.
+const DEVELOPER_FEATURES: [Feature; 2] = [Feature::RunLog, Feature::SimulatedTreadmill];
 
 use super::editor::{self, RowContext};
+use super::pace_zones::THRESHOLD_HR_RANGE;
 use super::quick::{self, QuickAxis};
+use super::run::WorkoutRun;
 use super::saved::{self, LOOKING};
 use super::sensor::{SIM_SENSOR_KEY, SensorId, location_word};
+use super::settings::{CAP_INCLINE_RANGE, CAP_SPEED_RANGE};
 use super::settings::{CUSTOM_LAP_RANGE, GENTLE_STOP_SPEED_RANGE, RAMP_RATE_RANGE, RampPreset};
 use super::toasts::Axis;
 use super::types::{Found, FoundKind};
@@ -28,13 +31,14 @@ use super::view::{
     self, Capabilities, CloseAsk, CloseConfirm, ConnectionView, ConsoleOverride, ControlResult,
     Device, DeviceKind, DeviceStatus, FeatureFlag, FinishedView, HistoryView, LinkLost, LinkState,
     NoticesView, PendingWrite, QuickButton, QuickEditView, QuickState, ReconnectConfirm, RunMode,
-    RunPhase, RunStep, RunView, SettingsView, SimConsoleView, SpeedNote, StartConfirm, StepState,
-    Support, TargetKind, Targets, Telemetry, View, VoiceMessage, WorkoutProgress, WorkoutsView,
-    int, secs,
+    RunPhase, RunStep, RunView, SettingsView, SimConsoleView, SpeedNote, StartConfirm, StepRoom,
+    StepState, Support, TargetKind, Targets, Telemetry, View, VoiceMessage, WorkoutProgress,
+    WorkoutsView, int, secs,
 };
 use super::voice::VoiceCategory;
 use super::workouts::{self, MAX_STEPS, figures, target_speed};
-use super::{App, Closing, DATA_STALE_AFTER, DeviceId, EXACT_SPEED, Link, RunState, WorkoutRun};
+use super::{App, Closing, DATA_STALE_AFTER, DeviceId, EXACT_SPEED, Link, RunState};
+use crate::ext::StrExt as _;
 
 impl App {
     /// The view-state for the Slint globals.
@@ -128,6 +132,12 @@ impl App {
 
     fn connection_view(&self) -> ConnectionView {
         let control_result = self.control_result();
+        let devices: Vec<view::Device> = self
+            .bluetooth_cards(FoundKind::Treadmill)
+            .into_iter()
+            .chain(self.sensor_devices())
+            .collect();
+        let found = |kind| devices.iter().any(|d| d.kind == kind && !d.simulated);
         ConnectionView {
             scan_state: if self.scanning {
                 view::ScanState::Scanning
@@ -135,11 +145,9 @@ impl App {
                 view::ScanState::Idle
             },
             scan_message: self.scan_message.clone(),
-            devices: self
-                .bluetooth_cards(FoundKind::Treadmill)
-                .into_iter()
-                .chain(self.sensor_devices())
-                .collect(),
+            has_treadmill: found(view::DeviceKind::Treadmill),
+            has_sensor: found(view::DeviceKind::HeartRate),
+            devices,
             hr_sensors_enabled: self.settings.heart_rate_sensors,
             simulator_enabled: self.feature(Feature::SimulatedTreadmill),
             simulator_status: self.device_status(&DeviceId::Simulator),
@@ -257,16 +265,13 @@ impl App {
                 DeviceKind::HeartRate,
             ),
         };
-        let name = found
-            .and_then(|f| f.name.clone())
-            .or_else(|| saved.map(|d| d.name.clone()).filter(|n| !n.is_empty()))
-            .unwrap_or_else(|| unnamed.to_owned());
+        let name = self.device_name(id).unwrap_or_else(|| unnamed.to_owned());
         let live = found.map(|f| {
             f.rssi
                 .map_or_else(|| base.to_owned(), |rssi| format!("{base} · {rssi} dBm"))
         });
         let detail = match note {
-            Some((key, why)) if status == DeviceStatus::Failed && key == id => sentence(why),
+            Some((key, why)) if status == DeviceStatus::Failed && key == id => why.capitalized(),
             _ if matches!(
                 status,
                 DeviceStatus::Connecting | DeviceStatus::Reconnecting
@@ -416,23 +421,17 @@ impl App {
     }
 
     fn telemetry(&self, run: &RunState) -> Telemetry {
-        let data = self.last_data.as_ref();
+        let (speed, incline) = self.measured();
         let summary = run.recorder.summary();
         let laps = run.recorder.laps();
         let lap_distance: u32 = laps.iter().map(|l| l.distance.metres()).sum();
         let lap_time: Duration = laps.iter().map(|l| l.time).sum();
-        let live = self.link == Link::Up
-            && self.belt.session_state() == SessionState::Ready
-            && self.since_data.is_some_and(|age| age <= DATA_STALE_AFTER);
+        let live = self.linked() && self.since_data.is_some_and(|age| age <= DATA_STALE_AFTER);
         Telemetry {
             live,
             data_age_s: self.since_data.map_or(0, secs),
-            speed: int(data.and_then(|d| d.instantaneous_speed).unwrap_or(0)),
-            incline: int(data
-                .and_then(|d| d.inclination)
-                .map(|i| i.inclination)
-                .filter(|&i| i != SINT16_NOT_AVAILABLE)
-                .unwrap_or(0)),
+            speed,
+            incline,
             distance_m: int(summary.distance.metres()),
             elapsed_s: secs(summary.active_time),
             heart_rate: self.heart_rate().map_or(0, i32::from),
@@ -510,23 +509,9 @@ impl App {
             {
                 view.finished = FinishedView {
                     visible: true,
-                    workout: finished.plan.is_some(),
+                    workout: finished.workout,
                     belt_may_move: finished.belt_may_move,
                     detail,
-                    plan: finished
-                        .plan
-                        .as_ref()
-                        .map(|p| p.bars.clone())
-                        .unwrap_or_default(),
-                    plan_peak: finished.plan.as_ref().map_or(0, |p| p.peak),
-                    plan_note: finished.plan.as_ref().map_or_else(String::new, |p| {
-                        if p.completed {
-                            format!("all {} steps done", p.steps)
-                        } else {
-                            // The step a Stop cut short counts as ended in the engine.
-                            format!("stopped in step {} of {}", p.steps_done.max(1), p.steps)
-                        }
-                    }),
                 };
             }
             return view;
@@ -761,7 +746,7 @@ impl App {
                 in_workout: run.workout.is_some(),
             };
         }
-        let ready = self.link == Link::Up && self.belt.session_state() == SessionState::Ready;
+        let ready = self.linked();
         notices.link_lost = LinkLost {
             visible: !ready,
             attempt: match self.link {
@@ -1022,8 +1007,7 @@ impl App {
             units: s.units,
             auto_lap: s.auto_lap,
             auto_lap_custom_m: int(s.auto_lap_custom_m),
-            auto_lap_can_lower: s.auto_lap_custom_m > CUSTOM_LAP_RANGE.0,
-            auto_lap_can_raise: s.auto_lap_custom_m < CUSTOM_LAP_RANGE.1,
+            auto_lap_room: StepRoom::of(&s.auto_lap_custom_m, &CUSTOM_LAP_RANGE),
             lap_sound: s.lap_sound,
             auto_lap_in_workouts: s.auto_lap_in_workouts,
             countdown_beeps: s.countdown_beeps,
@@ -1034,17 +1018,31 @@ impl App {
             pin_app: s.pin_app,
             gentle_stop: s.gentle_stop,
             gentle_stop_speed: int(s.gentle_stop_speed),
-            gentle_stop_can_lower: s.gentle_stop_speed > GENTLE_STOP_SPEED_RANGE.0,
-            gentle_stop_can_raise: s.gentle_stop_speed < GENTLE_STOP_SPEED_RANGE.1,
+            gentle_stop_room: StepRoom::of(&s.gentle_stop_speed, &GENTLE_STOP_SPEED_RANGE),
             ramp_lead: s.ramp_lead,
             export_fit_on_finish: s.export_fit_on_finish,
             density: s.density,
             cap_speed: int(s.cap_speed),
             cap_incline: int(s.cap_incline),
+            cap_speed_room: StepRoom::of(&s.cap_speed, &CAP_SPEED_RANGE),
+            cap_incline_room: StepRoom::of(&s.cap_incline, &CAP_INCLINE_RANGE),
+            hr_max_room: StepRoom::of(&s.hr_zones.max, &s.hr_zones.max_range()),
+            // Not set yet: either button gives it a first value.
+            threshold_hr_room: s.pace_zones.threshold_hr().map_or(
+                StepRoom {
+                    lower: true,
+                    raise: true,
+                },
+                |bpm| StepRoom::of(&bpm, &THRESHOLD_HR_RANGE),
+            ),
             ramp_rate: int(s.ramp_rate),
             ramp_preset: RampPreset::index_of_rate(s.ramp_rate).map_or(-1, int),
-            features: self.flag_rows(|f| !DEVELOPER_FEATURES.contains(&f)),
-            developer_features: self.flag_rows(|f| DEVELOPER_FEATURES.contains(&f)),
+            features: self.flag_rows(
+                Feature::ALL
+                    .iter()
+                    .filter(|f| !DEVELOPER_FEATURES.contains(f)),
+            ),
+            developer_features: self.flag_rows(DEVELOPER_FEATURES.iter()),
             machine_check: self.feature(Feature::MachineCheck),
             heart_rate_sensors: s.heart_rate_sensors,
             heart_rate_zones: s.heart_rate_zones,
@@ -1076,8 +1074,7 @@ impl App {
             quick_incline_edit: self.quick_edit_view(QuickAxis::Incline),
             ramp_rate_text: super::fields::ramp_rate_label(s.ramp_rate, s.units),
             ramp_rate_number: super::fields::ramp_rate_number(s.ramp_rate, s.units),
-            ramp_can_lower: s.ramp_rate > RAMP_RATE_RANGE.0,
-            ramp_can_raise: s.ramp_rate < RAMP_RATE_RANGE.1,
+            ramp_room: StepRoom::of(&s.ramp_rate, &RAMP_RATE_RANGE),
             voice_available: self.voice_available,
             voice_unavailable: if self.voice_available {
                 String::new()
@@ -1136,14 +1133,12 @@ impl App {
         }
     }
 
-    /// The switch rows of the experimental features that pass `keep`, in [`Feature::ALL`]
-    /// order. Preview and stable features have their switch where they live, not here. The
+    /// The switch rows of the experimental ones among `features`, in their order. Preview and stable features have their switch where they live, not here. The
     /// session log lives here, under Developer: its row stays whatever its stage.
-    fn flag_rows(&self, keep: impl Fn(Feature) -> bool) -> Vec<FeatureFlag> {
-        Feature::ALL
-            .iter()
+    fn flag_rows<'a>(&self, features: impl Iterator<Item = &'a Feature>) -> Vec<FeatureFlag> {
+        features
             .copied()
-            .filter(|&f| (f.stage() == Stage::Experimental || f == Feature::RunLog) && keep(f))
+            .filter(|&f| f.stage() == Stage::Experimental || f == Feature::RunLog)
             .map(|f| FeatureFlag {
                 key: f.key().to_owned(),
                 name: f.name().to_owned(),
@@ -1192,14 +1187,6 @@ impl App {
             sensor_in_range,
         }
     }
-}
-
-/// `text` with a capital first letter, for a card line.
-fn sentence(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 /// A speed goal counts as reached when the measured speed is less than this far off, in

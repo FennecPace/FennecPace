@@ -335,16 +335,36 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn the_archives_voice_files_are_those_of_the_packages() {
+        let list = include_str!("../../../../packaging/voice/files.txt");
+        for (kind, platform) in [
+            (Kind::WindowsArchive, "windows"),
+            (Kind::LinuxArchive, "linux"),
+        ] {
+            let packed: Vec<String> = list
+                .lines()
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .filter_map(|line| {
+                    let mut words = line.split_whitespace();
+                    let name = words.next()?;
+                    words
+                        .next()
+                        .is_none_or(|only| only == platform)
+                        .then(|| format!("voice/{name}"))
+                })
+                .collect();
+            let updated: Vec<&str> = names(kind)
+                .iter()
+                .copied()
+                .filter(|name| name.starts_with("voice/"))
+                .collect();
+            assert_eq!(updated, packed, "{platform}");
+        }
+    }
+
     fn temp_dir(tag: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!(
-            "fennecpace-update-files-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).expect("temp dir");
-        dir
+        crate::test_dir::temp_dir(&format!("update-files-{tag}"))
     }
 
     /// A `.tar.gz` as CI makes it, with these files in its folder.

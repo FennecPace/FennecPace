@@ -43,6 +43,7 @@ use fennecpace_scan::report::{
     TestStep,
 };
 use fennecpace_scan::sim::Profile;
+use fennecpace_scan::time::millis;
 use fennecpace_scan::verdict::{Assessment, Facts, Verdict, after_test, assess, ended_words};
 
 use super::fields::{incline_label, speed_label};
@@ -482,7 +483,7 @@ impl Script {
     }
 
     fn ms(&self) -> u64 {
-        u64::try_from(self.clock.as_millis()).unwrap_or(u64::MAX)
+        millis(self.clock)
     }
 
     fn measured(&self, kind: Kind) -> Option<i32> {
@@ -560,7 +561,7 @@ impl Script {
             .filter(|note| !note.is_empty())
             .chain(current.adapted.iter().map(|&text| text.to_owned()))
             .collect();
-        let began = u64::try_from(current.began.as_millis()).unwrap_or(u64::MAX);
+        let began = millis(current.began);
         self.steps.push(TestStep {
             action: current.action.name(),
             t_ms: began,

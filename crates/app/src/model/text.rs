@@ -1,5 +1,7 @@
 //! Wording of the notices about commands: refusals, clamps and failures.
 
+use std::fmt::Display;
+
 use fennecpace_core::control::belt::{Adaptation, BeltCommand, Refusal, Unavailable};
 use fennecpace_core::safety::caps::Adjustment;
 use fennecpace_ftms::session::{CommandOutcome, NoControl};
@@ -7,6 +9,13 @@ use fennecpace_ftms::session::{CommandOutcome, NoControl};
 use super::fields::{incline_label, speed_label};
 use super::toasts::Axis;
 use super::types::Units;
+
+/// "1 workout", "3 workouts": a count and its noun, singular for one.
+#[must_use]
+pub fn counted<N: Display + PartialEq + From<u8>>(n: N, one: &str, many: &str) -> String {
+    let noun = if n == N::from(1) { one } else { many };
+    format!("{n} {noun}")
+}
 
 /// A notice for the command banner.
 #[derive(Debug, Clone, PartialEq, Eq)]
