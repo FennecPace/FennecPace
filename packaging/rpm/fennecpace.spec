@@ -87,8 +87,7 @@ done
 install -pm 0644 %{SOURCE5} LICENSE
 install -pm 0644 %{SOURCE8} THIRD-PARTY-LICENSES.txt
 install -dm 0755 %{buildroot}%{_prefix}/lib/fennecpace/voice
-install -pm 0644 voice/voice.onnx voice/voice.onnx.json voice/libonnxruntime.so \
-  voice/NOTICE.txt voice/onnxruntime-ThirdPartyNotices.txt %{buildroot}%{_prefix}/lib/fennecpace/voice/
+install -pm 0644 voice/* %{buildroot}%{_prefix}/lib/fennecpace/voice/
 cp -p voice/NOTICE.txt VOICE-NOTICE.txt
 
 %check

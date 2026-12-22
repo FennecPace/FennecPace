@@ -10,7 +10,8 @@
 # unzip, 7z or python3 (Windows).
 #
 # The folder holds exactly the files the app looks for and the in-app updater takes
-# (crates/app/src/speech/files.rs, crates/app/src/update/files.rs):
+# (crates/app/src/speech/files.rs, crates/app/src/update/files.rs), listed for the packages in
+# files.txt:
 #   voice.onnx, voice.onnx.json       the voice (Piper, en_US-kathleen-medium)
 #   libonnxruntime.so | onnxruntime.dll  the inference runtime (ONNX Runtime, CPU build)
 #   NOTICE.txt                        licences of the voice and the runtime

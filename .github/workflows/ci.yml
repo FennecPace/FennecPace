@@ -179,16 +179,12 @@ jobs:
       - run: bash packaging/voice/fetch.sh linux target/release
       - name: Archive, Debian package and AppImage
         run: |
-          dir="fennecpace-$LABEL-linux-x86_64"
-          mkdir -p "$RUNNER_TEMP/archive/$dir" dist
-          cp target/release/fennecpace target/release/fennecpace-scan target/release/fennecpace-dev \
-            README.md LICENSE packaging/licences/THIRD-PARTY-LICENSES.txt "$RUNNER_TEMP/archive/$dir/"
-          cp -r target/release/voice "$RUNNER_TEMP/archive/$dir/"
-          tar -C "$RUNNER_TEMP/archive" -czf "dist/$dir.tar.gz" "$dir"
+          bash packaging/build-archive.sh linux target/release dist
           bash packaging/linux/build-deb.sh target/release dist
           bash packaging/linux/build-appimage.sh target/release dist
-      - name: Test Debian package and AppImage
+      - name: Test archive, Debian package and AppImage
         run: |
+          bash packaging/test-archive.sh "dist/fennecpace-$LABEL-linux-x86_64.tar.gz"
           deb="dist/fennecpace_${LABEL}_amd64.deb"
           dpkg-deb --info "$deb"
           dpkg-deb --contents "$deb"
@@ -197,14 +193,14 @@ jobs:
           test -f /usr/lib/fennecpace/voice/libonnxruntime.so
           test -f /usr/share/doc/fennecpace/THIRD-PARTY-LICENSES.txt
           test -f /usr/share/mime/packages/fennecpace.xml
-          fennecpace-scan --simulate --listen 1 --output "$RUNNER_TEMP/scan.json"
-          fennecpace-dev --version
+          bash packaging/test-tools.sh
           sudo apt-get remove -y fennecpace
           appimage="$PWD/dist/fennecpace-$LABEL-x86_64.AppImage"
           (cd "$RUNNER_TEMP" && "$appimage" --appimage-extract >/dev/null)
           test -f "$RUNNER_TEMP/squashfs-root/usr/lib/fennecpace/voice/voice.onnx"
           test -f "$RUNNER_TEMP/squashfs-root/usr/share/doc/fennecpace/THIRD-PARTY-LICENSES.txt"
-          "$RUNNER_TEMP/squashfs-root/AppRun" fennecpace-scan --version
+          "$RUNNER_TEMP/squashfs-root/AppRun" fennecpace-scan --simulate --listen 1 \
+            --output "$RUNNER_TEMP/scan.json"
           "$RUNNER_TEMP/squashfs-root/AppRun" fennecpace-dev --version
 
       # Arch and RPM packages wrap the same binaries, built in containers of those distributions
@@ -224,8 +220,7 @@ jobs:
               test -f /usr/lib/fennecpace/voice/voice.onnx
               test -f /usr/share/licenses/fennecpace/THIRD-PARTY-LICENSES.txt
               test -f /usr/share/mime/packages/fennecpace.xml
-              fennecpace-scan --simulate --listen 1 --output /tmp/scan.json
-              fennecpace-dev --version
+              bash packaging/test-tools.sh
               namcap "$pkg" || echo "namcap reported problems (informational)"'
       - name: RPM package
         run: |
@@ -245,8 +240,7 @@ jobs:
               test -f /usr/lib/fennecpace/voice/voice.onnx
               test -f /usr/share/licenses/fennecpace/THIRD-PARTY-LICENSES.txt
               test -f /usr/share/mime/packages/fennecpace.xml
-              fennecpace-scan --simulate --listen 1 --output /tmp/scan.json
-              fennecpace-dev --version
+              bash packaging/test-tools.sh
               rpmlint "$rpm" || echo "rpmlint reported problems (informational)"'
       - uses: actions/upload-artifact@v7
         with:
@@ -291,16 +285,12 @@ jobs:
       - run: bash packaging/voice/fetch.sh windows target/release
       - name: Archive and installer
         run: |
-          dir="fennecpace-$LABEL-windows-x86_64"
-          mkdir -p "$RUNNER_TEMP/archive/$dir" dist
-          cp target/release/fennecpace.exe target/release/fennecpace-scan.exe target/release/fennecpace-dev.exe \
-            README.md LICENSE packaging/licences/THIRD-PARTY-LICENSES.txt "$RUNNER_TEMP/archive/$dir/"
-          cp -r target/release/voice "$RUNNER_TEMP/archive/$dir/"
-          dist="$PWD/dist"
-          (cd "$RUNNER_TEMP/archive" && 7z a "$(cygpath -w "$dist/$dir.zip")" "$dir")
+          bash packaging/build-archive.sh windows target/release dist
           export MAKENSIS="/c/Program Files (x86)/NSIS/makensis.exe"
           [[ -f "$MAKENSIS" ]] || choco install nsis --no-progress -y
           bash packaging/windows/build-installer.sh target/release dist
+      - name: Test archive
+        run: bash packaging/test-archive.sh "dist/fennecpace-$LABEL-windows-x86_64.zip"
       - name: Install, try and remove it
         shell: pwsh
         run: |
@@ -312,7 +302,7 @@ jobs:
           foreach ($file in 'fennecpace.exe', 'voice\voice.onnx', 'voice\onnxruntime.dll', 'THIRD-PARTY-LICENSES.txt') {
             if (-not (Test-Path "$dir\$file")) { throw "no $file in $dir" }
           }
-          & "$dir\fennecpace-scan.exe" --version
+          & "$dir\fennecpace-scan.exe" --simulate --listen 1 --output "$env:RUNNER_TEMP\scan.json"
           if ($LASTEXITCODE) { throw "fennecpace-scan does not run" }
           & "$dir\fennecpace-dev.exe" --version
           if ($LASTEXITCODE) { throw "fennecpace-dev does not run" }
@@ -379,7 +369,8 @@ jobs:
           key: voice-runtime-android-${{ hashFiles('android/app/build.gradle.kts') }}
       # Every build is signed with the release key from the repository secrets and is the same
       # app (io.fennecpace.app), so any build installs over the one before. Without the secrets
-      # it still builds, signed with a debug key and named so nobody mistakes it for a
+      # a tag fails: a release never holds an APK that cannot replace the installed one. Any
+      # other run still builds, signed with a debug key and named so nobody mistakes it for a
       # release-signed one.
       - name: Build APK
         env:
@@ -393,6 +384,9 @@ jobs:
           if [[ -n "$KEYSTORE_BASE64" ]]; then
             export FENNECPACE_KEYSTORE="$RUNNER_TEMP/release.jks"
             base64 --decode <<< "$KEYSTORE_BASE64" > "$FENNECPACE_KEYSTORE"
+          elif [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            echo "No release key in the secrets: a release needs it." >&2
+            exit 1
           else
             name="$name-debug-signed"
             echo "No release key in the secrets: the APK is signed with a debug key." >> "$GITHUB_STEP_SUMMARY"

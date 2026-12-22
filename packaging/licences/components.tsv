@@ -9,8 +9,8 @@
 #   system, not shipped), url (where the source and its notices are),
 #   text (a file under packaging/licences/, "standard" for the licence's usual text as found
 #   in the Cargo packages, "-" for none: system libraries and the notes below),
-#   pin ("path|text" that must occur in that repository file; "lock|crate version" that must be
-#   in the Cargo set; "gradle" for Android's resolved runtime classpath; "-" for none),
+#   pin ("path|text" that must occur in that repository file, several with " ; " between them
+#   when the version stands in several files; "lock|crate version" that must be in the Cargo set; "gradle" for Android's resolved runtime classpath; "-" for none),
 #   note (one line, shown in the full text)
 Skia	from skia-bindings 0.157.0	LWA	BSD-3-Clause	bundled	https://github.com/rust-skia/skia	texts/skia.txt	lock|skia-bindings 0.157.0	Prebuilt by rust-skia (skia-binaries); drawn into the program.
 zlib (in Skia)	unknown	LWA	Zlib	bundled	https://github.com/madler/zlib	-	-	Unverified: Skia's default build compiles it in; not checked against the prebuilt binaries.
@@ -18,7 +18,7 @@ libpng (in Skia)	unknown	LWA	libpng-2.0	bundled	https://github.com/pnggroup/libp
 libjpeg-turbo (in Skia)	unknown	LWA	IJG AND BSD-3-Clause AND Zlib	bundled	https://github.com/libjpeg-turbo/libjpeg-turbo	-	-	Unverified: Skia's binaries are built with JPEG support; not checked against them.
 Wuffs (in Skia)	unknown	LWA	Apache-2.0 OR MIT	bundled	https://github.com/google/wuffs	-	-	Unverified: Skia's default build compiles it in (GIF); not checked against the prebuilt binaries.
 FreeType (in Skia, Android)	unknown	A	FTL OR GPL-2.0-or-later	bundled	https://freetype.org	-	-	Unverified: Skia for Android compiles its own copy in; not checked against the prebuilt binaries.
-ONNX Runtime	1.32.0	LWA	MIT	bundled	https://github.com/microsoft/onnxruntime	texts/onnxruntime.txt	packaging/voice/fetch.sh|ort_version="1.32.0"	Runtime of the built-in voice, a separate library beside the program; its own third-party notices ship with it (onnxruntime-ThirdPartyNotices.txt).
+ONNX Runtime	1.32.0	LWA	MIT	bundled	https://github.com/microsoft/onnxruntime	texts/onnxruntime.txt	packaging/voice/fetch.sh|ort_version="1.32.0" ; android/app/build.gradle.kts|val onnxRuntimeVersion = "1.32.0"	Runtime of the built-in voice, a separate library beside the program; its own third-party notices ship with it (onnxruntime-ThirdPartyNotices.txt).
 androidx.annotation:annotation	1.8.1	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
 androidx.annotation:annotation-experimental	1.4.1	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-
 androidx.annotation:annotation-jvm	1.8.1	A	Apache-2.0	bundled	https://developer.android.com/jetpack/androidx	standard	gradle	-

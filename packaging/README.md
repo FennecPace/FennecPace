@@ -9,18 +9,19 @@ also be built on a Linux machine, see "Building locally".
 Every job runs on GitHub's machines, none on a machine of the project. A pull request from outside
 waits until a maintainer approves its run, and it never sees a secret. All Linux packages are made
 from **one** release build on Ubuntu 24.04; the Arch and RPM packages are put together in containers
-of those distributions. The Windows packages come from one build on Windows. CI installs the Debian,
-Arch and RPM packages and the Windows installer, runs the command line tools, and on Windows
-uninstalls again.
+of those distributions. The Windows packages come from one build on Windows. CI unpacks the plain
+archives and compares their file lists (`test-archive.sh`), installs the Debian, Arch and RPM
+packages and the Windows installer, runs the command line tools of each, and on Windows
+uninstalls again. A tag build without the Android release key fails.
 
 | File | Platform | Built by |
 |---|---|---|
-| `fennecpace-<label>-linux-x86_64.tar.gz` | Linux, plain archive | CI shell step |
+| `fennecpace-<label>-linux-x86_64.tar.gz` | Linux, plain archive | `build-archive.sh linux` |
 | `fennecpace_<label>_amd64.deb` | Debian 13+, Ubuntu 24.04+ | `linux/build-deb.sh` |
 | `fennecpace-<label>-x86_64.AppImage` | other Linux distributions | `linux/build-appimage.sh` |
 | `fennecpace-<arch>-1-x86_64.pkg.tar.zst` | Arch Linux | `arch/build-package.sh` + `arch/PKGBUILD` |
 | `fennecpace-<label>-1.x86_64.rpm` | Fedora 40+ | `rpm/build-rpm.sh` + `rpm/fennecpace.spec` |
-| `fennecpace-<label>-windows-x86_64.zip` | Windows, plain archive | CI shell step |
+| `fennecpace-<label>-windows-x86_64.zip` | Windows, plain archive | `build-archive.sh windows` |
 | `fennecpace-<label>-windows-x86_64-setup.exe` | Windows 10/11 x64 installer | `windows/build-installer.sh` (NSIS 3) |
 | `fennecpace-<label>-android-arm64.apk` | Android 8.0+ (API 26), arm64 phones | `android/` Gradle project, see `android/README.md` |
 
@@ -40,7 +41,7 @@ or hands it to the app that is running, which offers the import.
   `application/x-fennecpace-workouts`, glob `*.fpworkouts`, a sub-class of `application/json`)
   goes to `/usr/share/mime/packages/` in the deb, RPM, Arch package and AppImage; the
   distributions' shared-mime-info triggers and hooks update the MIME database. The desktop
-  entry says `Exec=fennecpace %f` and `MimeType=application/x-fennecpace-workouts;`. The
+  entry says `Exec=fennecpace %f` and `MimeType=` with this type and the two below. The
   archive (`.tar.gz`) carries no file for it: the app writes its own desktop entry and the
   same file type into `~/.local/share/` when it starts and runs `update-mime-database` there
   if it is installed (`crates/app/src/desktop_entry.rs`), as for an AppImage.
@@ -113,10 +114,12 @@ letter and uses letters, digits and dots (`rc.1`, `beta.2`); it makes a GitHub p
 
 Build the binaries first: `cargo build --release --locked -p fennecpace -p fennecpace-scan
 -p fennecpace-devtool --features fennecpace/voice`, then `packaging/voice/fetch.sh linux` (or
-`windows`) for the voice folder. Every script takes `[BINDIR] [OUTDIR]` (default `target/release` and
+`windows`) for the voice folder. The scripts share `packaging/common.sh`. Every script takes `[BINDIR] [OUTDIR]` (default `target/release` and
 `target/packages`, so nothing lands in the source tree) and, without `LABEL` etc. in the
 environment, versions the package as a development build of the current commit.
 
+- **Archives**: `packaging/build-archive.sh linux|windows`. Needs `tar`, or `7z` or `python3` for
+  the zip. `packaging/test-archive.sh <archive>` checks one on its own platform.
 - **deb**: `packaging/linux/build-deb.sh`. Needs `dpkg-deb`, `dpkg-shlibdeps` (dpkg-dev),
   `strip`. No root (`dpkg-deb --root-owner-group`). Reproducible for a given commit.
 - **AppImage**: `packaging/linux/build-appimage.sh`. Needs `mksquashfs` 4.6+ and `curl`; no root,
@@ -166,17 +169,17 @@ on Linux, 85 MB on Windows.
   `~/.cache/fennecpace-voice`; CI caches that folder). Needs `curl`, `sha256sum`, `tar`, and
   `unzip`, `7z` or `python3` for the Windows zip. Build the app with `--features
   fennecpace/voice` (takes `sound` with it); every packaging script then expects
-  `BINDIR/voice/`.
+  `BINDIR/voice/` with the files listed in `packaging/voice/files.txt`.
 - **Where it goes**: `<install dir>\voice\` on Windows and in the archives,
   `/usr/lib/fennecpace/voice/` in deb, rpm, Arch and the AppImage. The app looks in this order:
   `$FENNECPACE_VOICE_DIR`, `voice/` beside the program, `<prefix>/lib/fennecpace/voice`,
   `<prefix>/share/fennecpace/voice` (prefix: the folder above the program's), then
   `/usr/lib/fennecpace/voice` and `/usr/local/lib/fennecpace/voice`. The updater replaces the
   `voice/` folder of an archive installation with the rest.
-- **More voices**: Settings, "Voice", offers two more, downloaded only when the user asks (pinned
-  URLs and SHA-256 sums in `crates/app/src/voices.rs`) into `voices/` beside the settings file.
+- **More voices**: Settings, "Voice", offers eight more, downloaded only when the user asks (pinned
+  URLs and SHA-256 sums in `crates/app/src/model/voices.rs`) into `voices/` beside the settings file.
   "System voice" is the speech below.
-- **Android**: the APK holds the runtime only (see `android/README.md`); all three voices,
+- **Android**: the APK holds the runtime only (see `android/README.md`); all nine voices,
   Kathleen too, are downloaded on demand, and "System voice" (the phone's text to speech) is the
   default.
 - **Windows**: `onnxruntime.dll` needs the Visual C++ runtime (`MSVCP140.dll`,

@@ -316,6 +316,10 @@ def crates(
     return parts
 
 
+# Between the pins of a part whose version stands in several files.
+PIN_SEPARATOR = " ; "
+
+
 def components(path: Path, allowed: list[str], cargo_keys: set[tuple[str, str]]) -> list[Part]:
     parts, errors = [], []
     for name, version, platforms, expr, kind, url, text, pin, note in read_table(path, 9):
@@ -329,9 +333,10 @@ def components(path: Path, allowed: list[str], cargo_keys: set[tuple[str, str]])
             if (crate, crate_version) not in cargo_keys:
                 errors.append(f"components.tsv, {name}: {crate} {crate_version} is not in the shipped crates")
         elif "|" in pin:
-            file, _, needle = pin.partition("|")
-            if needle not in (ROOT / file).read_text(encoding="utf-8"):
-                errors.append(f"components.tsv, {name}: {needle!r} not found in {file}")
+            for one in pin.split(PIN_SEPARATOR):
+                file, _, needle = one.partition("|")
+                if needle not in (ROOT / file).read_text(encoding="utf-8"):
+                    errors.append(f"components.tsv, {name}: {needle!r} not found in {file}")
         files = []
         if text not in ("-", "standard"):
             files = [(Path(text).name, tidy((HERE / text).read_text(encoding="utf-8")))]

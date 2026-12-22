@@ -8,8 +8,8 @@
 ; to <install dir>\voice, where the app looks for it.
 ;
 ; Installs the app and the two command line tools into one directory, adds a Start menu entry
-; for the app, opens workout files (*.fpworkouts, *.zwo) with the app, registers an uninstaller and, if the user picks the component, adds the directory
-; to PATH. Always installs for the current user (%LOCALAPPDATA%\Programs\FennecPace): no
+; for the app, opens workout files (*.fpworkouts, *.zwo) and run files (*.fprun) with the app,
+; registers an uninstaller and, if the user picks the component, adds the directory to PATH. Always installs for the current user (%LOCALAPPDATA%\Programs\FennecPace): no
 ; administrator rights and no elevation prompt.
 ;
 ; Silent: `setup.exe /S [/PATH] [/D=<install dir>]` (/D last and unquoted, /PATH adds the

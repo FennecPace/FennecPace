@@ -1,0 +1,10 @@
+# The files of the built-in voice: what fetch.sh puts into BINDIR/voice, every package holds and
+# the app's updater takes from an archive (`names` in crates/app/src/update/files.rs). One name
+# per line, with the platform where only that one has it. Read by packaging/common.sh; the
+# Windows installer (windows/fennecpace.nsi) names the files itself, to remove exactly those.
+voice.onnx
+voice.onnx.json
+libonnxruntime.so linux
+onnxruntime.dll windows
+NOTICE.txt
+onnxruntime-ThirdPartyNotices.txt

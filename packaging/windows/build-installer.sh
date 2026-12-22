@@ -10,23 +10,13 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$(cd "$here/../.." && pwd)"
-bindir="$(cd "${1:-$root/target/release}" && pwd)"
-outdir="${2:-$root/target/packages}"
-mkdir -p "$outdir"
-outdir="$(cd "$outdir" && pwd)"
+# shellcheck source=packaging/common.sh
+source "$here/../common.sh"
+package_dirs "$@"
+need_versions LABEL WIN_VERSION WIN_VERSION_NUMERIC
 
-# shellcheck disable=SC2154 # label, win, win_numeric are set by the eval of version.sh
-if [[ -z "${LABEL:-}" || -z "${WIN_VERSION:-}" || -z "${WIN_VERSION_NUMERIC:-}" ]]; then
-  eval "$(bash "$root/packaging/version.sh")"
-  LABEL="$label"
-  WIN_VERSION="$win"
-  WIN_VERSION_NUMERIC="$win_numeric"
-fi
-
-for file in fennecpace.exe fennecpace-scan.exe fennecpace-dev.exe voice/voice.onnx \
-  voice/voice.onnx.json voice/onnxruntime.dll voice/NOTICE.txt \
-  voice/onnxruntime-ThirdPartyNotices.txt; do
+need_voice windows
+for file in fennecpace.exe fennecpace-scan.exe fennecpace-dev.exe; do
   [[ -f "$bindir/$file" ]] || { echo "missing $bindir/$file" >&2; exit 1; }
 done
 

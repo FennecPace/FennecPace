@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -168,6 +169,22 @@ class Fixture(unittest.TestCase):
         ]
         rows = [line.split("\t")[:2] for line in g.libraries_tsv(parts).splitlines() if not line.startswith("#")]
         self.assertEqual(rows, [["alpha", "1.9.0"], ["Alpha", "1.10.0"], ["zeta", "1.0.0"]])
+
+
+class Pins(unittest.TestCase):
+    def test_a_version_that_stands_in_two_files_is_checked_in_both(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            table = root / "components.tsv"
+            table.write_text("Runtime\t1.2\tLWA\tMIT\tbundled\thttps://example.invalid\t-\t"
+                             "a.sh|v=1.2 ; b.kts|val v = 1.2\t-\n", encoding="utf-8")
+            (root / "a.sh").write_text("v=1.2\n", encoding="utf-8")
+            with mock.patch.object(g, "ROOT", root):
+                (root / "b.kts").write_text("val v = 1.2\n", encoding="utf-8")
+                self.assertEqual([p.name for p in g.components(table, ALLOWED, set())], ["Runtime"])
+                (root / "b.kts").write_text("val v = 1.3\n", encoding="utf-8")
+                with self.assertRaisesRegex(g.LicenceError, "not found in b.kts"):
+                    g.components(table, ALLOWED, set())
 
 
 class Gradle(unittest.TestCase):

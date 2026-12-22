@@ -20,17 +20,12 @@ runtime_url="https://github.com/AppImage/type2-runtime/releases/download/2025110
 runtime_sha256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$(cd "$here/../.." && pwd)"
-bindir="$(cd "${1:-$root/target/release}" && pwd)"
-outdir="${2:-$root/target/packages}"
-mkdir -p "$outdir"
-outdir="$(cd "$outdir" && pwd)"
-
-# shellcheck disable=SC2154 # label, deb, rpm, arch are set by the eval of version.sh
-if [[ -z "${LABEL:-}" ]]; then
-  eval "$(bash "$root/packaging/version.sh")"
-  LABEL="$label"
-fi
+# shellcheck source=packaging/common.sh
+source "$here/../common.sh"
+package_dirs "$@"
+need_versions LABEL
+need_voice linux
+commit_date
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -59,10 +54,7 @@ install -d -m 0755 "$app/usr/share/doc/fennecpace"
 install -m 0644 "$root/packaging/licences/THIRD-PARTY-LICENSES.txt" \
   "$app/usr/share/doc/fennecpace/THIRD-PARTY-LICENSES.txt"
 install -d -m 0755 "$app/usr/lib/fennecpace/voice"
-for file in voice.onnx voice.onnx.json libonnxruntime.so NOTICE.txt onnxruntime-ThirdPartyNotices.txt; do
-  [[ -f "$bindir/voice/$file" ]] || { echo "missing $bindir/voice/$file: run packaging/voice/fetch.sh linux" >&2; exit 1; }
-  install -m 0644 "$bindir/voice/$file" "$app/usr/lib/fennecpace/voice/$file"
-done
+install -m 0644 "${voice_files[@]/#/$bindir/voice/}" "$app/usr/lib/fennecpace/voice/"
 
 runtime="$work/runtime-x86_64"
 if [[ -n "${APPIMAGE_RUNTIME:-}" ]]; then
@@ -72,10 +64,9 @@ else
 fi
 echo "$runtime_sha256  $runtime" | sha256sum --check --quiet
 
-epoch="${SOURCE_DATE_EPOCH:-$(git -C "$root" log -1 --format=%ct 2>/dev/null || date +%s)}"
 # mksquashfs refuses its time options while SOURCE_DATE_EPOCH is set.
 env -u SOURCE_DATE_EPOCH mksquashfs "$app" "$work/app.squashfs" -root-owned -noappend -no-progress -quiet \
-  -comp zstd -all-time "$epoch" -mkfs-time "$epoch" >/dev/null
+  -comp zstd -all-time "$SOURCE_DATE_EPOCH" -mkfs-time "$SOURCE_DATE_EPOCH" >/dev/null
 
 out="$outdir/fennecpace-${LABEL}-x86_64.AppImage"
 cat "$runtime" "$work/app.squashfs" > "$out"

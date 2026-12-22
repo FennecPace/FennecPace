@@ -26,15 +26,13 @@ optdepends=('bluez: Bluetooth treadmill connection and the foot pod (send speed 
 # Prebuilt binaries: nothing to compile, no separate debug package.
 options=('!debug' '!lto')
 _sizes=(16 24 32 48 64 128 256 512)
-_voice=('voice.onnx' 'voice.onnx.json' 'libonnxruntime.so' 'NOTICE.txt'
-        'onnxruntime-ThirdPartyNotices.txt')
 source=('fennecpace' 'fennecpace-scan' 'fennecpace-dev' 'fennecpace.desktop' 'fennecpace.xml'
         'LICENSE' 'THIRD-PARTY-LICENSES.txt' 'icon-16.png' 'icon-24.png' 'icon-32.png' 'icon-48.png' 'icon-64.png'
-        'icon-128.png' 'icon-256.png' 'icon-512.png' "${_voice[@]}")
+        'icon-128.png' 'icon-256.png' 'icon-512.png' 'voice.tar')
 # The inputs come from the same CI run (the voice checked by packaging/voice/fetch.sh); there
 # is nothing to download and check here.
 sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP'
-            'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+            'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
   install -Dm755 -t "$pkgdir/usr/bin" fennecpace fennecpace-scan fennecpace-dev
@@ -50,6 +48,6 @@ package() {
   # The third-party software in the programs and its licence texts (packaging/licences).
   install -Dm644 THIRD-PARTY-LICENSES.txt "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-LICENSES.txt"
   # The built-in voice: data and the runtime library the app loads from there (not linked).
-  install -Dm644 -t "$pkgdir/usr/lib/fennecpace/voice" "${_voice[@]}"
-  install -Dm644 NOTICE.txt "$pkgdir/usr/share/licenses/$pkgname/VOICE-NOTICE.txt"
+  install -Dm644 -t "$pkgdir/usr/lib/fennecpace/voice" voice/*
+  install -Dm644 voice/NOTICE.txt "$pkgdir/usr/share/licenses/$pkgname/VOICE-NOTICE.txt"
 }
