@@ -13,7 +13,7 @@ use fennecpace_core::workout::engine::{
     CommandError, ConsoleChange, Engine, EngineConfig, Event as EngineEvent, FinishReason,
     Phase as EnginePhase, RampLead,
 };
-use fennecpace_core::workout::model::Workout;
+use fennecpace_core::workout::model::{Target, Workout};
 use fennecpace_core::workout::target::{PaceTable, TodayOffset};
 use fennecpace_scan::runlog::IntentSource;
 
@@ -36,6 +36,8 @@ pub(super) struct WorkoutRun {
     pub(super) confirmed: bool,
     /// The step targets last handed to the belt controller, so each is requested once.
     pub(super) sent_speed: Option<Speed>,
+    /// Whether the current step has no target.
+    pub(super) no_target: bool,
     pub(super) sent_incline: Option<Incline>,
 }
 
@@ -236,6 +238,7 @@ impl App {
             engine,
             confirmed: false,
             sent_speed: None,
+            no_target: false,
             sent_incline: None,
         })));
     }
@@ -417,6 +420,15 @@ impl App {
                 }
                 EngineEvent::StepStarted(info) => {
                     self.journal.step(&info);
+                    // In a step without a target the speed is the runner's: the step's own is
+                    // sent anew when one begins, and the next step's when it is over, also
+                    // when the workout asked for the same speed before.
+                    let no_target = matches!(info.target, Target::NoTarget { .. });
+                    if let Some(w) = self.workout_mut()
+                        && (std::mem::replace(&mut w.no_target, no_target) || no_target)
+                    {
+                        w.sent_speed = None;
+                    }
                     if let Some(run) = &mut self.run {
                         let active = run.recorder.summary().active_time;
                         run.chart.step(active, info.index);

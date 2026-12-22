@@ -239,7 +239,9 @@ fn by_time(workout: &Workout) -> bool {
 fn asked(step: &Step) -> Option<Speed> {
     match step.target {
         Target::Pace(pace) => pace.to_speed(Speed::from_centi_kmh(1)),
-        Target::Speed(speed) | Target::Zone { speed, .. } => Some(speed),
+        Target::Speed(speed) | Target::Zone { speed, .. } | Target::NoTarget { speed } => {
+            Some(speed)
+        }
         Target::Named(_) | Target::Keep => None,
     }
     .filter(|speed| speed.centi_kmh() > 0)

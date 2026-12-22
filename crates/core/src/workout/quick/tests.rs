@@ -594,3 +594,20 @@ fn a_time_with_a_point_keeps_the_limits_of_one_with_a_colon() {
         Some((3, ParseErrorKind::Expected(Expected::Unit)))
     );
 }
+
+#[test]
+fn a_step_without_a_target_is_the_word_none() {
+    let text = "3x(0:15@2:55 + 3:00@none,0% + 5:00@4:45)";
+    let blocks = parse(text).unwrap_or_default();
+    assert_eq!(QuickEntry { blocks }.to_string(), text);
+    assert_eq!(
+        parse("open@NONE").unwrap_or_default(),
+        vec![Block::Step(Step::new(
+            StepKind::Work,
+            StepEnd::Open,
+            Target::NoTarget {
+                speed: DEFAULT_WALKING_SPEED
+            }
+        ))]
+    );
+}

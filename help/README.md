@@ -134,6 +134,10 @@ the next step, **+30 s** makes the current step longer, **Easier** and **Harder*
 
 <img alt="A workout during an interval" src="images/workout.png" width="200">
 
+A step with the target **No target** is yours: the belt slows down to your walking speed (the gentle stop
+speed in the settings) and never speeds up for it. Then set any speed you like with **+**, **-** or the quick
+buttons. The next step takes over again.
+
 ### Zwift workout files
 
 Switch on **Settings, Data, Zwift workouts** to export workouts as Zwift workout files (`.zwo`). Importing

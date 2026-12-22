@@ -15,6 +15,7 @@
 use std::borrow::Cow;
 
 use fennecpace_core::features::Feature;
+use fennecpace_core::units::Speed;
 use fennecpace_core::workout::model::{StepRef, Target};
 
 use super::pace_zones::{PaceZones, THRESHOLD_HR_RANGE, threshold_pace_refused};
@@ -38,10 +39,13 @@ impl App {
         }
     }
 
-    /// Writes the zones' speeds into the workouts (see the module documentation).
+    /// Writes the zones' speeds and the walking speed into the workouts (see the module
+    /// documentation).
     pub(super) fn sync_zones(&mut self) {
         let table = self.zone_table().into_owned();
-        self.catalogue.apply_zones(|zone| table.speed_of(zone));
+        let walking = Speed::from_centi_kmh(self.settings.gentle_stop_speed);
+        self.catalogue
+            .apply_zones(|zone| table.speed_of(zone), walking);
     }
 
     /// The zone chosen for a step in the editor: `text` is its place in the zone list.

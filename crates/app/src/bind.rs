@@ -122,7 +122,7 @@ bridge!(one view::LeavePrompt, ui::LeavePrompt { None, Leave, Start });
 bridge!(one view::EditorRowKind, ui::EditorRowKind { Step, Repeat });
 bridge!(both view::StepKind, ui::StepKind { Warmup, Work, Recover, Cooldown, Other });
 bridge!(both view::StepEnd, ui::StepEnd { Time, Distance, Open });
-bridge!(both view::TargetMode, ui::TargetMode { Pace, Speed, Keep, Named, Zone });
+bridge!(both view::TargetMode, ui::TargetMode { Pace, Speed, Keep, Named, Zone, NoTarget });
 bridge!(one ui::EditorField, view::EditorField { End, Target, Incline, Note, RepeatCount, Zone });
 bridge!(one ui::PaceAction, crate::model::types::PaceAction {
     Rename, SlowStep, FastStep, SlowTyped, FastTyped, Reset, Add, Delete,
@@ -348,6 +348,7 @@ fn run(w: &ui::AppWindow, n: &view::RunView, p: Option<&view::RunView>) {
             distance_m: r.distance_m,
             speed: r.speed,
             incline: r.incline,
+            no_target: r.no_target,
             state: r.state.into(),
             speed_held: r.speed_held,
             held_speed: r.held_speed,

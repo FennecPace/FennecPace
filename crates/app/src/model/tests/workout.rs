@@ -410,3 +410,71 @@ fn the_start_sheet_says_how_long_the_first_step_is() {
         );
     }
 }
+
+/// Runs `shorthand` on a started belt.
+fn run_shorthand(shorthand: &str) -> Rig {
+    let mut rig = Rig::connected();
+    let blocks = shorthand
+        .parse::<fennecpace_core::workout::quick::QuickEntry>()
+        .expect("valid shorthand")
+        .blocks;
+    let workout = Workout {
+        id: WorkoutId::from_u128(0x77),
+        name: "Sprints".to_owned(),
+        blocks,
+    };
+    rig.app = std::mem::replace(&mut rig.app, App::new(Settings::default(), None))
+        .with_workouts(vec![workout]);
+    rig.start_belt();
+    rig.ui(UiIntent::StartSelected);
+    rig.ui(UiIntent::ConfirmStart);
+    rig
+}
+
+#[test]
+fn a_step_without_a_target_walks_then_the_speed_is_the_runners_until_the_next_step() {
+    let mut rig = run_shorthand("1:00@8kmh + 3:00@none + 1:00@3kmh + 3:00@none");
+    rig.advance(secs(30));
+    assert_eq!(rig.sim_target(), 800);
+    rig.ui(UiIntent::SkipStep);
+    rig.advance(secs(15));
+    assert_eq!(rig.sim_target(), 300);
+    let step = rig.view().run.steps[1].clone();
+    assert!(step.no_target && step.state == StepState::Current);
+    // Whatever the runner sets stays.
+    rig.ui(UiIntent::QuickSpeed(600));
+    rig.advance(secs(20));
+    assert_eq!(rig.sim_target(), 600);
+    rig.ui(UiIntent::RequestSpeedDelta(-400));
+    rig.advance(secs(20));
+    assert_eq!(rig.sim_target(), 200);
+    rig.ui(UiIntent::QuickSpeed(600));
+    rig.advance(secs(20));
+    // The next step asks for the speed the last one began with: it is sent all the same.
+    rig.ui(UiIntent::SkipStep);
+    rig.advance(secs(20));
+    assert_eq!(rig.sim_target(), 300);
+    // And so is the walking speed after a speed of the runner's own.
+    rig.ui(UiIntent::QuickSpeed(600));
+    rig.advance(secs(20));
+    rig.ui(UiIntent::SkipStep);
+    rig.advance(secs(20));
+    assert_eq!(rig.sim_target(), 300);
+}
+
+#[test]
+fn the_walking_speed_of_a_step_without_a_target_is_the_setting() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    rig.ui(UiIntent::NewWorkout);
+    rig.ui(UiIntent::SetTargetMode {
+        block: 0,
+        step: -1,
+        mode: view::TargetMode::NoTarget,
+    });
+    let belt = |rig: &Rig| rig.view().workouts.editor_rows[0].belt_speed;
+    let before = belt(&rig);
+    assert_eq!(before, i32::from(rig.app.settings().gentle_stop_speed));
+    rig.ui(UiIntent::ChangeGentleStopSpeed(50));
+    assert_eq!(belt(&rig), before + 50);
+    assert_eq!(rig.view().workouts.shorthand, "5:00@none");
+}

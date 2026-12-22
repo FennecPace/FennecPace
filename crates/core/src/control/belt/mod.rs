@@ -458,7 +458,7 @@ const WIDEST_TOLERANCE: i32 = 17;
 /// and a machine that reports a few hundredths too much. It decides only when the machine's Stop
 /// goes out, so it may be wider than [`WIDEST_TOLERANCE`], which tells an echo from a press on
 /// the console.
-const WALKING_PACE_SLACK: u16 = 20;
+pub(crate) const WALKING_PACE_SLACK: u16 = 20;
 
 /// An incline is written as a value the machine has, so its echo differs by rounding at most.
 const INCLINE_TOLERANCE: i32 = 1;

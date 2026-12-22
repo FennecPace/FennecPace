@@ -77,6 +77,7 @@ export global EditorText {
     // Belt speed and the pace it really gives.
     public pure function belt(r: EditorRow) -> string {
         r.belt-speed <= 0 ? "keeps speed"
+            : r.target == TargetMode.no-target ? "walk · " + Format.speed(r.belt-speed) + " " + Format.speed-unit()
             : Format.speed(r.belt-speed) + " " + Format.speed-unit() + (r.belt-pace-s > 0 ? " · " + Format.pace(r.belt-pace-s) + " " + Format.pace-unit() : "")
     }
 
@@ -214,11 +215,11 @@ export component EditorLine inherits VerticalLayout {
             max-width: root.cap(Columns.target-mode);
             label: "Target";
             enabled: !root.read-only;
-            options: ["Pace", "Speed", "Zone", "Keep"];
-            selected: root.data.target == TargetMode.pace ? 0 : root.data.target == TargetMode.speed ? 1 : root.data.target == TargetMode.zone ? 2 : root.data.target == TargetMode.keep ? 3 : -1;
+            options: ["Pace", "Speed", "Zone", "Keep", "No target"];
+            selected: root.data.target == TargetMode.pace ? 0 : root.data.target == TargetMode.speed ? 1 : root.data.target == TargetMode.zone ? 2 : root.data.target == TargetMode.keep ? 3 : root.data.target == TargetMode.no-target ? 4 : -1;
             fallback: "Named";
             activated(i) => {
-                root.set-target([TargetMode.pace, TargetMode.speed, TargetMode.zone, TargetMode.keep][i]);
+                root.set-target([TargetMode.pace, TargetMode.speed, TargetMode.zone, TargetMode.keep, TargetMode.no-target][i]);
             }
         }
 
@@ -249,7 +250,7 @@ export component EditorLine inherits VerticalLayout {
             max-width: root.cap(Columns.target-value);
             label: root.data.target == TargetMode.pace ? "Pace" : "Speed";
             value: root.data.target-text;
-            placeholder: root.data.target == TargetMode.pace ? Format.pace-unit() : root.data.target == TargetMode.speed ? Format.speed-unit() : "keep";
+            placeholder: root.data.target == TargetMode.pace ? Format.pace-unit() : root.data.target == TargetMode.speed ? Format.speed-unit() : root.data.target == TargetMode.no-target ? "walk" : "keep";
             enabled: !root.read-only && (root.data.target == TargetMode.pace || root.data.target == TargetMode.speed);
             edited(t) => {
                 root.typing(EditorField.target, t);

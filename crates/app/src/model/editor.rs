@@ -21,7 +21,8 @@ use std::time::Duration;
 use fennecpace_core::safety::caps::UserCaps;
 use fennecpace_core::units::{Incline, Pace, Speed};
 use fennecpace_core::workout::model::{
-    Block, OuterRepeat, Repeat, Step, StepEnd, StepKind, StepRef, Target, Workout, WorkoutError,
+    Block, DEFAULT_WALKING_SPEED, OuterRepeat, Repeat, Step, StepEnd, StepKind, StepRef, Target,
+    Workout, WorkoutError,
 };
 use fennecpace_core::workout::target::TodayOffset;
 use fennecpace_core::workout::zones::{ZoneKey, ZoneRef, default_range};
@@ -437,7 +438,8 @@ fn snap_tenth(speed: Speed) -> Speed {
 /// asked for and is otherwise left alone (named paces cannot be picked in the editor yet).
 /// A zone step turned into a pace or speed step keeps the speed its zone gave it; a step
 /// turned into a zone step asks for the easy zone until another one is chosen (the owner of
-/// the zones writes the zone's speed in, see `Catalogue::apply_zones`).
+/// the zones writes the zone's speed in, see `Catalogue::apply_zones`; the walking speed of a
+/// step without a target comes the same way).
 pub fn set_target_mode(step: &mut Step, mode: TargetMode) {
     step.target = match (mode, step.target) {
         (TargetMode::Pace, Target::Pace(p)) => Target::Pace(p),
@@ -452,7 +454,9 @@ pub fn set_target_mode(step: &mut Step, mode: TargetMode) {
                 .filter(|p| p.secs_per_km() > 0)
                 .unwrap_or(DEFAULT_PACE),
         ),
-        (TargetMode::Pace, Target::Keep | Target::Named(_)) => Target::Pace(DEFAULT_PACE),
+        (TargetMode::Pace, Target::Keep | Target::NoTarget { .. } | Target::Named(_)) => {
+            Target::Pace(DEFAULT_PACE)
+        }
         (TargetMode::Speed, Target::Speed(s)) => Target::Speed(s),
         (TargetMode::Speed, Target::Zone { speed, .. }) => Target::Speed(snap_tenth(speed)),
         (TargetMode::Zone, target @ Target::Zone { .. }) => target,
@@ -464,8 +468,13 @@ pub fn set_target_mode(step: &mut Step, mode: TargetMode) {
             p.to_speed(Speed::from_centi_kmh(1))
                 .unwrap_or(DEFAULT_SPEED),
         ),
-        (TargetMode::Speed, Target::Keep | Target::Named(_)) => Target::Speed(DEFAULT_SPEED),
+        (TargetMode::Speed, Target::Keep | Target::NoTarget { .. } | Target::Named(_)) => {
+            Target::Speed(DEFAULT_SPEED)
+        }
         (TargetMode::Keep, _) => Target::Keep,
+        (TargetMode::NoTarget, _) => Target::NoTarget {
+            speed: DEFAULT_WALKING_SPEED,
+        },
         (TargetMode::Named, target) => target,
     };
 }
@@ -491,7 +500,9 @@ pub fn set_step_field(
         EditorField::Target => match step.target {
             Target::Pace(_) => step.target = Target::Pace(fields::parse_pace(text, units)?),
             Target::Speed(_) => step.target = Target::Speed(fields::parse_speed(text, units)?),
-            Target::Keep | Target::Named(_) | Target::Zone { .. } => return Ok(false),
+            Target::Keep | Target::NoTarget { .. } | Target::Named(_) | Target::Zone { .. } => {
+                return Ok(false);
+            }
         },
         // The zone is chosen from the list of the zones' owner, not parsed here.
         EditorField::Zone => return Ok(false),
@@ -659,7 +670,7 @@ fn step_row(
                 .zones
                 .zone(zone)
                 .map_or_else(|| ZONE_REMOVED.to_owned(), |z| z.name.clone()),
-            Target::Keep | Target::Named(_) => String::new(),
+            Target::Keep | Target::NoTarget { .. } | Target::Named(_) => String::new(),
         },
         zone_index: zone.and_then(|z| ctx.zones.index_of(z)).map_or(-1, int),
         zone_removed: zone.is_some_and(|z| ctx.zones.zone(z).is_none()),

@@ -22,7 +22,9 @@
 //! time     = minutes ":" ss | hours ":" mm ":" ss       ss, mm two digits, 00-59; a "." may
 //!                                                       stand for each ":" ("6.30" is 6:30)
 //! distance = number "m" | decimal "km"                  km with up to 3 decimals
-//! target   = pace | speed | "keep" | zone | "#" hex      hex: named pace id, 1-32 digits
+//! target   = pace | speed | "keep" | "none" | zone | "#" hex
+//!                                                       none: no target; hex: named pace id,
+//!                                                       1-32 digits
 //! zone     = "recovery" | "easy" | "steady" | "tempo"   a built-in pace zone, by its key
 //!          | "threshold" | "interval" | "repetition" | "sprint"
 //! pace     = minutes ( ":" | "." ) ss                     per kilometre; "5.30" is 5:30
@@ -55,7 +57,8 @@
 //! An outer group that holds no repeat group prints like a repeat group and parses back as one.
 //! Not printed: step kinds, notes, *skip last recovery*, sub-second parts of times, and a pace
 //! zone of the user's own (its speed is printed instead, so the text runs anywhere). A parsed
-//! zone carries the speed of the default zone table until its owner prepares the workout. A workout whose kinds follow the convention
+//! zone carries the speed of the default zone table, and `none` the default walking speed, until
+//! their owner prepares the workout. A workout whose kinds follow the convention
 //! above, without notes, with *skip last recovery* on and whole-second times, parses back equal.
 
 use std::fmt;
@@ -63,7 +66,9 @@ use std::num::NonZeroU16;
 use std::str::FromStr;
 use std::time::Duration;
 
-use super::model::{Block, OuterRepeat, PaceId, Repeat, Step, StepEnd, StepKind, Target};
+use super::model::{
+    Block, DEFAULT_WALKING_SPEED, OuterRepeat, PaceId, Repeat, Step, StepEnd, StepKind, Target,
+};
 use super::zones::{ZoneKey, ZoneRef, default_range};
 use crate::units::{Distance, Incline, Pace, Speed};
 
@@ -127,7 +132,7 @@ pub enum Expected {
     Open,
     /// `@` before the target.
     At,
-    /// A target: pace, speed, `keep`, `#id` or the key of a built-in zone.
+    /// A target: pace, speed, `keep`, `none`, `#id` or the key of a built-in zone.
     Target,
     /// A digit.
     Digit,
@@ -148,7 +153,10 @@ impl fmt::Display for Expected {
             Self::At => "'@'",
             Self::Target => {
                 let zones = ZoneKey::ALL.map(ZoneKey::key).join(", ");
-                return write!(f, "a pace, a speed, 'keep', '#id' or a zone ({zones})");
+                return write!(
+                    f,
+                    "a pace, a speed, 'keep', 'none', '#id' or a zone ({zones})"
+                );
             }
             Self::Digit => "a digit",
             Self::Unit => "a unit",
@@ -483,6 +491,11 @@ impl Parser<'_> {
         if self.eat_word("keep") {
             return Ok(Target::Keep);
         }
+        if self.eat_word("none") {
+            return Ok(Target::NoTarget {
+                speed: DEFAULT_WALKING_SPEED,
+            });
+        }
         if self.peek() == Some(b'#') {
             self.pos += 1;
             return self.pace_id().map(Target::Named);
@@ -722,6 +735,7 @@ fn write_step(f: &mut fmt::Formatter<'_>, step: &Step) -> fmt::Result {
             f.write_str("kmh")?;
         }
         Target::Keep => f.write_str("keep")?,
+        Target::NoTarget { .. } => f.write_str("none")?,
     }
     if let Some(incline) = step.incline {
         let deci = incline.deci_percent();

@@ -33,7 +33,7 @@ use crate::ext::StrExt as _;
 
 use super::editor::{self, MAX_EDITOR_STEPS};
 use super::fields::{self, MAX_NAME_CHARS};
-use super::pace_zones::set_zone_speeds;
+use super::pace_zones::{set_walking_speed, set_zone_speeds};
 use super::toasts::UNDO_LIFETIME;
 use super::typed;
 use super::types::Units;
@@ -218,14 +218,16 @@ impl Catalogue {
         self
     }
 
-    /// Writes each zone's current speed into every step that asks for it: in the saved
+    /// Writes each zone's current speed into every step that asks for it, and the `walking`
+    /// speed into every step without a target: in the saved
     /// workouts, the templates, the draft, a save under way and the workout an undo would
     /// bring back. `speed_of` is the zone table; a zone it does not know (an own zone that was
     /// deleted) leaves the step at the speed it has. Changes no structure, so a draft is
     /// exactly as changed or unchanged as before.
-    pub fn apply_zones(&mut self, speed_of: impl Fn(ZoneRef) -> Option<Speed>) {
+    pub fn apply_zones(&mut self, speed_of: impl Fn(ZoneRef) -> Option<Speed>, walking: Speed) {
         let apply = |workout: &mut Workout| {
             set_zone_speeds(workout.steps_mut(), &speed_of);
+            set_walking_speed(workout.steps_mut(), walking);
         };
         self.saved.iter_mut().for_each(apply);
         self.templates
@@ -982,6 +984,7 @@ pub const fn target_mode(target: Target) -> TargetMode {
         Target::Pace(_) => TargetMode::Pace,
         Target::Speed(_) => TargetMode::Speed,
         Target::Keep => TargetMode::Keep,
+        Target::NoTarget { .. } => TargetMode::NoTarget,
         Target::Named(_) => TargetMode::Named,
         Target::Zone { .. } => TargetMode::Zone,
     }

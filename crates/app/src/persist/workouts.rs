@@ -1,7 +1,7 @@
 //! The user's saved workouts on disk: `workouts.json` next to the settings file.
 //!
 //! Format, version 1 (version 2 is the same with the `zone` target, version 3 with the `outer`
-//! block as well):
+//! block as well, version 4 with the `no-target` target too):
 //!
 //! ```json
 //! {"version": 1, "workouts": [
@@ -19,6 +19,7 @@
 //! version 2, `zone`: a pace zone with the speed the step last had,
 //! `{"zone": {"key": "threshold", "speed-centi-kmh": 1022}}` for a built-in zone and
 //! `{"zone": {"id": "<32 hex digits>", "speed-centi-kmh": 1150}}` for one of the user's own.
+//! From version 4 there is `no-target`; its walking speed is a setting and not in the file.
 //! Incline and note may be left out.
 //!
 //! From version 3 a block may be an outer group, which holds steps and repeat groups (and
@@ -27,8 +28,9 @@
 //!
 //! The file is written as version 1 while no step asks for a zone and no group holds a group,
 //! so that it stays readable by a FennecPace from before these, as version 2 once a step asks
-//! for a zone, and as version 3 once there is an outer group: an older app then leaves it
-//! alone as a newer file instead of misreading it. All three versions are read.
+//! for a zone, as version 3 once there is an outer group, and as version 4 once a step has no
+//! target: an older app then leaves it alone as a newer file instead of misreading it. All four
+//! versions are read.
 //!
 //! A file that is not this format, or holds an invalid value (a count of 0, an id that is not
 //! 32 hex digits, two workouts with one id) counts as corrupt as a whole: it is moved aside
@@ -44,7 +46,8 @@ use std::time::Duration;
 
 use fennecpace_core::units::{Distance, Incline, Pace, Speed};
 use fennecpace_core::workout::model::{
-    Block, OuterRepeat, PaceId, Repeat, Step, StepEnd, StepKind, Target, Workout, WorkoutId,
+    Block, DEFAULT_WALKING_SPEED, OuterRepeat, PaceId, Repeat, Step, StepEnd, StepKind, Target,
+    Workout, WorkoutId,
 };
 use fennecpace_core::workout::zones::{ZoneId, ZoneKey, ZoneRef};
 use serde::{Deserialize, Serialize};
@@ -54,8 +57,11 @@ use super::{check_version, hex, load_with, write_atomic};
 /// File name inside the settings directory.
 pub const FILE_NAME: &str = "workouts.json";
 
-/// The newest format this version writes and reads: with outer groups.
-pub const FORMAT_VERSION: u32 = 3;
+/// The newest format this version writes and reads: with steps without a target.
+pub const FORMAT_VERSION: u32 = 4;
+
+/// The format with outer groups and no step without a target.
+pub const FORMAT_VERSION_OUTER: u32 = 3;
 
 /// The format with pace zone targets and no outer groups.
 pub const FORMAT_VERSION_ZONES: u32 = 2;
@@ -144,6 +150,7 @@ pub(crate) enum TargetDto {
     SpeedCentiKmh(u16),
     Keep,
     Named(String),
+    NoTarget,
     Zone(ZoneDto),
 }
 
@@ -178,12 +185,18 @@ fn zone_target(dto: ZoneDto) -> Result<Target, String> {
 
 /// Whether a step of `blocks` asks for a pace zone.
 pub(crate) fn uses_zones(blocks: &[Block]) -> bool {
-    blocks.iter().any(|block| {
-        block
-            .steps()
-            .iter()
-            .any(|step| matches!(step.target, Target::Zone { .. }))
-    })
+    any_target(blocks, |target| matches!(target, Target::Zone { .. }))
+}
+
+/// Whether a step of `blocks` has no target.
+pub(crate) fn uses_no_target(blocks: &[Block]) -> bool {
+    any_target(blocks, |target| matches!(target, Target::NoTarget { .. }))
+}
+
+fn any_target(blocks: &[Block], is: impl Fn(Target) -> bool) -> bool {
+    blocks
+        .iter()
+        .any(|block| block.steps().iter().any(|step| is(step.target)))
 }
 
 /// Whether one of `blocks` is an outer group.
@@ -193,8 +206,10 @@ pub(crate) fn uses_outer(blocks: &[Block]) -> bool {
 
 /// The lowest format version that can hold `blocks`.
 pub(crate) fn version_for<'a>(mut workouts: impl Iterator<Item = &'a [Block]> + Clone) -> u32 {
-    if workouts.clone().any(uses_outer) {
+    if workouts.clone().any(uses_no_target) {
         FORMAT_VERSION
+    } else if workouts.clone().any(uses_outer) {
+        FORMAT_VERSION_OUTER
     } else if workouts.any(uses_zones) {
         FORMAT_VERSION_ZONES
     } else {
@@ -227,6 +242,7 @@ fn step_dto(step: &Step) -> StepDto {
             Target::Pace(p) => TargetDto::PaceSPerKm(p.secs_per_km()),
             Target::Speed(s) => TargetDto::SpeedCentiKmh(s.centi_kmh()),
             Target::Keep => TargetDto::Keep,
+            Target::NoTarget { .. } => TargetDto::NoTarget,
             Target::Named(id) => TargetDto::Named(hex(id.as_u128())),
             Target::Zone { zone, speed } => {
                 let (key, id) = match zone {
@@ -263,6 +279,9 @@ fn step(dto: StepDto) -> Result<Step, String> {
             TargetDto::PaceSPerKm(s) => Target::Pace(Pace::from_secs_per_km(s)),
             TargetDto::SpeedCentiKmh(s) => Target::Speed(Speed::from_centi_kmh(s)),
             TargetDto::Keep => Target::Keep,
+            TargetDto::NoTarget => Target::NoTarget {
+                speed: DEFAULT_WALKING_SPEED,
+            },
             TargetDto::Named(id) => Target::Named(PaceId::from_u128(parse_hex(&id)?)),
             TargetDto::Zone(zone) => zone_target(zone)?,
         },
@@ -625,9 +644,9 @@ mod tests {
     #[test]
     fn a_newer_version_is_left_alone() {
         let path = temp_dir().join(FILE_NAME);
-        let text = r#"{"version":4,"workouts":[{"anything":"new"}]}"#;
+        let text = r#"{"version":5,"workouts":[{"anything":"new"}]}"#;
         fs::write(&path, text).expect("written");
-        assert!(matches!(load(&path), Loaded::Newer { version: 4 }));
+        assert!(matches!(load(&path), Loaded::Newer { version: 5 }));
         assert_eq!(fs::read_to_string(&path).expect("kept"), text);
     }
 
@@ -725,6 +744,26 @@ mod tests {
         // An app from before the zones reads only up to version 1: to it this file is "newer"
         // and left alone, never misread.
         assert!(u64::from(FORMAT_VERSION) > u64::from(FORMAT_VERSION_PLAIN));
+    }
+
+    #[test]
+    fn a_step_without_a_target_makes_the_file_version_4() {
+        let with = |centi| {
+            let mut workout = zone_workout();
+            workout.blocks.push(Block::Step(Step::new(
+                StepKind::Recover,
+                StepEnd::Open,
+                Target::NoTarget {
+                    speed: Speed::from_centi_kmh(centi),
+                },
+            )));
+            workout
+        };
+        let text = to_text(&[with(450)]).expect("text");
+        assert!(text.starts_with("{\n  \"version\": 4,"), "{text}");
+        // The walking speed is a setting, not part of the workout.
+        assert_eq!(from_text(&text), Ok(Ok(vec![with(300)])));
+        assert!(same(&with(450), &with(300)));
     }
 
     #[test]

@@ -14,12 +14,13 @@
 //! [`Settings::zwo_paces`]: crate::model::settings::Settings::zwo_paces
 
 use fennecpace_core::units::Pace;
-use fennecpace_core::workout::model::{Block, Target, Workout};
+use fennecpace_core::workout::model::Workout;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::model::fields;
 use crate::model::pace_zones::{between, stepped};
 use crate::model::types::Units;
+use crate::persist::workouts::{uses_no_target, uses_zones};
 use crate::workout_file::{Incoming, WorkoutFile};
 use crate::zwo::{self, PACE_BOUNDS, Race, RacePace, Zwo};
 
@@ -41,6 +42,8 @@ const PACE_SAVED: &str = "The same pace as in your Zwift profile.";
 const ONE_EACH: &str = "A Zwift file holds one workout: export them one by one.";
 const OWN_FORMAT: &str = "For another FennecPace. Keeps everything.";
 const ZONES_FIXED: &str = "Pace zones become fixed speeds.";
+/// Said when the workout has a step without a target.
+const NO_TARGET_FIXED: &str = "Steps without a target get your walking speed.";
 
 /// The runner's pace for each race of [`Race::ALL`], seconds per kilometre; `None`: not set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
@@ -294,9 +297,11 @@ impl FormatSheet {
         match self.workouts.as_slice() {
             [one] if self.zwo => {
                 let mut changes = zwo::changes(one);
-                let mut steps = one.blocks.iter().flat_map(Block::steps);
-                if steps.any(|step| matches!(step.target, Target::Zone { .. })) {
+                if uses_zones(&one.blocks) {
                     changes.push(ZONES_FIXED);
+                }
+                if uses_no_target(&one.blocks) {
+                    changes.push(NO_TARGET_FIXED);
                 }
                 changes.join(" ")
             }

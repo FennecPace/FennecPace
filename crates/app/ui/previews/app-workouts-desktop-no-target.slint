@@ -1,0 +1,28 @@
+// Preview only: the workout editor with a step without a target.
+
+import { Theme } from "../theme/tokens.slint";
+import { Nav, Workouts } from "../globals.slint";
+import { EditorRowKind, Page, StepEnd, StepKind, TargetMode } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 1536px;
+    height: 864px;
+
+    init => {
+        Nav.page = Page.workouts;
+        Workouts.editor-rows = [
+            { kind: EditorRowKind.step, block: 0, step: -1, step-kind: StepKind.warmup, end: StepEnd.time, end-text: "10:00", target: TargetMode.no-target, target-text: "", belt-speed: 300, belt-pace-s: 1200, can-move-down: true },
+            { kind: EditorRowKind.repeat, block: 1, step: -1, repeat-count: 5, can-move-up: true, can-move-down: true },
+            { kind: EditorRowKind.step, block: 1, step: 0, in-repeat: true, step-kind: StepKind.work, end: StepEnd.distance, end-text: "1 km", target: TargetMode.zone, target-text: "Interval", zone-index: 5, belt-speed: 1070, belt-pace-s: 336, can-move-down: true },
+            { kind: EditorRowKind.step, block: 1, step: 1, in-repeat: true, step-kind: StepKind.recover, end: StepEnd.distance, end-text: "400 m", target: TargetMode.no-target, target-text: "", belt-speed: 300, belt-pace-s: 1200, can-move-up: true },
+            { kind: EditorRowKind.step, block: 2, step: -1, step-kind: StepKind.work, end: StepEnd.time, end-text: "5:00", target: TargetMode.zone, target-text: "Zone removed", zone-index: -1, zone-removed: true, belt-speed: 1150, belt-pace-s: 313, can-move-up: true, can-move-down: true },
+            { kind: EditorRowKind.step, block: 3, step: -1, step-kind: StepKind.cooldown, end: StepEnd.time, end-text: "10:00", target: TargetMode.speed, target-text: "7.0", belt-speed: 700, belt-pace-s: 514, can-move-up: true },
+        ];
+        Workouts.cap-message = "";
+        Workouts.selected-within-limits = true;
+    }
+
+    AppRoot {
+    }
+}

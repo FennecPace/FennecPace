@@ -34,10 +34,12 @@ fn pace(s: u16) -> Pace {
 /// A step of `kind` for `end` at `target`, flat-keeping, outside a repeat.
 fn step(kind: StepKind, end: StepEnd, target: Target) -> StepInfo {
     let speed = match target {
-        Target::Speed(s) | Target::Zone { speed: s, .. } => TargetSpeed::Speed {
-            speed: s,
-            belt_pace: s.to_pace(),
-        },
+        Target::Speed(s) | Target::Zone { speed: s, .. } | Target::NoTarget { speed: s } => {
+            TargetSpeed::Speed {
+                speed: s,
+                belt_pace: s.to_pace(),
+            }
+        }
         Target::Pace(p) => {
             let s = p.to_speed(kmh(10)).expect("pace in range");
             TargetSpeed::Speed {
@@ -753,4 +755,14 @@ fn the_warnings_carry_their_messages() {
         voice.warning(warning);
         assert_eq!(voice.take(&off), None, "{warning:?}");
     }
+}
+
+#[test]
+fn a_step_without_a_target_is_said_as_walking_pace() {
+    let target = Target::NoTarget { speed: kmh(300) };
+    let info = step(StepKind::Recover, StepEnd::Time(secs(180)), target);
+    assert_eq!(
+        step_sentence(&info, false, M),
+        "Recover, 3 minutes at walking pace."
+    );
 }

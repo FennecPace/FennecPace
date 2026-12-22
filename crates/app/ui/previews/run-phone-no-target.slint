@@ -1,0 +1,35 @@
+// Preview only: phone interval run, a step without a target: the quick speeds take the place of the
+// step list.
+
+import { Theme } from "../theme/tokens.slint";
+import { Run } from "../globals.slint";
+import { RunMode, StepEnd, StepKind, StepState } from "../types.slint";
+import { AppRoot } from "../app-root.slint";
+
+export component Preview inherits Window {
+    width: 412px;
+    height: 915px;
+
+    init => {
+        Theme.phone-layout = true;
+        Run.mode = RunMode.workout;
+        Run.telemetry.speed = 300;
+        Run.telemetry.incline = 50;
+        Run.targets.speed = 300;
+        Run.targets.incline = 50;
+        Run.telemetry.distance-m = 1870;
+        Run.telemetry.elapsed-s = 619;
+        Run.telemetry.heart-rate = 151;
+        Run.lap-flash.serial = 0;
+        Run.steps = [
+            { kind: StepKind.warmup, end: StepEnd.time, duration-s: 300, speed: 800, incline: 10, state: StepState.done },
+            { kind: StepKind.work, end: StepEnd.time, duration-s: 15, speed: 2060, incline: 0, state: StepState.done },
+            { kind: StepKind.recover, end: StepEnd.time, duration-s: 240, speed: 300, incline: 0, no-target: true, state: StepState.current },
+            { kind: StepKind.recover, end: StepEnd.time, duration-s: 300, speed: 800, incline: 0, state: StepState.upcoming },
+        ];
+    }
+
+    AppRoot {
+        phone: true;
+    }
+}

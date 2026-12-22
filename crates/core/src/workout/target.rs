@@ -119,7 +119,9 @@ pub fn resolve(
 ) -> TargetSpeed {
     let pace = match target {
         Target::Keep => return TargetSpeed::Keep,
-        Target::Speed(speed) => return on_grid(speed.snap(increment)),
+        Target::Speed(speed) | Target::NoTarget { speed } => {
+            return on_grid(speed.snap(increment));
+        }
         Target::Zone { speed, .. } => return zone_speed(speed, offset, increment),
         Target::Pace(pace) => pace,
         Target::Named(id) => match paces.get(id) {

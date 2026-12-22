@@ -882,6 +882,9 @@ export component RunScreen inherits Rectangle {
                         steps: root.steps;
                         stale: root.stale;
                         cap-speed: root.cap-speed;
+                        quick-speeds: root.quick-speeds;
+                        quick-enabled: root.controls-enabled && root.speed-writable;
+                        quick-speed(v) => { root.quick-speed(v); }
                     }
 
                     if !root.waiting && !root.workout-mode: QuickPanel {

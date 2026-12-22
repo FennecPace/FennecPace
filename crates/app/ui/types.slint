@@ -182,6 +182,7 @@ export struct RunStep {
     distance-m: int,
     speed: int,               // belt speed after pace conversion, 0.01 km/h
     incline: int,
+    no-target: bool,          // the belt slows to `speed` at most, then the speed is the runner's
     state: StepState,
     // The step asks for more than the user's limit or the machine's maximum: the belt is held
     // at `held-speed` (0.01 km/h) or `held-incline` (0.1 %) for it.
@@ -368,7 +369,7 @@ export struct WorkoutSummary {
 }
 
 // How a step's target is given in the editor.
-export enum TargetMode { pace, speed, keep, named, zone }
+export enum TargetMode { pace, speed, keep, named, zone, no-target }
 
 export enum EditorRowKind { step, repeat }
 
@@ -389,7 +390,7 @@ export struct EditorRow {
     end: StepEnd,
     end-text: string,         // "10:00", "1 km", "400 m"; "" for open
     target: TargetMode,
-    target-text: string,      // pace "5:30" (per km or mi) or speed "12.5" (km/h or mph); "" for keep
+    target-text: string,      // pace "5:30" (per km or mi) or speed "12.5" (km/h or mph); "" for keep and no target
     belt-speed: int,          // what the belt will run, 0.01 km/h, after snapping; 0 = keep
     belt-pace-s: int,         // the pace that belt speed really gives, s/km; 0 = none
     incline-text: string,     // "2.5"; "" = keep the incline

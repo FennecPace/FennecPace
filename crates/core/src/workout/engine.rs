@@ -36,6 +36,14 @@
 //! (the lowest second reached), and none for a step that ends within the same call. Extending a
 //! step re-arms them.
 //!
+//! # No target
+//!
+//! A [`Target::NoTarget`] step asks for its walking speed, but never for more than the belt ran at
+//! when the step began: the belt slows down for it and never speeds up. A measured speed a little
+//! below the walking speed ([`WALKING_PACE_SLACK`]) counts as the walking speed. The first step
+//! of a run, and one that begins while the belt stands, has no speed to go by and asks for the
+//! walking speed. What the user sets during the step holds until the next one, as in every step.
+//!
 //! # Ramp lead
 //!
 //! With a [`RampLead`] configured ([`EngineConfig::ramp_lead`], [`Engine::set_ramp_lead`]; off by
@@ -51,6 +59,8 @@
 //!   The time left is exact for time steps and estimated from the reported speed for distance
 //!   steps; an open step, or a distance step without a reported speed, is not led.
 //! - Upwards only. A slower step is never led: the current step runs at its pace to its end.
+//! - A step without a target is never led, and out of one the lead is sized from the reported
+//!   speed: the runner may have changed it.
 //! - Speed only, never incline.
 //! - The led speed is an ordinary desired speed: it is clamped, snapped, ramped and gated
 //!   downstream exactly like a step's own target, and nothing is desired before [`Engine::start`]
@@ -73,6 +83,7 @@ use std::time::Duration;
 use super::model::{Step, StepEnd, StepKind, Target, Workout};
 use super::plan::{Cursor, Plan, RepeatPosition};
 use super::target::{PaceTable, TargetSpeed, TodayOffset, resolve};
+use crate::control::belt::WALKING_PACE_SLACK;
 use crate::control::targets::{DEFAULT_SETTLE, RampRate};
 use crate::session::Rise;
 use crate::units::{Distance, Incline, Speed};
@@ -386,6 +397,9 @@ struct StepProgress {
     start: u32,
     speed_overridden: bool,
     incline_overridden: bool,
+    /// The most a step without a target may ask for: the belt speed when the step began.
+    /// `None`: not known, or the belt stood.
+    entry_speed: Option<Speed>,
     /// Highest countdown second still to fire; 0 when done.
     countdown_next: u8,
     announced: bool,
@@ -400,6 +414,7 @@ impl StepProgress {
             start,
             speed_overridden: false,
             incline_overridden: false,
+            entry_speed: None,
             countdown_next: countdown_from,
             announced: false,
             lead: LeadState::Idle,
@@ -724,7 +739,7 @@ impl Engine {
             return Desired::default();
         };
         Desired {
-            speed: self.resolve(step.target).speed(),
+            speed: self.step_speed(step.target),
             incline: step.incline,
         }
     }
@@ -774,6 +789,29 @@ impl Engine {
         match self.phase {
             Phase::Running | Phase::Paused => Ok(()),
             Phase::Ready | Phase::Finished(_) => Err(CommandError::WrongPhase(self.phase)),
+        }
+    }
+
+    /// The speed the current step asks for with its `target`: a step without a target never
+    /// speeds the belt up.
+    fn step_speed(&self, target: Target) -> Option<Speed> {
+        let speed = self.resolve(target).speed()?;
+        match (target, self.progress.entry_speed) {
+            (Target::NoTarget { .. }, Some(entry))
+                if entry.centi_kmh().saturating_add(WALKING_PACE_SLACK) < speed.centi_kmh() =>
+            {
+                Some(entry)
+            }
+            _ => Some(speed),
+        }
+    }
+
+    /// The speed the current step holds the belt at, for the ramp lead: `None` for a step that
+    /// keeps the speed or leaves it to the runner.
+    fn held_speed(&self) -> Option<Speed> {
+        match self.current_step()?.target {
+            Target::NoTarget { .. } => None,
+            target => self.resolve(target).speed(),
         }
     }
 
@@ -873,10 +911,14 @@ impl Engine {
         if next.end.is_zero() {
             return None;
         }
+        // Nor is the belt sped up for a step without a target.
+        if matches!(next.target, Target::NoTarget { .. }) {
+            return None;
+        }
         let target = self.resolve(next.target).speed()?;
-        match self.current_step().map(|s| self.resolve(s.target).speed()) {
+        match self.held_speed() {
             // Never lead downwards, and never towards the same speed.
-            Some(Some(planned)) if target <= planned => None,
+            Some(planned) if target <= planned => None,
             _ => Some(target),
         }
     }
@@ -894,7 +936,7 @@ impl Engine {
 
     /// Whether the ramp lead has to start now: the time left in the step has dropped to the
     /// time the ramp needs. The ramp is taken to start at the current step's speed, or at the
-    /// reported belt speed if the step has none (keep). Not due when either cannot be told.
+    /// reported belt speed if the step has none (keep, no target). Not due when either cannot be told.
     fn lead_due(&self) -> bool {
         let Some(lead) = self.config.ramp_lead else {
             return false;
@@ -905,10 +947,7 @@ impl Engine {
         let Some(target) = self.lead_target() else {
             return false;
         };
-        let planned = self
-            .current_step()
-            .and_then(|s| self.resolve(s.target).speed());
-        let Some(from) = planned.or(self.last_speed) else {
+        let Some(from) = self.held_speed().or(self.last_speed) else {
             return false;
         };
         match (lead.lead_time(from, target), self.time_left()) {
@@ -999,6 +1038,7 @@ impl Engine {
         events.push(Event::StepEnded(self.result(cursor, reason, boundary)));
         self.steps_done = self.steps_done.saturating_add(1);
         self.progress = StepProgress::new(boundary, self.config.countdown_from);
+        self.progress.entry_speed = self.last_speed.filter(|speed| *speed > Speed::ZERO);
         self.current = self.plan.next(cursor);
         match self.current.and_then(|c| self.info(c)) {
             Some(info) => events.push(Event::StepStarted(info)),

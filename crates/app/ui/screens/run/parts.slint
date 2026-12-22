@@ -31,9 +31,9 @@ export global RunText {
             : "target " + Format.incline(t.incline) + " %"
     }
 
-    // "11 km/h · 5 %" for the current step.
-    public pure function step-target(speed: int, incline: int) -> string {
-        Format.speed-short(speed) + " " + Format.speed-unit() + " · " + Format.incline-short(incline) + " %"
+    // "11 km/h · 5 %" for the current step; "No target · 5 %" for one without.
+    public pure function step-target(s: RunStep) -> string {
+        (s.no-target ? "No target" : Format.speed-short(s.speed) + " " + Format.speed-unit()) + " · " + Format.incline-short(s.incline) + " %"
     }
 
     // "Held at 12.0 km/h" for the current step's line.
@@ -363,7 +363,7 @@ component IntervalCard inherits Panel {
     inner-spacing: Theme.space-xs * max(1, root.scale);
     accessible-role: groupbox;
     accessible-label: "Current step";
-    accessible-description: RunText.step-target(root.current.speed, root.current.incline) + ", " + root.remaining + " left";
+    accessible-description: RunText.step-target(root.current) + ", " + root.remaining + " left";
 
     HorizontalLayout {
         spacing: Theme.space-md;
@@ -389,7 +389,7 @@ component IntervalCard inherits Panel {
 
     Numeral {
         height: self.font-size * 1.25;
-        text: RunText.step-target(root.current.speed, root.current.incline);
+        text: RunText.step-target(root.current);
         font-size: Theme.font-target * root.scale;
         vertical-alignment: center;
     }
@@ -402,7 +402,7 @@ component IntervalCard inherits Panel {
         text: root.stale ? "Timer paused until the link is back."
             : root.workout.target-overridden ? "Following the console until the next step."
             : root.current.speed-held || root.current.incline-held ? RunText.held-at(root.current) + " for this step."
-            : root.has-next ? "Next: " + RunText.step-target(root.next.speed, root.next.incline) + " for " + RunText.step-length(root.next)
+            : root.has-next ? "Next: " + RunText.step-target(root.next) + " for " + RunText.step-length(root.next)
             : "Last step";
         font-size: root.line-size;
         color: root.stale || root.workout.target-overridden ? Theme.warning : Theme.text-muted;
@@ -420,7 +420,7 @@ component StepCountdown inherits Panel {
     in property <RunStep> next;
     in property <float> scale: 1;
 
-    property <bool> faster: root.next.speed > root.current.speed;
+    property <bool> faster: !root.next.no-target && root.next.speed > root.current.speed;
     property <length> line-size: (Theme.small ? Theme.font-small : Theme.font-body) * max(1, root.scale);
 
     outline: Tone.accent;
@@ -457,7 +457,7 @@ component StepCountdown inherits Panel {
 
             Numeral {
                 height: self.font-size * 1.25;
-                text: RunText.step-target(root.next.speed, root.next.incline);
+                text: RunText.step-target(root.next);
                 font-size: Theme.font-target * root.scale;
                 vertical-alignment: center;
             }
@@ -484,6 +484,12 @@ export component WorkoutPane inherits VerticalLayout {
     in property <float> scale: 1;
     // Countdown second before the step changes (3, 2, 1); 0 = none. Shown over the step card.
     in property <int> countdown;
+    // The quick speeds, on a phone: during a step without a target they take the place of the
+    // step list, because the speed is the runner's then. Empty: never (a desktop has its tiles
+    // on screen all the time).
+    in property <[QuickButton]> quick-speeds;
+    in property <bool> quick-enabled;
+    callback quick-speed(int);
 
     property <int> current-index: max(0, min(root.workout.step-index, root.steps.length - 1));
     property <float> bar-scale: max(1, root.scale);
@@ -522,7 +528,25 @@ export component WorkoutPane inherits VerticalLayout {
     Rectangle {
         vertical-stretch: 1;
 
+        // Only where the tiles fit whole; a very short window keeps the list.
+        property <bool> tiles: root.quick-speeds.length > 0 && root.steps[root.current-index].no-target
+            && self.height >= quick.preferred-height;
+
+        quick := QuickGrid {
+            y: 0;
+            width: parent.width;
+            height: self.preferred-height;
+            visible: parent.tiles;
+            // Two rows of the smallest tiles that are still easy to hit.
+            columns: max(1, ceil(root.quick-speeds.length / 2));
+            scale: Theme.height-sm / Theme.height-tile;
+            buttons: root.quick-speeds;
+            enabled: root.quick-enabled;
+            activated(v) => { root.quick-speed(v); }
+        }
+
         steps-view := Flickable {
+            visible: !parent.tiles;
             y: 0;
             height: floor(parent.height / root.row-height) * root.row-height;
             interactive: false;
@@ -540,7 +564,7 @@ export component WorkoutPane inherits VerticalLayout {
 
                 for s[i] in root.steps: StepBar {
                     duration: RunText.step-length(s);
-                    text: (i == 0 ? RunText.step-target(s.speed, s.incline)
+                    text: (i == 0 || s.no-target ? RunText.step-target(s)
                         : Format.speed-short(s.speed) + " · " + Format.incline-short(s.incline) + " %") + RunText.held(s);
                     kind: s.kind;
                     state: s.state;

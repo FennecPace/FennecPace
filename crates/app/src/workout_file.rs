@@ -49,6 +49,12 @@
 //! A file with one is written as version 3 and refused by an older app with "update the app
 //! first"; an outer group in a file that calls itself version 1 or 2 is not accepted.
 //!
+//! ## Version 4: steps without a target
+//!
+//! `"target": "no-target"`: the belt slows to the walking speed, which is the receiver's own
+//! setting and not in the file. A file with one is written as version 4 and refused by an older
+//! app; such a step in a file that calls itself an earlier version is not accepted.
+//!
 //! # Import: a file from another person is hostile input
 //!
 //! Read strictly, with fixed bounds; nothing in the file is trusted:
@@ -88,13 +94,18 @@ use serde_json::value::RawValue;
 use crate::backup::{Found, find_files};
 use crate::ext::{PathExt as _, StrExt as _};
 use crate::model::local_time::{self, UtcOffset};
-use crate::persist::workouts::{BlockDto, block, block_dto, uses_outer, uses_zones, version_for};
+use crate::persist::workouts::{
+    BlockDto, block, block_dto, uses_no_target, uses_outer, uses_zones, version_for,
+};
 
 /// The `format` of a workout file.
 pub const FORMAT: &str = "fennecpace-workouts";
 
-/// The newest version this app writes and reads: with outer groups.
-pub const FORMAT_VERSION: u64 = 3;
+/// The newest version this app writes and reads: with steps without a target.
+pub const FORMAT_VERSION: u64 = 4;
+
+/// The version with outer groups and no step without a target.
+pub const FORMAT_VERSION_OUTER: u64 = 3;
 
 /// The version with pace zone targets and no outer groups.
 pub const FORMAT_VERSION_ZONES: u64 = 2;
@@ -332,7 +343,12 @@ fn incoming(index: usize, text: &str, version: u64) -> Incoming {
                         .to_owned(),
                 );
             }
-            if version < FORMAT_VERSION && uses_outer(&blocks) {
+            if version < FORMAT_VERSION && uses_no_target(&blocks) {
+                return Err(format!(
+                    "a step has no target, which a version {version} workout file cannot hold"
+                ));
+            }
+            if version < FORMAT_VERSION_OUTER && uses_outer(&blocks) {
                 return Err(format!(
                     "a repeat group holds a repeat group, which a version {version} workout file cannot hold"
                 ));
@@ -520,7 +536,11 @@ fn check_step(step: &Step) -> Result<(), String> {
                 MAX_SPEED_CENTI_KMH / 100
             ));
         }
-        Target::Speed(_) | Target::Pace(_) | Target::Keep | Target::Zone { .. } => {}
+        Target::Speed(_)
+        | Target::Pace(_)
+        | Target::Keep
+        | Target::NoTarget { .. }
+        | Target::Zone { .. } => {}
     }
     if let Some(incline) = step.incline.map(Incline::deci_percent)
         && !(MIN_INCLINE_DECI..=MAX_INCLINE_DECI).contains(&incline)
@@ -568,7 +588,11 @@ pub fn foreign_zones_fixed(blocks: &mut [Block]) -> ZoneUse {
                     // Never a step without a speed: the slowest value is 0.1 km/h.
                     step.target = Target::Speed(speed.snap(tenth).max(tenth));
                 }
-                Target::Pace(_) | Target::Named(_) | Target::Speed(_) | Target::Keep => {}
+                Target::Pace(_)
+                | Target::Named(_)
+                | Target::Speed(_)
+                | Target::Keep
+                | Target::NoTarget { .. } => {}
             }
         }
     }

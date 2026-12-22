@@ -512,6 +512,7 @@ fn target_words(info: &StepInfo, units: Units) -> Option<String> {
             fennecpace_core::workout::target::TargetSpeed::Keep
             | fennecpace_core::workout::target::TargetSpeed::Unresolved(_) => None,
         },
+        Target::NoTarget { .. } => Some("walking pace".to_owned()),
         Target::Keep => None,
     }
 }

@@ -65,6 +65,7 @@
 //!   var   seconds, ms or metres (unless open)
 //!   u8    target: 0 keep, 1 pace (var s/km), 2 speed (var 0.01 km/h), 3 speed (var
 //!         0.1 km/h), 4 named pace (id), 5 own pace zone (var zone id, var 0.01 km/h ≥ 1),
+//!         6 no target (since 0.4.3; an earlier release refuses the set as unreadable),
 //!         16 + n built-in pace zone n of table ZONES (var 0.01 km/h ≥ 1)
 //!   zig   incline, 0.1 % (if bit 5)          str   note (if bit 6)
 //! ```
@@ -105,7 +106,8 @@ use std::time::Duration;
 
 use fennecpace_core::units::{Distance, Incline, Pace, Speed};
 use fennecpace_core::workout::model::{
-    Block, OuterRepeat, PaceId, Repeat, Step, StepEnd, StepKind, Target, Workout, WorkoutId,
+    Block, DEFAULT_WALKING_SPEED, OuterRepeat, PaceId, Repeat, Step, StepEnd, StepKind, Target,
+    Workout, WorkoutId,
 };
 use fennecpace_core::workout::zones::{ZoneId, ZoneKey, ZoneRef};
 
@@ -493,6 +495,7 @@ fn write_step(out: &mut Out, step: &Step) {
     }
     match step.target {
         Target::Keep => out.u8(0),
+        Target::NoTarget { .. } => out.u8(6),
         Target::Pace(p) => {
             out.u8(1);
             out.var(u128::from(p.secs_per_km()));
@@ -968,6 +971,9 @@ fn read_step(r: &mut In<'_>, head: u8) -> Read<Step> {
                 speed: zone_speed(r)?,
             }
         }
+        6 => Target::NoTarget {
+            speed: DEFAULT_WALKING_SPEED,
+        },
         n @ 16..=23 => {
             let key = ZONES
                 .get(usize::from(n - 16))

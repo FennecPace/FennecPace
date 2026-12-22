@@ -175,7 +175,18 @@ pub enum Target {
     },
     /// Keep whatever speed the belt is at.
     Keep,
+    /// No target: the belt slows to the walking speed and is then the runner's to set until the
+    /// next step. It never speeds up for this step: a belt that is slower already stays so (see
+    /// the [engine](super::engine#no-target)).
+    NoTarget {
+        /// The walking speed. As with a zone, its owner (the settings) writes the current one in
+        /// before the workout is shown or run.
+        speed: Speed,
+    },
 }
+
+/// The walking speed of a [`Target::NoTarget`] step until its owner writes the current one in.
+pub const DEFAULT_WALKING_SPEED: Speed = Speed::from_centi_kmh(300);
 
 impl Step {
     /// A step with no incline change and no note.

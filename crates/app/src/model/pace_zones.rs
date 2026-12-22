@@ -125,6 +125,15 @@ pub fn set_zone_speeds<'a>(
     }
 }
 
+/// Gives every step without a target the walking speed.
+pub fn set_walking_speed<'a>(steps: impl IntoIterator<Item = &'a mut Step>, walking: Speed) {
+    for step in steps {
+        if let Target::NoTarget { speed } = &mut step.target {
+            *speed = walking;
+        }
+    }
+}
+
 /// One zone: its name and its range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Zone {

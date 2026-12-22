@@ -1525,3 +1525,78 @@ fn lead_follows_the_plan_across_repeat_rounds_and_skips_the_dropped_recovery() {
     let expected: Vec<(u32, u16)> = (95..100).map(|second| (second, 1500)).collect();
     assert_eq!(led_at, expected);
 }
+
+/// One second at a reported belt speed.
+fn at_speed(e: &mut Engine, centi: u16) -> Vec<Event> {
+    e.tick(TickInput {
+        elapsed: SEC,
+        total_distance: None,
+        speed: Some(Speed::from_centi_kmh(centi)),
+    })
+}
+
+#[test]
+fn a_step_without_a_target_slows_to_the_walking_speed_and_the_next_one_takes_over() {
+    let mut e = started("0:02@16kmh + 1:00@none + 1:00@10kmh");
+    at_speed(&mut e, 1600);
+    at_speed(&mut e, 1600);
+    assert_eq!(e.desired().speed, Some(Speed::from_centi_kmh(300)));
+    // The belt slows down, then the runner picks a speed: the step asks for nothing else.
+    at_speed(&mut e, 900);
+    at_speed(&mut e, 550);
+    assert_eq!(e.desired().speed, Some(Speed::from_centi_kmh(300)));
+    e.skip().expect("running");
+    assert_eq!(e.desired().speed, Some(Speed::from_centi_kmh(1000)));
+}
+
+#[test]
+fn a_step_without_a_target_never_speeds_the_belt_up() {
+    // Measured speed at the step's start, and what the step asks for.
+    for (belt, asked) in [
+        (100, 100),
+        (279, 279),
+        (280, 300), // as good as the walking speed
+        (300, 300),
+        (301, 300),
+        (u16::MAX, 300),
+        (0, 300), // the belt stands: nothing to go by
+    ] {
+        let mut e = started("0:02@2kmh + 1:00@none");
+        at_speed(&mut e, belt);
+        at_speed(&mut e, belt);
+        assert_eq!(
+            e.desired().speed,
+            Some(Speed::from_centi_kmh(asked)),
+            "{belt}"
+        );
+        assert_eq!(e.planned().speed, e.desired().speed, "back to plan");
+    }
+    // The first step of a run starts from the machine's lowest speed.
+    let mut e = engine_for(&workout("1:00@none"));
+    at_speed(&mut e, 100);
+    e.start().expect("ready");
+    assert_eq!(e.desired().speed, Some(Speed::from_centi_kmh(300)));
+}
+
+#[test]
+fn a_step_without_a_target_is_never_led_and_is_left_from_the_belts_speed() {
+    let mut e = led("0:03@1kmh + 0:20@none + 1:00@8kmh");
+    for _ in 0..2 {
+        at_speed(&mut e, 100);
+        assert_eq!(e.snapshot().lead_speed, None);
+    }
+    at_speed(&mut e, 100);
+    // The runner chose 6 km/h: 2 km/h to go take 2 s, not the 5 s from the walking speed.
+    for _ in 0..17 {
+        at_speed(&mut e, 600);
+        assert_eq!(e.snapshot().lead_speed, None);
+    }
+    at_speed(&mut e, 600);
+    assert_eq!(e.snapshot().lead_speed, Some(Speed::from_centi_kmh(800)));
+    // Faster than the next step: nothing is led.
+    let mut e = led("0:20@none + 1:00@8kmh");
+    for _ in 0..19 {
+        at_speed(&mut e, 900);
+        assert_eq!(e.snapshot().lead_speed, None);
+    }
+}

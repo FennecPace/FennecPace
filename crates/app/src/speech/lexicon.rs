@@ -35,6 +35,7 @@ fn word(word: &str) -> Option<&'static str> {
         "next" => "nˈɛkst",
         "of" => "ʌv",
         "on" => "ɔn",
+        "pace" => "pˈeɪs",
         "per" => "pɜː",
         "percent" => "pɚsˈɛnt",
         "point" => "pɔɪnt",
@@ -47,6 +48,7 @@ fn word(word: &str) -> Option<&'static str> {
         "the" => "ðə",
         "treadmill" => "tɹˈɛdmɪl",
         "up" => "ˈʌp",
+        "walking" => "wˈɔːkɪŋ",
         "warm" => "wˈɔːɹm",
         "work" => "wˈɜːk",
         "workout" => "wˈɜːkaʊt",
@@ -380,6 +382,7 @@ mod tests {
             warning_sentence(Warning::Console(crate::model::toasts::Axis::Incline)),
             "Next: finish.",
             "Next step.",
+            "Recover, 3 minutes at walking pace.",
             "Warm up, Work, Recover, Cool down, warm up, recover, cool down.",
             "Repeat 3 of 10. Next: repeat 99 of 100, flat.",
         ]

@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use fennecpace_core::units::{Distance, Incline, Speed};
 use fennecpace_core::workout::model::{
-    Block, OuterRepeat, Repeat, Step, StepEnd, StepKind, Target, Workout, WorkoutId,
+    Block, DEFAULT_WALKING_SPEED, OuterRepeat, Repeat, Step, StepEnd, StepKind, Target, Workout,
+    WorkoutId,
 };
 
 use super::collect::{Collector, TIME_OUT, Taken};
@@ -586,6 +587,9 @@ mod layout {
         ];
         let mut targets = vec![
             Target::Keep,
+            Target::NoTarget {
+                speed: DEFAULT_WALKING_SPEED,
+            },
             Target::Pace(Pace::from_secs_per_km(330)),
             Target::Speed(Speed::from_centi_kmh(1250)),
             Target::Speed(Speed::from_centi_kmh(1255)),
@@ -843,7 +847,7 @@ mod layout {
             broken(&workout(&[1, 0x05 | 3 << 3, 0])),
             "an unknown step kind"
         );
-        assert_eq!(broken(&workout(&[1, 3 << 3, 6])), "an unknown target");
+        assert_eq!(broken(&workout(&[1, 3 << 3, 7])), "an unknown target");
         assert_eq!(
             broken(&workout(&[1, 3 << 3, 16, 0])),
             "a pace zone step without a speed"

@@ -8,7 +8,7 @@ use fennecpace_core::features::{Feature, Stage};
 use fennecpace_core::safety::link::GateState;
 use fennecpace_core::units::{Incline, Speed};
 use fennecpace_core::workout::engine::{Phase as EnginePhase, Remaining};
-use fennecpace_core::workout::model::StepEnd;
+use fennecpace_core::workout::model::{StepEnd, Target};
 use fennecpace_ftms::codec::feature::TargetSettingFeatures;
 use fennecpace_ftms::codec::treadmill_data::SINT16_NOT_AVAILABLE;
 use fennecpace_ftms::session::{CommandOutcome, ControlState, NoControl, SessionState};
@@ -685,6 +685,7 @@ impl App {
                     distance_m,
                     speed: int(speed),
                     incline: int(incline),
+                    no_target: matches!(planned.step.target, Target::NoTarget { .. }),
                     speed_held: held_speed.is_some(),
                     held_speed: held_speed.map_or(0, int),
                     incline_held: held_incline.is_some(),

@@ -166,8 +166,8 @@ fn whole_file_failures_say_what_is_wrong() {
         ),
         ("[1, 2]", "this is not a FennecPace workout file"),
         (
-            r#"{"format":"fennecpace-workouts","version":4,"workouts":[]}"#,
-            "the file comes from a newer FennecPace (workout file version 4); update the app first",
+            r#"{"format":"fennecpace-workouts","version":5,"workouts":[]}"#,
+            "the file comes from a newer FennecPace (workout file version 5); update the app first",
         ),
         (
             r#"{"format":"fennecpace-workouts","version":1,"workouts":[]}"#,
@@ -753,6 +753,29 @@ fn an_outer_group_makes_a_version_3_file_that_an_older_app_refuses_by_its_versio
     assert_eq!(file.workouts[0].blocks, Ok(sets().blocks));
     // One workout with an outer group makes the whole file version 3, zones or not.
     assert!(text(&[&hills(), &zone_workout(), &sets()]).contains("\"version\": 3,"));
+}
+
+#[test]
+fn a_step_without_a_target_makes_a_version_4_file_without_the_walking_speed() {
+    let no_target = |centi| {
+        let target = Target::NoTarget {
+            speed: Speed::from_centi_kmh(centi),
+        };
+        workout("Sprints", vec![Block::Step(step(target))])
+    };
+    let written = text(&[&sets(), &no_target(450)]);
+    assert!(written.contains("\"version\": 4,"), "{written}");
+    assert!(written.contains("\"target\": \"no-target\""), "{written}");
+    let file = parse(&written).expect("parsed");
+    assert_eq!(file.workouts[1].blocks, Ok(no_target(300).blocks));
+    // A file that calls itself older does not hold one.
+    let older = written.replace("\"version\": 4,", "\"version\": 3,");
+    let file = parse(&older).expect("parsed");
+    assert!(file.workouts[0].blocks.is_ok());
+    assert_eq!(
+        file.workouts[1].blocks,
+        Err("a step has no target, which a version 3 workout file cannot hold".to_owned())
+    );
 }
 
 #[test]

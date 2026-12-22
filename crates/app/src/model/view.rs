@@ -188,6 +188,8 @@ pub enum TargetMode {
     Named,
     /// A pace zone.
     Zone,
+    /// No target: walking speed, then the runner's own.
+    NoTarget,
 }
 
 /// `EditorRowKind`.
@@ -453,6 +455,7 @@ pub struct RunStep {
     pub distance_m: i32,
     pub speed: i32,
     pub incline: i32,
+    pub no_target: bool,
     pub state: StepState,
     pub speed_held: bool,
     pub held_speed: i32,
