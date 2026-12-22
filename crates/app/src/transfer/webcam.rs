@@ -12,7 +12,8 @@
 //!   being drawn) and to the decoder (which drops it while the last is still being read): a
 //!   slow decoder or screen never makes pictures queue up. It closes the camera on every way
 //!   out, and a new opening waits for the last thread to end, so a camera is never started
-//!   twice.
+//!   twice. A camera that gives no usable picture for some seconds is closed and the sheet
+//!   says so.
 //! - A decoder thread per started camera reads the codes of the newest picture
 //!   ([`super::decode`]).
 //!
@@ -32,10 +33,10 @@
 //! size once each time one starts, and which trouble it had; never a picture or a link.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::scan::{Closed, CodeScanner, ScanAnswer, ScanEvent, Trouble};
 use crate::ScanDoor;
@@ -74,6 +75,27 @@ pub const LOST: &str = "The camera stopped while scanning: it was unplugged, swi
 pub const FAILED: &str = "The camera gives no picture FennecPace can read. Try another camera, \
                           or paste the link of each code in the receive sheet.";
 
+/// The camera gives its pictures only in formats the app cannot read.
+pub const FORMAT: &str = "This camera gives its pictures only in a format FennecPace cannot \
+                          read. Try another camera, or paste the link of each code in the \
+                          receive sheet.";
+
+/// How long the scanner waits for the camera.
+#[derive(Debug, Clone, Copy)]
+struct Patience {
+    /// For the next picture (some cameras take seconds to the first), and for the camera of
+    /// the last scan to stop, before the sheet says that it does not work.
+    picture: Duration,
+    /// For the camera to stop at the app's end. The system takes it back from an ended
+    /// program, so a stalled one is not waited for.
+    stop: Duration,
+}
+
+const PATIENCE: Patience = Patience {
+    picture: Duration::from_secs(10),
+    stop: Duration::from_secs(2),
+};
+
 /// What the status line says for `trouble` on this computer.
 #[must_use]
 pub const fn trouble_text(trouble: Trouble) -> &'static str {
@@ -88,6 +110,7 @@ pub const fn trouble_text(trouble: Trouble) -> &'static str {
             }
         }
         Trouble::Lost => LOST,
+        Trouble::Format => FORMAT,
         Trouble::Failed => FAILED,
     }
 }
@@ -150,6 +173,7 @@ struct Shared {
     cameras: Arc<dyn Cameras>,
     inner: Mutex<Inner>,
     available: AtomicBool,
+    patience: Patience,
 }
 
 impl Shared {
@@ -213,11 +237,16 @@ impl DesktopScanner {
     /// listed.
     #[must_use]
     pub fn new(cameras: Arc<dyn Cameras>) -> Self {
+        Self::with_patience(cameras, PATIENCE)
+    }
+
+    fn with_patience(cameras: Arc<dyn Cameras>, patience: Patience) -> Self {
         Self {
             shared: Arc::new(Shared {
                 cameras,
                 inner: Mutex::new(Inner::default()),
                 available: AtomicBool::new(false),
+                patience,
             }),
         }
     }
@@ -366,8 +395,15 @@ impl CodeScanner for DesktopScanner {
             inner.shut = true;
             inner.worker.take()
         };
-        // The camera is closed before the app goes on ending.
+        // The camera is closed before the app goes on ending, unless it does not answer.
         if let Some(worker) = worker {
+            let started = Instant::now();
+            while !worker.is_finished() {
+                if started.elapsed() >= self.shared.patience.stop {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let _ = worker.join();
         }
     }
@@ -385,10 +421,42 @@ fn wait(ctl: &Receiver<Ctl>) -> Ctl {
     ctl.recv().unwrap_or(Ctl::Stop)
 }
 
+/// Waits for the camera thread of the last opening to end, so that no camera is started twice.
+/// One that takes long is said in the sheet; the scan goes on once it has ended. `false`: told
+/// to stop meanwhile (the last thread has ended then too).
+fn wait_for_last(
+    shared: &Shared,
+    generation: u64,
+    ctl: &Receiver<Ctl>,
+    previous: JoinHandle<()>,
+) -> bool {
+    let started = Instant::now();
+    let mut said = false;
+    while !previous.is_finished() {
+        match ctl.recv_timeout(Duration::from_millis(10)) {
+            Ok(Ctl::Stop) | Err(RecvTimeoutError::Disconnected) => {
+                let _ = previous.join();
+                return false;
+            }
+            // No list to choose from yet: the camera is chosen once this one is made.
+            Ok(Ctl::Choose(_)) | Err(RecvTimeoutError::Timeout) => {}
+        }
+        if !said && started.elapsed() >= shared.patience.picture {
+            said = true;
+            let error = CameraError::new(Trouble::Failed, "the last scan's camera does not stop");
+            shared.trouble(generation, &error);
+        }
+    }
+    let _ = previous.join();
+    true
+}
+
 /// The camera thread of opening `generation`.
 fn run(shared: &Shared, generation: u64, ctl: &Receiver<Ctl>, previous: Option<JoinHandle<()>>) {
-    if let Some(previous) = previous {
-        let _ = previous.join();
+    if let Some(previous) = previous
+        && !wait_for_last(shared, generation, ctl, previous)
+    {
+        return;
     }
     let list = match shared.cameras.list() {
         Ok(list) if !list.is_empty() => list,
@@ -468,6 +536,8 @@ fn stream(
     };
     let decoder = door.map(Decoder::start);
     let mut live = false;
+    let mut seen = false;
+    let mut last = Instant::now();
     let next = loop {
         match ctl.try_recv() {
             Ok(Ctl::Stop) | Err(TryRecvError::Disconnected) => break Next::Stop,
@@ -476,6 +546,8 @@ fn stream(
         }
         match capture.next_frame() {
             Ok(Some(frame)) => {
+                seen = true;
+                last = Instant::now();
                 if !live {
                     live = shared.update(generation, |state| state.live = true);
                 }
@@ -486,7 +558,15 @@ fn stream(
                     decoder.offer(frame);
                 }
             }
-            Ok(None) => {}
+            Ok(None) if last.elapsed() < shared.patience.picture => {}
+            Ok(None) => {
+                let trouble = if seen { Trouble::Lost } else { Trouble::Failed };
+                let waited = shared.patience.picture.as_secs();
+                break Next::Failed(CameraError::new(
+                    trouble,
+                    format!("no usable picture for {waited} s"),
+                ));
+            }
             Err(error) => break Next::Failed(error),
         }
     };

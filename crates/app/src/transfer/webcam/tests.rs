@@ -177,9 +177,19 @@ impl Bench {
         Self::with_rig(cameras, script, fresh_rig())
     }
 
-    fn with_rig(cameras: Vec<CameraInfo>, script: Script, mut rig: Rig) -> Self {
+    fn with_rig(cameras: Vec<CameraInfo>, script: Script, rig: Rig) -> Self {
+        Self::with_patience(cameras, script, rig, PATIENCE)
+    }
+
+    fn with_patience(
+        cameras: Vec<CameraInfo>,
+        script: Script,
+        mut rig: Rig,
+        patience: Patience,
+    ) -> Self {
         let fake = FakeCameras::new(cameras, script);
-        let scanner = DesktopScanner::new(Arc::clone(&fake) as Arc<dyn Cameras>);
+        let scanner =
+            DesktopScanner::with_patience(Arc::clone(&fake) as Arc<dyn Cameras>, patience);
         let sheet = Arc::new(Record::default());
         let (door, rx) = ScanDoor::for_tests();
         rig.app = std::mem::replace(&mut rig.app, App::new(Settings::default(), None))
@@ -419,6 +429,7 @@ fn each_trouble_of_the_camera_is_said_in_the_sheet_and_noted() {
         (Trouble::InUse, IN_USE),
         (Trouble::Refused, trouble_text(Trouble::Refused)),
         (Trouble::Lost, LOST),
+        (Trouble::Format, FORMAT),
         (Trouble::Failed, FAILED),
     ];
     for (trouble, text) in cases {
@@ -463,6 +474,70 @@ fn each_trouble_of_the_camera_is_said_in_the_sheet_and_noted() {
         "closed after it failed"
     );
     bench.scanner.cancel();
+    bench.until_closed();
+}
+
+const SHORT: Patience = Patience {
+    picture: Duration::from_millis(150),
+    stop: Duration::from_millis(150),
+};
+
+#[test]
+fn a_camera_without_a_usable_picture_is_said_after_a_bounded_time_and_closed() {
+    // Never a picture, and one that stops after some.
+    for (pictures, text) in [(0, FAILED), (20, LOST)] {
+        let script: Script = Arc::new(move |_, n| {
+            if n <= pictures {
+                Step::Frame(blank())
+            } else {
+                Step::Nothing
+            }
+        });
+        let mut bench = Bench::with_patience(webcam(), script, fresh_rig(), SHORT);
+        bench.scan_codes();
+        bench.until("the trouble", |b| b.sheet.last().trouble);
+        assert_eq!(bench.sheet.last().status, text);
+        assert!(bench.sheet.last().open);
+        assert_eq!(bench.cameras.log().closed.len(), 1, "let go at once");
+        bench.scanner.cancel();
+        bench.until_closed();
+    }
+}
+
+#[test]
+fn a_camera_that_does_not_answer_holds_up_neither_the_end_nor_the_next_scan() {
+    let stuck = Arc::new(AtomicBool::new(true));
+    let held = Arc::clone(&stuck);
+    let script: Script = Arc::new(move |_, _| {
+        while held.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Step::Frame(blank())
+    });
+    let mut bench = Bench::with_patience(webcam(), script, fresh_rig(), SHORT);
+    bench.scan_codes();
+    bench.until("the camera", |b| b.cameras.log().taken == 1);
+    bench.scanner.cancel();
+
+    // The next scan says that the camera does not work, and starts no second one.
+    bench.scan_codes();
+    bench.until("the trouble", |b| b.sheet.last().trouble);
+    assert_eq!(bench.sheet.last().status, FAILED);
+    assert_eq!(bench.cameras.log().opened.len(), 1);
+    // Once it answers the scan goes on by itself.
+    stuck.store(false, Ordering::Relaxed);
+    bench.until("pictures", |b| b.sheet.last().live);
+    assert_eq!(bench.sheet.last().status, HINT);
+    assert_eq!(bench.cameras.log().closed.len(), 1);
+
+    // Stuck again at the app's end.
+    stuck.store(true, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(20));
+    let started = Instant::now();
+    bench.scanner.shutdown();
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(bench.cameras.log().closed.len(), 1, "not waited for");
+    stuck.store(false, Ordering::Relaxed);
     bench.until_closed();
 }
 

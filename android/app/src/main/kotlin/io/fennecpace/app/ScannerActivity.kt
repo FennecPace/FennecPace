@@ -100,6 +100,8 @@ class ScannerActivity : Activity() {
             backCallback = callback
         }
         camera.decodeContinuous(BarcodeCallback { result ->
+            // One more may be under way when the scanner closes: it would start a new set.
+            if (reported) return@BarcodeCallback
             val text = result.text ?: return@BarcodeCallback
             CodeScan.nativeScanned(text)
         })

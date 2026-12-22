@@ -11,6 +11,8 @@
 //! height), uncompressed YUYV before Motion-JPEG at the same size; nothing above 1920x1080.
 //! Four buffers are mapped from the driver; a picture is converted out of its buffer, which
 //! goes straight back. Listing opens each device only to ask it (that switches no camera on).
+//! A camera whose formats the app cannot read is listed only when there is no other, so that
+//! opening it says why it cannot be used.
 //!
 //! Errors: `EBUSY` is another program streaming, `EACCES` the device's permissions (the user
 //! is not in the group `video`, or the desktop's portal holds the camera), `ENODEV` a camera
@@ -21,6 +23,7 @@
     reason = "Video4Linux2 is only reachable through ioctl and mmap on the device"
 )]
 
+use std::borrow::Cow;
 use std::fs::{File, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
@@ -203,9 +206,6 @@ const BUFFERS: u32 = 4;
 /// How long a picture is waited for before the caller may look whether to stop.
 const WAIT_MS: libc::c_int = 200;
 
-/// Pictures in a row that cannot be read before the camera counts as failed.
-const BAD_IN_A_ROW: u32 = 30;
-
 /// A zeroed kernel structure.
 fn zeroed<T: Copy>() -> T {
     // SAFETY: only used for the plain C structures above, for which all zero bits are valid
@@ -295,8 +295,9 @@ fn sysfs(number: u32) -> (Option<String>, Option<u32>) {
     )
 }
 
-/// Whether `file` captures video, streams, and gives a format the app reads; its name.
-fn usable(file: &File) -> Option<String> {
+/// The name of a device that captures video and streams, and whether it gives a format the app
+/// reads; `None` for any other device.
+fn capturing(file: &File) -> Option<(String, bool)> {
     let mut cap: Capability = zeroed();
     ioctl(file, QUERYCAP, &mut cap).ok()?;
     let caps = if cap.capabilities & CAP_DEVICE_CAPS == 0 {
@@ -307,21 +308,43 @@ fn usable(file: &File) -> Option<String> {
     if caps & CAP_VIDEO_CAPTURE == 0 || caps & CAP_STREAMING == 0 {
         return None;
     }
-    formats(file).next()?;
-    Some(text(&cap.card))
+    // A device without any format is no camera (a USB camera's metadata).
+    all_formats(file).next()?;
+    Some((text(&cap.card), formats(file).next().is_some()))
+}
+
+/// Every format of `file`.
+fn all_formats(file: &File) -> impl Iterator<Item = u32> + '_ {
+    (0..64).map_while(move |index| {
+        let mut desc: FmtDesc = zeroed();
+        desc.index = index;
+        desc.kind = BUF_TYPE_VIDEO_CAPTURE;
+        ioctl(file, ENUM_FMT, &mut desc).ok()?;
+        Some(desc.pixelformat)
+    })
 }
 
 /// The formats of `file` that the app reads.
 fn formats(file: &File) -> impl Iterator<Item = u32> + '_ {
-    (0..64)
-        .map_while(move |index| {
-            let mut desc: FmtDesc = zeroed();
-            desc.index = index;
-            desc.kind = BUF_TYPE_VIDEO_CAPTURE;
-            ioctl(file, ENUM_FMT, &mut desc).ok()?;
-            Some(desc.pixelformat)
-        })
-        .filter(|f| FORMATS.contains(f))
+    all_formats(file).filter(|f| FORMATS.contains(f))
+}
+
+/// The cameras to list: those the app can read (or was not allowed to ask), and only without
+/// any of them the first of the others, which says when opened why it cannot be used.
+fn listed(mut cameras: Vec<CameraInfo>, unreadable: Vec<CameraInfo>) -> Vec<CameraInfo> {
+    if cameras.is_empty() {
+        cameras.extend(unreadable.into_iter().next());
+    }
+    cameras
+}
+
+/// The camera gives only these formats, none of which the app reads.
+fn unreadable(formats: impl Iterator<Item = u32>) -> CameraError {
+    let names: Vec<String> = formats.map(super::fourcc_text).collect();
+    CameraError::new(
+        Trouble::Format,
+        format!("no format the app reads, only {}", names.join(", ")),
+    )
 }
 
 /// The sizes `file` gives in `format`: the discrete ones, or the aimed size within a range.
@@ -351,12 +374,14 @@ fn sizes(file: &File, format: u32) -> Vec<(u32, u32)> {
 /// The format and size to ask for: nearest to the size aimed at, the earlier format of
 /// [`FORMATS`] at the same distance.
 fn choose(offers: &[(u32, (u32, u32))]) -> Option<(u32, (u32, u32))> {
-    super::nearest(offers, |format| {
+    super::by_distance(offers, |format| {
         FORMATS
             .iter()
             .position(|f| f == format)
             .unwrap_or(FORMATS.len())
     })
+    .first()
+    .copied()
 }
 
 /// The cameras of Video4Linux2.
@@ -366,11 +391,16 @@ pub struct V4l2Cameras;
 impl Cameras for V4l2Cameras {
     fn list(&self) -> Result<Vec<CameraInfo>, CameraError> {
         let mut cameras = Vec::new();
+        let mut others = Vec::new();
         for (number, path) in device_nodes() {
             let (name, index) = sysfs(number);
+            let mut readable = true;
             let name = match open_device(&path) {
-                Ok(file) => match usable(&file) {
-                    Some(card) => name.unwrap_or(card),
+                Ok(file) => match capturing(&file) {
+                    Some((card, reads)) => {
+                        readable = reads;
+                        name.unwrap_or(card)
+                    }
                     None => continue,
                 },
                 // Not allowed to ask: the first node of a camera is listed all the same, so
@@ -383,12 +413,17 @@ impl Cameras for V4l2Cameras {
                 }
                 Err(_) => continue,
             };
-            cameras.push(CameraInfo {
+            let camera = CameraInfo {
                 id: path.to_string_lossy().into_owned(),
                 name,
-            });
+            };
+            if readable {
+                cameras.push(camera);
+            } else {
+                others.push(camera);
+            }
         }
-        Ok(cameras)
+        Ok(listed(cameras, others))
     }
 
     fn open(&self, camera: &CameraInfo) -> Result<Box<dyn Capture>, CameraError> {
@@ -421,7 +456,7 @@ struct V4l2Capture {
     height: usize,
     stride: usize,
     streaming: bool,
-    bad: u32,
+    bad: super::BadPictures,
 }
 
 impl V4l2Capture {
@@ -437,7 +472,7 @@ impl V4l2Capture {
             .collect();
         let (format, (width, height)) = choose(&offers)
             .or_else(|| formats(&file).next().map(|f| (f, super::AIM)))
-            .ok_or_else(|| CameraError::new(Trouble::Failed, "no format the app reads"))?;
+            .ok_or_else(|| unreadable(all_formats(&file)))?;
 
         let mut fmt: Format = zeroed();
         fmt.kind = BUF_TYPE_VIDEO_CAPTURE;
@@ -449,10 +484,7 @@ impl V4l2Capture {
         // The driver may have changed what was asked: its answer counts.
         let format = fmt.pix.pixelformat;
         if !FORMATS.contains(&format) {
-            return Err(CameraError::new(
-                Trouble::Failed,
-                format!("the driver gave format {format:#010x}"),
-            ));
+            return Err(unreadable(std::iter::once(format)));
         }
         let (width, height) = (fmt.pix.width as usize, fmt.pix.height as usize);
         let stride = fmt.pix.bytesperline as usize;
@@ -476,7 +508,7 @@ impl V4l2Capture {
             height,
             stride,
             streaming: false,
-            bad: 0,
+            bad: super::BadPictures::default(),
         };
         for index in 0..req.count {
             let mut buf = capture.buffer(index);
@@ -522,20 +554,57 @@ impl V4l2Capture {
             YUYV => super::yuyv_frame(data, width, height, stride),
             NV12 => super::nv12_frame(data, width, height, stride),
             GREY => super::grey_frame(data, width, height, stride),
-            _ => jpeg(data),
+            _ => jpeg(data, width, height),
         }
     }
 }
 
-/// A Motion-JPEG picture (tables the camera leaves out are the standard's).
-fn jpeg(data: &[u8]) -> Option<Frame> {
+/// Whether the JPEG `data` brings Huffman tables: a `DHT` segment before its first scan.
+fn has_tables(data: &[u8]) -> bool {
+    let mut rest = data.get(2..).unwrap_or_default();
+    while let [0xff, marker, tail @ ..] = rest {
+        match marker {
+            0xc4 => return true,
+            0xda => return false,
+            // A fill byte before a marker.
+            0xff => rest = &rest[1..],
+            _ => {
+                let [high, low, ..] = tail else {
+                    return false;
+                };
+                let len = usize::from(u16::from_be_bytes([*high, *low]));
+                rest = tail.get(len..).unwrap_or_default();
+            }
+        }
+    }
+    false
+}
+
+/// `data` as the decoder needs it: it fills in the standard's tables only for a picture that
+/// is marked as Motion-JPEG (`AVI1`), which not every camera that leaves them out does.
+fn with_tables(data: &[u8]) -> Cow<'_, [u8]> {
+    match data {
+        [0xff, 0xd8, rest @ ..] if !has_tables(data) => {
+            Cow::Owned([b"\xff\xd8\xff\xe0\x00\x07AVI1\x00", rest].concat())
+        }
+        _ => Cow::Borrowed(data),
+    }
+}
+
+/// A Motion-JPEG picture (tables the camera leaves out are the standard's) of the size agreed
+/// with the driver, give or take a block: a broken header must not ask for a huge picture.
+fn jpeg(data: &[u8], width: usize, height: usize) -> Option<Frame> {
     use zune_jpeg::JpegDecoder;
     use zune_jpeg::zune_core::bytestream::ZCursor;
     use zune_jpeg::zune_core::colorspace::ColorSpace;
     use zune_jpeg::zune_core::options::DecoderOptions;
 
-    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
-    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(data), options);
+    let options = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGB)
+        .set_max_width(width.saturating_add(16))
+        .set_max_height(height.saturating_add(16));
+    let data = with_tables(data);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(&*data), options);
     let pixels = decoder.decode().ok()?;
     let info = decoder.info()?;
     Frame::rgb(usize::from(info.width), usize::from(info.height), pixels)
@@ -587,23 +656,7 @@ impl Capture for V4l2Capture {
             self.convert(data)
         });
         ioctl(&self.file, QBUF, &mut buf).map_err(|e| error("queue buffer", e))?;
-        match frame {
-            Some(frame) => {
-                self.bad = 0;
-                Ok(Some(frame))
-            }
-            None => {
-                self.bad += 1;
-                if self.bad >= BAD_IN_A_ROW {
-                    Err(CameraError::new(
-                        Trouble::Failed,
-                        format!("{BAD_IN_A_ROW} pictures in a row could not be read"),
-                    ))
-                } else {
-                    Ok(None)
-                }
-            }
-        }
+        self.bad.take(frame)
     }
 
     fn close(self: Box<Self>) {
@@ -668,6 +721,67 @@ mod tests {
         assert_eq!(choose(&offers), Some((YUYV, (1920, 1080))));
         assert_eq!(choose(&[(MJPEG, (3840, 2160))]), None);
         assert_eq!(choose(&[]), None);
+    }
+
+    #[test]
+    fn a_camera_the_app_cannot_read_is_listed_only_without_another_and_says_its_formats() {
+        let camera = |id: &str| CameraInfo {
+            id: id.to_owned(),
+            name: id.to_owned(),
+        };
+        let (a, b, c) = (camera("a"), camera("b"), camera("c"));
+        assert_eq!(listed(vec![a.clone()], vec![b.clone()]), [a]);
+        assert_eq!(listed(Vec::new(), vec![b.clone(), c]), [b]);
+        assert_eq!(listed(Vec::new(), Vec::new()), []);
+        let error = unreadable([fourcc(b"H264"), fourcc(b"HEVC")].into_iter());
+        assert_eq!(error.trouble, Trouble::Format);
+        assert_eq!(error.detail, "no format the app reads, only H264, HEVC");
+    }
+
+    /// A plain grey JPEG of `side` x `side` pixels without its Huffman tables, as webcams
+    /// send them.
+    fn grey_jpeg(side: u16) -> Vec<u8> {
+        let [high, low] = side.to_be_bytes();
+        let mut out = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0];
+        out.extend([1; 64]);
+        out.extend([
+            0xff, 0xc0, 0, 11, 8, high, low, high, low, 1, 1, 0x11, 0, 0xff, 0xda, 0, 8, 1, 1, 0,
+            0, 63, 0,
+        ]);
+        // Every block: no change of brightness (00), end of block (1010).
+        let blocks = usize::from(side.div_ceil(8)).pow(2);
+        out.extend([0x28, 0xa2, 0x8a].repeat(blocks.div_ceil(4)));
+        out.extend([0xff, 0xd9]);
+        out
+    }
+
+    #[test]
+    fn huffman_tables_are_looked_for_before_the_scan_only() {
+        assert!(has_tables(&[
+            0xff, 0xd8, 0xff, 0xfe, 0, 3, 9, 0xff, 0xff, 0xc4
+        ]));
+        // After the scan, inside another segment, cut short, or with a length of 0.
+        for none in [
+            &[0xff, 0xd8, 0xff, 0xda, 0, 2, 0xff, 0xc4][..],
+            &[0xff, 0xd8, 0xff, 0xfe, 0, 4, 0xff, 0xc4],
+            &[0xff, 0xd8, 0xff, 0xfe, 0],
+            &[0xff, 0xd8, 0xff, 0xfe, 0, 0, 0xff, 0xc4],
+            &[0xff],
+            &[],
+        ] {
+            assert!(!has_tables(none), "{none:x?}");
+        }
+    }
+
+    #[test]
+    fn a_jpeg_far_larger_than_agreed_is_not_unpacked() {
+        let picture = grey_jpeg(64);
+        let size = |f: Frame| (f.width(), f.height());
+        assert_eq!(jpeg(&picture, 64, 64).map(size), Some((64, 64)));
+        assert_eq!(jpeg(&picture, 48, 48).map(size), Some((64, 64)));
+        assert_eq!(jpeg(&picture, 47, 64), None);
+        assert_eq!(jpeg(&picture, 64, 47), None);
+        assert_eq!(jpeg(b"", 64, 64), None);
     }
 
     #[test]

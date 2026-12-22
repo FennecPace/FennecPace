@@ -232,17 +232,61 @@ fn distance((width, height): (u32, u32)) -> u64 {
     }
 }
 
-/// Of the formats and sizes a camera offers, the one nearest to [`AIM`], at the same distance
-/// the one of lower `rank`; nothing larger than [`LARGEST`].
-pub fn nearest<T: Copy>(
+/// The formats and sizes a camera offers, nearest to [`AIM`] first, at the same distance the
+/// one of lower `rank` first; nothing larger than [`LARGEST`].
+pub fn by_distance<T: Copy>(
     offers: &[(T, (u32, u32))],
     rank: impl Fn(&T) -> usize,
-) -> Option<(T, (u32, u32))> {
-    offers
+) -> Vec<(T, (u32, u32))> {
+    let mut fit: Vec<_> = offers
         .iter()
         .filter(|(_, (w, h))| *w > 0 && *h > 0 && *w <= LARGEST.0 && *h <= LARGEST.1)
-        .min_by_key(|(format, size)| (distance(*size), rank(format)))
         .copied()
+        .collect();
+    fit.sort_by_key(|(format, size)| (distance(*size), rank(format)));
+    fit
+}
+
+/// A format's four-character code for the log ("H264"); as a number where it is none.
+#[must_use]
+pub fn fourcc_text(code: u32) -> String {
+    let bytes = code.to_le_bytes();
+    if bytes.iter().all(|b| b.is_ascii_graphic() || *b == b' ') {
+        bytes.iter().map(|&b| char::from(b)).collect()
+    } else {
+        format!("{code:#010x}")
+    }
+}
+
+/// Pictures in a row that cannot be read before the camera counts as failed.
+pub const BAD_IN_A_ROW: u32 = 30;
+
+/// Counts the pictures in a row that could not be read, so that a camera that gives no other
+/// fails instead of being waited for.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BadPictures(u32);
+
+impl BadPictures {
+    /// What the camera answers for a picture that was taken: the frame, nothing for one that
+    /// could not be read (`None`).
+    ///
+    /// # Errors
+    ///
+    /// The last [`BAD_IN_A_ROW`] could not be read.
+    pub fn take(&mut self, frame: Option<Frame>) -> Result<Option<Frame>, CameraError> {
+        if frame.is_some() {
+            self.0 = 0;
+            return Ok(frame);
+        }
+        self.0 += 1;
+        if self.0 < BAD_IN_A_ROW {
+            return Ok(None);
+        }
+        Err(CameraError::new(
+            Trouble::Failed,
+            format!("{BAD_IN_A_ROW} pictures in a row could not be read"),
+        ))
+    }
 }
 
 /// YUV (BT.601, studio range) to RGB, for the picture on screen.
@@ -365,6 +409,43 @@ mod tests {
         let frame = grey_frame(&[1, 2, 9, 3, 4], 2, 2, 3).unwrap_or_else(|| unreachable!());
         assert_eq!(&*frame.luma(), [1, 2, 3, 4]);
         assert!(grey_frame(&[1, 2, 9, 3], 2, 2, 3).is_none());
+    }
+
+    #[test]
+    fn offers_are_tried_from_the_nearest_size_on() {
+        let offers = [
+            ('a', (640, 480)),
+            ('b', (1280, 720)),
+            ('c', (1920, 1080)),
+            ('d', (1280, 720)),
+            ('e', (3840, 2160)),
+            ('f', (0, 720)),
+        ];
+        let order = |rank: fn(&char) -> usize| -> String {
+            by_distance(&offers, rank).iter().map(|o| o.0).collect()
+        };
+        assert_eq!(order(|_| 0), "bdca");
+        assert_eq!(order(|f| usize::from(*f == 'b')), "dbca");
+    }
+
+    #[test]
+    fn only_pictures_in_a_row_that_cannot_be_read_fail_the_camera() {
+        let good = Frame::grey(1, 1, vec![0]);
+        let mut bad = BadPictures::default();
+        for _ in 1..BAD_IN_A_ROW {
+            assert_eq!(bad.take(None), Ok(None));
+        }
+        assert_eq!(bad.take(good.clone()), Ok(good), "counted anew");
+        for _ in 1..BAD_IN_A_ROW {
+            assert_eq!(bad.take(None), Ok(None));
+        }
+        assert_eq!(bad.take(None).map_err(|e| e.trouble), Err(Trouble::Failed));
+    }
+
+    #[test]
+    fn a_format_is_named_by_its_letters_or_its_number() {
+        assert_eq!(fourcc_text(u32::from_le_bytes(*b"H264")), "H264");
+        assert_eq!(fourcc_text(22), "0x00000016");
     }
 
     #[test]

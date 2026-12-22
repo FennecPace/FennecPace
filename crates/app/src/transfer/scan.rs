@@ -154,6 +154,8 @@ pub enum Trouble {
     Refused,
     /// The camera went away while scanning (unplugged, switched off, taken by the system).
     Lost,
+    /// The camera gives its pictures only in formats the app cannot read.
+    Format,
     /// Anything else: the camera gives no picture the app can read.
     Failed,
 }
@@ -167,6 +169,7 @@ impl Trouble {
             Self::InUse => "the camera is in use by another program",
             Self::Refused => "the system refused the camera",
             Self::Lost => "the camera was lost while scanning",
+            Self::Format => "the camera gives only formats the app cannot read",
             Self::Failed => "the camera gave no usable picture",
         }
     }
