@@ -104,7 +104,7 @@
                     android:host="receive"
                     android:scheme="fennecpace" />
             </intent-filter>
-            <!-- Workout files (*.fpworkouts, *.zwo) and run files (*.fprun) that another
+            <!-- Workout files (*.fpworkouts, *.zwo, *.gpx) and run files (*.fprun) that another
                  app opens ("Open with") or shares with this one. Only content:// addresses:
                  a file:// path needs a storage permission the app does not have. Not BROWSABLE: no web page can start it.
                  The app copies the document with the import's size limit, decides by its
@@ -122,7 +122,7 @@
             </intent-filter>
             <!-- "Share" with one JSON document: the address comes in EXTRA_STREAM, not as the
                  intent's data, so this filter names the type only and cannot look at the file's
-                 name. Unknown binary and XML are what a .zwo file is shared as (the app's own
+                 name. Unknown binary and XML are what a .zwo or .gpx file is shared as (the app's own
                  export too): the app is offered for other files of these types as well, and
                  says "not a workout file". -->
             <intent-filter>
@@ -134,7 +134,7 @@
                 <data android:mimeType="text/xml" />
             </intent-filter>
             <!-- 2. Labelled as unknown binary (a file manager that does not know the
-                    extension) or, for a .zwo file, as XML: only when the address ends in
+                    extension) or, for a .zwo or .gpx file, as XML: only when the address ends in
                     the extension, so the app is not offered for every unknown file. pathPattern matches lazily and the
                     case as written, hence one pattern per number of dots in the path
                     (Android 8 up); pathSuffix is exact (Android 12 up). -->
@@ -161,6 +161,11 @@
                 <data android:pathPattern=".*\\..*\\..*\\.zwo" />
                 <data android:pathPattern=".*\\..*\\..*\\..*\\.zwo" />
                 <data android:pathSuffix=".zwo" />
+                <data android:pathPattern=".*\\.gpx" />
+                <data android:pathPattern=".*\\..*\\.gpx" />
+                <data android:pathPattern=".*\\..*\\..*\\.gpx" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.gpx" />
+                <data android:pathSuffix=".gpx" />
             </intent-filter>
             <!-- 3. No type at all: the same address rule. -->
             <intent-filter>
@@ -183,6 +188,19 @@
                 <data android:pathPattern=".*\\..*\\..*\\.zwo" />
                 <data android:pathPattern=".*\\..*\\..*\\..*\\.zwo" />
                 <data android:pathSuffix=".zwo" />
+                <data android:pathPattern=".*\\.gpx" />
+                <data android:pathPattern=".*\\..*\\.gpx" />
+                <data android:pathPattern=".*\\..*\\..*\\.gpx" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.gpx" />
+                <data android:pathSuffix=".gpx" />
+            </intent-filter>
+            <!-- 4. A recorded track or a route (*.gpx) under a type of its own. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/gpx+xml" />
+                <data android:mimeType="application/gpx" />
             </intent-filter>
         </activity>
 

@@ -66,6 +66,8 @@
 //!   u8    target: 0 keep, 1 pace (var s/km), 2 speed (var 0.01 km/h), 3 speed (var
 //!         0.1 km/h), 4 named pace (id), 5 own pace zone (var zone id, var 0.01 km/h ≥ 1),
 //!         6 no target (since 0.4.3; an earlier release refuses the set as unreadable),
+//!         7 a route (since 0.4.3, as above): var length, then the text of `Route::encode`,
+//!         then the step's target byte as usual,
 //!         16 + n built-in pace zone n of table ZONES (var 0.01 km/h ≥ 1)
 //!   zig   incline, 0.1 % (if bit 5)          str   note (if bit 6)
 //! ```
@@ -102,6 +104,7 @@
 
 use std::collections::HashSet;
 use std::num::NonZeroU16;
+use std::sync::Arc;
 use std::time::Duration;
 
 use fennecpace_core::units::{Distance, Incline, Pace, Speed};
@@ -109,6 +112,7 @@ use fennecpace_core::workout::model::{
     Block, DEFAULT_WALKING_SPEED, OuterRepeat, PaceId, Repeat, Step, StepEnd, StepKind, Target,
     Workout, WorkoutId,
 };
+use fennecpace_core::workout::route::Route;
 use fennecpace_core::workout::zones::{ZoneId, ZoneKey, ZoneRef};
 
 use crate::model::pace_zones::{PaceZones, WireZone};
@@ -128,6 +132,12 @@ pub const VERSION_WORKOUTS: u8 = 2;
 
 /// Longest text read: a name or a note, or a key.
 pub const MAX_TEXT: usize = 4096;
+
+/// Longest text of a route read: more than a route of the most points takes.
+const MAX_ROUTE_TEXT: usize = 64 * 1024;
+
+/// In place of a step's target byte: a route comes first.
+const ROUTE: u8 = 7;
 
 /// The feature keys of the table, in its fixed order (1 = the first).
 const FEATURES: [&str; 13] = [
@@ -322,6 +332,7 @@ fn write_settings(out: &mut Out, settings: &Settings) {
         // Not in the layout, which an older app reads to its last byte.
         gentle_stop_speed: _,
         zwo_workouts: _,
+        map_pictures: _,
         zwo_race: _,
         zwo_paces: _,
         export_fit_on_finish,
@@ -493,6 +504,10 @@ fn write_step(out: &mut Out, step: &Step) {
     if end != 3 {
         out.var(value);
     }
+    if let Some(route) = &step.route {
+        out.u8(ROUTE);
+        out.str(&route.encode());
+    }
     match step.target {
         Target::Keep => out.u8(0),
         Target::NoTarget { .. } => out.u8(6),
@@ -611,8 +626,12 @@ impl<'a> In<'a> {
     }
 
     fn str(&mut self) -> Read<String> {
+        self.text(MAX_TEXT)
+    }
+
+    fn text(&mut self, most: usize) -> Read<String> {
         let len = self.count()?;
-        if len > MAX_TEXT {
+        if len > most {
             return Err(CodecError::Broken("a text too long"));
         }
         String::from_utf8(self.take(len)?.to_vec())
@@ -863,6 +882,7 @@ fn read_settings(r: &mut In<'_>) -> Read<Settings> {
         hr_zones: HrZones { max, custom },
         pace_zones: Box::new(pace_zones),
         zwo_workouts: false,
+        map_pictures: false,
         zwo_race: Race::default(),
         zwo_paces: Box::default(),
         record_logs: on(16),
@@ -954,7 +974,16 @@ fn read_step(r: &mut In<'_>, head: u8) -> Read<Step> {
             s => Ok(Speed::from_centi_kmh(s)),
         }
     };
-    let target = match r.u8()? {
+    let mut code = r.u8()?;
+    let route = if code == ROUTE {
+        let route = Route::decode(&r.text(MAX_ROUTE_TEXT)?)
+            .map_err(|_| CodecError::Broken("a damaged route"))?;
+        code = r.u8()?;
+        Some(Arc::new(route))
+    } else {
+        None
+    };
+    let target = match code {
         0 => Target::Keep,
         1 => Target::Pace(Pace::from_secs_per_km(r.u16()?)),
         2 => Target::Speed(Speed::from_centi_kmh(r.u16()?)),
@@ -1002,5 +1031,6 @@ fn read_step(r: &mut In<'_>, head: u8) -> Read<Step> {
         target,
         incline,
         note,
+        route,
     })
 }

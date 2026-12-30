@@ -112,6 +112,8 @@ enum Event {
     Update(crate::update::Report),
     /// A voice download or removal reported.
     Voice(crate::model::voices::VoiceReport),
+    /// A picture of the map was loaded, or not.
+    Tile(crate::model::map::TileReport),
 }
 
 struct LinkHandle {
@@ -171,6 +173,8 @@ struct Driver<P> {
     updates: Option<crate::update::Updates>,
     /// The voices downloaded on demand.
     voices: Option<crate::voices::Voices>,
+    /// The pictures of the map.
+    tiles: Option<crate::map_tiles::MapTiles>,
     /// Where the offset of local time comes from.
     zone: std::sync::Arc<dyn Zone>,
     /// The offset last handed to the model.
@@ -240,6 +244,8 @@ pub struct Folders {
     pub updates: Option<crate::update::Updates>,
     /// The voices downloaded on demand; `None`: none (the model does not offer them either).
     pub voices: Option<crate::voices::Voices>,
+    /// The pictures of the map; `None`: none (the model does not ask for them either).
+    pub tiles: Option<crate::map_tiles::MapTiles>,
     /// Where the offset of local time comes from; `None`: nowhere (every offset unknown).
     pub zone: Option<std::sync::Arc<dyn Zone>>,
     /// The platform's camera scanner; `None`: none (the model does not offer it either).
@@ -287,6 +293,7 @@ pub fn run<P: FnMut(View)>(
         import,
         updates,
         voices,
+        tiles,
         zone,
         scanner,
     } = folders;
@@ -332,6 +339,7 @@ pub fn run<P: FnMut(View)>(
         pod,
         updates,
         voices,
+        tiles,
         zone: zone.unwrap_or_else(|| std::sync::Arc::new(crate::local_time::NoZone)),
         utc_offset: None,
         offset_checked_s: None,
@@ -669,6 +677,7 @@ impl<P: FnMut(View)> Driver<P> {
             Event::FootPodHint(hint) => self.queue.push_back(Input::FootPodHint(hint)),
             Event::Update(report) => self.queue.push_back(Input::Update(report)),
             Event::Voice(report) => self.queue.push_back(Input::Voice(report)),
+            Event::Tile(report) => self.queue.push_back(Input::Tile(report)),
         }
     }
 
@@ -883,6 +892,15 @@ impl<P: FnMut(View)> Driver<P> {
             Command::Update(effect) => {
                 if let Some(updates) = &self.updates {
                     updates.spawn(effect, update_report(&self.events));
+                }
+            }
+            Command::LoadTiles(ids) => {
+                if let Some(tiles) = &self.tiles {
+                    let events = self.events.clone();
+                    tiles.load(ids, move |report| {
+                        // As elsewhere: only a driver that is shutting down stops listening.
+                        let _ = events.send(Event::Tile(report));
+                    });
                 }
             }
             Command::DownloadVoice(voice) => {

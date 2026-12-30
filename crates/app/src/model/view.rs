@@ -486,6 +486,7 @@ pub struct RunView {
     pub lap_flash: LapFlash,
     pub workout: WorkoutProgress,
     pub steps: Vec<RunStep>,
+    pub route: RouteView,
     /// A Stop is latched: it is sent as soon as the treadmill can be reached again.
     pub stop_latched: bool,
     /// A Stop the user asked for is being carried out: the belt slows down first, or the
@@ -715,6 +716,56 @@ pub struct ProfileBar {
     pub outer_rounds: i32,
     pub outer_weight: i32,
     pub levels: i32,
+    pub step_weight: i32,
+    /// Not in the UI: which piece of its step the bar is, from 0 (a step on hills is drawn in
+    /// several).
+    pub piece: i32,
+}
+
+/// A picture of the map: where it lies on the map, pixels, and its file.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `MapTile` in ui/types.slint")]
+pub struct MapTile {
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+    pub file: std::path::PathBuf,
+}
+
+/// `MapSpot`: a place on the map, pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `MapSpot` in ui/types.slint")]
+pub struct MapSpot {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// `RouteView`: the map of a route and its hills.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror `RouteView` in ui/types.slint")]
+pub struct RouteView {
+    pub visible: bool,
+    /// The map's pictures, in a property of their own in the UI.
+    pub tiles: Vec<MapTile>,
+    pub line: String,
+    pub done: String,
+    pub part: String,
+    pub hills_part: MapSpot,
+    pub start: MapSpot,
+    pub end: MapSpot,
+    pub on_way: bool,
+    pub here: MapSpot,
+    pub here_m: i32,
+    pub length_m: i32,
+    pub climb_m: i32,
+    pub has_hills: bool,
+    pub hills: String,
+    pub hills_here: i32,
+    pub whole: bool,
+    pub can_load: bool,
+    pub held: bool,
+    pub note: String,
 }
 
 /// `WorkoutSummary`.
@@ -733,6 +784,9 @@ pub struct WorkoutSummary {
     pub peak_incline: i32,
     pub low_incline: i32,
     pub over_cap: bool,
+    pub over_text: String,
+    /// Steps of the plan, repeats written out.
+    pub steps: i32,
     pub profile: Vec<ProfileBar>,
     /// The heading a template is listed under; "" for a workout of the user's own.
     pub group: String,
@@ -758,6 +812,8 @@ pub struct EditorRow {
     pub belt_speed: i32,
     pub belt_pace_s: i32,
     pub incline_text: String,
+    pub hills: bool,
+    pub hills_text: String,
     pub note: String,
     pub repeat_count: i32,
     pub skip_last_recovery: bool,
@@ -765,6 +821,9 @@ pub struct EditorRow {
     pub can_move_down: bool,
     pub error: String,
     pub over_cap: bool,
+    pub over_text: String,
+    pub speed_over: bool,
+    pub incline_over: bool,
     /// For a step that asks for a pace zone: the zone's position in
     /// [`WorkoutsView::zone_names`], or -1 when the zone no longer exists.
     pub zone_index: i32,
@@ -776,6 +835,7 @@ pub struct EditorRow {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[allow(missing_docs, reason = "fields mirror the `Workouts` global")]
 pub struct WorkoutsView {
+    pub route: RouteView,
     pub workouts: Vec<WorkoutSummary>,
     pub templates_shown: bool,
     pub selected_index: i32,
@@ -987,6 +1047,9 @@ pub struct ReplayStep {
     pub left_s: i32,
     /// Share of the step that is over, 0 to 1000.
     pub done: i32,
+    /// The bar of the plan's chart it is in, and the share of that bar that is over.
+    pub bar: i32,
+    pub bar_done: i32,
 }
 
 /// `FeatureFlag`.
@@ -1057,6 +1120,7 @@ pub struct SettingsView {
     /// `.zwo` workout files are switched on, and the race pace they count in: the place of the race
     /// in `Race::ALL`, and the pace set for it ("": not set).
     pub zwo_workouts: bool,
+    pub map_pictures: bool,
     pub zwo_race: i32,
     pub zwo_pace: String,
     pub density: Density,
@@ -1457,6 +1521,9 @@ pub struct WorkoutShareView {
     pub can_confirm: bool,
     /// The file is a `.zwo` file: the sheet shows the Zwift pace.
     pub review_zwo: bool,
+    /// The file holds recorded runs: the names of the paces to choose from, and the chosen one.
+    pub route_paces: Vec<String>,
+    pub route_pace: i32,
     /// The export sheet: which kind of file.
     pub format_open: bool,
     /// What is exported: a name or a number of workouts.

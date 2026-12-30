@@ -61,6 +61,7 @@ fn import(rig: &mut Rig, workouts: Vec<(&str, Vec<Block>)>) {
                 .map(|(name, blocks)| Incoming {
                     name: name.to_owned(),
                     blocks: Ok(blocks),
+                    paced: None,
                 })
                 .collect(),
         },
@@ -451,6 +452,7 @@ fn an_import_is_refused_while_a_run_is_open() {
             workouts: vec![Incoming {
                 name: "Late".to_owned(),
                 blocks: Ok(vec![timed(1, 800)]),
+                paced: None,
             }],
         },
     )))));

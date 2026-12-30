@@ -58,6 +58,9 @@ Run files (`*.fprun`, a run for another FennecPace to open) go the same way: typ
 `FennecPace.ZwoFile`. On Windows a program that has the extension already keeps it, and
 FennecPace is offered under "Open with".
 
+`*.gpx` routes and tracks: `application/gpx+xml`, which Linux knows already, in the desktop entry's
+`MimeType`; ProgID `FennecPace.GpxFile` on Windows, offered under "Open with" only.
+
 ## Signature of a release
 
 The release job writes `SHA256SUMS` and signs it: `SHA256SUMS.asc`, a detached OpenPGP

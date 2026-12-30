@@ -61,6 +61,12 @@
 //! ([`Stage::Format`]; the History opens the same sheet for the plan of a run), and a picked `.zwo` file opens the import sheet with the runner's 10 km
 //! pace above its one row; see [`zwo`].
 //!
+//! # Recorded runs
+//!
+//! A `.gpx` file with the times of a run offers the pace it was run at above the list, on
+//! average or for every km ([`pace`]); at first the speed is the runner's. The row says the
+//! average.
+//!
 //! # A file from outside
 //!
 //! "Open with" or "Share" on a workout file in another app ([`crate::open_with`]) leads to
@@ -74,14 +80,14 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use fennecpace_core::safety::caps::UserCaps;
-use fennecpace_core::units::{Incline, Speed};
+use fennecpace_core::units::{Incline, Pace, Speed};
 use fennecpace_core::workout::model::{Block, Workout};
 use fennecpace_core::workout::plan::Plan;
 use fennecpace_core::workout::target::TodayOffset;
 
 use super::fields::{self, MAX_NAME_CHARS};
 use super::found_files::{FileChoices, FoundFile, READING, WRITING};
-use super::pace_zones::{PaceZones, set_zone_speeds};
+use super::pace_zones::{PaceZones, pace_unit, set_zone_speeds};
 use super::text::counted;
 use super::types::Units;
 use super::view::{ShareRow, WorkoutShareView, int, secs};
@@ -89,6 +95,7 @@ use super::workouts::{self, Hold, NAME_REQUIRED, PREVIEW_INCREMENT};
 use crate::workout_file::{Incoming, WorkoutFile, ZoneUse, foreign_zones_fixed};
 use crate::zwo::Zwo;
 
+use self::pace::{PaceReview, RoutePace};
 use self::zwo::{FormatSheet, PaceEdit, ZwiftPace, ZwoReview};
 
 /// What the user does with workout files.
@@ -124,6 +131,8 @@ pub enum ShareIntent {
     SetZwo(bool),
     /// The export or import sheet: the Zwift pace.
     ZwiftPace(PaceEdit),
+    /// The import sheet: the pace of recorded runs.
+    SetRoutePace(RoutePace),
     /// The export sheet: "Export".
     ExportFormat,
     /// The export sheet: closed without exporting.
@@ -161,10 +170,14 @@ struct Row {
     /// The name as typed.
     name: String,
     ticked: bool,
+    /// The user ticked or unticked it.
+    touched: bool,
     /// The user has this workout already (same name and steps).
     duplicate: bool,
     /// How its steps use pace zones.
     zones: ZoneUse,
+    /// The average pace of the recorded run, if the file has it.
+    average: Option<Pace>,
 }
 
 impl Row {
@@ -194,6 +207,8 @@ enum Stage {
         rows: Vec<Row>,
         codes: bool,
         zwo: Option<Box<ZwoReview>>,
+        /// The file holds recorded runs with their pace.
+        paces: Option<Box<PaceReview>>,
     },
 }
 
@@ -208,8 +223,8 @@ pub const BUSY: &str = "Finish or close the workout export or import that is ope
 pub const SWITCHED_OFF: &str = "Workout files are switched off in Settings.";
 
 /// Why a file from outside whose name is not a workout file's is not read.
-pub const NOT_A_WORKOUT_FILE: &str = "this is not a FennecPace workout file (its name does \
-                                      not end in .fpworkouts)";
+pub const NOT_A_WORKOUT_FILE: &str = "this is not a workout file (its name does not end \
+                                      in .fpworkouts, .zwo or .gpx)";
 
 /// Shown under a row whose name is longer than [`MAX_NAME_CHARS`].
 const NAME_TOO_LONG: &str = "At most 60 characters.";
@@ -229,6 +244,9 @@ pub const FROM_CODES: &str = "the codes you scanned";
 
 /// Shown under a workout the user already has.
 pub const ALREADY: &str = "You already have this workout.";
+
+/// Shown under a route of the file that has no recorded pace, while others have one.
+pub const NO_TIMES: &str = "No usable times: it runs at your speed.";
 
 /// What the app knows about the machine's range for the notes: the connected machine's, else
 /// the last one connected.
@@ -303,39 +321,62 @@ fn rows(file: WorkoutFile, saved: &[Workout], zones: &PaceZones) -> Vec<Row> {
     let mut taken: HashSet<String> = saved.iter().map(|w| name_key(&w.name)).collect();
     file.workouts
         .into_iter()
-        .map(|Incoming { name, mut blocks }| {
-            let zone_use = blocks.as_mut().map_or_else(
-                |_| ZoneUse::default(),
-                |blocks| {
-                    let zone_use = foreign_zones_fixed(blocks);
-                    let steps = blocks.iter_mut().flat_map(Block::steps_mut);
-                    set_zone_speeds(steps, |zone| zones.speed_of(zone));
-                    zone_use
-                },
-            );
-            let duplicate = blocks.as_ref().is_ok_and(|b| {
-                saved
-                    .iter()
-                    .any(|w| name_key(&w.name) == name_key(&name) && &w.blocks == b)
-            });
-            let proposed = if blocks.is_ok() {
-                let proposed = free_name(&name, &|n| taken.contains(&name_key(n)));
-                taken.insert(name_key(&proposed));
-                proposed
-            } else {
-                name.clone()
-            };
-            Row {
-                ticked: blocks.is_ok() && !duplicate,
-                original: name,
-                name: proposed.clone(),
-                proposed,
-                blocks,
-                duplicate,
-                zones: zone_use,
-            }
-        })
+        .map(
+            |Incoming {
+                 name,
+                 mut blocks,
+                 paced,
+             }| {
+                let zone_use = blocks.as_mut().map_or_else(
+                    |_| ZoneUse::default(),
+                    |blocks| {
+                        let zone_use = foreign_zones_fixed(blocks);
+                        let steps = blocks.iter_mut().flat_map(Block::steps_mut);
+                        set_zone_speeds(steps, |zone| zones.speed_of(zone));
+                        zone_use
+                    },
+                );
+                let duplicate = blocks.as_ref().is_ok_and(|b| {
+                    saved
+                        .iter()
+                        .any(|w| name_key(&w.name) == name_key(&name) && &w.blocks == b)
+                });
+                let proposed = if blocks.is_ok() {
+                    let proposed = free_name(&name, &|n| taken.contains(&name_key(n)));
+                    taken.insert(name_key(&proposed));
+                    proposed
+                } else {
+                    name.clone()
+                };
+                Row {
+                    ticked: blocks.is_ok() && !duplicate,
+                    touched: false,
+                    average: paced.map(|p| p.average),
+                    original: name,
+                    name: proposed.clone(),
+                    proposed,
+                    blocks,
+                    duplicate,
+                    zones: zone_use,
+                }
+            },
+        )
         .collect()
+}
+
+/// The file changed under the open sheet: its rows are `next` now; names the user typed and
+/// ticks the user set stay.
+fn replace_rows(shown: &mut Vec<Row>, mut next: Vec<Row>) {
+    for (new, old) in next.iter_mut().zip(shown.iter()) {
+        if old.name != old.proposed {
+            new.name.clone_from(&old.name);
+        }
+        if old.touched && new.importable() {
+            new.ticked = old.ticked;
+        }
+        new.touched = old.touched;
+    }
+    *shown = next;
 }
 
 /// What a row says about the pace zones of its workout; `None` for a workout without zones.
@@ -517,6 +558,7 @@ impl WorkoutShare {
                     Ok((file, content)) => {
                         self.stage = Stage::Review {
                             file,
+                            paces: PaceReview::new(&content).map(Box::new),
                             rows: rows(content, saved, zones),
                             codes: false,
                             zwo: None,
@@ -565,6 +607,7 @@ impl WorkoutShare {
             rows: rows(file, saved, zones),
             codes: true,
             zwo: None,
+            paces: None,
         };
         true
     }
@@ -587,6 +630,7 @@ impl WorkoutShare {
             rows: rows(review.workouts(), saved, zones),
             codes: false,
             zwo: Some(Box::new(review)),
+            paces: None,
         };
     }
 
@@ -652,18 +696,22 @@ impl WorkoutShare {
                 ..
             } => {
                 review.zwift_pace.edit(edit, units);
-                let mut next = rows(review.workouts(), saved, zones);
-                for (new, old) in next.iter_mut().zip(shown.iter()) {
-                    if old.name != old.proposed {
-                        new.name.clone_from(&old.name);
-                    }
-                    if old.importable() && new.importable() && !old.duplicate {
-                        new.ticked = old.ticked;
-                    }
-                }
-                *shown = next;
+                replace_rows(shown, rows(review.workouts(), saved, zones));
             }
             _ => {}
+        }
+    }
+
+    /// The import sheet: recorded runs get this pace.
+    pub fn set_route_pace(&mut self, pace: RoutePace, saved: &[Workout], zones: &PaceZones) {
+        if let Stage::Review {
+            rows: shown,
+            paces: Some(review),
+            ..
+        } = &mut self.stage
+        {
+            review.pace = pace;
+            replace_rows(shown, rows(review.workouts(), saved, zones));
         }
     }
 
@@ -684,6 +732,7 @@ impl WorkoutShare {
             && row.importable()
         {
             row.ticked = on;
+            row.touched = true;
         }
     }
 
@@ -772,8 +821,13 @@ impl WorkoutShare {
             rows,
             codes,
             zwo,
+            paces,
         } = &self.stage
         {
+            if let Some(review) = paces {
+                view.route_paces = review.options();
+                view.route_pace = review.pace.index();
+            }
             view.review_zwo = zwo.is_some();
             view.review_open = true;
             let n = rows.iter().filter(|r| r.ticked && r.importable()).count();
@@ -798,7 +852,7 @@ impl WorkoutShare {
             view.rows = rows
                 .iter()
                 .enumerate()
-                .map(|(i, row)| share_row(rows, i, row, ctx))
+                .map(|(i, row)| share_row(rows, i, row, paces.is_some(), ctx))
                 .collect();
             view.confirm_text = match n {
                 0 => "Import".to_owned(),
@@ -810,7 +864,8 @@ impl WorkoutShare {
     }
 }
 
-fn share_row(rows: &[Row], index: usize, row: &Row, ctx: &Context<'_>) -> ShareRow {
+/// `recorded`: the sheet offers the pace of recorded runs.
+fn share_row(rows: &[Row], index: usize, row: &Row, recorded: bool, ctx: &Context<'_>) -> ShareRow {
     let mut out = ShareRow {
         name: row.name.clone(),
         original: row.original.clone(),
@@ -836,6 +891,15 @@ fn share_row(rows: &[Row], index: usize, row: &Row, ctx: &Context<'_>) -> ShareR
             out.peak_speed = int(figures.peak_speed);
             out.peak_incline = int(figures.peak_incline);
             let mut notes = Vec::new();
+            match row.average {
+                Some(average) => notes.push(format!(
+                    "Recorded at {} {} on average, without pauses.",
+                    fields::pace_text(average, ctx.units),
+                    pace_unit(ctx.units)
+                )),
+                None if recorded => notes.push(NO_TIMES.to_owned()),
+                None => {}
+            }
             if row.duplicate {
                 notes.push(ALREADY.to_owned());
             }
@@ -859,6 +923,7 @@ fn share_row(rows: &[Row], index: usize, row: &Row, ctx: &Context<'_>) -> ShareR
 }
 
 mod app;
+pub mod pace;
 pub mod zwo;
 
 #[cfg(test)]

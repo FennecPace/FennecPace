@@ -3,7 +3,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::time::utc_secs;
+use crate::time::{secs_of_compact, utc_secs};
 
 /// Start of every session log file name.
 pub const FILE_PREFIX: &str = "fennecpace-log-";
@@ -57,47 +57,12 @@ impl Limits {
 #[must_use]
 pub fn started_at(name: &str) -> Option<u64> {
     let stamp = name.strip_prefix(FILE_PREFIX)?.strip_suffix(FILE_SUFFIX)?;
-    let stamp = stamp.as_bytes();
     // `YYYYMMDD-HHMMSS`, then nothing or `-N` (a second log within the same second).
-    if stamp.len() < 15 || stamp.get(8) != Some(&b'-') {
+    let (start, more) = stamp.split_at_checked(15)?;
+    if !more.is_empty() && !more.starts_with('-') {
         return None;
     }
-    if stamp.len() > 15 && stamp.get(15) != Some(&b'-') {
-        return None;
-    }
-    let number = |from: usize, to: usize| -> Option<u64> {
-        let digits = stamp.get(from..to)?;
-        if !digits.iter().all(u8::is_ascii_digit) {
-            return None;
-        }
-        std::str::from_utf8(digits).ok()?.parse().ok()
-    };
-    let (year, month, day) = (number(0, 4)?, number(4, 6)?, number(6, 8)?);
-    let (hour, minute, second) = (number(9, 11)?, number(11, 13)?, number(13, 15)?);
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 59
-    {
-        return None;
-    }
-    if year < 1970 {
-        return None;
-    }
-    // Days since 1970-01-01 of a civil date (proleptic Gregorian), years counted from March.
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y / 400;
-    let year_of_era = y - era * 400;
-    let month_from_march = (month + 9) % 12;
-    let day_of_year = (153 * month_from_march + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    let days = (era * 146_097 + day_of_era).checked_sub(719_468)?;
-    let secs = days
-        .checked_mul(86_400)?
-        .checked_add(hour * 3600 + minute * 60 + second)?;
-    // A day that the month does not have (31 April) reads back as another date.
-    (utc_secs(secs).compact.as_bytes().get(..15) == stamp.get(..15)).then_some(secs)
+    secs_of_compact(start)
 }
 
 /// A session log on disk.

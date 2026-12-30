@@ -210,6 +210,10 @@ export component WorkoutImportSheet inherits SheetOverlay {
     in property <bool> can-confirm;
     // A `.zwo` file: the race pace stands above the list.
     in property <bool> zwo;
+    // Recorded runs: the paces to choose from (empty: no choice), and the chosen one.
+    in property <[string]> route-paces;
+    in property <int> route-pace;
+    callback choose-route-pace(int);
     in property <int> zwift-race;
     in property <string> zwift-pace;
     in property <string> zwift-pace-note;
@@ -259,6 +263,27 @@ export component WorkoutImportSheet inherits SheetOverlay {
             }
             edited(t) => {
                 root.open-pace = t;
+            }
+        }
+
+        if root.route-paces.length > 0: VerticalLayout {
+            spacing: Theme.space-xs;
+            // Never squeezed by the list below it.
+            vertical-stretch: 0;
+
+            Small {
+                text: "Pace";
+                color: Theme.text-secondary;
+            }
+
+            Segmented {
+                label: "Pace of the workout";
+                size: ButtonSize.small;
+                options: root.route-paces;
+                selected: root.route-pace;
+                activated(i) => {
+                    root.choose-route-pace(i);
+                }
             }
         }
 

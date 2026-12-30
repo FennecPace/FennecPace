@@ -1,0 +1,293 @@
+// The map of a route, and its hills under it.
+//
+// The host lays everything out for the size the map reports (`sized`): the map's pictures, the
+// line of the route and the places on it are in pixels of that size (see `model/map.rs`). The
+// line is always there; the map behind it is loaded only once the user has asked for it with
+// "Load map", because the map service then sees which area is shown.
+//
+//   route, tiles   from the host
+//   sized          the width, the map's height and the hills' height, in pixels
+//   follows        show the button between the whole route and the part around the runner
+
+import { Theme } from "../theme/tokens.slint";
+import { Format } from "../format.slint";
+import { MapTile, RouteView } from "../types.slint";
+import { ButtonKind } from "button.slint";
+import { SmallButton } from "sheets.slint";
+import { Caption } from "text.slint";
+
+// A round mark at a place of the map.
+component Spot inherits Rectangle {
+    in property <length> size: 12px;
+    in property <length> at-x;
+    in property <length> at-y;
+
+    x: root.at-x - self.width / 2;
+    y: root.at-y - self.height / 2;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    border-width: Theme.border-width-strong;
+    border-color: Theme.background;
+}
+
+// A line of the route, `size` pixels wide.
+component Line inherits Path {
+    in property <length> size: 4px;
+
+    viewbox-width: self.width / 1px;
+    viewbox-height: self.height / 1px;
+    stroke-width: root.size;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
+
+// Small text over the map.
+component MapLabel inherits Rectangle {
+    in property <string> text;
+    in property <length> room;   // widest it may be
+
+    width: min(label.preferred-width + 2 * Theme.space-xs, root.room);
+    height: label.preferred-height + Theme.space-xs;
+    background: Theme.background.with-alpha(0.8);
+    border-radius: Theme.radius-sm / 2;
+
+    label := Caption {
+        x: Theme.space-xs;
+        width: parent.width - 2 * Theme.space-xs;
+        text: root.text;
+        color: Theme.text-secondary;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+export component RouteMap inherits Rectangle {
+    in property <RouteView> route;
+    in property <[MapTile]> tiles;
+    in property <bool> follows;
+    in property <bool> stale;
+    callback sized(int, int, int);
+    callback load-map();
+    callback toggle-whole();
+    callback follow-hills();
+
+    // The hills give way on a low map.
+    property <length> hills-h: root.route.has-hills && root.height >= 140px
+        ? clamp(root.height * 0.24, 36px, 96px * Theme.zoom) : 0px;
+    property <length> gap: root.hills-h > 0 ? Theme.space-xs : 0px;
+    property <length> map-h: max(0px, root.height - root.hills-h - root.gap - root.offer-h);
+    // The offer to load the map has a row of its own, as it says what loading means; where there
+    // is no room for that (a phone during a run), the editor and Settings offer it.
+    property <bool> offers: root.route.can-load && root.height >= 200px && root.width >= 260px;
+    property <length> offer-h: root.offers ? Theme.height-sm + Theme.space-sm : 0px;
+
+    // A button at the top of the map with a label under it.
+    property <length> button-room: Theme.height-sm + 2 * Theme.space-sm + Theme.space-xs + 2 * Theme.font-caption;
+
+    function report() {
+        root.sized(round(root.width / 1px), round(root.map-h / 1px), round(root.hills-h / 1px));
+    }
+
+    init => { root.report(); }
+    changed width => { root.report(); }
+    changed map-h => { root.report(); }
+
+    accessible-role: AccessibleRole.image;
+    accessible-label: "Map of the route, " + Format.length(root.route.length-m)
+        + (root.route.on-way ? ", at " + Format.length(root.route.here-m) : "");
+
+    map := Rectangle {
+        y: 0;
+        width: root.width;
+        height: root.map-h;
+        clip: true;
+        background: Theme.surface-sunken;
+        border-radius: Theme.radius-md;
+
+        for t in root.tiles: Image {
+            x: t.left * 1px;
+            y: t.top * 1px;
+            // A little under the next picture: at a fractional scale a line showed between them.
+            width: t.width * 1px + 1px;
+            height: t.height * 1px + 1px;
+            source: t.picture;
+            image-fit: fill;
+        }
+
+        // The map is made for a light screen: a shade over it, so it does not glare here.
+        if root.tiles.length > 0: Rectangle {
+            background: Theme.background.with-alpha(0.25);
+        }
+
+        Line {
+            commands: root.route.line;
+            size: 8px;
+            stroke: Theme.background;
+        }
+
+        Line {
+            commands: root.route.line;
+            stroke: Theme.incline;
+        }
+
+        if root.route.on-way: Line {
+            commands: root.route.done;
+            size: 5px;
+            stroke: Theme.primary;
+        }
+
+        // The step marked in the editor.
+        if root.route.part != "": Line {
+            commands: root.route.part;
+            size: 5px;
+            stroke: Theme.primary;
+        }
+
+        Spot {
+            at-x: root.route.end.x * 1px;
+            at-y: root.route.end.y * 1px;
+            background: Theme.stop;
+        }
+
+        Spot {
+            at-x: root.route.start.x * 1px;
+            at-y: root.route.start.y * 1px;
+            background: Theme.connected;
+        }
+
+        if root.route.on-way: Spot {
+            size: 20px;
+            border-width: 4px;
+            border-color: Theme.on-primary;
+            at-x: root.route.here.x * 1px;
+            at-y: root.route.here.y * 1px;
+            background: root.stale ? Theme.text-stale : Theme.primary;
+        }
+
+        // Whose map it is: always on it, as its owners ask.
+        if root.tiles.length > 0: MapLabel {
+            room: parent.width - 2 * Theme.space-xs;
+            x: parent.width - self.width - Theme.space-xs;
+            y: parent.height - self.height - Theme.space-xs;
+            text: "© OpenStreetMap contributors";
+        }
+
+        if root.tiles.length == 0 && root.route.note != "": MapLabel {
+            room: parent.width - 2 * Theme.space-xs;
+            x: Theme.space-xs;
+            y: parent.height - self.height - Theme.space-xs;
+            text: root.route.note;
+        }
+
+        HorizontalLayout {
+            x: Theme.space-sm;
+            y: Theme.space-sm;
+            width: parent.width - 2 * Theme.space-sm;
+            height: self.preferred-height;
+            spacing: Theme.space-sm;
+
+            // The incline was set by hand: back to the route's.
+            if root.route.held: SmallButton {
+                text: "Follow hills";
+                kind: ButtonKind.primary;
+                clicked => { root.follow-hills(); }
+            }
+
+            Rectangle { horizontal-stretch: 1; }
+
+            // Not on a low map: it would cover whose map it is.
+            if root.follows && root.map-h >= root.button-room: SmallButton {
+                text: root.route.whole ? "Follow me" : "Whole route";
+                clicked => { root.toggle-whole(); }
+            }
+        }
+    }
+
+    if root.offers: HorizontalLayout {
+        x: 0;
+        y: root.height - self.height;
+        width: root.width;
+        height: Theme.height-sm;
+        spacing: Theme.space-sm;
+
+        SmallButton {
+            text: "Load map";
+            clicked => { root.load-map(); }
+        }
+
+        Caption {
+            horizontal-stretch: 1;
+            min-width: 0;
+            preferred-width: 0;
+            text: "From OpenStreetMap, which then sees this area and your IP address.";
+            wrap: word-wrap;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.hills-h > 0: Rectangle {
+        y: root.map-h + root.gap;
+        width: root.width;
+        height: root.hills-h;
+        clip: true;
+        background: Theme.surface-sunken;
+        border-radius: Theme.radius-sm;
+
+        Line {
+            width: root.width;
+            height: root.hills-h;
+            commands: root.route.hills;
+            size: 0px;
+            fill: Theme.incline.with-alpha(root.route.on-way ? 0.35 : 0.6);
+        }
+
+        if root.route.part != "": Rectangle {
+            x: root.route.hills-part.x * 1px;
+            width: max(2px, (root.route.hills-part.y - root.route.hills-part.x) * 1px);
+            height: root.hills-h;
+            clip: true;
+
+            Line {
+                x: -parent.x;
+                width: root.width;
+                height: root.hills-h;
+                commands: root.route.hills;
+                size: 0px;
+                fill: Theme.primary;
+            }
+        }
+
+        // What is behind the runner, in full colour.
+        if root.route.on-way: Rectangle {
+            x: 0;
+            width: root.route.hills-here * 1px;
+            height: root.hills-h;
+            clip: true;
+
+            Line {
+                x: 0;
+                width: root.width;
+                height: root.hills-h;
+                commands: root.route.hills;
+                size: 0px;
+                fill: Theme.incline.with-alpha(0.8);
+            }
+        }
+
+        if root.route.on-way: Rectangle {
+            x: root.route.hills-here * 1px - self.width / 2;
+            width: Theme.border-width-strong;
+            height: parent.height;
+            background: Theme.primary;
+        }
+
+        MapLabel {
+            room: parent.width - 2 * Theme.space-xs;
+            x: Theme.space-xs;
+            y: parent.height - self.height - Theme.space-xs;
+            text: Format.length(root.route.length-m) + " · climb \{root.route.climb-m} m";
+        }
+    }
+}

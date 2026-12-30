@@ -6,6 +6,7 @@ use std::time::Duration;
 use fennecpace_core::control::belt::{Intent, StopState};
 use fennecpace_core::control::targets::RampRate;
 use fennecpace_core::cues::CueTracker;
+use fennecpace_core::safety::caps::Adjustment;
 use fennecpace_core::safety::link::GateState;
 use fennecpace_core::session::{LapTrigger, Recorder, Rise, RunId, UnixMillis};
 use fennecpace_core::units::{Incline, Speed};
@@ -39,6 +40,9 @@ pub(super) struct WorkoutRun {
     /// Whether the current step has no target.
     pub(super) no_target: bool,
     pub(super) sent_incline: Option<Incline>,
+    /// Why hills of a route were held at a limit, as far as the user was told: a route goes
+    /// past the same limit many times.
+    pub(super) hill_limits: Vec<Adjustment>,
 }
 
 impl WorkoutRun {
@@ -240,6 +244,7 @@ impl App {
             sent_speed: None,
             no_target: false,
             sent_incline: None,
+            hill_limits: Vec::new(),
         })));
     }
 

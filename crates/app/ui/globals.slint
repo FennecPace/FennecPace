@@ -29,6 +29,7 @@ import { ConsoleAsk, DespiteRefusal } from "types.slint";
 import { TransferSend, TransferReceive } from "types.slint";
 import { PaceZoneRow, HrSuggestion, PaceAction } from "types.slint";
 import { ReplayView } from "types.slint";
+import { MapTile, RouteView } from "types.slint";
 
 // Navigation outside a run. Run screens replace the whole window while `Run.mode` is not
 // `none`; there is no navigation during a run.
@@ -276,6 +277,17 @@ export global Run {
         { kind: StepKind.cooldown, end: StepEnd.time, duration-s: 420, speed: 600, incline: 0, state: StepState.upcoming },
     ];
 
+    // The map of the step's route, its pictures, and the size it has on screen.
+    in property <RouteView> route;
+    in property <[MapTile]> route-tiles;
+    callback map-sized(/* width */ int, /* map's height */ int, /* hills' height */ int);
+    // Load the map's pictures, from now on (`Settings.map-pictures`).
+    callback load-map();
+    // The whole route, or the part around the runner.
+    callback toggle-whole-route();
+    // The incline follows the route's hills again after it was set by hand.
+    callback follow-hills();
+
     // Free run started from the Devices page.
     callback start-free-run();
     // Absolute targets (quick buttons) and relative ones (fine +/-), in host units.
@@ -376,121 +388,130 @@ export global Notices {
 
 // Workout list, quick entry and the read-only step view.
 export global Workouts {
+    // The map of the selected workout's route, its pictures, and the size it has on screen.
+    in property <RouteView> route;
+    in property <[MapTile]> route-tiles;
+    callback map-sized(/* width */ int, /* map's height */ int, /* hills' height */ int);
+    // The marked editor row, -1 = none: its part of the route is marked on the map.
+    callback row-lit(int);
+    // Load the map's pictures, from now on (`Settings.map-pictures`).
+    callback load-map();
+
     // Saved workouts first, then the built-in templates while `templates-shown`.
     in property <[WorkoutSummary]> workouts: [
         {
-            id: "w1", name: "Anaerobic intervals", builtin: false, duration-s: 3520, distance-m: 10180, peak-speed: 1670, peak-incline: 10, over-cap: true,
+            id: "w1", name: "Anaerobic intervals", builtin: false, duration-s: 3520, distance-m: 10180, peak-speed: 1670, peak-incline: 10, over-cap: true, over-text: "Speed over limit",
             profile: [
-                { weight: 900, start: 0, speed: 1090, incline: 10, kind: StepKind.warmup },
-                { weight: 40, start: 900, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2, rounds: 10, group-weight: 2020 },
-                { weight: 180, start: 940, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 1120, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 180, start: 1160, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 1340, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 180, start: 1380, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 1560, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 180, start: 1600, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 1780, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 180, start: 1820, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 2000, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 180, start: 2040, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 2220, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 180, start: 2260, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 2440, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 180, start: 2480, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 2660, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 180, start: 2700, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 2880, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 600, start: 2920, speed: 900, keeps-incline: true, kind: StepKind.cooldown, row: 4 },
+                { weight: 900, step-weight: 900, start: 0, speed: 1090, incline: 10, kind: StepKind.warmup },
+                { weight: 40, step-weight: 40, start: 900, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2, rounds: 10, group-weight: 2020 },
+                { weight: 180, step-weight: 180, start: 940, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 1120, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, step-weight: 180, start: 1160, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 1340, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, step-weight: 180, start: 1380, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 1560, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, step-weight: 180, start: 1600, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 1780, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, step-weight: 180, start: 1820, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 2000, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, step-weight: 180, start: 2040, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 2220, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, step-weight: 180, start: 2260, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 2440, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, step-weight: 180, start: 2480, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 2660, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, step-weight: 180, start: 2700, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 2880, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 600, step-weight: 600, start: 2920, speed: 900, keeps-incline: true, kind: StepKind.cooldown, row: 4 },
             ],
         },
         {
             id: "w2", name: "Tuesday tempo", builtin: false, duration-s: 2700, distance-m: 7200, peak-speed: 1300,
             profile: [
-                { weight: 600, start: 0, speed: 1000, keeps-incline: true, kind: StepKind.warmup },
-                { weight: 1500, start: 600, speed: 1300, keeps-incline: true, kind: StepKind.work, row: 1 },
-                { weight: 600, start: 2100, speed: 900, keeps-incline: true, kind: StepKind.cooldown, row: 2 },
+                { weight: 600, step-weight: 600, start: 0, speed: 1000, keeps-incline: true, kind: StepKind.warmup },
+                { weight: 1500, step-weight: 1500, start: 600, speed: 1300, keeps-incline: true, kind: StepKind.work, row: 1 },
+                { weight: 600, step-weight: 600, start: 2100, speed: 900, keeps-incline: true, kind: StepKind.cooldown, row: 2 },
             ],
         },
         {
-            id: "ref", group: "Intervals", description: "Ten 40 s efforts with 3 min of recovery between.", name: "10 × 0:40 @ 3:35", builtin: true, duration-s: 3520, distance-m: 10180, peak-speed: 1670, peak-incline: 10, over-cap: true,
+            id: "ref", group: "Intervals", description: "Ten 40 s efforts with 3 min of recovery between.", name: "10 × 0:40 @ 3:35", builtin: true, duration-s: 3520, distance-m: 10180, peak-speed: 1670, peak-incline: 10, over-cap: true, over-text: "Speed over limit",
             profile: [
-                { weight: 900, start: 0, speed: 1090, incline: 10, kind: StepKind.warmup },
-                { weight: 40, start: 900, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2, rounds: 10, group-weight: 2020 },
-                { weight: 180, start: 940, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 1120, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 180, start: 1160, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 1340, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 180, start: 1380, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 1560, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 180, start: 1600, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 1780, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 180, start: 1820, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 2000, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 180, start: 2040, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 2220, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 180, start: 2260, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 2440, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 180, start: 2480, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 2660, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 180, start: 2700, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 40, start: 2880, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 600, start: 2920, speed: 900, keeps-incline: true, kind: StepKind.cooldown, row: 4 },
+                { weight: 900, step-weight: 900, start: 0, speed: 1090, incline: 10, kind: StepKind.warmup },
+                { weight: 40, step-weight: 40, start: 900, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2, rounds: 10, group-weight: 2020 },
+                { weight: 180, step-weight: 180, start: 940, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 1120, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, step-weight: 180, start: 1160, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 1340, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, step-weight: 180, start: 1380, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 1560, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, step-weight: 180, start: 1600, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 1780, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, step-weight: 180, start: 1820, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 2000, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, step-weight: 180, start: 2040, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 2220, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, step-weight: 180, start: 2260, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 2440, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, step-weight: 180, start: 2480, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 2660, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 180, step-weight: 180, start: 2700, speed: 910, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 40, step-weight: 40, start: 2880, speed: 1670, incline: 10, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 600, step-weight: 600, start: 2920, speed: 900, keeps-incline: true, kind: StepKind.cooldown, row: 4 },
             ],
         },
         {
             id: "dist", group: "Intervals", description: "Five 1 km efforts with 800 m of recovery between.", name: "5 × 1 km / 800 m", builtin: true, duration-s: 0, distance-m: 11370, peak-speed: 1440,
             profile: [
-                { weight: 600, start: 0, speed: 1000, keeps-incline: true, kind: StepKind.warmup },
-                { weight: 250, start: 600, speed: 1440, keeps-incline: true, kind: StepKind.work, row: 2, block: 2, rounds: 5, group-weight: 2306 },
-                { weight: 264, start: 850, speed: 1090, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 250, start: 1114, speed: 1440, keeps-incline: true, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 264, start: 1364, speed: 1090, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 250, start: 1628, speed: 1440, keeps-incline: true, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 264, start: 1878, speed: 1090, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 250, start: 2142, speed: 1440, keeps-incline: true, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 264, start: 2392, speed: 1090, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
-                { weight: 250, start: 2656, speed: 1440, keeps-incline: true, kind: StepKind.work, row: 2, block: 2 },
-                { weight: 600, start: 2906, speed: 900, keeps-incline: true, kind: StepKind.cooldown, row: 4 },
+                { weight: 600, step-weight: 600, start: 0, speed: 1000, keeps-incline: true, kind: StepKind.warmup },
+                { weight: 250, step-weight: 250, start: 600, speed: 1440, keeps-incline: true, kind: StepKind.work, row: 2, block: 2, rounds: 5, group-weight: 2306 },
+                { weight: 264, step-weight: 264, start: 850, speed: 1090, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 250, step-weight: 250, start: 1114, speed: 1440, keeps-incline: true, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 264, step-weight: 264, start: 1364, speed: 1090, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 250, step-weight: 250, start: 1628, speed: 1440, keeps-incline: true, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 264, step-weight: 264, start: 1878, speed: 1090, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 250, step-weight: 250, start: 2142, speed: 1440, keeps-incline: true, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 264, step-weight: 264, start: 2392, speed: 1090, keeps-incline: true, kind: StepKind.recover, row: 3, block: 2 },
+                { weight: 250, step-weight: 250, start: 2656, speed: 1440, keeps-incline: true, kind: StepKind.work, row: 2, block: 2 },
+                { weight: 600, step-weight: 600, start: 2906, speed: 900, keeps-incline: true, kind: StepKind.cooldown, row: 4 },
             ],
         },
         {
             id: "ladder", group: "Intervals", description: "Efforts of 400 to 1200 m and back down.", name: "Ladder 400–1200 m", builtin: true, duration-s: 0, distance-m: 9600, peak-speed: 1500,
             profile: [
-                { weight: 600, start: 0, speed: 1000, keeps-incline: true, kind: StepKind.warmup },
-                { weight: 96, start: 600, speed: 1500, keeps-incline: true, kind: StepKind.work, row: 1 },
-                { weight: 120, start: 696, speed: 900, keeps-incline: true, kind: StepKind.recover, row: 2 },
-                { weight: 199, start: 816, speed: 1450, keeps-incline: true, kind: StepKind.work, row: 3 },
-                { weight: 120, start: 1015, speed: 900, keeps-incline: true, kind: StepKind.recover, row: 4 },
-                { weight: 309, start: 1135, speed: 1400, keeps-incline: true, kind: StepKind.work, row: 5 },
-                { weight: 120, start: 1444, speed: 900, keeps-incline: true, kind: StepKind.recover, row: 6 },
-                { weight: 199, start: 1564, speed: 1450, keeps-incline: true, kind: StepKind.work, row: 7 },
-                { weight: 120, start: 1763, speed: 900, keeps-incline: true, kind: StepKind.recover, row: 8 },
-                { weight: 96, start: 1883, speed: 1500, keeps-incline: true, kind: StepKind.work, row: 9 },
-                { weight: 600, start: 1979, speed: 900, keeps-incline: true, kind: StepKind.cooldown, row: 10 },
+                { weight: 600, step-weight: 600, start: 0, speed: 1000, keeps-incline: true, kind: StepKind.warmup },
+                { weight: 96, step-weight: 96, start: 600, speed: 1500, keeps-incline: true, kind: StepKind.work, row: 1 },
+                { weight: 120, step-weight: 120, start: 696, speed: 900, keeps-incline: true, kind: StepKind.recover, row: 2 },
+                { weight: 199, step-weight: 199, start: 816, speed: 1450, keeps-incline: true, kind: StepKind.work, row: 3 },
+                { weight: 120, step-weight: 120, start: 1015, speed: 900, keeps-incline: true, kind: StepKind.recover, row: 4 },
+                { weight: 309, step-weight: 309, start: 1135, speed: 1400, keeps-incline: true, kind: StepKind.work, row: 5 },
+                { weight: 120, step-weight: 120, start: 1444, speed: 900, keeps-incline: true, kind: StepKind.recover, row: 6 },
+                { weight: 199, step-weight: 199, start: 1564, speed: 1450, keeps-incline: true, kind: StepKind.work, row: 7 },
+                { weight: 120, step-weight: 120, start: 1763, speed: 900, keeps-incline: true, kind: StepKind.recover, row: 8 },
+                { weight: 96, step-weight: 96, start: 1883, speed: 1500, keeps-incline: true, kind: StepKind.work, row: 9 },
+                { weight: 600, step-weight: 600, start: 1979, speed: 900, keeps-incline: true, kind: StepKind.cooldown, row: 10 },
             ],
         },
         {
             id: "pyr", group: "Hills", description: "Easy running up to 8 % and back down.", name: "Hill pyramid", builtin: true, duration-s: 1920, distance-m: 5620, peak-speed: 1100, peak-incline: 80,
             profile: [
-                { weight: 300, start: 0, speed: 800, incline: 10, kind: StepKind.warmup },
-                { weight: 240, start: 300, speed: 1000, incline: 30, kind: StepKind.work, row: 1 },
-                { weight: 240, start: 540, speed: 1100, incline: 50, kind: StepKind.work, row: 2 },
-                { weight: 240, start: 780, speed: 1100, incline: 80, kind: StepKind.work, row: 3 },
-                { weight: 240, start: 1020, speed: 1100, incline: 50, kind: StepKind.work, row: 4 },
-                { weight: 240, start: 1260, speed: 1000, incline: 30, kind: StepKind.recover, row: 5 },
-                { weight: 420, start: 1500, speed: 600, kind: StepKind.cooldown, row: 6 },
+                { weight: 300, step-weight: 300, start: 0, speed: 800, incline: 10, kind: StepKind.warmup },
+                { weight: 240, step-weight: 240, start: 300, speed: 1000, incline: 30, kind: StepKind.work, row: 1 },
+                { weight: 240, step-weight: 240, start: 540, speed: 1100, incline: 50, kind: StepKind.work, row: 2 },
+                { weight: 240, step-weight: 240, start: 780, speed: 1100, incline: 80, kind: StepKind.work, row: 3 },
+                { weight: 240, step-weight: 240, start: 1020, speed: 1100, incline: 50, kind: StepKind.work, row: 4 },
+                { weight: 240, step-weight: 240, start: 1260, speed: 1000, incline: 30, kind: StepKind.recover, row: 5 },
+                { weight: 420, step-weight: 420, start: 1500, speed: 600, kind: StepKind.cooldown, row: 6 },
             ],
         },
         {
-            id: "sprint", group: "Sprints", description: "Short fast efforts with full recovery.", name: "Sprint ladder", builtin: true, duration-s: 1140, distance-m: 3970, peak-speed: 2000, over-cap: true,
+            id: "sprint", group: "Sprints", description: "Short fast efforts with full recovery.", name: "Sprint ladder", builtin: true, duration-s: 1140, distance-m: 3970, peak-speed: 2000, over-cap: true, over-text: "Speed over limit",
             profile: [
-                { weight: 300, start: 0, speed: 900, keeps-incline: true, kind: StepKind.warmup },
-                { weight: 120, start: 300, speed: 1400, keeps-incline: true, kind: StepKind.work, row: 1 },
-                { weight: 120, start: 420, speed: 1600, keeps-incline: true, kind: StepKind.work, row: 2 },
-                { weight: 120, start: 540, speed: 1800, keeps-incline: true, kind: StepKind.work, row: 3 },
-                { weight: 120, start: 660, speed: 2000, keeps-incline: true, kind: StepKind.work, row: 4 },
-                { weight: 360, start: 780, speed: 700, keeps-incline: true, kind: StepKind.cooldown, row: 5 },
+                { weight: 300, step-weight: 300, start: 0, speed: 900, keeps-incline: true, kind: StepKind.warmup },
+                { weight: 120, step-weight: 120, start: 300, speed: 1400, keeps-incline: true, kind: StepKind.work, row: 1 },
+                { weight: 120, step-weight: 120, start: 420, speed: 1600, keeps-incline: true, kind: StepKind.work, row: 2 },
+                { weight: 120, step-weight: 120, start: 540, speed: 1800, keeps-incline: true, kind: StepKind.work, row: 3 },
+                { weight: 120, step-weight: 120, start: 660, speed: 2000, keeps-incline: true, kind: StepKind.work, row: 4 },
+                { weight: 360, step-weight: 360, start: 780, speed: 700, keeps-incline: true, kind: StepKind.cooldown, row: 5 },
             ],
         },
     ];
@@ -510,7 +531,7 @@ export global Workouts {
     in property <[EditorRow]> editor-rows: [
         { kind: EditorRowKind.step, block: 0, step: -1, step-kind: StepKind.warmup, end: StepEnd.time, end-text: "15:00", target: TargetMode.pace, target-text: "5:30", belt-speed: 1090, belt-pace-s: 330, incline-text: "1", can-move-down: true },
         { kind: EditorRowKind.repeat, block: 1, step: -1, repeat-count: 10, skip-last-recovery: true, can-move-up: true, can-move-down: true },
-        { kind: EditorRowKind.step, block: 1, step: 0, in-repeat: true, step-kind: StepKind.work, end: StepEnd.time, end-text: "0:40", target: TargetMode.pace, target-text: "3:35", belt-speed: 1670, belt-pace-s: 216, incline-text: "1", note: "Fast, relaxed arms", can-move-up: true, can-move-down: true, over-cap: true },
+        { kind: EditorRowKind.step, block: 1, step: 0, in-repeat: true, step-kind: StepKind.work, end: StepEnd.time, end-text: "0:40", target: TargetMode.pace, target-text: "3:35", belt-speed: 1670, belt-pace-s: 216, incline-text: "1", note: "Fast, relaxed arms", can-move-up: true, can-move-down: true, over-cap: true, over-text: "Speed over 16.0 km/h", speed-over: true },
         { kind: EditorRowKind.step, block: 1, step: 1, in-repeat: true, step-kind: StepKind.recover, end: StepEnd.time, end-text: "3:00", target: TargetMode.pace, target-text: "6:35", belt-speed: 910, belt-pace-s: 396, incline-text: "", can-move-up: true, can-move-down: true },
         { kind: EditorRowKind.step, block: 2, step: -1, step-kind: StepKind.cooldown, end: StepEnd.time, end-text: "10:00", target: TargetMode.speed, target-text: "9", belt-speed: 900, belt-pace-s: 400, incline-text: "", can-move-up: true },
     ];
@@ -814,6 +835,8 @@ export global Settings {
     // `.zwo` workout files are exported and imported, and the race pace their speeds count
     // in: the race (0 one mile, 1 5 km, 2 10 km, 3 half marathon, 4 marathon) and the pace
     // set for it ("": not set), in `pace-unit`.
+    // The map behind a route is loaded from OpenStreetMap.
+    in property <bool> map-pictures: false;
     in property <bool> zwo-workouts: false;
     in property <int> zwo-race: 2;
     in property <string> zwo-pace: "";
@@ -1157,6 +1180,9 @@ export global WorkoutShare {
     in property <bool> can-confirm: false;
     // The file is a `.zwo` file: its speeds follow the race pace below.
     in property <bool> review-zwo: false;
+    // The file holds recorded runs: the paces to choose from, and the chosen one.
+    in property <[string]> route-paces: [];
+    in property <int> route-pace: 0;
     // The export sheet: which kind of file (only with `Settings.zwo-workouts`).
     in property <bool> format-open: false;
     in property <string> format-title: "";
@@ -1175,6 +1201,7 @@ export global WorkoutShare {
     in property <bool> zwift-pace-error: false;
 
     callback set-zwo(bool);
+    callback choose-route-pace(/* index in `route-paces` */ int);
     callback set-zwift-race(int);
     callback step-zwift-pace(/* steps, plus is slower */ int);
     callback type-zwift-pace(string);

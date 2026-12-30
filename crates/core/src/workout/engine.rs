@@ -44,6 +44,13 @@
 //! of a run, and one that begins while the belt stands, has no speed to go by and asks for the
 //! walking speed. What the user sets during the step holds until the next one, as in every step.
 //!
+//! # Routes
+//!
+//! A step with a [`Route`](super::route::Route) takes its incline from the hills: the desired
+//! incline changes within the step, by the distance covered in it, without a step change and
+//! without its cues. A console override of the incline holds for the rest of the step, or until
+//! "back to plan": the hills never take the deck back by themselves (safety rule 4).
+//!
 //! # Ramp lead
 //!
 //! With a [`RampLead`] configured ([`EngineConfig::ramp_lead`], [`Engine::set_ramp_lead`]; off by
@@ -227,7 +234,8 @@ pub struct StepInfo {
     pub target: Target,
     /// The target resolved to a belt speed.
     pub speed: TargetSpeed,
-    /// Incline of the step; `None` keeps the current one.
+    /// Incline of the step; `None` keeps the current one. On a route, the incline where the
+    /// runner is, or at its start for a step that has not begun.
     pub incline: Option<Incline>,
     /// Round of the repeat group, if any.
     pub repeat: Option<RepeatPosition>,
@@ -315,6 +323,8 @@ pub struct Snapshot {
     pub speed_overridden: bool,
     /// The incline target was overridden on the console; holds until the next step.
     pub incline_overridden: bool,
+    /// Machine-reported distance covered in the current step.
+    pub step_distance: Distance,
     /// The next step's speed, while the engine asks for it ahead of the step (ramp lead).
     pub lead_speed: Option<Speed>,
     /// Steps that have ended.
@@ -661,6 +671,17 @@ impl Engine {
         Ok(())
     }
 
+    /// As [`Self::back_to_plan`], for the incline alone.
+    ///
+    /// # Errors
+    ///
+    /// [`CommandError::WrongPhase`] before the start and after the end.
+    pub fn incline_to_plan(&mut self) -> Result<(), CommandError> {
+        self.expect_active()?;
+        self.progress.incline_overridden = false;
+        Ok(())
+    }
+
     /// Replaces the ramp lead settings: `None` switches the lead off, also one under way. For a
     /// changed ramp rate, speed limit or feature flag. Allowed in every phase.
     ///
@@ -740,7 +761,7 @@ impl Engine {
         };
         Desired {
             speed: self.step_speed(step.target),
-            incline: step.incline,
+            incline: step.incline_at(self.covered()),
         }
     }
 
@@ -766,6 +787,7 @@ impl Engine {
             step_progress: self.step_progress(),
             speed_overridden: self.progress.speed_overridden,
             incline_overridden: self.progress.incline_overridden,
+            step_distance: Distance::from_metres(self.covered()),
             lead_speed: self.lead_speed(),
             steps_done: self.steps_done,
             total_steps: self.plan.total_steps(),
@@ -832,7 +854,11 @@ impl Engine {
             end: step.end,
             target: step.target,
             speed: self.resolve(step.target),
-            incline: step.incline,
+            incline: step.incline_at(if self.current == Some(cursor) {
+                self.covered()
+            } else {
+                0
+            }),
             repeat: self.plan.repeat_position(cursor),
         })
     }

@@ -46,6 +46,17 @@ pub fn cut(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
+/// Text from a file made safe to store: control characters become spaces, cut to `max`
+/// characters.
+#[must_use]
+pub fn clean(text: &str, max: usize) -> String {
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    cut(text.trim(), max).trim_end().to_owned()
+}
+
 // --- formatting ---------------------------------------------------------------------------------
 
 /// "5:00" below an hour, "1:05:00" from an hour on. Sub-second parts are dropped.

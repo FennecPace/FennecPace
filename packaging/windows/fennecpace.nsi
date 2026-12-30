@@ -8,7 +8,7 @@
 ; to <install dir>\voice, where the app looks for it.
 ;
 ; Installs the app and the two command line tools into one directory, adds a Start menu entry
-; for the app, opens workout files (*.fpworkouts, *.zwo) and run files (*.fprun) with the app,
+; for the app, opens workout files (*.fpworkouts, *.zwo, *.gpx) and run files (*.fprun) with the app,
 ; registers an uninstaller and, if the user picks the component, adds the directory to PATH. Always installs for the current user (%LOCALAPPDATA%\Programs\FennecPace): no
 ; administrator rights and no elevation prompt.
 ;
@@ -48,6 +48,8 @@ SetCompressor /SOLID lzma
 !define RunProgId "FennecPace.RunFile"
 !define ZwoExt ".zwo"
 !define ZwoProgId "FennecPace.ZwoFile"
+!define GpxExt ".gpx"
+!define GpxProgId "FennecPace.GpxFile"
 ; SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST): Explorer reads the file types again.
 !define AssocChanged 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 ; The app's updater recognises an installed copy by this file name: keep it.
@@ -167,6 +169,11 @@ Section "${Product}" SectionApp
   ${If} $0 == ""
     WriteRegStr HKCU "${ClassesKey}\${ZwoExt}" "" "${ZwoProgId}"
   ${EndIf}
+  ; A .gpx route belongs to maps and watches: the app is only ever one of "Open with".
+  WriteRegStr HKCU "${ClassesKey}\${GpxProgId}" "" "GPX route"
+  WriteRegStr HKCU "${ClassesKey}\${GpxProgId}\DefaultIcon" "" "$INSTDIR\fennecpace.ico"
+  WriteRegStr HKCU "${ClassesKey}\${GpxProgId}\shell\open\command" "" '"$INSTDIR\fennecpace.exe" "%1"'
+  WriteRegStr HKCU "${ClassesKey}\${GpxExt}\OpenWithProgids" "${GpxProgId}" ""
   System::Call '${AssocChanged}'
 
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
@@ -235,5 +242,9 @@ Section "Uninstall"
     DeleteRegValue HKCU "${ClassesKey}\${ZwoExt}" ""
   ${EndIf}
   DeleteRegKey /ifempty HKCU "${ClassesKey}\${ZwoExt}"
+  DeleteRegKey HKCU "${ClassesKey}\${GpxProgId}"
+  DeleteRegValue HKCU "${ClassesKey}\${GpxExt}\OpenWithProgids" "${GpxProgId}"
+  DeleteRegKey /ifempty HKCU "${ClassesKey}\${GpxExt}\OpenWithProgids"
+  DeleteRegKey /ifempty HKCU "${ClassesKey}\${GpxExt}"
   System::Call '${AssocChanged}'
 SectionEnd

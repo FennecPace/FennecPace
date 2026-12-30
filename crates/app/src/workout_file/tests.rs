@@ -108,7 +108,8 @@ fn one_workout_round_trips_without_its_id() {
         file.workouts,
         [Incoming {
             name: "Hills".to_owned(),
-            blocks: Ok(hills.blocks)
+            blocks: Ok(hills.blocks),
+            paced: None,
         }]
     );
 }
@@ -166,8 +167,8 @@ fn whole_file_failures_say_what_is_wrong() {
         ),
         ("[1, 2]", "this is not a FennecPace workout file"),
         (
-            r#"{"format":"fennecpace-workouts","version":5,"workouts":[]}"#,
-            "the file comes from a newer FennecPace (workout file version 5); update the app first",
+            r#"{"format":"fennecpace-workouts","version":6,"workouts":[]}"#,
+            "the file comes from a newer FennecPace (workout file version 6); update the app first",
         ),
         (
             r#"{"format":"fennecpace-workouts","version":1,"workouts":[]}"#,
@@ -240,7 +241,7 @@ fn the_file_size_is_bounded() {
     std::fs::write(&past, format!("{content} ")).expect("written");
     assert_eq!(
         read(&past).expect_err("past max"),
-        "the file is too big for a workout file (1025 kB; at most 1024 kB)"
+        "the file is too big for a workout file (5 MB; at most 4 MB)"
     );
     let binary = dir.join("binary.fpworkouts");
     std::fs::write(&binary, [0xff, 0xfe, 0x00]).expect("written");
@@ -838,4 +839,15 @@ fn outer_groups_are_bounded_like_repeat_groups_and_go_no_deeper() {
         )])
         .is_err()
     );
+}
+
+#[test]
+fn a_route_makes_a_version_5_file_and_comes_back_whole() {
+    let hill = crate::test_route::on_hill();
+    let written = text(&[&hill]);
+    assert!(written.contains("\"version\": 5,"), "{written}");
+    let file = parse(&written).expect("parsed");
+    assert_eq!(file.workouts[0].blocks, Ok(hill.blocks));
+    let older = written.replace("\"version\": 5,", "\"version\": 4,");
+    assert!(parse(&older).expect("parsed").workouts[0].blocks.is_err());
 }

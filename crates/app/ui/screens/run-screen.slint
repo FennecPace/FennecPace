@@ -30,7 +30,7 @@ import { Format } from "../format.slint";
 import {
     ChartMarker, ChartPoint, CloseConfirm, CommandFailure, ConsoleOverride, HrZone, Lap, LapFlash, LinkLost, LinkState,
     QuickButton, ReconnectConfirm, RunMode, RunPhase, RunStep, SpeedNote, StartConfirm, Targets, Telemetry, Toast,
-    WorkoutProgress, LogStatus,
+    WorkoutProgress, LogStatus, MapTile, RouteView,
 } from "../types.slint";
 import {
     ButtonKind, ButtonSize, Chip, HoldStopButton, IconName, Lead, Numeral, Pager, Panel, RecentNotices, RunChart,
@@ -88,6 +88,8 @@ export component RunScreen inherits Rectangle {
     in property <LapFlash> lap-flash;
     in property <WorkoutProgress> workout;
     in property <[RunStep]> steps;
+    in property <RouteView> route;
+    in property <[MapTile]> route-tiles;
     in property <[ChartPoint]> chart;
     in property <[ChartMarker]> chart-markers;
     // Some chart point has a heart rate: the chart draws its line.
@@ -145,6 +147,10 @@ export component RunScreen inherits Rectangle {
     callback start-belt();
     callback stop();
     callback skip-step();
+    callback map-sized(int, int, int);
+    callback load-map();
+    callback toggle-whole-route();
+    callback follow-hills();
     callback extend-step(int);
     callback add-rep();
     callback set-today-offset(int);
@@ -639,6 +645,12 @@ export component RunScreen inherits Rectangle {
                             steps: root.steps;
                             stale: root.stale;
                             cap-speed: root.cap-speed;
+                            route: root.route;
+                            route-tiles: root.route-tiles;
+                            map-sized(w, m, h) => { root.map-sized(w, m, h); }
+                            load-map => { root.load-map(); }
+                            toggle-whole-route => { root.toggle-whole-route(); }
+                            follow-hills => { root.follow-hills(); }
                         }
 
                         if !root.workout-mode: SectionLabel { scale: root.kc; text: "Laps"; note: "auto + manual"; }
@@ -745,7 +757,9 @@ export component RunScreen inherits Rectangle {
     property <length> phone-full: root.workout-mode ? 760px : 650px + root.quick-rows * (Theme.height-tile + Theme.space-sm);
     property <bool> phone-tight: root.height < root.phone-full;
     property <float> phone-tile-scale: root.phone-tight ? Theme.height-sm / Theme.height-tile : 1;
-    property <bool> phone-one-row: root.height < root.phone-full - root.quick-rows * (Theme.height-tile - Theme.height-sm) - (root.workout-mode ? 0 : 24px);
+    // During a step on a route the map gets the height of the second row of stats.
+    property <bool> phone-one-row: (root.workout-mode && root.route.visible)
+        || root.height < root.phone-full - root.quick-rows * (Theme.height-tile - Theme.height-sm) - (root.workout-mode ? 0 : 24px);
     // A very short window (an old 640 px phone, split screen): the stats go, the controls stay.
     property <bool> phone-no-stats: root.height < (root.workout-mode ? 670px : root.phone-full - 160px);
     property <length> phone-figure: root.phone-no-stats ? 0.5 * Theme.font-hero : root.height < root.phone-full - 110px ? 0.65 * Theme.font-hero
@@ -882,6 +896,12 @@ export component RunScreen inherits Rectangle {
                         steps: root.steps;
                         stale: root.stale;
                         cap-speed: root.cap-speed;
+                        route: root.route;
+                        route-tiles: root.route-tiles;
+                        map-sized(w, m, h) => { root.map-sized(w, m, h); }
+                        load-map => { root.load-map(); }
+                        toggle-whole-route => { root.toggle-whole-route(); }
+                        follow-hills => { root.follow-hills(); }
                         quick-speeds: root.quick-speeds;
                         quick-enabled: root.controls-enabled && root.speed-writable;
                         quick-speed(v) => { root.quick-speed(v); }

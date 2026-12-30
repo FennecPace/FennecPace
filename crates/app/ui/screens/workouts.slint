@@ -21,11 +21,11 @@
 
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
-import { EditorDraft, EditorField, LeavePrompt, EditorRow, EditorRowKind, StepEnd, StepKind, TargetMode, WorkoutSummary } from "../types.slint";
+import { EditorDraft, EditorField, LeavePrompt, EditorRow, EditorRowKind, StepEnd, StepKind, TargetMode, WorkoutSummary, MapTile, RouteView } from "../types.slint";
 import {
     Body, Button, ButtonKind, ButtonSize, CheckBox, Chip, IconName, ListRow, ListRowStyle, Mono, Overline,
     PageHeader, Panel, SheetOverlay, ScrollColumn, SectionLabel, Sheet, Small, StatTile, TextField, Tone,
-    WorkoutProfile, EmptyState, SmallButton, IconButton, ListPane, SheetActions, ConfirmButton, DangerButton,
+    WorkoutProfile, EmptyState, SmallButton, IconButton, ListPane, SheetActions, ConfirmButton, DangerButton, RouteMap,
 } from "../components/kit.slint";
 import { Columns, EditorStatus, EditorText, PasteBox, RowMode, StepRows } from "workouts/editor-line.slint";
 
@@ -76,6 +76,14 @@ export component WorkoutsPage inherits Rectangle {
     callback rename(int, string);
     callback delete(int);
     callback add-step();
+    // The map of the workout's route (`RouteMap`).
+    in property <RouteView> route;
+    in property <[MapTile]> route-tiles;
+    callback map-sized(int, int, int);
+    callback load-map();
+    // The editor row marked in the list and the chart (-1 = none): its part of the route is
+    // marked on the map.
+    callback row-lit(int);
     callback add-repeat();
     callback add-step-to-repeat(int);
     callback add-repeat-to-repeat(int);
@@ -124,6 +132,11 @@ export component WorkoutsPage inherits Rectangle {
     property <int> active-row: -1;
     property <int> hover-row: -1;
     property <int> lit-row: root.hover-row >= 0 ? root.hover-row : root.active-row;
+    // Counted up to scroll the list to `active-row`.
+    property <int> reveals;
+    changed lit-row => { root.row-lit(root.lit-row); }
+    changed selected-index => { root.active-row = -1; }
+
     // The host keeps saved workouts first and templates after them.
     property <bool> has-saved: root.workouts.length > 0 && !root.workouts[0].builtin;
     property <bool> has-selection: root.selected-index >= 0 && root.selected-index < root.workouts.length;
@@ -159,6 +172,10 @@ export component WorkoutsPage inherits Rectangle {
 
     // Status line: what blocks Start, that steps above the cap are held there, or that all is
     // fine.
+    property <bool> route-only: root.route.visible && root.selected-peak-speed == 0;
+    // Height of the chart on wide pages: with a map beside it both are taller.
+    property <length> top-height: root.route.visible
+        ? max(root.chart-height, clamp(root.height * 0.34, 180px, 420px * Theme.zoom)) : root.chart-height;
     property <bool> over-cap: !root.selected-within-limits && root.cap-message != "";
     property <Tone> status-tone: root.save-error != "" || root.name-error != "" || (!root.over-cap && !root.can-start) ? Tone.danger
         : root.over-cap ? Tone.warning : Tone.ok;
@@ -405,7 +422,7 @@ export component WorkoutsPage inherits Rectangle {
                                 // A template says what the session is, in one line.
                                 detail: w.description;
                                 tag: !root.selecting && i == root.selected-index && (root.dirty || root.draft.pending) ? (root.selected-new ? "New, unsaved" : "Unsaved")
-                                    : w.over-cap ? "Over limit" : "";
+                                    : w.over-text;
                                 clicked => {
                                     if (root.selecting) {
                                         root.toggle(i);
@@ -595,26 +612,55 @@ export component WorkoutsPage inherits Rectangle {
                 }
             }
 
-            Panel {
+            // The chart, and beside it the map of a workout on a route. Without any speed the
+            // chart has nothing to show that the map does not, and the map has the row.
+            HorizontalLayout {
+                spacing: Theme.gap;
                 vertical-stretch: 0;
-                title: "Profile";
-                note: root.tiles ? "height: target speed" + (root.cap-speed > 0 && root.cap-speed <= root.current.peak-speed * 1.15 ? " · dashed: your limit" : "")
-                    : EditorText.totals(root.selected-duration-s, root.selected-distance-m, root.selected-peak-speed);
-                inner-spacing: Theme.space-sm;
 
-                WorkoutProfile {
-                    height: root.chart-height;
-                    detailed: true;
-                    bars: root.current.profile;
-                    peak: root.current.peak-speed;
-                    peak-incline: root.current.peak-incline;
-                    low-incline: root.current.low-incline;
-                    cap-speed: root.cap-speed;
-                    duration-s: root.selected-duration-s;
-                    highlight: root.lit-row;
-                    highlight-block: root.lit-block;
-                    changed hover-row => {
-                        root.hover-row = self.hover-row;
+                if !root.route-only: Panel {
+                    horizontal-stretch: 1;
+                    min-width: 0;
+                    preferred-width: 0;
+                    title: "Profile";
+                    note: root.tiles ? "height: target speed" + (root.cap-speed > 0 && root.cap-speed <= root.current.peak-speed * 1.15 ? " · dashed: your limit" : "")
+                        : EditorText.totals(root.selected-duration-s, root.selected-distance-m, root.selected-peak-speed);
+                    inner-spacing: Theme.space-sm;
+
+                    WorkoutProfile {
+                        height: root.top-height;
+                        detailed: true;
+                        bars: root.current.profile;
+                        peak: root.current.peak-speed;
+                        peak-incline: root.current.peak-incline;
+                        low-incline: root.current.low-incline;
+                        cap-speed: root.cap-speed;
+                        duration-s: root.selected-duration-s;
+                        highlight: root.lit-row;
+                        highlight-block: root.lit-block;
+                        picked(row) => {
+                            root.active-row = row;
+                            root.reveals += 1;
+                        }
+                        changed hover-row => {
+                            root.hover-row = self.hover-row;
+                        }
+                    }
+                }
+
+                if root.route.visible: Panel {
+                    horizontal-stretch: 1;
+                    min-width: 0;
+                    preferred-width: 0;
+                    title: "Route";
+                    inner-spacing: Theme.space-sm;
+
+                    RouteMap {
+                        height: root.top-height;
+                        route: root.route;
+                        tiles: root.route-tiles;
+                        sized(w, m, h) => { root.map-sized(w, m, h); }
+                        load-map => { root.load-map(); }
                     }
                 }
             }
@@ -646,7 +692,7 @@ export component WorkoutsPage inherits Rectangle {
                 }
 
                 StatTile {
-                    value: "\{root.current.profile.length}";
+                    value: "\{root.current.steps}";
                     unit: "steps";
                 }
             }
@@ -752,7 +798,7 @@ export component WorkoutsPage inherits Rectangle {
                         }
                     }
 
-                    ScrollColumn {
+                    steps-column := ScrollColumn {
                         vertical-stretch: 1;
                         preferred-height: min(self.content-height, root.height * 0.45);
                         inner-spacing: 0;
@@ -777,6 +823,8 @@ export component WorkoutsPage inherits Rectangle {
                             move(b, s, d) => { root.flush(); root.move(b, s, d); }
                             remove(b, s) => { root.flush(); root.remove(b, s); }
                             focused(i) => { root.active-row = i; }
+                            reveals: root.reveals;
+                            revealed(y) => { steps-column.show(y); }
                         }
 
                         // Shorthand after the steps (beside the table when there is room).
@@ -976,7 +1024,7 @@ export component WorkoutsPage inherits Rectangle {
                 }
             }
 
-            ScrollColumn {
+            editor-column := ScrollColumn {
                 vertical-stretch: 1;
                 min-height: 0;
                 inner-spacing: Theme.gap;
@@ -994,7 +1042,7 @@ export component WorkoutsPage inherits Rectangle {
                 }
 
                 // Tap the header to fold the chart to its one-line summary (stored).
-                Panel {
+                if !root.route-only: Panel {
                     title: "Profile";
                     note: EditorText.totals-short(root.selected-duration-s, root.selected-peak-speed);
                     inner-spacing: Theme.space-sm;
@@ -1015,9 +1063,48 @@ export component WorkoutsPage inherits Rectangle {
                         duration-s: root.selected-duration-s;
                         highlight: root.lit-row;
                         highlight-block: root.lit-block;
+                        picked(row) => { root.active-row = row; }
                         changed hover-row => {
                             root.hover-row = self.hover-row;
                         }
+                    }
+
+                    // The marked step in words. The list is further down, under the map, so
+                    // it is only scrolled to when asked.
+                    if !root.profile-collapsed && root.rows.length > 1: HorizontalLayout {
+                        height: Theme.height-sm;
+                        spacing: Theme.space-sm;
+
+                        Small {
+                            horizontal-stretch: 1;
+                            min-width: 0;
+                            preferred-width: 0;
+                            text: root.lit-row >= 0 && root.lit-row < root.rows.length
+                                ? EditorText.line(root.rows[root.lit-row]) : "Tap a part to see its step.";
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+
+                        SmallButton {
+                            text: "Go to step";
+                            enabled: root.active-row >= 0 && root.active-row < root.rows.length;
+                            clicked => { root.reveals += 1; }
+                        }
+                    }
+                }
+
+                if root.route.visible: Panel {
+                    title: "Route";
+                    inner-spacing: Theme.space-sm;
+
+                    RouteMap {
+                        height: 280px;
+                        route: root.route;
+                        tiles: root.route-tiles;
+                        sized(w, m, h) => { root.map-sized(w, m, h); }
+                        load-map => { root.load-map(); }
                     }
                 }
 
@@ -1084,6 +1171,8 @@ export component WorkoutsPage inherits Rectangle {
                         move(b, s, d) => { root.flush(); root.move(b, s, d); }
                         remove(b, s) => { root.flush(); root.remove(b, s); }
                         focused(i) => { root.active-row = i; }
+                        reveals: root.reveals;
+                        revealed(y) => { editor-column.show(y); }
                     }
                 }
 

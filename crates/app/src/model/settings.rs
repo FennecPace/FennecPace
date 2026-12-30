@@ -202,6 +202,10 @@ pub struct Settings {
     /// switches it on. This, the race and the paces stay on this device: the transfer codes do not carry
     /// them.
     pub zwo_workouts: bool,
+    /// The map behind a route is loaded from OpenStreetMap, which then sees which area is shown
+    /// ([`super::map`]). Off until the user asks for it; stays on this device, like the ones
+    /// above.
+    pub map_pictures: bool,
     /// The race of the runner's Zwift profile whose pace those files count in.
     pub zwo_race: Race,
     /// The runner's race paces. Up to 0.4.1 the key was `zwo-pace` and held the 10 km pace. Boxed as
@@ -269,6 +273,7 @@ impl Default for Settings {
             hr_zones: HrZones::default(),
             pace_zones: Box::default(),
             zwo_workouts: false,
+            map_pictures: false,
             zwo_race: Race::default(),
             zwo_paces: Box::default(),
             record_logs: false,
@@ -477,6 +482,7 @@ impl Settings {
             SettingKey::RampLead => self.ramp_lead = on,
             SettingKey::ExportFitOnFinish => self.export_fit_on_finish = on,
             SettingKey::ZwoWorkouts => self.zwo_workouts = on,
+            SettingKey::MapPictures => self.map_pictures = on,
         }
     }
 

@@ -74,6 +74,7 @@ pub mod journal;
 mod link;
 pub mod local_time;
 mod machine;
+pub mod map;
 mod miles;
 mod pace_intent;
 pub mod pace_zones;
@@ -246,6 +247,8 @@ pub struct App {
     transfer: transfer::PhoneTransfer,
     /// Workout files of the library.
     share: workout_share::WorkoutShare,
+    /// The maps of routes: see [`map`].
+    maps: map::Maps,
     out: Vec<Command>,
     /// Notes for the session log. Written to, never read back: see [`journal`].
     journal: Journal,
@@ -344,6 +347,7 @@ impl App {
             data: data::DataTransfer::new(Some(crate::backup::pick::DIALOG_HINT.to_owned())),
             transfer: transfer::PhoneTransfer::default(),
             share: workout_share::WorkoutShare::default(),
+            maps: map::Maps::default(),
             out: Vec::new(),
             journal: Journal::default(),
             debug_export: DebugExport::default(),
@@ -630,8 +634,10 @@ impl App {
             Input::FootPodHint(hint) => self.foot_pod_hint(hint),
             Input::Update(report) => self.update_report(report),
             Input::Voice(report) => self.voice_report(report),
+            Input::Tile(report) => self.tile_loaded(report),
         }
         self.settle();
+        self.want_tiles();
         std::mem::take(&mut self.out)
     }
 
@@ -960,6 +966,7 @@ impl App {
             }
             UiIntent::RequestIncline(value) => {
                 if self.can_request() {
+                    self.hold_incline();
                     self.intent_to_belt(Intent::SetIncline(incline_of(i64::from(value))));
                 }
             }
@@ -967,6 +974,7 @@ impl App {
                 if self.can_request() {
                     let base = self.incline_step_base().map_or(0, Incline::deci_percent);
                     let next = i64::from(base).saturating_add(i64::from(delta));
+                    self.hold_incline();
                     self.intent_to_belt(Intent::SetIncline(incline_of(next)));
                 }
             }
@@ -1057,6 +1065,8 @@ impl App {
                     w.sent_incline = None;
                 }
             }
+            UiIntent::FollowHills => self.follow_hills(),
+            UiIntent::Map(intent) => self.map_intent(intent),
             UiIntent::RetryLink => self.retry_now(),
             UiIntent::EndRunAndSave => {
                 // Offered on the link-lost banner: the belt cannot be reached from here.

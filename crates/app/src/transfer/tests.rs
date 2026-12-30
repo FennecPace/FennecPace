@@ -48,6 +48,7 @@ fn step(kind: StepKind, secs: u64, centi_kmh: u64, incline: Option<u64>) -> Step
         )),
         incline: incline.map(|i| Incline::from_deci_percent(i16::try_from(i).expect("small"))),
         note: None,
+        route: None,
     }
 }
 
@@ -448,6 +449,19 @@ fn settings_workouts_and_zones_round_trip_and_device_settings_stay_home() {
 }
 
 #[test]
+fn a_route_round_trips_in_both_kinds_of_set() {
+    let workouts = vec![crate::test_route::on_hill()];
+    let bytes = codec::encode(&Settings::default(), &workouts);
+    let (_, read) = codec::decode_everything(&bytes).expect("readable");
+    assert_eq!(read, workouts);
+    let Ok(codec::DataSet::Workouts(read)) = codec::decode(&codec::encode_workouts(&workouts))
+    else {
+        panic!("a set of workouts");
+    };
+    assert_eq!(read[0].1, workouts[0].blocks);
+}
+
+#[test]
 fn an_outer_group_round_trips_in_both_kinds_of_set() {
     let workouts = vec![Workout {
         id: WorkoutId::from_u128(0x200),
@@ -541,6 +555,7 @@ mod layout {
             // Not carried.
             gentle_stop_speed: defaults.gentle_stop_speed,
             zwo_workouts: defaults.zwo_workouts,
+            map_pictures: defaults.map_pictures,
             zwo_race: defaults.zwo_race,
             zwo_paces: defaults.zwo_paces,
             export_fit_on_finish: !defaults.export_fit_on_finish,
@@ -612,6 +627,7 @@ mod layout {
                 incline: (i % 3 != 0)
                     .then(|| Incline::from_deci_percent(i16::try_from(i).expect("small") * 7 - 40)),
                 note: (i % 4 == 1).then(|| format!("note «{i}»")),
+                route: None,
             });
         }
         let (first, rest) = steps.split_at(3);
@@ -847,7 +863,10 @@ mod layout {
             broken(&workout(&[1, 0x05 | 3 << 3, 0])),
             "an unknown step kind"
         );
-        assert_eq!(broken(&workout(&[1, 3 << 3, 7])), "an unknown target");
+        assert_eq!(broken(&workout(&[1, 3 << 3, 8])), "an unknown target");
+        // A route: its text missing, and one that is not a route.
+        assert_eq!(broken(&workout(&[1, 3 << 3, 7])), "it ends too early");
+        assert!(codec::decode_everything(&workout(&[1, 3 << 3, 7, 1, b'x', 5])).is_err());
         assert_eq!(
             broken(&workout(&[1, 3 << 3, 16, 0])),
             "a pace zone step without a speed"

@@ -15,8 +15,10 @@
 
 use std::fmt;
 use std::num::NonZeroU16;
+use std::sync::Arc;
 use std::time::Duration;
 
+use super::route::Route;
 use super::zones::ZoneRef;
 use crate::units::{Distance, Incline, Pace, Speed};
 
@@ -107,10 +109,15 @@ pub struct Step {
     pub end: StepEnd,
     /// Speed or pace the step asks for.
     pub target: Target,
-    /// Incline for the step. `None` keeps the current incline.
+    /// Incline for the step. `None` keeps the current incline, or follows the hills of the
+    /// route if the step has one.
     pub incline: Option<Incline>,
     /// Free text shown during the step.
     pub note: Option<String>,
+    /// The route the step is run on, from its start. Its length is only the step's first
+    /// length: a step that ends earlier leaves the route there, one that goes on stays at the
+    /// incline of the route's end.
+    pub route: Option<Arc<Route>>,
 }
 
 /// Role of a step. Used for display, cues, and *skip last recovery*.
@@ -198,6 +205,77 @@ impl Step {
             target,
             incline: None,
             note: None,
+            route: None,
+        }
+    }
+
+    /// A step over the whole of `route`, at the speed the runner sets.
+    #[must_use]
+    pub fn on_route(route: Route) -> Self {
+        let end = StepEnd::Distance(route.length());
+        Self {
+            route: Some(Arc::new(route)),
+            ..Self::new(StepKind::Work, end, Target::Keep)
+        }
+    }
+
+    /// The incline the step asks for `metres` after its start: its own, else its route's there.
+    #[must_use]
+    pub fn incline_at(&self, metres: u32) -> Option<Incline> {
+        self.incline
+            .or_else(|| self.route.as_ref()?.incline_at(metres))
+    }
+
+    /// The step's route has hills and the step follows them.
+    #[must_use]
+    pub fn follows_hills(&self) -> bool {
+        self.incline.is_none() && self.route.as_ref().is_some_and(|r| r.has_heights())
+    }
+
+    /// The step as steps of one incline each, for what cannot carry a route: one per slope up
+    /// to the step's distance, the note on the first. Just the step without its route if it
+    /// does not follow hills or does not end by distance.
+    #[must_use]
+    pub fn by_slopes(&self) -> Vec<Self> {
+        let plain = Self {
+            route: None,
+            incline: self.incline_at(0),
+            ..self.clone()
+        };
+        let (Some(route), StepEnd::Distance(length), true) =
+            (&self.route, self.end, self.follows_hills())
+        else {
+            return vec![plain];
+        };
+        let slopes: Vec<_> = route
+            .slopes()
+            .iter()
+            .filter(|s| s.from < length.metres())
+            .collect();
+        let ends = slopes
+            .iter()
+            .skip(1)
+            .map(|s| s.from)
+            .chain([length.metres()]);
+        slopes
+            .iter()
+            .zip(ends)
+            .map(|(slope, end)| Self {
+                end: StepEnd::Distance(Distance::from_metres(end - slope.from)),
+                incline: Some(slope.incline),
+                note: self.note.clone().filter(|_| slope.from == 0),
+                ..plain.clone()
+            })
+            .collect()
+    }
+
+    /// The steepest climb and the steepest descent the step asks for, 0 where there is none.
+    #[must_use]
+    pub fn incline_range(&self) -> (Incline, Incline) {
+        match (self.incline, &self.route) {
+            (Some(incline), _) => (incline.max(Incline::ZERO), incline.min(Incline::ZERO)),
+            (None, Some(route)) => route.incline_range(),
+            (None, None) => (Incline::ZERO, Incline::ZERO),
         }
     }
 

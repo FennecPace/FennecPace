@@ -8,6 +8,9 @@
 //!     cargo test -p fennecpace --test screenshots -- --ignored --nocapture
 //! ```
 //!
+//! `FENNECPACE_PICTURES=route` takes only those of a route (half a minute). Their map is loaded
+//! from OpenStreetMap, as a user's would be.
+//!
 //! The text is drawn in the system's sans-serif font; phones use Roboto.
 
 #![expect(
@@ -26,7 +29,9 @@ use fennecpace::ui::{
     AppWindow, Check, CheckStage, Connection, Device, DeviceKind, DeviceStatus, LinkState, Nav,
     Notices, Page, Run, RunMode, SafetyNotice, Settings, SimConsole, Workouts,
 };
-use fennecpace::{Options, attach};
+use fennecpace::{Options, attach, persist};
+use fennecpace_core::workout::model::{Workout, WorkoutId};
+use i_slint_backend_testing::ElementHandle;
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
@@ -189,6 +194,127 @@ fn write_png(path: &Path, size: PhysicalSize, pixels: &[PremultipliedRgbaColor])
     std::fs::write(path, out).expect("write png");
 }
 
+/// A run around a city park with hills, as a file from a watch.
+fn park_loop() -> String {
+    use std::fmt::Write as _;
+    const CORNERS: [(f64, f64); 17] = [
+        (40.7681, -73.9808),
+        (40.7663, -73.9768),
+        (40.7668, -73.9733),
+        (40.7700, -73.9712),
+        (40.7740, -73.9680),
+        (40.7790, -73.9648),
+        (40.7850, -73.9597),
+        (40.7900, -73.9558),
+        (40.7950, -73.9524),
+        (40.7982, -73.9528),
+        (40.7992, -73.9560),
+        (40.7978, -73.9596),
+        (40.7930, -73.9620),
+        (40.7880, -73.9665),
+        (40.7820, -73.9705),
+        (40.7760, -73.9745),
+        (40.7715, -73.9780),
+    ];
+    let mut out = "<gpx><trk><name>Park loop</name><trkseg>".to_owned();
+    for i in 0..=340_usize {
+        let (leg, share) = (i / 20, (i % 20) as f64 / 20.0);
+        let (a, b) = (CORNERS[leg % 17], CORNERS[(leg + 1) % 17]);
+        let at = i as f64 / 340.0 * std::f64::consts::TAU;
+        let height = 30.0 + 9.0 * (at * 3.0).sin() + 12.0 * at.sin();
+        let _ = write!(
+            out,
+            "<trkpt lat=\"{}\" lon=\"{}\"><ele>{height}</ele>\
+             <time>2026-01-01T09:{:02}:{:02}Z</time></trkpt>",
+            a.0 + (b.0 - a.0) * share,
+            a.1 + (b.1 - a.1) * share,
+            i * 8 / 60,
+            i * 8 % 60,
+        );
+    }
+    out + "</trkseg></trk></gpx>"
+}
+
+/// A workout on a route: in the editor and during the run.
+fn pictures_of_a_route(camera: &Camera) {
+    let app = &camera.app;
+    let (run, workouts) = (app.global::<Run>(), app.global::<Workouts>());
+    app.global::<Nav>().set_page(Page::Workouts);
+    workouts.invoke_select(0);
+    camera.until("the route", |w| w.global::<Workouts>().get_route().visible);
+    camera.size(DESKTOP);
+    camera.take("route-desktop-line", DESKTOP);
+    workouts.invoke_load_map();
+    camera.run(Duration::from_secs(6));
+    camera.take("route-desktop", DESKTOP);
+    app.global::<Nav>().set_workout_editor(true);
+    camera.size(PHONE);
+    camera.run(Duration::from_secs(3));
+    camera.take("route", PHONE);
+    workouts.invoke_select(1);
+    let long = (PHONE.0, 2 * PHONE.1, PHONE.2);
+    camera.size(long);
+    camera.run(Duration::from_secs(1));
+    // A tap on the second step in the profile marks it there, on the map and in the list.
+    let position = slint::LogicalPosition::new(110.0, 400.0);
+    let button = slint::platform::PointerEventButton::Left;
+    for event in [
+        WindowEvent::PointerMoved { position },
+        WindowEvent::PointerPressed { position, button },
+        WindowEvent::PointerReleased { position, button },
+    ] {
+        app.window().dispatch_event(event);
+        camera.run(Duration::from_millis(300));
+    }
+    camera.take("route-per-km", long);
+    // "Go to step" brings it to the top of the page.
+    let go = ElementHandle::find_by_accessible_label(app, "Go to step")
+        .next()
+        .expect("the button");
+    go.invoke_accessible_default_action();
+    camera.run(Duration::from_secs(1));
+    camera.take("route-per-km-step", long);
+    camera.size(DESKTOP);
+    camera.run(Duration::from_secs(4));
+    // There the list scrolls to the step by itself.
+    let position = slint::LogicalPosition::new(890.0, 370.0);
+    for event in [
+        WindowEvent::PointerMoved { position },
+        WindowEvent::PointerPressed { position, button },
+        WindowEvent::PointerReleased { position, button },
+    ] {
+        app.window().dispatch_event(event);
+        camera.run(Duration::from_millis(300));
+    }
+    camera.take("route-per-km-desktop", DESKTOP);
+    workouts.invoke_select(0);
+    camera.size(PHONE);
+    camera.run(Duration::from_secs(1));
+    workouts.invoke_start_selected();
+    camera.until("the start question", |w| {
+        w.global::<Notices>().get_start_confirm().visible
+    });
+    camera.take("route-start", PHONE);
+    app.global::<Notices>().invoke_confirm_start();
+    camera.until("the workout", |w| {
+        w.global::<Run>().get_mode() == RunMode::Workout
+    });
+    run.invoke_start_belt();
+    camera.until("the belt", |w| w.global::<SimConsole>().get_running());
+    run.invoke_request_speed(1100);
+    camera.run(Duration::from_secs(20));
+    camera.take("route-run", PHONE);
+    camera.size(DESKTOP);
+    camera.run(Duration::from_secs(4));
+    camera.take("route-run-desktop", DESKTOP);
+    run.invoke_toggle_whole_route();
+    run.invoke_request_incline(10);
+    camera.run(Duration::from_secs(4));
+    camera.take("route-run-whole", DESKTOP);
+    end_run(camera);
+    run.invoke_finish_run();
+}
+
 /// Stops the run and closes its summary.
 fn end_run(camera: &Camera) {
     camera.app.global::<Run>().invoke_stop();
@@ -214,12 +340,28 @@ fn pictures_of_the_help_page() {
         events: events.clone(),
     }))
     .expect("platform");
+    let only_route = std::env::var_os("FENNECPACE_PICTURES").is_some_and(|v| v == "route");
+    let home = std::env::temp_dir().join(format!("fennecpace-pictures-{}", std::process::id()));
+    if only_route {
+        let route = fennecpace::gpx::parse(&park_loop(), "park").expect("a route");
+        let run = route.workouts.into_iter().next().expect("a track");
+        let workout = |id, name: &str, blocks| Workout {
+            id: WorkoutId::from_u128(id),
+            name: name.to_owned(),
+            blocks,
+        };
+        let workouts = [
+            workout(1, &run.name, run.blocks.expect("steps")),
+            workout(2, "Park loop per km", run.paced.expect("times").by_piece),
+        ];
+        persist::workouts::save(&home.join("workouts.json"), &workouts).expect("saved");
+    }
     let app = AppWindow::new().expect("window");
     let controller = attach(
         &app,
         Options {
-            // In memory: a fresh install, so the safety notice shows first.
-            settings_path: None,
+            // A fresh install, so the safety notice shows first.
+            settings_path: Some(home.join("settings.json")),
             features: Some("simulated-treadmill".to_owned()),
             exporter: None,
             import_from: None,
@@ -242,6 +384,7 @@ fn pictures_of_the_help_page() {
     let nav = app.global::<Nav>();
     let run = app.global::<Run>();
     let check = app.global::<Check>();
+    let connection = app.global::<Connection>();
 
     camera.size(PHONE);
     camera.until("the safety notice", |w| {
@@ -253,11 +396,26 @@ fn pictures_of_the_help_page() {
         !w.global::<SafetyNotice>().get_shown()
     });
 
+    if only_route {
+        connection.invoke_connect_simulator();
+        camera.until("control of the treadmill", |w| {
+            w.global::<Connection>().get_link() == LinkState::InControl
+                && w.global::<Connection>().get_capabilities().known
+        });
+        pictures_of_a_route(&camera);
+        controller.shut_down();
+        return;
+    }
+
     // Settings.
     nav.set_page(Page::Settings);
-    for (tab, name) in [(3, "settings-treadmill"), (4, "settings-data")] {
+    // Data is higher than the phone, so its last row, Export debug info, is in the picture.
+    for (tab, name, height) in [
+        (3, "settings-treadmill", PHONE.1),
+        (4, "settings-data", 1090),
+    ] {
         app.global::<Settings>().set_page_tab(tab);
-        camera.take(name, PHONE);
+        camera.take(name, (PHONE.0, height, PHONE.2));
     }
     app.global::<Settings>().set_page_tab(5);
     app.global::<Settings>().set_developer_open(true);
@@ -272,7 +430,6 @@ fn pictures_of_the_help_page() {
     // Devices and the check.
     nav.set_page(Page::Devices);
     // As after a scan beside a treadmill.
-    let connection = app.global::<Connection>();
     let found = connection.get_devices();
     connection.set_simulator_enabled(false);
     connection.set_devices(ModelRc::new(VecModel::from(vec![Device {

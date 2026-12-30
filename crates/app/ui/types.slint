@@ -351,6 +351,7 @@ export struct ProfileBar {
     outer-rounds: int,        // first bar of an outer group: its round count; else 0
     outer-weight: int,        // first bar of an outer group: the weights of its bars together
     levels: int,              // first bar of the profile: bracket rows it needs (0, 1 or 2)
+    step-weight: int,         // first bar of each step: the weights of the step's bars together; else 0
 }
 
 export struct WorkoutSummary {
@@ -363,7 +364,9 @@ export struct WorkoutSummary {
     peak-incline: int,        // 0.1 %, 0 or more
     low-incline: int,         // 0.1 %, 0 or less
     over-cap: bool,
+    over-text: string,        // what is over: "Incline over limit"; "" = nothing
     profile: [ProfileBar],
+    steps: int,               // as run, rounds counted
     group: string,            // a template's group, "Intervals"; "" for a saved workout
     description: string,      // a template's one line; "" for a saved workout
 }
@@ -394,6 +397,8 @@ export struct EditorRow {
     belt-speed: int,          // what the belt will run, 0.01 km/h, after snapping; 0 = keep
     belt-pace-s: int,         // the pace that belt speed really gives, s/km; 0 = none
     incline-text: string,     // "2.5"; "" = keep the incline
+    hills: bool,              // on a route with hills: "" follows them
+    hills-text: string,       // their inclines: "-3 to 12"; "" without hills
     note: string,
     repeat-count: int,        // repeat header only
     skip-last-recovery: bool, // repeat header only
@@ -401,6 +406,9 @@ export struct EditorRow {
     can-move-down: bool,
     error: string,            // validation or last edit problem of this row; "" = fine
     over-cap: bool,           // the step asks for more than the user's caps
+    over-text: string,        // which and where the cap is: "Incline over 10 %"; "" = none
+    speed-over: bool,
+    incline-over: bool,
     zone-index: int,          // target == zone: the zone's place in `Workouts.zone-names`; -1 = none
     zone-removed: bool,       // target == zone and the zone no longer exists: runs at its last speed
 }
@@ -512,6 +520,8 @@ export struct ReplayStep {
     speed: int,               // target, 0.01 km/h; 0 = keeps the speed
     left-s: int,              // until the step ended in the recording
     done: int,                // share of the step that is over, 0 to 1000
+    bar: int,                 // the bar of the plan's chart it is in (a hilly step has many)
+    bar-done: int,            // share of that bar that is over, 0 to 1000
 }
 
 // The replay of the selected run: a recorded run played back on its chart.
@@ -557,6 +567,7 @@ export enum SettingOption {
     ramp-lead,
     export-fit-on-finish,
     zwo-workouts,
+    map-pictures,
 }
 
 // One voice cue category in Settings ("Next step", "Changes on the treadmill", ...): what is
@@ -711,4 +722,44 @@ export struct ImportFileRow {
     name: string,
     // "Wed 9 Dec 14:05 · 2.3 MB"
     detail: string,
+}
+
+// One picture of the map behind a route, in pixels of the map.
+export struct MapTile {
+    left: int,
+    top: int,
+    width: int,
+    height: int,
+    picture: image,
+}
+
+// A place on the map, pixels.
+export struct MapSpot {
+    x: int,
+    y: int,
+}
+
+// The map of a route and its hills (`RouteMap`), laid out by the host for the size the map
+// reported. Its pictures come in a property of their own, so they are not set again with every
+// step of the runner.
+export struct RouteView {
+    visible: bool,            // the step or workout has a route
+    line: string,             // path commands of the route
+    done: string,             // path commands of the part behind the runner
+    part: string,             // path commands of the marked step's part; "" = none
+    hills-part: MapSpot,      // that part in the hills, pixels: from x to y
+    start: MapSpot,
+    end: MapSpot,
+    on-way: bool,             // a run: `here` is the runner
+    here: MapSpot,
+    here-m: int,
+    length-m: int,
+    climb-m: int,
+    has-hills: bool,          // the route knows its heights
+    hills: string,            // path commands of the hills, a filled shape
+    hills-here: int,          // the runner's place in them, pixels from the left
+    whole: bool,              // the whole route is shown, not the part around the runner
+    can-load: bool,           // the map's pictures are off: offer to load them
+    held: bool,               // the incline was set by hand and does not follow the hills
+    note: string,             // why there is no map
 }

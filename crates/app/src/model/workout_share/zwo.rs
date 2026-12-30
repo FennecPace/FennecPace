@@ -335,7 +335,11 @@ impl ZwoReview {
             self.file.name.clone()
         };
         WorkoutFile {
-            workouts: vec![Incoming { name, blocks }],
+            workouts: vec![Incoming {
+                name,
+                blocks,
+                paced: None,
+            }],
         }
     }
 }

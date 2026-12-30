@@ -1,4 +1,4 @@
-For the FennecPace app on Android, Linux and Windows. Last changed: 23 December 2026.
+For the FennecPace app on Android, Linux and Windows. Last changed: 30 December 2026.
 
 FennecPace has no account, no ads, no analytics and no server of its own. Your runs, workouts
 and heart rate stay on your device. We never receive them unless you send them to us yourself.
@@ -6,8 +6,8 @@ and heart rate stay on your device. We never receive them unless you send them t
 WHAT THE APP STORES ON YOUR DEVICE
 ----------------------------------
 Your settings, your workouts, your saved treadmills and sensors, and your runs: time, speed,
-distance, incline, and heart rate if you use a sensor or your treadmill sends it. If you switch
-on the session log, it also records the Bluetooth messages of a session. On Android all of this
+distance, incline, and heart rate if you use a sensor or your treadmill sends it. A workout
+made from a GPX file holds its route, so where it starts and ends. If you switch on the session log, it also records the Bluetooth messages of a session. On Android all of this
 is in the app's private storage.
 
 WHAT GOES ONLINE
@@ -17,15 +17,20 @@ WHAT GOES ONLINE
 - Updates: the app asks GitHub (github.com) for new releases and downloads an update when you
 tap it. You can switch the check off in Settings. The version from Google Play does not do
 this: Google Play updates it.
+- Maps: once you tap "Load map" on a route, the app gets the pictures of the map around it from
+OpenStreetMap (openstreetmap.org), which can tell from them roughly where the route is. They
+are kept on your device and asked for again after 30 days. You can switch the map off in
+Settings, Data.
 
 These services see your IP address and the version of the app, as with any download. They get
-none of your runs, workouts or heart rate. The connections are encrypted. The link to Discord
+none of your runs, workouts, routes or heart rate. The connections are encrypted. The link to Discord
 opens in your browser.
 
 WHAT YOU SHARE YOURSELF
 -----------------------
 When you export a run, a workout, your data or the debug info, the app makes a file and you
-decide where it goes. Device transfer shows your settings and workouts as QR codes for your
+decide where it goes. A workout with a route takes the route along, except as a Zwift file.
+Device transfer shows your settings and workouts as QR codes for your
 other device; nothing goes over the internet. If you switch on "Send speed to a watch", your
 device sends your speed by Bluetooth, and devices close by can receive it. If you send us a
 file, for example the debug info for a problem, we use it only to help you and to fix the app.

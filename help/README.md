@@ -138,6 +138,25 @@ A step with the target **No target** is yours: the belt slows down to your walki
 speed in the settings) and never speeds up for it. Then set any speed you like with **+**, **-** or the quick
 buttons. The next step takes over again.
 
+### Routes from a GPX file
+
+**Import workouts** also reads a route as a `.gpx` file, from a route planner or a watch. On a phone you can
+open the file with FennecPace instead. Each track in it becomes a workout.
+
+<img alt="A run on a route: the map with the runner on it" src="images/route-run.png" width="200">
+
+- The incline follows the hills of the route, as far as your treadmill and your limits allow. The speed is
+  yours, or give the step a pace in the editor.
+- A recorded run can bring its pace along. Under **Pace** in the import choose **Average** for the average
+  pace of the whole run, or **Per km** for a step per kilometre at the pace you ran it. Pauses do not count.
+  Each of these steps has a note on its hills.
+- Tap a part of the **Profile** to see where it is on the map. **Go to step** opens that step in the list.
+  A planned route holds no times, so there is nothing to choose.
+- If you change the incline yourself, it stays where you put it. **Follow hills** goes back to the route.
+- During the run you see where you are. **Whole route** shows all of it.
+- **Load map** puts the map behind the route. It comes from OpenStreetMap, which then sees the area and your
+  IP address, so the app asks for it only after your tap. **Settings, Data, Map pictures** switches it off again.
+
 ### Zwift workout files
 
 Switch on **Settings, Data, Zwift workouts** to export workouts as Zwift workout files (`.zwo`). Importing
@@ -152,7 +171,8 @@ one works without it: open the file with FennecPace, or choose it with **Import 
   incline. It works for free runs too.
 - On a computer Zwift reads the files from `Documents/Zwift/Workouts/` and the folder with your Zwift number
   in it.
-- A Zwift file cannot keep everything: pace zones become fixed speeds, and steps without an end get one.
+- A Zwift file cannot keep everything: pace zones become fixed speeds, steps without an end get one, and a
+  route loses its map.
 
 ## Stop
 

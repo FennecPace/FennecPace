@@ -555,6 +555,7 @@ impl App {
         if let Some(w) = &run.workout {
             view.workout = self.progress(w);
             view.steps = self.steps(w);
+            view.route = self.run_route_view();
         }
         view
     }
@@ -675,7 +676,12 @@ impl App {
                 // The list shows what the workout asks; a step the belt controller holds at
                 // a limit says where.
                 let speed = target_speed(planned.step.target, snapshot.today_offset, increment);
-                let incline = planned.step.incline.map_or(0, Incline::deci_percent);
+                // On a route: where the runner is, or its start.
+                let incline = snapshot
+                    .current
+                    .filter(|info| info.index == index)
+                    .map_or_else(|| planned.step.incline_at(0), |info| info.incline)
+                    .map_or(0, Incline::deci_percent);
                 let held_speed = hold.held_speed(speed);
                 let held_incline = hold.held_incline(incline);
                 RunStep {
@@ -964,6 +970,7 @@ impl App {
             save_error: catalogue.save_error().to_owned(),
             leave_prompt: catalogue.prompt(),
             editor_closed: self.editor_closed,
+            route: self.editor_route_view(),
             ..WorkoutsView::default()
         };
         if let Some(entry) = catalogue.selected() {
@@ -1062,6 +1069,7 @@ impl App {
             threshold_hr: s.pace_zones.threshold_hr().map_or(0, i32::from),
             pace_error: self.pace_error.clone(),
             zwo_workouts: s.zwo_workouts,
+            map_pictures: s.map_pictures,
             zwo_race: int(s.zwo_race.index()),
             zwo_pace: s
                 .zwo_paces

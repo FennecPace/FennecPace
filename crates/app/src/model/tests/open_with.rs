@@ -128,7 +128,7 @@ fn an_opened_file_one_byte_over_the_limit_is_refused_with_the_picker_s_text() {
         last_toast(&rig),
         not_imported(
             "big.fpworkouts cannot be imported: the file is too big for a workout file \
-             (1025 kB; at most 1024 kB)"
+             (5 MB; at most 4 MB)"
         )
     );
     assert!(!path.exists());
@@ -165,8 +165,8 @@ fn a_name_without_the_extension_is_not_read() {
     assert_eq!(
         last_toast(&rig),
         not_imported(
-            "plan.json cannot be imported: this is not a FennecPace workout file (its name \
-             does not end in .fpworkouts)."
+            "plan.json cannot be imported: this is not a workout file (its name \
+             does not end in .fpworkouts, .zwo or .gpx)."
         )
     );
     assert!(!path.exists(), "the copy is let go");
@@ -183,8 +183,8 @@ fn a_name_without_the_extension_is_not_read() {
     assert_eq!(
         last_toast(&rig),
         not_imported(
-            "The file cannot be imported: this is not a FennecPace workout file (its name \
-             does not end in .fpworkouts)."
+            "The file cannot be imported: this is not a workout file (its name \
+             does not end in .fpworkouts, .zwo or .gpx)."
         )
     );
 }

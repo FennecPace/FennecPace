@@ -294,7 +294,8 @@ fn replay_step(run: &RunInfo, at: Duration, end: Duration) -> view::ReplayStep {
         .collect();
     // A round added on the way is not in the kept plan, and a step skipped before it began left
     // no lap: then nobody knows which step a lap was, and no step is better than a wrong one.
-    if u64::try_from(bars.len()) != Ok(plan.steps)
+    let firsts: Vec<usize> = (0..bars.len()).filter(|&i| bars[i].piece == 0).collect();
+    if u64::try_from(firsts.len()) != Ok(plan.steps)
         || u64::try_from(ends.len()) != Ok(plan.steps_done)
     {
         return view::ReplayStep::default();
@@ -309,10 +310,19 @@ fn replay_step(run: &RunInfo, at: Duration, end: Duration) -> view::ReplayStep {
         .copied()
         .unwrap_or(Duration::ZERO);
     let to = ends.get(index).copied().unwrap_or(end).max(from);
-    let bar = bars.get(index);
+    let first = firsts.get(index).copied().unwrap_or(0);
+    let bar = bars.get(first);
     let length = to.saturating_sub(from).as_millis();
     let into = at.saturating_sub(from).as_millis().min(length);
+    // Where in the step's bars: they are equally wide.
+    let pieces = firsts.get(index + 1).copied().unwrap_or(bars.len()) - first;
+    let share = (into * 1000).checked_div(length).unwrap_or(1000) * pieces as u128;
+    let piece = usize::try_from(share / 1000)
+        .unwrap_or(0)
+        .min(pieces.saturating_sub(1));
     view::ReplayStep {
+        bar: int(first + piece),
+        bar_done: int((share - piece as u128 * 1000).min(1000)),
         number: int(index).saturating_add(1),
         count: int(plan.steps),
         kind: bar.map(|b| b.kind).unwrap_or_default(),

@@ -443,3 +443,24 @@ fn a_race_index_out_of_range_is_the_ten_km() {
     assert_eq!(Race::at(5), Race::TenKm);
     assert_eq!(Race::at(-1), Race::TenKm);
 }
+
+#[test]
+fn a_route_is_written_as_its_slopes_and_without_a_speed_as_a_free_ride() {
+    let read_back = |blocks: Vec<Block>| {
+        parse(&written(blocks, FIVE))
+            .expect("read")
+            .blocks(FIVE)
+            .expect("steps")
+    };
+    let route = crate::test_route::on_hill();
+    assert_eq!(read_back(route.blocks.clone()).len(), 1);
+    assert_eq!(changes(&route).len(), 1);
+    // It keeps the speed of the warm-up.
+    let mut warm = route;
+    warm.blocks
+        .insert(0, step(StepKind::Warmup, metres(500), kmh(900)));
+    let inclines = deck(&read_back(warm.blocks.clone()));
+    assert!(inclines.len() > 2, "{inclines:?}");
+    assert!(inclines.contains(&Some(40)) && inclines.contains(&Some(-20)));
+    assert_ne!(changes(&warm), changes(&crate::test_route::on_hill()));
+}

@@ -55,6 +55,13 @@
 //! setting and not in the file. A file with one is written as version 4 and refused by an older
 //! app; such a step in a file that calls itself an earlier version is not accepted.
 //!
+//! ## Version 5: routes
+//!
+//! A step with a route carries it as one text, `"route": "h..."`
+//! ([`Route::encode`](fennecpace_core::workout::route::Route::encode)). Such a file is written
+//! as version 5 and refused by an older app; a route in a file that calls itself an earlier
+//! version is not accepted.
+//!
 //! # Import: a file from another person is hostile input
 //!
 //! Read strictly, with fixed bounds; nothing in the file is trusted:
@@ -95,14 +102,17 @@ use crate::backup::{Found, find_files};
 use crate::ext::{PathExt as _, StrExt as _};
 use crate::model::local_time::{self, UtcOffset};
 use crate::persist::workouts::{
-    BlockDto, block, block_dto, uses_no_target, uses_outer, uses_zones, version_for,
+    BlockDto, block, block_dto, uses_no_target, uses_outer, uses_routes, uses_zones, version_for,
 };
 
 /// The `format` of a workout file.
 pub const FORMAT: &str = "fennecpace-workouts";
 
-/// The newest version this app writes and reads: with steps without a target.
-pub const FORMAT_VERSION: u64 = 4;
+/// The newest version this app writes and reads: with routes.
+pub const FORMAT_VERSION: u64 = 5;
+
+/// The version with steps without a target and no route.
+pub const FORMAT_VERSION_NO_TARGET: u64 = 4;
 
 /// The version with outer groups and no step without a target.
 pub const FORMAT_VERSION_OUTER: u64 = 3;
@@ -120,8 +130,9 @@ pub const EXTENSION: &str = "fpworkouts";
 /// MIME type of the file, for platforms that share it.
 pub const MIME: &str = "application/json";
 
-/// Largest file read: 1 MB. A file of [`MAX_WORKOUTS`] long workouts is far smaller.
-pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
+/// Largest file read: 4 MB. A file of [`MAX_WORKOUTS`] long workouts is far smaller, also when
+/// each of them has a route (about 20 kB).
+pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Most workouts in one file.
 pub const MAX_WORKOUTS: usize = 100;
@@ -227,6 +238,21 @@ pub struct Incoming {
     pub name: String,
     /// Its blocks, or why it cannot be imported.
     pub blocks: Result<Vec<Block>, String>,
+    /// The same at the pace it was once run at, if the file says so (`.gpx` files).
+    pub paced: Option<Box<Paced>>,
+}
+
+/// A recorded run as workouts at the pace it was run at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paced {
+    /// The average pace, without the pauses.
+    pub average: Pace,
+    /// The whole way at the average pace.
+    pub at_average: Vec<Block>,
+    /// A step for every piece of the way, at the pace of that piece.
+    pub by_piece: Vec<Block>,
+    /// The length of a piece, km; the same for every run of a file.
+    pub piece_km: u32,
 }
 
 /// A workout file that passed the file's checks. Each workout carries its own outcome.
@@ -343,7 +369,12 @@ fn incoming(index: usize, text: &str, version: u64) -> Incoming {
                         .to_owned(),
                 );
             }
-            if version < FORMAT_VERSION && uses_no_target(&blocks) {
+            if version < FORMAT_VERSION && uses_routes(&blocks) {
+                return Err(format!(
+                    "a step has a route, which a version {version} workout file cannot hold"
+                ));
+            }
+            if version < FORMAT_VERSION_NO_TARGET && uses_no_target(&blocks) {
                 return Err(format!(
                     "a step has no target, which a version {version} workout file cannot hold"
                 ));
@@ -361,6 +392,7 @@ fn incoming(index: usize, text: &str, version: u64) -> Incoming {
                 .and_then(|n| shown_name(&n.name))
                 .unwrap_or_else(fallback),
             blocks: Err(format!("it cannot be read ({e})")),
+            paced: None,
         },
     }
 }
@@ -381,6 +413,7 @@ fn checked(
     Incoming {
         name,
         blocks: checked,
+        paced: None,
     }
 }
 
@@ -615,13 +648,21 @@ pub fn read(path: &Path) -> Result<WorkoutFile, String> {
     parse(&text)
 }
 
-/// Every `*.fpworkouts` and `*.zwo` file in `folders` (not their subfolders), in no particular order. A
-/// folder that cannot be read is skipped. Nothing is opened.
+/// Whether `file_name` is that of a file workouts are imported from: this one, a `.zwo` or a
+/// `.gpx` file.
+#[must_use]
+pub fn is_importable(file_name: &str) -> bool {
+    is_workout_file_name(file_name)
+        || crate::zwo::is_zwo_file_name(file_name)
+        || crate::gpx::is_gpx_file_name(file_name)
+}
+
+/// Every file workouts are imported from ([`is_importable`]) in `folders` (not their
+/// subfolders), in no particular order. A folder that cannot be read is skipped. Nothing is
+/// opened.
 #[must_use]
 pub fn list_files(folders: &[PathBuf]) -> Vec<Found> {
-    find_files(folders, |name| {
-        is_workout_file_name(name) || crate::zwo::is_zwo_file_name(name)
-    })
+    find_files(folders, is_importable)
 }
 
 /// The text of the workout file at `path`, of any kind: at most [`MAX_FILE_BYTES`]. `not_text`

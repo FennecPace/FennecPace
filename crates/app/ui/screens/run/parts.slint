@@ -6,12 +6,12 @@ import { Theme } from "../../theme/tokens.slint";
 import { Format } from "../../format.slint";
 import {
     CloseConfirm, ConsoleOverride, CommandFailure, Lap, LapFlash, LinkLost, PendingWrite, QuickButton, QuickState,
-    ReconnectConfirm, RunStep, SpeedNote, StartConfirm, StepEnd, TargetKind, Telemetry, Targets, WorkoutProgress,
+    ReconnectConfirm, RunStep, SpeedNote, StartConfirm, StepEnd, TargetKind, Telemetry, Targets, WorkoutProgress, MapTile, RouteView,
 } from "../../types.slint";
 import {
     Banner, Body, Button, ButtonKind, ButtonSize, ButtonTint, CloseSheet, Heading, HeroValue, IconName, KeyValue, LapFlashCard,
     Lead, Numeral, Overline, Panel, ProgressBar, Scrim, ScrollThumb, SectionLabel, Segmented, Sheet, Small,
-    StatTile, StepBar, Tone, ConfirmButton,
+    StatTile, StepBar, Tone, ConfirmButton, RouteMap,
 } from "../../components/kit.slint";
 
 // Texts derived from targets and telemetry, so both layouts word them the same way.
@@ -31,9 +31,10 @@ export global RunText {
             : "target " + Format.incline(t.incline) + " %"
     }
 
-    // "11 km/h · 5 %" for the current step; "No target · 5 %" for one without.
+    // "11 km/h · 5 %" for the current step; "No target · 5 %" for one without, "Your speed · 5 %"
+    // for one that keeps a speed nobody has set yet.
     public pure function step-target(s: RunStep) -> string {
-        (s.no-target ? "No target" : Format.speed-short(s.speed) + " " + Format.speed-unit()) + " · " + Format.incline-short(s.incline) + " %"
+        (s.no-target ? "No target" : s.speed == 0 ? "Your speed" : Format.speed-short(s.speed) + " " + Format.speed-unit()) + " · " + Format.incline-short(s.incline) + " %"
     }
 
     // "Held at 12.0 km/h" for the current step's line.
@@ -61,6 +62,11 @@ export global RunText {
         w.target == TargetKind.speed
             ? "speed " + Format.speed(w.from) + " → " + Format.speed(w.to) + " " + Format.speed-unit()
             : "incline " + Format.incline-short(w.from) + " → " + Format.incline-short(w.to) + " %"
+    }
+
+    // `belt` for a step or a workout: without any speed the runner sets it.
+    public pure function planned(speed: int, incline: int) -> string {
+        speed > 0 ? RunText.belt(speed, incline) : "Your speed · " + Format.incline-short(incline) + " %"
     }
 
     // "11.0 km/h · 5 %": the belt in a sheet.
@@ -346,6 +352,7 @@ component IntervalCard inherits Panel {
     in property <RunStep> next;
     in property <bool> has-next;
     in property <bool> stale;
+    in property <bool> by-hand;   // the incline of a route was set by hand
     in property <float> scale: 1;
 
     property <float> progress: workout.step-end == StepEnd.time
@@ -400,12 +407,13 @@ component IntervalCard inherits Panel {
     Body {
         height: root.line-size * 1.4;
         text: root.stale ? "Timer paused until the link is back."
+            : root.by-hand ? "Incline set by hand."
             : root.workout.target-overridden ? "Following the console until the next step."
             : root.current.speed-held || root.current.incline-held ? RunText.held-at(root.current) + " for this step."
             : root.has-next ? "Next: " + RunText.step-target(root.next) + " for " + RunText.step-length(root.next)
             : "Last step";
         font-size: root.line-size;
-        color: root.stale || root.workout.target-overridden ? Theme.warning : Theme.text-muted;
+        color: root.stale || (root.workout.target-overridden && !root.by-hand) ? Theme.warning : Theme.text-muted;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -489,7 +497,14 @@ export component WorkoutPane inherits VerticalLayout {
     // on screen all the time).
     in property <[QuickButton]> quick-speeds;
     in property <bool> quick-enabled;
+    // The route of a step on one: its map takes the place of the step list.
+    in property <RouteView> route;
+    in property <[MapTile]> route-tiles;
     callback quick-speed(int);
+    callback map-sized(int, int, int);
+    callback load-map();
+    callback toggle-whole-route();
+    callback follow-hills();
 
     property <int> current-index: max(0, min(root.workout.step-index, root.steps.length - 1));
     property <float> bar-scale: max(1, root.scale);
@@ -511,6 +526,7 @@ export component WorkoutPane inherits VerticalLayout {
             next: root.steps[root.current-index + 1];
             has-next: root.current-index + 1 < root.steps.length;
             stale: root.stale;
+            by-hand: root.route.held;
             scale: root.scale;
         }
 
@@ -536,7 +552,7 @@ export component WorkoutPane inherits VerticalLayout {
             y: 0;
             width: parent.width;
             height: self.preferred-height;
-            visible: parent.tiles;
+            visible: parent.tiles && !root.route.visible;
             // Two rows of the smallest tiles that are still easy to hit.
             columns: max(1, ceil(root.quick-speeds.length / 2));
             scale: Theme.height-sm / Theme.height-tile;
@@ -546,7 +562,7 @@ export component WorkoutPane inherits VerticalLayout {
         }
 
         steps-view := Flickable {
-            visible: !parent.tiles;
+            visible: !parent.tiles && !root.route.visible;
             y: 0;
             height: floor(parent.height / root.row-height) * root.row-height;
             interactive: false;
@@ -564,7 +580,7 @@ export component WorkoutPane inherits VerticalLayout {
 
                 for s[i] in root.steps: StepBar {
                     duration: RunText.step-length(s);
-                    text: (i == 0 || s.no-target ? RunText.step-target(s)
+                    text: (i == 0 || s.no-target || s.speed == 0 ? RunText.step-target(s)
                         : Format.speed-short(s.speed) + " · " + Format.incline-short(s.incline) + " %") + RunText.held(s);
                     kind: s.kind;
                     state: s.state;
@@ -580,6 +596,21 @@ export component WorkoutPane inherits VerticalLayout {
                 content-height: steps-view.content-height;
                 content-y: steps-view.content-y;
             }
+        }
+
+        if root.route.visible: RouteMap {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            route: root.route;
+            tiles: root.route-tiles;
+            follows: true;
+            stale: root.stale;
+            sized(w, m, h) => { root.map-sized(w, m, h); }
+            load-map => { root.load-map(); }
+            toggle-whole => { root.toggle-whole-route(); }
+            follow-hills => { root.follow-hills(); }
         }
     }
 }
@@ -946,7 +977,7 @@ component StartConfirmSheet inherits Sheet {
     KeyValue {
         scale: root.scale;
         key: "First step";
-        value: RunText.belt(root.data.first-speed, root.data.first-incline) + " for " + (root.data.first-end == StepEnd.time ? Format.duration(root.data.first-duration-s)
+        value: RunText.planned(root.data.first-speed, root.data.first-incline) + " for " + (root.data.first-end == StepEnd.time ? Format.duration(root.data.first-duration-s)
             : root.data.first-end == StepEnd.distance ? Format.length(root.data.first-distance-m) : "as long as you like");
         value-color: Theme.speed-text;
     }
@@ -954,7 +985,7 @@ component StartConfirmSheet inherits Sheet {
     KeyValue {
         scale: root.scale;
         key: "Highest in workout";
-        value: RunText.belt(root.data.peak-speed, root.data.peak-incline);
+        value: RunText.planned(root.data.peak-speed, root.data.peak-incline);
         value-color: root.data.over-cap ? Theme.warning : Theme.text;
     }
 
@@ -979,7 +1010,7 @@ component StartConfirmSheet inherits Sheet {
 
     Button {
         scale: root.scale;
-        text: "Start · belt ramps to " + Format.speed(root.data.first-speed);
+        text: "Start" + (root.data.first-speed > 0 ? " · belt ramps to " + Format.speed(root.data.first-speed) : "");
         kind: ButtonKind.primary;
         clicked => { root.confirm(); }
     }

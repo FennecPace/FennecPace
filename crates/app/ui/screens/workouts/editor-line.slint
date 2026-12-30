@@ -81,9 +81,19 @@ export global EditorText {
             : Format.speed(r.belt-speed) + " " + Format.speed-unit() + (r.belt-pace-s > 0 ? " · " + Format.pace(r.belt-pace-s) + " " + Format.pace-unit() : "")
     }
 
-    // "58:40 · ≈ 10.50 km · peak 16.7 km/h"
+    // A step in one line: "Run · 1 km · 9.6 km/h · Uphill 4 %".
+    public pure function line(r: EditorRow) -> string {
+        r.kind == EditorRowKind.repeat ? root.group(r)
+            : StepColors.name(r.step-kind) + (r.end-text != "" ? " · " + r.end-text : "")
+            + (r.belt-speed > 0 ? " · " + Format.speed(r.belt-speed) + " " + Format.speed-unit() : "")
+            + (r.note != "" ? " · " + r.note : "")
+    }
+
+    // "58:40 · ≈ 10.50 km · peak 16.7 km/h"; "8.40 km · at your speed" without any speed.
     public pure function totals(duration-s: int, distance-m: int, peak: int) -> string {
-        (duration-s > 0 ? Format.duration(duration-s) : "open")
+        peak == 0 && duration-s == 0 && distance-m > 0
+            ? Format.distance(distance-m) + " " + Format.distance-unit() + " · at your speed"
+            : (duration-s > 0 ? Format.duration(duration-s) : "open")
             + (distance-m > 0 ? " · ≈ " + Format.distance(distance-m) + " " + Format.distance-unit() : "")
             + " · peak " + Format.speed(peak) + " " + Format.speed-unit()
     }
@@ -276,7 +286,7 @@ export component EditorLine inherits VerticalLayout {
             preferred-width: root.fixed(Columns.belt);
             horizontal-stretch: 1;
             text: EditorText.belt(root.data);
-            color: root.data.over-cap ? Theme.warning : Theme.text-muted;
+            color: root.data.speed-over ? Theme.warning : Theme.text-muted;
             vertical-alignment: center;
             wrap: word-wrap;
         }
@@ -293,7 +303,7 @@ export component EditorLine inherits VerticalLayout {
             TextField {
                 label: "Incline";
                 value: root.data.incline-text;
-                placeholder: root.stacked ? "Keep incline" : "keep";
+                placeholder: root.data.hills ? root.data.hills-text : root.stacked ? "Keep incline" : "keep";
                 align: root.stacked ? TextHorizontalAlignment.left : TextHorizontalAlignment.right;
                 enabled: !root.read-only;
                 edited(t) => {
@@ -311,6 +321,7 @@ export component EditorLine inherits VerticalLayout {
 
             Caption {
                 text: "%";
+                color: root.data.incline-over ? Theme.warning : Theme.text-muted;
                 vertical-alignment: center;
             }
         }
@@ -569,6 +580,10 @@ export component StepRows inherits VerticalLayout {
     callback set-field(int, int, EditorField, string);
     callback typing(int, int, EditorField, string);
     callback set-skip-last-recovery(int, bool);
+    // Counting `reveals` up asks where line `active-row` is: `revealed` gets its top on the
+    // window, so that the host can scroll there.
+    in property <int> reveals;
+    callback revealed(length);
     // A field of line `index` got the keyboard focus.
     callback focused(int);
 
@@ -581,6 +596,13 @@ export component StepRows inherits VerticalLayout {
 
     for r[i] in root.rows: Rectangle {
         property <bool> lit: i == root.active-row || i == root.hover-row;
+        property <int> reveals: root.reveals;
+
+        changed reveals => {
+            if (i == root.active-row) {
+                root.revealed(self.absolute-position.y);
+            }
+        }
 
         background: root.compact ? transparent
             : r.kind == EditorRowKind.repeat ? Theme.primary-tint.with-alpha(self.lit ? 0.7 : 0.35)
@@ -626,8 +648,8 @@ export component StepRows inherits VerticalLayout {
                     : r.target == TargetMode.zone && r.zone-index >= 0 && r.zone-index < root.zone-ranges.length
                         ? root.zone-ranges[r.zone-index] + " · " + EditorText.belt(r)
                     : EditorText.belt(r);
-                subtitle-color: r.over-cap ? Theme.warning : Theme.text-muted;
-                tag: r.over-cap ? "Over limit" : "";
+                subtitle-color: r.speed-over ? Theme.warning : Theme.text-muted;
+                tag: r.over-text;
 
                 EditorLine {
                     data: r;

@@ -47,7 +47,7 @@ use roxmltree::{Document, Node, ParsingOptions};
 use serde::{Deserialize, Serialize};
 
 use crate::ext::StrExt as _;
-use crate::model::fields::{MAX_NAME_CHARS, MAX_NOTE_CHARS, cut};
+use crate::model::fields::{MAX_NAME_CHARS, MAX_NOTE_CHARS, clean};
 use crate::workout_file::check_blocks;
 
 /// The file's extension, without the dot.
@@ -211,6 +211,13 @@ pub fn changes(workout: &Workout) -> Vec<&'static str> {
     if by_time && steps.iter().any(|s| matches!(s.end, StepEnd::Distance(_))) {
         out.push("Distance steps become time steps of the same length.");
     }
+    if let Some(first) = steps.iter().position(|s| s.route.is_some()) {
+        out.push(if steps[..=first].iter().any(|s| asked(s).is_some()) {
+            "A route becomes one step per slope, without its map."
+        } else {
+            "A route without a speed becomes a free ride, without its hills and its map."
+        });
+    }
     if steps.iter().any(|s| s.end == StepEnd::Open) {
         out.push(if by_time {
             "Steps without an end become 5 minutes long."
@@ -247,6 +254,19 @@ fn asked(step: &Step) -> Option<Speed> {
     .filter(|speed| speed.centi_kmh() > 0)
 }
 
+/// The steps a step is written as, after steps at `speed`: one per slope of its route. The file
+/// has no incline for a step without a speed; then the hills are left out.
+fn written_as(step: &Step, speed: Option<Speed>) -> Vec<Step> {
+    if asked(step).or(speed).is_some() {
+        step.by_slopes()
+    } else {
+        vec![Step {
+            route: None,
+            ..step.clone()
+        }]
+    }
+}
+
 struct Writer {
     out: String,
     by_time: bool,
@@ -267,7 +287,7 @@ pub fn export(workout: &Workout, own: RacePace) -> Result<Vec<u8>, String> {
     let refused = |why: String| format!("“{}” cannot be exported: {why}", workout.name);
     check_blocks(&workout.blocks).map_err(refused)?;
     let mut written = 0u64;
-    let mut incline = None;
+    let (mut incline, mut speed) = (None, None);
     let parts: Vec<Part<'_>> = workout
         .blocks
         .iter()
@@ -276,15 +296,24 @@ pub fn export(workout: &Workout, own: RacePace) -> Result<Vec<u8>, String> {
             let steps = match &part {
                 Part::OnOff { on, off, .. } => {
                     incline = off.incline.or(on.incline).or(incline);
+                    speed = asked(off);
                     1
                 }
                 Part::Steps(plan) => {
                     // More steps than that are refused below.
                     if plan.total_steps() <= MAX_STEPS_WRITTEN {
-                        let last = plan.steps().filter_map(|p| p.step.incline).last();
-                        incline = last.or(incline);
+                        let mut count = 0;
+                        for planned in plan.steps() {
+                            for step in written_as(planned.step, speed) {
+                                count += 1;
+                                incline = step.incline.or(incline);
+                            }
+                            speed = asked(planned.step).or(speed);
+                        }
+                        count
+                    } else {
+                        plan.total_steps()
                     }
-                    plan.total_steps()
                 }
             };
             written = written.saturating_add(steps);
@@ -293,7 +322,7 @@ pub fn export(workout: &Workout, own: RacePace) -> Result<Vec<u8>, String> {
         .collect();
     if written > MAX_STEPS_WRITTEN {
         return Err(refused(format!(
-            "it has {written} steps with its repeats written out; at most {MAX_STEPS_WRITTEN} fit"
+            "it has {written} steps with its repeats and hills written out; at most {MAX_STEPS_WRITTEN} fit"
         )));
     }
     let by_time = by_time(workout);
@@ -315,7 +344,9 @@ pub fn export(workout: &Workout, own: RacePace) -> Result<Vec<u8>, String> {
             Part::OnOff { count, on, off } => writer.on_off(*count, on, off),
             Part::Steps(plan) => {
                 for planned in plan.steps() {
-                    writer.step(planned.step);
+                    for step in written_as(planned.step, writer.speed) {
+                        writer.step(&step);
+                    }
                 }
             }
         }
@@ -345,6 +376,7 @@ fn part(block: &Block, before: Option<Incline>) -> Part<'_> {
         Some(own) => is_flat(own) && before.is_some(),
     };
     if let Block::Repeat(repeat) = block
+        && repeat.steps.iter().all(|step| step.route.is_none())
         && let [on, off] = repeat.steps.as_slice()
         && !(repeat.skip_last_recovery && off.kind == StepKind::Recover)
         && flat(on, before)
@@ -601,15 +633,6 @@ pub fn parse(text: &str) -> Result<Zwo, String> {
         by_time,
         elements,
     })
-}
-
-/// Text made safe to store: control characters become spaces, cut to `max` characters.
-fn clean(text: &str, max: usize) -> String {
-    let text: String = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    cut(text.trim(), max).trim_end().to_owned()
 }
 
 fn is_message(node: &Node<'_, '_>) -> bool {

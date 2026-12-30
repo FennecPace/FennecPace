@@ -38,6 +38,7 @@ mod profiles;
 mod quick;
 mod ramp_lead;
 mod replay;
+mod route;
 mod run_files;
 mod safety;
 mod safety_notice;
@@ -528,7 +529,7 @@ impl Rig {
                     .map(Box::new)
                     .ok_or_else(|| "nothing to apply".to_owned()),
             )],
-            Command::ForgetImport => Vec::new(),
+            Command::ForgetImport | Command::LoadTiles(_) => Vec::new(),
             // As the driver: the real unpacking and check of the set.
             Command::ReadCodes(packed) => {
                 use crate::transfer::payload::Unpacked;

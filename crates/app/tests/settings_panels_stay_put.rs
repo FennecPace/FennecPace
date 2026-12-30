@@ -476,12 +476,20 @@ fn switches(tab: usize) -> Vec<Switch> {
                 fold: Fold::None,
             },
         ],
-        4 => vec![Switch {
-            name: "Zwift workouts",
-            get: |w| w.global::<Settings>().get_zwo_workouts(),
-            set: |w, on| option(w, SettingOption::ZwoWorkouts, on),
-            fold: Fold::None,
-        }],
+        4 => vec![
+            Switch {
+                name: "Zwift workouts",
+                get: |w| w.global::<Settings>().get_zwo_workouts(),
+                set: |w, on| option(w, SettingOption::ZwoWorkouts, on),
+                fold: Fold::None,
+            },
+            Switch {
+                name: "Map pictures",
+                get: |w| w.global::<Settings>().get_map_pictures(),
+                set: |w, on| option(w, SettingOption::MapPictures, on),
+                fold: Fold::None,
+            },
+        ],
         5 => vec![
             Switch {
                 name: "Check for updates",

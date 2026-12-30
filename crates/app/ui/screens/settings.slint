@@ -171,6 +171,7 @@ export component SettingsPage inherits Rectangle {
     in property <bool> export-fit-on-finish;
     // `.zwo` workout files, and the race pace they count in ("": not set).
     in property <bool> zwo-workouts;
+    in property <bool> map-pictures;
     in property <int> zwo-race: 2;
     in property <string> zwo-pace;
     callback set-zwo-race(int);
@@ -509,6 +510,8 @@ export component SettingsPage inherits Rectangle {
         { tab: 0, title: "Custom lap distance", sub: "Used when Auto lap is set to Custom." },
         // 43 Privacy, shown in About under "Discord".
         { tab: 5, title: "Privacy", sub: "What stays on this device and what goes online." },
+        // 44 Map pictures, a row of the Data tab above Export debug info.
+        { tab: 4, title: "Map pictures", sub: "Loads the map behind a route from OpenStreetMap, which then sees the area and your IP address." },
     ];
     property <string> pin-sub: "Blocks Home and the recent apps. Android asks each time, and may lock the screen after the run (its settings: App pinning).";
     property <string> safety-sub: "What you agreed to before your first run.";
@@ -572,7 +575,7 @@ export component SettingsPage inherits Rectangle {
     // A tab's panel: the open tab, or a group of results.
     pure function group(t: int) -> bool {
         t == 6 ? root.pace-zones-on && (root.searching ? root.found-between(34, 37) : root.tab == 6)
-            : root.searching ? root.found-in(t) || (t == 0 && (root.shown(37) || root.shown(42))) || (t == 1 && root.voice-found) || (t == 3 && root.shown(38)) || (t == 4 && (root.shown(32) || root.shown(33) || root.shown(40) || root.shown(41))) || (t == 5 && (root.shown(39) || root.shown(43))) : root.tab == t
+            : root.searching ? root.found-in(t) || (t == 0 && (root.shown(37) || root.shown(42))) || (t == 1 && root.voice-found) || (t == 3 && root.shown(38)) || (t == 4 && (root.shown(32) || root.shown(33) || root.shown(40) || root.shown(41) || root.shown(44))) || (t == 5 && (root.shown(39) || root.shown(43))) : root.tab == t
     }
     property <bool> experimental-group: root.has-experimental && (root.searching ? root.experimental-found : root.tab == 5);
     property <bool> developer-group: root.searching ? root.developer-found : root.tab == 5;
@@ -1585,6 +1588,15 @@ export component SettingsPage inherits Rectangle {
                                     root.type-zwo-pace(t);
                                 }
                             }
+                        }
+                    }
+
+                    if root.shown(44): map-row := SwitchRow {
+                        title: root.rows[44].title;
+                        subtitle: root.rows[44].sub;
+                        checked: root.map-pictures;
+                        toggled(on) => {
+                            root.set-option(SettingOption.map-pictures, on);
                         }
                     }
 

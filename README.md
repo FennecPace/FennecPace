@@ -35,6 +35,8 @@ Service (FTMS).
 - **Real running paces:** plan your workouts in min/km or min/mile, the way runners do, or in km/h or
   mph if you prefer. The app works out the belt speed for you.
 - **Workout editor** with more than 20 templates: intervals, hills, tempo and easy runs.
+- **Routes:** import a GPX file and run it on the treadmill: the incline follows the hills, and a map
+  shows where you are.
 - **Laps:** automatic every 1 km or 1 mile, plus a manual lap.
 - **Cues:** beeps and optional voice prompts before a step changes.
 - **Heart rate** from a Bluetooth sensor or the treadmill, with zones.

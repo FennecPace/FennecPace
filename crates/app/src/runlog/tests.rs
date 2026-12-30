@@ -864,6 +864,7 @@ fn the_driver_records_a_session_and_exports_it_while_it_runs() {
                 voices: None,
                 zone: None,
                 scanner: None,
+                tiles: None,
             },
         )
         .expect("the driver ran");

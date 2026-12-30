@@ -1600,3 +1600,103 @@ fn a_step_without_a_target_is_never_led_and_is_left_from_the_belts_speed() {
         assert_eq!(e.snapshot().lead_speed, None);
     }
 }
+
+/// A started engine on 1 km: 500 m up at 4 %, then 500 m down at 2 %; then a minute's walk.
+fn on_a_hill(own: Option<i16>) -> Engine {
+    let track: Vec<_> = (0..=100_i32)
+        .map(|i| crate::workout::route::TrackPoint {
+            lat: 47.0 + f64::from(i * 10) / 111_195.08,
+            lon: 8.0,
+            height: Some(f64::from(if i <= 50 { i * 4 } else { 200 - (i - 50) * 2 }) / 10.0),
+            gap: false,
+            time_ms: None,
+        })
+        .collect();
+    let route = crate::workout::route::Route::from_track(&track).expect("a route");
+    let mut step = Step::on_route(route);
+    step.incline = own.map(Incline::from_deci_percent);
+    let mut w = workout("1:00@10:00");
+    w.blocks.insert(0, Block::Step(step));
+    let mut e = engine_for(&w);
+    e.start().expect("ready");
+    tick_at(&mut e, SEC, 0);
+    e
+}
+
+fn deck(e: &Engine) -> Option<i16> {
+    e.desired().incline.map(Incline::deci_percent)
+}
+
+#[test]
+fn a_step_on_a_route_follows_its_hills_without_a_step_change() {
+    let mut e = on_a_hill(None);
+    tick_at(&mut e, SEC, 250);
+    assert_eq!(deck(&e), Some(40), "on the climb");
+    assert_eq!(e.desired().speed, None, "the pace is the runner's");
+    let events = tick_at(&mut e, SEC, 800);
+    assert_eq!(deck(&e), Some(-20));
+    assert_eq!(e.snapshot().step_distance, Distance::from_metres(800));
+    assert!(
+        !events.iter().any(|ev| matches!(ev, Event::StepStarted(_))),
+        "{events:?}"
+    );
+    // The end of the route ends the step.
+    tick_at(&mut e, SEC, 1000);
+    assert_eq!(e.snapshot().current.map(|c| c.index), Some(1));
+    assert_eq!(e.snapshot().step_distance, Distance::from_metres(0));
+}
+
+#[test]
+fn the_steps_own_incline_beats_the_hills() {
+    let mut e = on_a_hill(Some(15));
+    assert_eq!(deck(&e), Some(15));
+    tick_at(&mut e, SEC, 800);
+    assert_eq!(deck(&e), Some(15));
+}
+
+#[test]
+fn an_incline_set_by_hand_outlasts_the_next_hill_until_the_runner_takes_it_back() {
+    let mut e = on_a_hill(None);
+    e.console_override(ConsoleChange::Incline).expect("running");
+    e.console_override(ConsoleChange::Speed).expect("running");
+    tick_at(&mut e, SEC, 800);
+    assert_eq!(deck(&e), None, "the hill asks for nothing");
+    e.incline_to_plan().expect("running");
+    assert_eq!(deck(&e), Some(-20));
+    assert!(e.snapshot().speed_overridden, "the speed stays as it was");
+}
+
+#[test]
+fn a_route_without_its_map_is_one_step_per_slope() {
+    let e = on_a_hill(None);
+    let step = e.current_step().expect("on the route").clone();
+    let steps = step.by_slopes();
+    assert!(steps.len() >= 2, "{steps:?}");
+    assert!(steps.iter().all(|s| s.route.is_none()));
+    let metres: u32 = steps
+        .iter()
+        .map(|s| match s.end {
+            StepEnd::Distance(d) => d.metres(),
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(metres, 1000, "as long as the route");
+    let inclines = |s: Option<&Step>| s.and_then(|s| s.incline).map(Incline::deci_percent);
+    // The slopes are smoothed, so the climb starts and ends gently.
+    let deck: Vec<_> = steps.iter().map(|s| inclines(Some(s))).collect();
+    assert!(
+        deck.contains(&Some(40)) && deck.contains(&Some(-20)),
+        "{deck:?}"
+    );
+    // One with an incline of its own, and one that ends by time, stay one step.
+    let own = Step {
+        incline: Some(Incline::from_deci_percent(15)),
+        ..step.clone()
+    };
+    assert_eq!(own.by_slopes().len(), 1);
+    let timed = Step {
+        end: StepEnd::Time(SEC),
+        ..step
+    };
+    assert_eq!(timed.by_slopes().len(), 1);
+}

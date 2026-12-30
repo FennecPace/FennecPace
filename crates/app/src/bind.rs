@@ -7,6 +7,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::driver::Message;
+use crate::model::map::{MapIntent, Place, Size};
 use crate::model::quick::{Edit as QuickEdit, QuickAxis};
 use crate::model::typed;
 use crate::model::view::{self, View};
@@ -159,7 +160,7 @@ const fn typed_target(kind: ui::SteppedValue, zone: i32) -> typed::Target {
 }
 bridge!(one ui::SettingOption, SettingKey {
     LapSound, AutoLapInWorkouts, CountdownBeeps, Sounds, VoiceCues, KeepScreenOn, PinApp,
-    HeartRateSensors, HeartRateZones, GentleStop, RampLead, ExportFitOnFinish, ZwoWorkouts,
+    HeartRateSensors, HeartRateZones, GentleStop, RampLead, ExportFitOnFinish, ZwoWorkouts, MapPictures,
 });
 
 /// Copies `next` into the globals, skipping what did not change since `previous`.
@@ -267,7 +268,12 @@ fn watch(w: &crate::model::foot_pod::WatchView) -> ui::Watch {
 
 fn run(w: &ui::AppWindow, n: &view::RunView, p: Option<&view::RunView>) {
     let g = w.global::<ui::Run>();
+    let shown = p.map(|p| &p.route.tiles);
+    if shown != Some(&n.route.tiles) {
+        g.set_route_tiles(map_tiles(&n.route.tiles, shown, &g.get_route_tiles()));
+    }
     sync!(p, n, g {
+        route => set_route via route,
         mode => set_mode,
         phase => set_phase,
         telemetry => set_telemetry via |t: &view::Telemetry| ui::Telemetry {
@@ -356,6 +362,53 @@ fn run(w: &ui::AppWindow, n: &view::RunView, p: Option<&view::RunView>) {
             held_incline: r.held_incline,
         }),
     });
+}
+
+/// The map's pictures. Those of `before`, shown in `model`, are taken from there: reading a file
+/// again for each picture that arrives would hold up the UI.
+fn map_tiles(
+    tiles: &[view::MapTile],
+    before: Option<&Vec<view::MapTile>>,
+    shown: &ModelRc<ui::MapTile>,
+) -> ModelRc<ui::MapTile> {
+    model(tiles, |t| ui::MapTile {
+        left: t.left,
+        top: t.top,
+        width: t.width,
+        height: t.height,
+        picture: before
+            .and_then(|v| v.iter().position(|b| b.file == t.file))
+            .and_then(|i| shown.row_data(i))
+            .map(|tile| tile.picture)
+            // A file that cannot be read leaves its square empty.
+            .or_else(|| slint::Image::load_from_path(&t.file).ok())
+            .unwrap_or_default(),
+    })
+}
+
+fn route(r: &view::RouteView) -> ui::RouteView {
+    let spot = |p: view::MapSpot| ui::MapSpot { x: p.x, y: p.y };
+    ui::RouteView {
+        visible: r.visible,
+        line: s(&r.line),
+        done: s(&r.done),
+        part: s(&r.part),
+        hills_part: spot(r.hills_part),
+        start: spot(r.start),
+        end: spot(r.end),
+        on_way: r.on_way,
+        here: spot(r.here),
+        here_m: r.here_m,
+        length_m: r.length_m,
+        climb_m: r.climb_m,
+        has_hills: r.has_hills,
+        hills: s(&r.hills),
+        hills_here: r.hills_here,
+        whole: r.whole,
+        can_load: r.can_load,
+        held: r.held,
+        note: s(&r.note),
+    }
 }
 
 fn notices(w: &ui::AppWindow, n: &view::NoticesView, p: Option<&view::NoticesView>) {
@@ -455,7 +508,12 @@ fn workouts(w: &ui::AppWindow, n: &view::WorkoutsView, p: Option<&view::Workouts
             same_workout,
         );
     }
+    let shown = p.map(|p| &p.route.tiles);
+    if shown != Some(&n.route.tiles) {
+        g.set_route_tiles(map_tiles(&n.route.tiles, shown, &g.get_route_tiles()));
+    }
     sync!(p, n, g {
+        route => set_route via route,
         workouts => set_workouts via |v: &Vec<view::WorkoutSummary>| model(v, |w| {
             ui::WorkoutSummary {
                 id: s(&w.id),
@@ -467,7 +525,9 @@ fn workouts(w: &ui::AppWindow, n: &view::WorkoutsView, p: Option<&view::Workouts
                 peak_incline: w.peak_incline,
                 low_incline: w.low_incline,
                 over_cap: w.over_cap,
+                over_text: s(&w.over_text),
                 profile: model(&w.profile, profile_bar),
+                steps: w.steps,
                 group: s(&w.group),
                 description: s(&w.description),
             }
@@ -533,6 +593,8 @@ fn editor_row(r: &view::EditorRow) -> ui::EditorRow {
         belt_speed: r.belt_speed,
         belt_pace_s: r.belt_pace_s,
         incline_text: s(&r.incline_text),
+        hills: r.hills,
+        hills_text: s(&r.hills_text),
         note: s(&r.note),
         repeat_count: r.repeat_count,
         skip_last_recovery: r.skip_last_recovery,
@@ -540,6 +602,9 @@ fn editor_row(r: &view::EditorRow) -> ui::EditorRow {
         can_move_down: r.can_move_down,
         error: s(&r.error),
         over_cap: r.over_cap,
+        over_text: s(&r.over_text),
+        speed_over: r.speed_over,
+        incline_over: r.incline_over,
         zone_index: r.zone_index,
         zone_removed: r.zone_removed,
     }
@@ -585,6 +650,8 @@ fn history(w: &ui::AppWindow, n: &view::HistoryView, p: Option<&view::HistoryVie
                 speed: r.step.speed,
                 left_s: r.step.left_s,
                 done: r.step.done,
+                bar: r.step.bar,
+                bar_done: r.step.bar_done,
             },
         },
     });
@@ -637,6 +704,7 @@ fn profile_bar(b: &view::ProfileBar) -> ui::ProfileBar {
         outer_rounds: b.outer_rounds,
         outer_weight: b.outer_weight,
         levels: b.levels,
+        step_weight: b.step_weight,
     }
 }
 
@@ -660,6 +728,7 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
         gentle_stop_room => set_gentle_stop_room,
         ramp_lead => set_ramp_lead,
         export_fit_on_finish => set_export_fit_on_finish,
+        map_pictures => set_map_pictures,
         zwo_workouts => set_zwo_workouts,
         zwo_race => set_zwo_race,
         zwo_pace => set_zwo_pace,
@@ -954,6 +1023,8 @@ fn share(w: &ui::AppWindow, n: &view::WorkoutShareView, p: Option<&view::Workout
         confirm_text => set_confirm_text,
         can_confirm => set_can_confirm,
         review_zwo => set_review_zwo,
+        route_paces => set_route_paces via |v: &Vec<String>| model(v, |t| s(t)),
+        route_pace => set_route_pace,
         format_open => set_format_open,
         format_title => set_format_title,
         format_zwo => set_format_zwo,
@@ -1113,6 +1184,14 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(Run, on_finish_run, || UiIntent::FinishRun);
     on!(Run, on_discard_run, || UiIntent::DiscardRun);
     on!(Run, on_skip_step, || UiIntent::SkipStep);
+    on!(Run, on_map_sized, |width, map, hills| UiIntent::Map(
+        MapIntent::Sized(Place::Run, Size { width, map, hills })
+    ));
+    on!(Run, on_load_map, || UiIntent::Map(MapIntent::LoadPictures));
+    on!(Run, on_toggle_whole_route, || UiIntent::Map(
+        MapIntent::ToggleWhole
+    ));
+    on!(Run, on_follow_hills, || UiIntent::FollowHills);
     on!(Run, on_extend_step, |v| UiIntent::ExtendStep(v));
     on!(Run, on_add_rep, || UiIntent::AddRep);
     on!(Run, on_set_today_offset, |v| UiIntent::SetTodayOffset(v));
@@ -1141,6 +1220,15 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(Notices, on_cancel_close, || UiIntent::CancelClose);
 
     on!(Workouts, on_select, |i| UiIntent::SelectWorkout(i));
+    on!(Workouts, on_map_sized, |width, map, hills| UiIntent::Map(
+        MapIntent::Sized(Place::Editor, Size { width, map, hills })
+    ));
+    on!(Workouts, on_row_lit, |row| UiIntent::Map(
+        MapIntent::Marked(usize::try_from(row).ok())
+    ));
+    on!(Workouts, on_load_map, || UiIntent::Map(
+        MapIntent::LoadPictures
+    ));
     on!(Workouts, on_new_workout, || UiIntent::NewWorkout);
     on!(Workouts, on_show_templates, |on| UiIntent::ShowTemplates(
         on
@@ -1287,6 +1375,7 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     on!(PhoneTransfer, on_close_receive, || UiIntent::CloseReceive);
     {
         use crate::model::workout_share::ShareIntent as S;
+        use crate::model::workout_share::pace::RoutePace;
         use crate::model::workout_share::zwo::PaceEdit;
         use crate::zwo::Race;
         let share = |intent| UiIntent::WorkoutShare(intent);
@@ -1313,6 +1402,9 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
         )));
         on!(WorkoutShare, on_confirm, || share(S::Confirm));
         on!(WorkoutShare, on_cancel, || share(S::Cancel));
+        on!(WorkoutShare, on_choose_route_pace, |i| share(
+            S::SetRoutePace(RoutePace::at(i))
+        ));
         on!(WorkoutShare, on_set_zwo, |on| share(S::SetZwo(on)));
         on!(WorkoutShare, on_set_zwift_race, |i| share(S::ZwiftPace(
             PaceEdit::Race(Race::at(i))

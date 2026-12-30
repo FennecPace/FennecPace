@@ -41,6 +41,7 @@ fn file(names: &[&str]) -> WorkoutFile {
             .map(|n| Incoming {
                 name: (*n).to_owned(),
                 blocks: Ok(blocks(950)),
+                paced: None,
             })
             .collect(),
     }
@@ -176,6 +177,7 @@ fn a_workout_already_there_is_offered_unticked() {
     let same = |name: &str| Incoming {
         name: name.to_owned(),
         blocks: Ok(blocks(1000)),
+        paced: None,
     };
     let share = review(
         WorkoutFile {
@@ -193,6 +195,7 @@ fn a_workout_already_there_is_offered_unticked() {
         workouts: vec![Incoming {
             name: "Hills".to_owned(),
             blocks: Ok(blocks(900)),
+            paced: None,
         }],
     };
     let view = review(other, &saved).view(true, &[], &ctx(&saved));
@@ -206,6 +209,7 @@ fn a_workout_above_the_limits_is_noted_and_not_changed() {
         workouts: vec![Incoming {
             name: "Fast".to_owned(),
             blocks: Ok(blocks(2400)),
+            paced: None,
         }],
     };
     let mut share = review(fast.clone(), &[]);
@@ -245,6 +249,7 @@ fn the_note_names_the_lower_of_the_two_limits() {
         workouts: vec![Incoming {
             name: "Fast".to_owned(),
             blocks: Ok(blocks(2400)),
+            paced: None,
         }],
     };
     // Above the user's limit of 12 km/h and above the machine's maximum of 10 km/h: the belt
@@ -265,10 +270,12 @@ fn a_workout_that_fails_the_checks_is_listed_and_cannot_be_ticked() {
             Incoming {
                 name: "Bad".to_owned(),
                 blocks: Err("it has no steps".to_owned()),
+                paced: None,
             },
             Incoming {
                 name: "Good".to_owned(),
                 blocks: Ok(blocks(1000)),
+                paced: None,
             },
         ],
     };
@@ -294,4 +301,74 @@ fn the_selection_ticks_by_key() {
     assert_eq!(view.export_label, "Export 1");
     share.cancel();
     assert!(share.idle());
+}
+
+fn paced_file() -> WorkoutFile {
+    let mut file = file(&["Morning run", "Plan"]);
+    file.workouts[0].paced = Some(Box::new(crate::workout_file::Paced {
+        average: Pace::from_secs_per_km(327),
+        at_average: blocks(1100),
+        by_piece: [blocks(1000), blocks(1200)].concat(),
+        piece_km: 1,
+    }));
+    file
+}
+
+#[test]
+fn a_recorded_run_is_imported_at_the_pace_chosen() {
+    let zones = PaceZones::default();
+    let mut share = review(paced_file(), &[]);
+    let view = share.view(true, &[], &ctx(&[]));
+    assert_eq!(view.route_paces, ["Your speed", "Average", "Per km"]);
+    assert_eq!((view.route_pace, view.rows[0].peak_speed), (0, 950));
+    assert_eq!(
+        view.rows[0].note,
+        "Recorded at 5:27 /km on average, without pauses."
+    );
+    assert_eq!(view.rows[1].note, NO_TIMES);
+
+    share.rename(0, "Again".to_owned());
+    share.set_ticked(1, false);
+    share.set_route_pace(RoutePace::at(1), &[], &zones);
+    let view = share.view(true, &[], &ctx(&[]));
+    assert_eq!((view.route_pace, view.rows[0].peak_speed), (1, 1100));
+    assert_eq!(view.rows[1].peak_speed, 950, "it has no pace");
+
+    share.set_route_pace(RoutePace::at(2), &[], &zones);
+    let view = share.view(true, &[], &ctx(&[]));
+    assert_eq!((view.route_pace, view.rows[0].duration_s), (2, 120));
+    assert_eq!(names(&view), ["Again", "Plan"]);
+    assert_eq!((view.rows[0].ticked, view.rows[1].ticked), (true, false));
+    let added = share.confirm(&[]).expect("imported");
+    assert_eq!(
+        added,
+        [("Again".to_owned(), [blocks(1000), blocks(1200)].concat())]
+    );
+}
+
+#[test]
+fn the_pace_chosen_decides_whether_the_workout_is_there_already() {
+    let zones = PaceZones::default();
+    // The same name and steps as the run at its average pace.
+    let mut mine = saved(&["Morning run"]);
+    mine[0].blocks = blocks(1100);
+    let mut share = review(paced_file(), &mine);
+    let ticked = |share: &WorkoutShare| {
+        let row = share.view(true, &[], &ctx(&mine)).rows.remove(0);
+        (row.ticked, row.note.contains(ALREADY))
+    };
+    assert_eq!(ticked(&share), (true, false));
+    share.set_route_pace(RoutePace::Average, &mine, &zones);
+    assert_eq!(ticked(&share), (false, true));
+    share.set_route_pace(RoutePace::Own, &mine, &zones);
+    assert_eq!(ticked(&share), (true, false));
+}
+
+#[test]
+fn a_file_without_recorded_runs_offers_no_pace() {
+    let mut share = review(file(&["Hills"]), &[]);
+    share.set_route_pace(RoutePace::Average, &[], &PaceZones::default());
+    let view = share.view(true, &[], &ctx(&[]));
+    assert!(view.route_paces.is_empty());
+    assert_eq!(view.rows[0].note, "");
 }

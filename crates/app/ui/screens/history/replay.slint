@@ -146,8 +146,8 @@ export component ReplayScreen inherits PageCover {
                 height: 3 * Theme.space-lg;
                 bars: root.detail.plan;
                 peak: root.detail.plan-peak;
-                marker-bar: root.replay.step.number - 1;
-                marker-done: root.replay.step.done / 1000;
+                marker-bar: root.replay.step.bar;
+                marker-done: root.replay.step.bar-done / 1000;
             }
         }
 

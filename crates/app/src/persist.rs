@@ -428,18 +428,18 @@ fn move_aside(path: &Path) -> Option<PathBuf> {
     })
 }
 
-/// Writes `text` to `path`: the directory is created, then `<name>.tmp` next to it is written
+/// Writes `content` to `path`: the directory is created, then `<name>.tmp` next to it is written
 /// and renamed over the old one.
 ///
 /// # Errors
 ///
 /// Any I/O error; the old file is then left as it was, and no `.tmp` file.
-fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, content: impl AsRef<[u8]>) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
     let temp = path.with_file_name(format!("{}{TEMP}", file_name(path)));
-    write_synced(&temp, text)
+    write_synced(&temp, content.as_ref())
         .and_then(|()| fs::rename(&temp, path))
         .inspect_err(|_| {
             // Half a file on a full disk only takes the room the next save needs.
@@ -447,11 +447,11 @@ fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
         })
 }
 
-/// Writes `text` to `path` and waits until it is on the disk: without that a power cut soon after
+/// Writes `content` to `path` and waits until it is on the disk: without that a power cut soon after
 /// the rename can leave an empty file under the new name.
-fn write_synced(path: &Path, text: &str) -> io::Result<()> {
+fn write_synced(path: &Path, content: &[u8]) -> io::Result<()> {
     let mut file = fs::File::create(path)?;
-    file.write_all(text.as_bytes())?;
+    file.write_all(content)?;
     file.sync_all()
 }
 

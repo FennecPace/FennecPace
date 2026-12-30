@@ -92,8 +92,19 @@ pub struct Policy {
     loopback: bool,
     /// An extra HTTPS host (an `https://` override).
     extra: Option<String>,
-    /// The voice download hosts instead of the release hosts ([`Self::for_voices`]).
-    voices: bool,
+    /// Which hosts are listed.
+    hosts: Hosts,
+}
+
+/// The services the app fetches from, each with its own hosts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hosts {
+    /// The release feed and its downloads.
+    Releases,
+    /// The voice downloads ([`Policy::for_voices`]).
+    Voices,
+    /// The pictures of the map ([`Policy::maps`]).
+    Maps,
 }
 
 impl Default for Policy {
@@ -102,7 +113,7 @@ impl Default for Policy {
             base: crate::API_BASE.to_owned(),
             loopback: false,
             extra: None,
-            voices: false,
+            hosts: Hosts::Releases,
         }
     }
 }
@@ -120,13 +131,13 @@ impl Policy {
                 base: value.to_owned(),
                 loopback: false,
                 extra: Some(p.host),
-                voices: false,
+                hosts: Hosts::Releases,
             },
             Some(p) if p.scheme == "http" && p.host == "127.0.0.1" && p.port.is_some() => Self {
                 base: value.to_owned(),
                 loopback: true,
                 extra: None,
-                voices: false,
+                hosts: Hosts::Releases,
             },
             _ => Self::default(),
         }
@@ -153,7 +164,7 @@ impl Policy {
     /// release hosts. The test server of an override stays allowed.
     #[must_use]
     pub fn for_voices(mut self) -> Self {
-        self.voices = true;
+        self.hosts = Hosts::Voices;
         self
     }
 
@@ -163,15 +174,28 @@ impl Policy {
         Self::default().for_voices()
     }
 
+    /// The policy of the map's pictures: `tile.openstreetmap.org` alone.
+    #[must_use]
+    pub fn maps() -> Self {
+        Self {
+            hosts: Hosts::Maps,
+            ..Self::default()
+        }
+    }
+
     fn host_allowed(&self, host: &str) -> bool {
-        let listed = if self.voices {
-            host == "huggingface.co"
-                || host.ends_with(".huggingface.co")
-                || host.ends_with(".hf.co")
-        } else {
-            host == "api.github.com"
-                || host == "github.com"
-                || host.ends_with(".githubusercontent.com")
+        let listed = match self.hosts {
+            Hosts::Voices => {
+                host == "huggingface.co"
+                    || host.ends_with(".huggingface.co")
+                    || host.ends_with(".hf.co")
+            }
+            Hosts::Maps => host == "tile.openstreetmap.org",
+            Hosts::Releases => {
+                host == "api.github.com"
+                    || host == "github.com"
+                    || host.ends_with(".githubusercontent.com")
+            }
         };
         listed || self.extra.as_deref() == Some(host) || (self.loopback && host == "127.0.0.1")
     }
@@ -245,6 +269,15 @@ mod tests {
         let local = Policy::from_env(Some("http://127.0.0.1:8080")).for_voices();
         assert!(local.check("http://127.0.0.1:8080/a.onnx").is_ok());
         assert!(local.check("https://github.com/x").is_err());
+    }
+
+    #[test]
+    fn map_pictures_come_from_one_host_over_https() {
+        let p = Policy::maps();
+        assert!(p.check("https://tile.openstreetmap.org/1/0/0.png").is_ok());
+        assert!(p.check("http://tile.openstreetmap.org/1/0/0.png").is_err());
+        assert!(p.check("https://openstreetmap.org/x").is_err());
+        assert!(p.check("https://github.com/x").is_err());
     }
 
     #[test]

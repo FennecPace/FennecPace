@@ -1,7 +1,7 @@
 //! The user's saved workouts on disk: `workouts.json` next to the settings file.
 //!
 //! Format, version 1 (version 2 is the same with the `zone` target, version 3 with the `outer`
-//! block as well, version 4 with the `no-target` target too):
+//! block as well, version 4 with the `no-target` target too, version 5 with routes):
 //!
 //! ```json
 //! {"version": 1, "workouts": [
@@ -20,7 +20,8 @@
 //! `{"zone": {"key": "threshold", "speed-centi-kmh": 1022}}` for a built-in zone and
 //! `{"zone": {"id": "<32 hex digits>", "speed-centi-kmh": 1150}}` for one of the user's own.
 //! From version 4 there is `no-target`; its walking speed is a setting and not in the file.
-//! Incline and note may be left out.
+//! Incline and note may be left out. From version 5 a step may have a `route`: the text of
+//! [`Route::encode`].
 //!
 //! From version 3 a block may be an outer group, which holds steps and repeat groups (and
 //! nothing deeper):
@@ -28,9 +29,9 @@
 //!
 //! The file is written as version 1 while no step asks for a zone and no group holds a group,
 //! so that it stays readable by a FennecPace from before these, as version 2 once a step asks
-//! for a zone, as version 3 once there is an outer group, and as version 4 once a step has no
-//! target: an older app then leaves it alone as a newer file instead of misreading it. All four
-//! versions are read.
+//! for a zone, as version 3 once there is an outer group, as version 4 once a step has no
+//! target, and as version 5 once a step has a route: an older app then leaves it alone as a
+//! newer file instead of misreading it. All five versions are read.
 //!
 //! A file that is not this format, or holds an invalid value (a count of 0, an id that is not
 //! 32 hex digits, two workouts with one id) counts as corrupt as a whole: it is moved aside
@@ -42,6 +43,7 @@ use std::collections::HashSet;
 use std::io;
 use std::num::NonZeroU16;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use fennecpace_core::units::{Distance, Incline, Pace, Speed};
@@ -49,6 +51,7 @@ use fennecpace_core::workout::model::{
     Block, DEFAULT_WALKING_SPEED, OuterRepeat, PaceId, Repeat, Step, StepEnd, StepKind, Target,
     Workout, WorkoutId,
 };
+use fennecpace_core::workout::route::Route;
 use fennecpace_core::workout::zones::{ZoneId, ZoneKey, ZoneRef};
 use serde::{Deserialize, Serialize};
 
@@ -57,8 +60,11 @@ use super::{check_version, hex, load_with, write_atomic};
 /// File name inside the settings directory.
 pub const FILE_NAME: &str = "workouts.json";
 
-/// The newest format this version writes and reads: with steps without a target.
-pub const FORMAT_VERSION: u32 = 4;
+/// The newest format this version writes and reads: with routes.
+pub const FORMAT_VERSION: u32 = 5;
+
+/// The format with steps without a target and no route.
+pub const FORMAT_VERSION_NO_TARGET: u32 = 4;
 
 /// The format with outer groups and no step without a target.
 pub const FORMAT_VERSION_OUTER: u32 = 3;
@@ -123,6 +129,8 @@ pub(crate) struct StepDto {
     incline_deci_percent: Option<i16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    route: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -199,6 +207,13 @@ fn any_target(blocks: &[Block], is: impl Fn(Target) -> bool) -> bool {
         .any(|block| block.steps().iter().any(|step| is(step.target)))
 }
 
+/// Whether a step of `blocks` has a route.
+pub(crate) fn uses_routes(blocks: &[Block]) -> bool {
+    blocks
+        .iter()
+        .any(|block| block.steps().iter().any(|step| step.route.is_some()))
+}
+
 /// Whether one of `blocks` is an outer group.
 pub(crate) fn uses_outer(blocks: &[Block]) -> bool {
     blocks.iter().any(|block| matches!(block, Block::Outer(_)))
@@ -206,8 +221,10 @@ pub(crate) fn uses_outer(blocks: &[Block]) -> bool {
 
 /// The lowest format version that can hold `blocks`.
 pub(crate) fn version_for<'a>(mut workouts: impl Iterator<Item = &'a [Block]> + Clone) -> u32 {
-    if workouts.clone().any(uses_no_target) {
+    if workouts.clone().any(uses_routes) {
         FORMAT_VERSION
+    } else if workouts.clone().any(uses_no_target) {
+        FORMAT_VERSION_NO_TARGET
     } else if workouts.clone().any(uses_outer) {
         FORMAT_VERSION_OUTER
     } else if workouts.any(uses_zones) {
@@ -258,6 +275,7 @@ fn step_dto(step: &Step) -> StepDto {
         },
         incline_deci_percent: step.incline.map(Incline::deci_percent),
         note: step.note.clone(),
+        route: step.route.as_ref().map(|route| route.encode()),
     }
 }
 
@@ -287,6 +305,11 @@ fn step(dto: StepDto) -> Result<Step, String> {
         },
         incline: dto.incline_deci_percent.map(Incline::from_deci_percent),
         note: dto.note,
+        route: dto
+            .route
+            .map(|text| Route::decode(&text).map(Arc::new))
+            .transpose()
+            .map_err(|e| e.to_string())?,
     })
 }
 
@@ -644,9 +667,9 @@ mod tests {
     #[test]
     fn a_newer_version_is_left_alone() {
         let path = temp_dir().join(FILE_NAME);
-        let text = r#"{"version":5,"workouts":[{"anything":"new"}]}"#;
+        let text = r#"{"version":6,"workouts":[{"anything":"new"}]}"#;
         fs::write(&path, text).expect("written");
-        assert!(matches!(load(&path), Loaded::Newer { version: 5 }));
+        assert!(matches!(load(&path), Loaded::Newer { version: 6 }));
         assert_eq!(fs::read_to_string(&path).expect("kept"), text);
     }
 

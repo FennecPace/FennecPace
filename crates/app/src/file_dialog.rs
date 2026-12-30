@@ -42,7 +42,11 @@ pub fn open_workout_file() -> Picked {
     open_file(
         "Import workouts",
         "Workout files",
-        &[crate::workout_file::EXTENSION, crate::zwo::EXTENSION],
+        &[
+            crate::workout_file::EXTENSION,
+            crate::zwo::EXTENSION,
+            crate::gpx::EXTENSION,
+        ],
     )
 }
 

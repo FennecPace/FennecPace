@@ -86,6 +86,12 @@ export component ScrollColumn {
     out property <length> content-height: column.preferred-height;
     property <length> laid-out-height: root.fill ? max(column.min-height, root.height) : column.preferred-height;
 
+    // Scrolls so that what is at `y` of the window comes to the top.
+    public function show(y: length) {
+        flick.content-y = clamp(flick.content-y - (y - root.absolute-position.y) + Theme.space-sm,
+            min(0px, root.height - flick.content-height), 0px);
+    }
+
     min-width: 0;
     min-height: 0;
     preferred-width: 0;

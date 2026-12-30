@@ -13,6 +13,7 @@ use fennecpace_core::control::follow::{MachineChange, Motion};
 use fennecpace_core::safety::caps::Adjustment;
 use fennecpace_core::safety::link::GateState;
 use fennecpace_core::units::{Incline, Speed};
+use fennecpace_core::workout::model::Step;
 use fennecpace_ftms::session::{Action, CommandOutcome};
 
 use super::check::{BeltEvent, Kind};
@@ -212,7 +213,7 @@ impl App {
     }
 
     /// A request on `axis` will be sent as a different value: a toast says so, unless it was only
-    /// snapped to the machine's increment.
+    /// snapped to the machine's increment. For the hills of a route each limit is said once a run.
     fn target_resolved(
         &mut self,
         axis: Axis,
@@ -220,6 +221,17 @@ impl App {
         sent: &str,
         adjustment: Option<Adjustment>,
     ) {
+        if axis == Axis::Incline
+            && let Some(adjustment) = adjustment
+            && let Some(w) = self.workout_mut()
+            && !w.engine.snapshot().incline_overridden
+            && w.engine.current_step().is_some_and(Step::follows_hills)
+        {
+            if w.hill_limits.contains(&adjustment) {
+                return;
+            }
+            w.hill_limits.push(adjustment);
+        }
         if let Some(notice) = text::adjusted(asked, sent, adjustment) {
             self.toast(ToastKey::TargetLimited(axis), &notice, ToastTone::Warning);
         }

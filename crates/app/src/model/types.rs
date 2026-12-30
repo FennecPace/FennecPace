@@ -123,6 +123,8 @@ pub enum SettingKey {
     ExportFitOnFinish,
     /// Export and import `.zwo` workout files.
     ZwoWorkouts,
+    /// Load the map behind a route from OpenStreetMap.
+    MapPictures,
 }
 
 /// Something done on the simulated treadmill's console, from the simulator panel.
@@ -206,6 +208,10 @@ pub enum UiIntent {
     KeepConsoleValue,
     /// Console override: back to the plan.
     BackToPlan,
+    /// The incline follows the route's hills again.
+    FollowHills,
+    /// The map of a route.
+    Map(super::map::MapIntent),
     /// Console override in a free run: OK.
     DismissConsoleOverride,
     /// Link lost: retry now.
@@ -744,6 +750,8 @@ pub enum Input {
     Update(crate::update::Report),
     /// A report of a voice download or removal.
     Voice(super::voices::VoiceReport),
+    /// A picture of the map, or why there is none (after [`Command::LoadTiles`]).
+    Tile(super::map::TileReport),
 }
 
 /// One thing for the driver to do.
@@ -756,6 +764,9 @@ pub enum Command {
     OpenReleasePage(String),
     /// Open the invitation to the project's Discord server in the system's browser.
     OpenDiscord,
+    /// Get these pictures of the map, from this device or OpenStreetMap, and report
+    /// [`Input::Tile`] for each.
+    LoadTiles(Vec<super::map::TileId>),
     /// Perform this GATT operation on the current link and report [`Input::Gatt`]. Comes only
     /// from the belt controller.
     Gatt(Action),

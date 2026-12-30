@@ -934,7 +934,7 @@ fn workout_steps(engine: &Engine, increment: Speed) -> Vec<WorkoutStep> {
                 StepEnd::Distance(_) | StepEnd::Open => 0,
             },
             speed_raw: super::workouts::target_speed(planned.step.target, offset, increment),
-            incline_raw: planned.step.incline.map_or(0, |i| i.deci_percent()),
+            incline_raw: planned.step.incline_at(0).map_or(0, |i| i.deci_percent()),
         })
         .collect()
 }

@@ -12,7 +12,7 @@ use crate::backup::pick::{ImportPicker, Picked};
 use crate::local_time::Zone;
 use crate::model::found_files::FileChoices;
 use crate::model::workout_share::FileAnswer;
-use crate::{workout_file, zwo};
+use crate::{gpx, workout_file, zwo};
 
 /// What a pick of a file to open led to.
 pub enum UserPick {
@@ -79,6 +79,8 @@ pub fn open(picked: Picked) -> FileAnswer {
         let name = file.name.clone();
         if zwo::is_zwo_file_name(&name) {
             zwo::read(&file.path).map(|content| FileAnswer::Zwo(name, content))
+        } else if gpx::is_gpx_file_name(&name) {
+            gpx::read(&file.path, &name).map(|content| FileAnswer::Read(Ok((name, content))))
         } else {
             workout_file::read(&file.path).map(|content| FileAnswer::Read(Ok((name, content))))
         }

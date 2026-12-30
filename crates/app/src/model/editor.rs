@@ -24,6 +24,7 @@ use fennecpace_core::workout::model::{
     Block, DEFAULT_WALKING_SPEED, OuterRepeat, Repeat, Step, StepEnd, StepKind, StepRef, Target,
     Workout, WorkoutError,
 };
+use fennecpace_core::workout::route::Route;
 use fennecpace_core::workout::target::TodayOffset;
 use fennecpace_core::workout::zones::{ZoneKey, ZoneRef, default_range};
 
@@ -250,12 +251,12 @@ pub fn suggested_incline(speed: Speed) -> Incline {
 }
 
 /// Writes the suggested incline into every step that has a speed of its own, never above
-/// `max`. Steps that keep the speed stay as they are. Returns whether a step changed.
+/// `max`. Steps that keep the speed and steps on the hills of a route stay as they are. Returns whether a step changed.
 pub fn suggest_inclines(blocks: &mut [Block], max: Incline) -> bool {
     let mut changed = false;
     for step in blocks.iter_mut().flat_map(Block::steps_mut) {
         let speed = target_speed(step.target, TodayOffset::NONE, Speed::from_centi_kmh(1));
-        if speed == 0 {
+        if speed == 0 || step.follows_hills() {
             continue;
         }
         let incline = Some(suggested_incline(Speed::from_centi_kmh(speed)).min(max));
@@ -630,10 +631,36 @@ fn belt_speed(step: &Step, increment: Speed) -> u16 {
 
 fn over_cap(step: &Step, ctx: RowContext<'_>) -> (bool, bool) {
     let speed = belt_speed(step, ctx.increment) > ctx.caps.max_speed().centi_kmh();
-    let incline = step
-        .incline
-        .is_some_and(|i| i.deci_percent() > ctx.caps.max_incline().deci_percent());
+    let incline = step.incline_range().0 > ctx.caps.max_incline();
     (speed, incline)
+}
+
+/// "Incline over 10 %": what asks for more than which limit; empty when nothing does.
+fn over_text(speed: bool, incline: bool, ctx: RowContext<'_>) -> String {
+    match (speed, incline) {
+        (true, true) => "Speed and incline over limit".to_owned(),
+        (true, false) => format!(
+            "Speed over {}",
+            fields::speed_label(ctx.caps.max_speed(), ctx.units)
+        ),
+        (false, true) => format!(
+            "Incline over {}",
+            fields::incline_label(ctx.caps.max_incline())
+        ),
+        (false, false) => String::new(),
+    }
+}
+
+/// The inclines of a route, lowest to highest, as the field's percent: "-3 to 12", or "4" when
+/// there is only one.
+fn hills_text(route: &Route) -> String {
+    let inclines = || route.slopes().iter().map(|s| s.incline);
+    let text = |incline| fields::incline_text(Some(incline));
+    match (inclines().min(), inclines().max()) {
+        (Some(low), Some(high)) if low != high => format!("{} to {}", text(low), text(high)),
+        (Some(only), _) => text(only),
+        _ => String::new(),
+    }
 }
 
 fn step_row(
@@ -681,11 +708,21 @@ fn step_row(
             int((360_000 + u32::from(speed) / 2) / u32::from(speed))
         },
         incline_text: fields::incline_text(step.incline),
+        hills: step.route.as_deref().is_some_and(Route::has_heights),
+        hills_text: step
+            .route
+            .as_deref()
+            .filter(|r| r.has_heights())
+            .map(hills_text)
+            .unwrap_or_default(),
         note: step.note.clone().unwrap_or_default(),
         can_move_up: can_move(blocks, at, true),
         can_move_down: can_move(blocks, at, false),
         error,
         over_cap: speed_over || incline_over,
+        over_text: over_text(speed_over, incline_over, ctx),
+        speed_over,
+        incline_over,
         ..EditorRow::default()
     }
 }
@@ -712,7 +749,7 @@ fn cap_text(number: usize, step: &Step, ctx: RowContext<'_>) -> String {
     } else {
         format!(
             "Step {number} ({kind}) asks {}; it is held at your incline limit of {}.",
-            step.incline.map_or_else(String::new, fields::incline_label),
+            fields::incline_label(step.incline_range().0),
             fields::incline_label(ctx.caps.max_incline()),
         )
     }
@@ -1283,7 +1320,8 @@ mod tests {
         // 16.7 km/h really gives 3:36 /km.
         assert_eq!(work.belt_pace_s, 216);
         assert_eq!(work.incline_text, "1");
-        assert!(work.over_cap);
+        assert!(work.over_cap && work.speed_over && !work.incline_over);
+        assert_eq!(work.over_text, "Speed over 12.0 km/h");
         assert_eq!(rows[0].belt_speed, 0, "keep");
         assert_eq!(rows[0].belt_pace_s, 0);
         assert!(!rows[0].can_move_up);
@@ -1313,7 +1351,8 @@ mod tests {
         };
         let (rows, cap) = rows(&workout, None, ctx);
         assert!(!rows[0].over_cap);
-        assert!(rows[1].over_cap);
+        assert!(rows[1].over_cap && rows[1].incline_over && !rows[1].speed_over);
+        assert_eq!(rows[1].over_text, "Incline over 10 %");
         assert_eq!(
             cap,
             "Step 2 (Cool-down) asks 12 %; it is held at your incline limit of 10 %."

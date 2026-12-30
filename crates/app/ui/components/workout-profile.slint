@@ -53,6 +53,8 @@ export component WorkoutProfile inherits Rectangle {
     in property <int> marker-bar: -1;
     in property <float> marker-done;
     out property <int> hover-row: -1;
+    // The step of this editor row was clicked or tapped.
+    callback picked(int);
     // The block under the pointer right now. `hover-row` follows only once the pointer has
     // rested on it: a pointer crossing the chart would otherwise light every block it passes
     // (and that block's editor row) for a frame each, which flickers.
@@ -203,10 +205,12 @@ export component WorkoutProfile inherits Rectangle {
         }
 
         // Outline of the highlighted step, outside the block so narrow blocks keep their colour.
-        if bar.lit: Rectangle {
+        // A step on hills has several bars: the first one draws it around them all.
+        if bar.lit && b.step-weight > 0: Rectangle {
             x: -Theme.border-width-strong;
             y: -Theme.border-width-strong;
-            width: parent.width + 2 * Theme.border-width-strong;
+            width: (b.step-weight == b.weight ? parent.width : root.plot-w * b.step-weight / root.total)
+                + 2 * Theme.border-width-strong;
             height: parent.height + Theme.border-width-strong;
             border-width: Theme.border-width-strong;
             border-color: Theme.step-current-outline;
@@ -235,12 +239,6 @@ export component WorkoutProfile inherits Rectangle {
             text: Format.speed(b.speed);
             strong: true;
             color: Theme.on-primary;
-        }
-
-        if root.detailed: TouchArea {
-            changed has-hover => {
-                root.pointed-row = self.has-hover ? b.row : (root.pointed-row == b.row ? -1 : root.pointed-row);
-            }
         }
     }
 
@@ -299,8 +297,17 @@ export component WorkoutProfile inherits Rectangle {
             strong: true;
             color: Theme.incline-text;
         }
+    }
 
-        TouchArea {
+    // One area per step, as high as the plot: its blocks are too thin to hit one by one.
+    for b in root.detailed ? root.bars : []: Rectangle {
+        x: root.px(b.start);
+        y: root.plot-y;
+        width: root.plot-w * b.step-weight / root.total;
+        height: root.axis-y - root.plot-y;
+
+        if b.step-weight > 0: TouchArea {
+            clicked => { root.picked(b.row); }
             changed has-hover => {
                 root.pointed-row = self.has-hover ? b.row : (root.pointed-row == b.row ? -1 : root.pointed-row);
             }

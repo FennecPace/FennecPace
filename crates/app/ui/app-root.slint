@@ -352,6 +352,20 @@ export component AppRoot inherits Rectangle {
         lap-flash: Run.lap-flash;
         workout: Run.workout;
         steps: Run.steps;
+        route: Run.route;
+        route-tiles: Run.route-tiles;
+        map-sized(w, m, h) => {
+            Run.map-sized(w, m, h);
+        }
+        load-map => {
+            Run.load-map();
+        }
+        toggle-whole-route => {
+            Run.toggle-whole-route();
+        }
+        follow-hills => {
+            Run.follow-hills();
+        }
         chart: Run.chart;
         chart-markers: Run.chart-markers;
         chart-has-hr: Run.chart-has-hr;
@@ -657,6 +671,17 @@ export component AppRoot inherits Rectangle {
                     delete(i) => {
                         Workouts.delete(i);
                     }
+                    route: Workouts.route;
+                    route-tiles: Workouts.route-tiles;
+                    map-sized(w, m, h) => {
+                        Workouts.map-sized(w, m, h);
+                    }
+                    row-lit(row) => {
+                        Workouts.row-lit(row);
+                    }
+                    load-map => {
+                        Workouts.load-map();
+                    }
                     add-step => {
                         Workouts.add-step();
                     }
@@ -815,6 +840,7 @@ export component AppRoot inherits Rectangle {
                     }
                     ramp-lead: Settings.ramp-lead;
                     export-fit-on-finish: Settings.export-fit-on-finish;
+                    map-pictures: Settings.map-pictures;
                     zwo-workouts: Settings.zwo-workouts;
                     zwo-race: Settings.zwo-race;
                     zwo-pace: Settings.zwo-pace;
@@ -1265,6 +1291,11 @@ export component AppRoot inherits Rectangle {
         confirm-text: WorkoutShare.confirm-text;
         can-confirm: WorkoutShare.can-confirm;
         zwo: WorkoutShare.review-zwo;
+        route-paces: WorkoutShare.route-paces;
+        route-pace: WorkoutShare.route-pace;
+        choose-route-pace(i) => {
+            WorkoutShare.choose-route-pace(i);
+        }
         zwift-race: WorkoutShare.zwift-race;
         zwift-pace: WorkoutShare.zwift-pace;
         zwift-pace-note: WorkoutShare.zwift-pace-note;

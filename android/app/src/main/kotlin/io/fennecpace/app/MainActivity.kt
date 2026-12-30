@@ -919,6 +919,9 @@ class MainActivity : NativeActivity() {
         /** A Zwift workout file's extension: `EXTENSION` in `crates/app/src/zwo.rs`. */
         const val ZWO_EXTENSION = "zwo"
 
+        /** The extension of a recorded track or a route: `EXTENSION` in `crates/app/src/gpx.rs`. */
+        const val GPX_EXTENSION = "gpx"
+
         /**
          * The extension of a file the app takes from outside, if [name] ends in one (any case)
          * after a name of at least one character: a workout file's or a run file's. `null`:
@@ -930,7 +933,7 @@ class MainActivity : NativeActivity() {
                 return null
             }
             val extension = name.substring(dot + 1)
-            return listOf(WORKOUT_EXTENSION, ZWO_EXTENSION, RUN_EXTENSION)
+            return listOf(WORKOUT_EXTENSION, ZWO_EXTENSION, GPX_EXTENSION, RUN_EXTENSION)
                 .firstOrNull { it.equals(extension, ignoreCase = true) }
         }
 

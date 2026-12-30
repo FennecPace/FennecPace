@@ -25,6 +25,7 @@ use fennecpace_core::workout::model::{
 };
 use fennecpace_core::workout::plan::Plan;
 use fennecpace_core::workout::quick::QuickEntry;
+use fennecpace_core::workout::route::STRETCH_M;
 use fennecpace_core::workout::target::{PaceTable, TodayOffset, resolve};
 use fennecpace_core::workout::templates::{Template, library};
 use fennecpace_core::workout::zones::ZoneRef;
@@ -1039,8 +1040,17 @@ impl Figures {
     /// Whether a target lies above the caps.
     #[must_use]
     pub fn over(&self, caps: &UserCaps) -> bool {
-        self.peak_speed > caps.max_speed().centi_kmh()
-            || self.peak_incline > caps.max_incline().deci_percent()
+        let (speed, incline) = self.each_over(caps);
+        speed || incline
+    }
+
+    /// Whether a speed lies above the user's cap, and whether an incline does.
+    #[must_use]
+    pub fn each_over(&self, caps: &UserCaps) -> (bool, bool) {
+        (
+            self.peak_speed > caps.max_speed().centi_kmh(),
+            self.peak_incline > caps.max_incline().deci_percent(),
+        )
     }
 }
 
@@ -1131,9 +1141,9 @@ pub fn figures(plan: &Plan, offset: TodayOffset, increment: Speed) -> Figures {
         let step = planned.step;
         let speed = target_speed(step.target, offset, increment);
         peak_speed = peak_speed.max(speed);
-        let incline = step.incline.map_or(0, Incline::deci_percent);
-        peak_incline = peak_incline.max(incline);
-        low_incline = low_incline.min(incline);
+        let (up, down) = step.incline_range();
+        peak_incline = peak_incline.max(up.deci_percent());
+        low_incline = low_incline.min(down.deci_percent());
         // Metres per second times 100 * 3.6: speed in 0.01 km/h over 360 gives m/s.
         match step.end {
             StepEnd::Time(time) => {
@@ -1186,6 +1196,14 @@ pub fn summary(entry: Entry<'_>, caps: &UserCaps, increment: Speed) -> WorkoutSu
         peak_incline: int(figures.peak_incline),
         low_incline: int(figures.low_incline),
         over_cap: figures.over(caps),
+        over_text: match figures.each_over(caps) {
+            (true, true) => "Speed and incline over limit",
+            (true, false) => "Speed over limit",
+            (false, true) => "Incline over limit",
+            (false, false) => "",
+        }
+        .to_owned(),
+        steps: int(plan.total_steps()),
         profile: profile(entry.workout, increment),
         group: entry.group.to_owned(),
         description: entry.description.to_owned(),
@@ -1194,6 +1212,12 @@ pub fn summary(entry: Entry<'_>, caps: &UserCaps, increment: Speed) -> WorkoutSu
 
 /// Chart width of an open step, in nominal seconds: it has no planned length.
 pub const OPEN_WEIGHT_S: u64 = 60;
+
+/// Speed the chart takes for a step on a route when no speed is known, 0.01 km/h.
+const ROUTE_SPEED: u16 = 1000;
+
+/// Most bars a step on hills is drawn in.
+const MAX_PIECES: u64 = 60;
 
 /// Estimated seconds of a step at `speed` (0.01 km/h). Distance steps run at `speed`, or at the
 /// speed kept from the step before when they keep it; without any speed, and for open steps,
@@ -1218,6 +1242,7 @@ fn estimated_secs(end: StepEnd, speed: u16) -> u64 {
 /// bracket one row up. The bars of a repeat group share `block` = its header's
 /// `EditorRow.block` plus one, the bars of an outer group `outer_block` likewise; 0 marks a bar
 /// outside such a group. The first bar says in `levels` how many bracket rows the chart needs.
+/// A step on the hills of a route is drawn in up to [`MAX_PIECES`] bars.
 /// A step that keeps the incline (`keeps_incline`) carries the incline of the step before it
 /// as `incline`, 0 at the start of the plan (the belt's own incline is not known ahead).
 #[must_use]
@@ -1343,20 +1368,56 @@ impl Chart {
         if let Some(incline) = step.incline {
             self.carried_incline = incline.deci_percent();
         }
-        let weight = estimated_secs(step.end, self.carried);
-        self.bars.push(ProfileBar {
-            weight: int(weight),
-            start: int(self.start),
+        let hills = step.route.as_deref().filter(|_| step.follows_hills());
+        let bar = ProfileBar {
             speed: int(speed),
-            incline: i32::from(self.carried_incline),
-            keeps_incline: step.incline.is_none(),
             kind: step_kind(step.kind),
             open: step.end == StepEnd::Open,
             row: int(row),
             block,
             outer_block,
             ..ProfileBar::default()
+        };
+        let Some(route) = hills else {
+            let weight = estimated_secs(step.end, self.carried);
+            self.bars.push(ProfileBar {
+                weight: int(weight),
+                start: int(self.start),
+                incline: i32::from(self.carried_incline),
+                keeps_incline: step.incline.is_none(),
+                step_weight: int(weight),
+                ..bar
+            });
+            self.start = self.start.saturating_add(weight);
+            return;
+        };
+        // On hills: pieces of equal length, each at the incline of its middle.
+        let pace = if self.carried > 0 {
+            self.carried
+        } else {
+            ROUTE_SPEED
+        };
+        let weight = estimated_secs(step.end, pace);
+        let length = u64::from(match step.end {
+            StepEnd::Distance(d) => d.metres(),
+            StepEnd::Time(_) | StepEnd::Open => route.length().metres(),
         });
+        let pieces = (length / u64::from(STRETCH_M)).clamp(1, MAX_PIECES);
+        for piece in 0..pieces {
+            let (from, to) = (weight * piece / pieces, weight * (piece + 1) / pieces);
+            let middle = length * (2 * piece + 1) / (2 * pieces);
+            self.carried_incline = route
+                .incline_at(u32::try_from(middle).unwrap_or(u32::MAX))
+                .map_or(0, Incline::deci_percent);
+            self.bars.push(ProfileBar {
+                weight: int(to - from),
+                start: int(self.start.saturating_add(from)),
+                incline: i32::from(self.carried_incline),
+                piece: int(piece),
+                step_weight: if piece == 0 { int(weight) } else { 0 },
+                ..bar.clone()
+            });
+        }
         self.start = self.start.saturating_add(weight);
     }
 
@@ -1930,6 +1991,7 @@ mod tests {
             |kmh: u16| UserCaps::new(Speed::from_centi_kmh(kmh), Incline::from_deci_percent(100));
         let over = summary(entry, &caps(1200), PREVIEW_INCREMENT);
         assert!(over.over_cap);
+        assert_eq!(over.over_text, "Speed over limit");
         assert_eq!((over.peak_speed, over.peak_incline), (1300, 20));
         assert!(!summary(entry, &caps(1300), PREVIEW_INCREMENT).over_cap);
     }

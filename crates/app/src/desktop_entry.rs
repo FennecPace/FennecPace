@@ -44,6 +44,9 @@ pub const RUN_MIME_TYPE: &str = "application/x-fennecpace-run";
 /// The type of a `.zwo` workout file ([`crate::zwo`]), in the same [`MIME`] file.
 pub const ZWO_MIME_TYPE: &str = "application/x-zwo";
 
+/// The type of a `.gpx` file ([`crate::gpx`]), which the system knows already.
+pub const GPX_MIME_TYPE: &str = "application/gpx+xml";
+
 /// Where the directories come from; the environment in the app, fixed values in tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Places {
@@ -120,7 +123,7 @@ fn entry_text(program: &Path) -> Option<String> {
          Keywords=treadmill;running;walking;fitness;workout;Bluetooth;FTMS;\n\
          StartupNotify=true\n\
          StartupWMClass=fennecpace\n\
-         MimeType={MIME_TYPE};{RUN_MIME_TYPE};{ZWO_MIME_TYPE};\n\
+         MimeType={MIME_TYPE};{RUN_MIME_TYPE};{ZWO_MIME_TYPE};{GPX_MIME_TYPE};\n\
          {MARK}\n"
     ))
 }
@@ -244,7 +247,7 @@ mod tests {
         let text = std::fs::read_to_string(entry(&places)).expect("entry");
         assert!(text.contains(&format!("Exec=\"{}\" %f\n", places.program.display())));
         assert!(text.contains(
-            "MimeType=application/x-fennecpace-workouts;application/x-fennecpace-run;application/x-zwo;\n"
+            "MimeType=application/x-fennecpace-workouts;application/x-fennecpace-run;application/x-zwo;application/gpx+xml;\n"
         ));
         // The packages' entry opens the same types.
         let packaged = include_str!("../../../packaging/linux/fennecpace.desktop");
@@ -391,7 +394,7 @@ mod tests {
         assert!(MIME.contains("<sub-class-of type=\"application/json\"/>"));
         let packaged = include_str!("../../../packaging/linux/fennecpace.desktop");
         assert!(packaged.contains(&format!(
-            "MimeType={MIME_TYPE};{RUN_MIME_TYPE};{ZWO_MIME_TYPE};\n"
+            "MimeType={MIME_TYPE};{RUN_MIME_TYPE};{ZWO_MIME_TYPE};{GPX_MIME_TYPE};\n"
         )));
         assert!(packaged.contains("Exec=fennecpace %f\n"));
     }

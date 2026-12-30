@@ -114,10 +114,12 @@ pub mod ext;
 pub mod file_dialog;
 mod first_error;
 pub mod foot_pod;
+pub mod gpx;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod handoff;
 pub mod licences;
 pub mod local_time;
+pub mod map_tiles;
 pub mod model;
 pub mod open_with;
 pub mod persist;
@@ -134,6 +136,10 @@ pub mod speech;
 pub mod stop_touch;
 #[cfg(test)]
 mod test_dir;
+#[cfg(test)]
+mod test_route;
+#[cfg(test)]
+mod test_server;
 pub mod third_party;
 pub mod transfer;
 pub mod update;
@@ -462,6 +468,12 @@ pub fn attach_with_updates(
         .as_deref()
         .and_then(std::path::Path::parent)
         .map(|dir| voices::Voices::new(dir.join(voices::DIR)));
+    // And so do the pictures of the map.
+    let tiles = options
+        .settings_path
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .map(|dir| map_tiles::MapTiles::new(dir.join(map_tiles::DIR)));
     let exporter = match (options.exporter, desktop) {
         (Some(exporter), _) => exporter,
         // The system's "Save as" dialog asks where; without one the usual folders take it.
@@ -514,6 +526,7 @@ pub fn attach_with_updates(
         .with_voice(speaker.available())
         .with_voice_hint(speaker.install_hint())
         .with_foot_pod(foot_pod.available())
+        .with_map_pictures(tiles.is_some())
         .with_code_scanner(scanner.as_ref().is_some_and(|s| s.available()))
         .with_voices(
             downloads.is_some(),
@@ -584,6 +597,7 @@ pub fn attach_with_updates(
                 import,
                 updates,
                 voices: downloads,
+                tiles,
                 zone: Some(zone),
                 scanner,
             };

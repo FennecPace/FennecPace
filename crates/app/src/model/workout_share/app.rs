@@ -13,8 +13,8 @@ use super::{
     BUSY, Context, FileAnswer, MachineRange, NOT_A_WORKOUT_FILE, REFUSED, SWITCHED_OFF, ShareIntent,
 };
 use crate::backup::pick::Picked;
-use crate::workout_file::is_workout_file_name;
-use crate::zwo::{Race, is_zwo_file_name};
+use crate::workout_file::is_importable;
+use crate::zwo::Race;
 
 impl App {
     /// The library's export and import entries are offered.
@@ -176,6 +176,11 @@ impl App {
                     &zones,
                 );
             }
+            ShareIntent::SetRoutePace(pace) => {
+                let zones = self.zone_table().into_owned();
+                self.share
+                    .set_route_pace(pace, self.catalogue.saved(), &zones);
+            }
             ShareIntent::ExportFormat => {
                 let Some(sheet) = self.share.take_format() else {
                     return;
@@ -271,8 +276,7 @@ impl App {
             self.run_file_opened(file);
             return;
         }
-        let named = !file.path.as_os_str().is_empty()
-            && (is_workout_file_name(&file.name) || is_zwo_file_name(&file.name));
+        let named = !file.path.as_os_str().is_empty() && is_importable(&file.name);
         let refused = if !self.sharing_on() {
             Some(SWITCHED_OFF.to_owned())
         } else if self.run_on_screen() {

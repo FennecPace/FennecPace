@@ -1,4 +1,4 @@
-//! HTTPS requests of the updater: the release feed and downloads.
+//! HTTPS requests: the release feed, downloads and the pictures of the map.
 //!
 //! Redirects are followed here, one at a time, and every target is checked against the
 //! [`Policy`] first: a download link of the release host redirects to its download host, which
@@ -63,11 +63,12 @@ impl std::fmt::Display for HttpError {
 
 impl std::error::Error for HttpError {}
 
-/// A client for the updater's requests.
+/// A client for these requests. Its connections are kept for the next request, also by its
+/// clones.
 #[derive(Debug, Clone)]
 pub struct Client {
     policy: Policy,
-    user_agent: String,
+    agent: ureq::Agent,
 }
 
 /// What [`Client::get`] does with the body.
@@ -79,41 +80,17 @@ enum Sink<'a> {
 impl Client {
     /// A client that keeps to `policy` and names itself with `user_agent`.
     #[must_use]
-    pub const fn new(policy: Policy, user_agent: String) -> Self {
-        Self { policy, user_agent }
+    pub fn new(policy: Policy, user_agent: String) -> Self {
+        Self {
+            policy,
+            agent: agent(user_agent),
+        }
     }
 
     /// The policy in force.
     #[must_use]
     pub const fn policy(&self) -> &Policy {
         &self.policy
-    }
-
-    // rustls marks its ring provider deprecated (no post-quantum key exchange). It needs no C
-    // build system, unlike the default provider, and plain TLS 1.3 / 1.2 is enough here.
-    #[allow(
-        deprecated,
-        reason = "ring keeps the Windows and Android builds free of cmake and NASM"
-    )]
-    fn agent(&self, limit: Duration) -> ureq::Agent {
-        ureq::Agent::config_builder()
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .https_only(false)
-            .timeout_connect(Some(CONNECT))
-            .timeout_global(Some(limit))
-            .user_agent(self.user_agent.as_str())
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .provider(ureq::tls::TlsProvider::Rustls)
-                    .root_certs(ureq::tls::RootCerts::WebPki)
-                    .unversioned_rustls_crypto_provider(std::sync::Arc::new(
-                        rustls::crypto::ring::default_provider(),
-                    ))
-                    .build(),
-            )
-            .build()
-            .into()
     }
 
     /// The body of `url` as bytes, at most `max` of them.
@@ -157,13 +134,16 @@ impl Client {
         limit: Duration,
         sink: Sink<'_>,
     ) -> Result<u64, HttpError> {
-        let agent = self.agent(limit);
         let mut current = url.to_owned();
         for _ in 0..=MAX_HOPS {
             self.policy.check(&current).map_err(HttpError::Refused)?;
-            let mut response = agent
+            let mut response = self
+                .agent
                 .get(&current)
                 .header("Accept", accept)
+                .config()
+                .timeout_global(Some(limit))
+                .build()
                 .call()
                 .map_err(|e| HttpError::Io(e.to_string()))?;
             let status = response.status().as_u16();
@@ -214,6 +194,32 @@ impl Client {
         }
         Err(HttpError::Redirects)
     }
+}
+
+// rustls marks its ring provider deprecated (no post-quantum key exchange). It needs no C
+// build system, unlike the default provider, and plain TLS 1.3 / 1.2 is enough here.
+#[allow(
+    deprecated,
+    reason = "ring keeps the Windows and Android builds free of cmake and NASM"
+)]
+fn agent(user_agent: String) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .https_only(false)
+        .timeout_connect(Some(CONNECT))
+        .user_agent(user_agent)
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::Rustls)
+                .root_certs(ureq::tls::RootCerts::WebPki)
+                .unversioned_rustls_crypto_provider(std::sync::Arc::new(
+                    rustls::crypto::ring::default_provider(),
+                ))
+                .build(),
+        )
+        .build()
+        .into()
 }
 
 fn too_big_or_io(error: std::io::Error) -> HttpError {
