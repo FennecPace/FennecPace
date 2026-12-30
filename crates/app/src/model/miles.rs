@@ -21,7 +21,7 @@ const TENTH: i64 = 1_609_344;
 const SCALE: i64 = 100_000;
 
 /// The step of + and − in the stored unit, as the screen sends it: 0.1 of the display.
-const PRESS: i64 = 10;
+const PRESS: i64 = super::SPEED_PRESS as i64;
 
 /// Whether the machine counts in miles per hour, by the step it reports.
 pub fn counts_in_miles(range: &SpeedRange) -> bool {

@@ -168,6 +168,18 @@ const KEEP_RUN_EVERY: Duration = Duration::from_secs(30);
 /// the belt off the planned speed, and above it half the time.
 const EXACT_SPEED: Speed = Speed::from_centi_kmh(1);
 
+/// What the UI sends for one press on + or − of the speed (0.01 km/h) and the incline (0.1 %).
+const SPEED_PRESS: u16 = 10;
+const INCLINE_PRESS: u16 = 5;
+
+/// The value after pressing + or −, `delta` in the UI's unit, where one press is `press`. Each
+/// press moves by the `step` the machine reports, or by `press` if it reports none.
+fn stepped(base: i64, delta: i32, press: u16, step: Option<u16>) -> i64 {
+    let presses = (delta.unsigned_abs() / u32::from(press)).max(1);
+    let change = i64::from(presses) * i64::from(step.unwrap_or(press));
+    base + i64::from(delta.signum()) * change
+}
+
 /// The app model. See the [module documentation](self).
 #[derive(Debug)]
 pub struct App {
@@ -959,7 +971,8 @@ impl App {
                         let step = self.speed_range().map_or(0, |range| range.increment());
                         miles::stepped_on_display(base, delta, step)
                     } else {
-                        i64::from(base).saturating_add(i64::from(delta))
+                        let step = self.speed_range().map(|range| range.increment());
+                        stepped(base.into(), delta, SPEED_PRESS, step)
                     };
                     self.intent_to_belt(Intent::SetSpeed(speed_of(next)));
                 }
@@ -973,7 +986,8 @@ impl App {
             UiIntent::RequestInclineDelta(delta) => {
                 if self.can_request() {
                     let base = self.incline_step_base().map_or(0, Incline::deci_percent);
-                    let next = i64::from(base).saturating_add(i64::from(delta));
+                    let step = self.incline_range().map(|range| range.increment());
+                    let next = stepped(base.into(), delta, INCLINE_PRESS, step);
                     self.hold_incline();
                     self.intent_to_belt(Intent::SetIncline(incline_of(next)));
                 }

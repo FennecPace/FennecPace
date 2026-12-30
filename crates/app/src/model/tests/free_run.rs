@@ -417,3 +417,63 @@ fn the_cap_holds_on_a_machine_that_counts_in_miles() {
     rig.advance(secs(5));
     assert_eq!(last_speed_written(&rig, from), Some(1200));
 }
+
+#[test]
+fn plus_and_minus_move_the_incline_on_a_machine_with_steps_of_one_percent() {
+    let mut config = SimConfig::full_control();
+    config.inclination_range =
+        fennecpace_ftms::codec::range::InclinationRange::new(0, 150, 10).unwrap();
+    let mut rig = Rig::with(super::rig_settings(), Some("simulated-treadmill"), config);
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    let mut press = |delta| {
+        rig.ui(UiIntent::RequestInclineDelta(delta));
+        rig.advance(Duration::from_secs(10));
+        rig.device.sim.state().target_incline
+    };
+    assert_eq!(press(5), 10);
+    assert_eq!(press(5), 20);
+    assert_eq!(press(-5), 10);
+    assert_eq!(press(-5), 0);
+    assert_eq!(press(-5), 0, "held at the minimum");
+}
+
+#[test]
+fn plus_and_minus_move_the_speed_on_a_machine_with_steps_of_half_a_kilometre_per_hour() {
+    let mut config = SimConfig::full_control();
+    config.speed_range = fennecpace_ftms::codec::range::SpeedRange::new(100, 2000, 50).unwrap();
+    let mut rig = Rig::with(super::rig_settings(), Some("simulated-treadmill"), config);
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(800));
+    rig.advance(Duration::from_secs(20));
+    let mut press = |delta| {
+        rig.ui(UiIntent::RequestSpeedDelta(delta));
+        rig.advance(Duration::from_secs(10));
+        rig.sim_target()
+    };
+    assert_eq!(press(10), 850);
+    assert_eq!(press(10), 900);
+    assert_eq!(press(-10), 850);
+}
+
+#[test]
+fn plus_and_minus_follow_a_step_finer_than_the_usual_one() {
+    let mut config = SimConfig::full_control();
+    config.speed_range = fennecpace_ftms::codec::range::SpeedRange::new(100, 2000, 5).unwrap();
+    config.inclination_range =
+        fennecpace_ftms::codec::range::InclinationRange::new(0, 150, 1).unwrap();
+    let mut rig = Rig::with(super::rig_settings(), Some("simulated-treadmill"), config);
+    rig.connect();
+    rig.ui(UiIntent::StartFreeRun);
+    rig.start_belt();
+    rig.ui(UiIntent::RequestSpeed(800));
+    rig.advance(Duration::from_secs(20));
+    rig.ui(UiIntent::RequestSpeedDelta(10));
+    rig.ui(UiIntent::RequestInclineDelta(5));
+    rig.advance(Duration::from_secs(10));
+    assert_eq!(rig.sim_target(), 805);
+    assert_eq!(rig.device.sim.state().target_incline, 1);
+}

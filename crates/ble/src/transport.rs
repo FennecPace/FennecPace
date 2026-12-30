@@ -14,7 +14,9 @@
 use std::pin::Pin;
 use std::time::Duration;
 
-use btleplug::api::{CentralEvent, Characteristic, Peripheral as _, ValueNotification, WriteType};
+use btleplug::api::{
+    CentralEvent, CharPropFlags, Characteristic, Peripheral as _, ValueNotification, WriteType,
+};
 use btleplug::platform::{Peripheral, PeripheralId};
 use fennecpace_ftms::transport::{Notification, Transport, TransportError};
 use futures_util::{FutureExt as _, Stream, StreamExt as _, stream};
@@ -319,15 +321,16 @@ impl Transport for BleTransport {
         let result = async {
             self.check_link().await?;
             let c = self.find(characteristic)?;
-            let answer = self
-                .peripheral
-                .write(&c, value, WriteType::WithResponse)
-                .await;
-            self.mapped(answer).await
+            let kind = write_type(c.properties);
+            let answer = self.peripheral.write(&c, value, kind).await;
+            self.mapped(answer).await.map(|()| kind)
         }
         .await;
-        self.traced(&what, started, &result, |()| String::new());
-        result
+        self.traced(&what, started, &result, |kind| match kind {
+            WriteType::WithResponse => String::new(),
+            WriteType::WithoutResponse => ", without response".to_owned(),
+        });
+        result.map(|_| ())
     }
 
     async fn subscribe(&mut self, characteristic: u128) -> Result<(), TransportError> {
@@ -434,9 +437,35 @@ pub fn att_error_code(message: &str) -> Option<u8> {
     u8::from_str_radix(&hex, 16).ok()
 }
 
+/// How to write to a characteristic with these properties. With a response wherever that is
+/// offered, as FTMS has it for the control point; some machines offer only the other kind there.
+/// One of them confirmed every write with a response and acted on none.
+fn write_type(properties: CharPropFlags) -> WriteType {
+    if properties.contains(CharPropFlags::WRITE_WITHOUT_RESPONSE)
+        && !properties.contains(CharPropFlags::WRITE)
+    {
+        WriteType::WithoutResponse
+    } else {
+        WriteType::WithResponse
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writes_ask_for_a_response_unless_only_the_other_kind_is_offered() {
+        let (with, without) = (CharPropFlags::WRITE, CharPropFlags::WRITE_WITHOUT_RESPONSE);
+        assert_eq!(write_type(with), WriteType::WithResponse);
+        assert_eq!(write_type(with | without), WriteType::WithResponse);
+        assert_eq!(
+            write_type(without | CharPropFlags::INDICATE),
+            WriteType::WithoutResponse
+        );
+        // Nothing announced: as before, the platform decides.
+        assert_eq!(write_type(CharPropFlags::empty()), WriteType::WithResponse);
+    }
 
     #[test]
     fn extracts_att_code_from_bluez_text() {

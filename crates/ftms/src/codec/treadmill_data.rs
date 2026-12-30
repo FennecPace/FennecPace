@@ -19,7 +19,8 @@
 //! | 10 | Elapsed Time (`uint16`, s) |
 //! | 11 | Remaining Time (`uint16`, s) |
 //! | 12 | Force on Belt (`sint16`, N), Power Output (`sint16`, W) |
-//! | 13 to 15 | reserved |
+//! | 13 | not in the sources above; some consoles announce a step counter with it, which comes last and is not read |
+//! | 14, 15 | reserved |
 //!
 //! A Data Record too large for one notification is split across several; every part but the
 //! last has *More Data* set to 1, so Instantaneous Speed is only in the last part (FTMS §4.19).
@@ -31,6 +32,8 @@
 //!
 //! Notes on the sources:
 //! - The pace unit is from the current GSS, "Time per 500 meters" in seconds.
+//! - Some machines send the pace fields as one octet each. A packet that is short by exactly those
+//!   octets is read that way, and its pace, of another unit, is left out.
 //! - GSS gives no decimal exponent for Metabolic Equivalent, so it is passed through as the raw
 //!   octet.
 //! - Neither source says what a server does when Total Distance or Elapsed Time passes its
@@ -51,7 +54,12 @@ const METABOLIC_EQUIVALENT: u16 = 1 << 9;
 const ELAPSED_TIME: u16 = 1 << 10;
 const REMAINING_TIME: u16 = 1 << 11;
 const FORCE_AND_POWER: u16 = 1 << 12;
-const RESERVED: u16 = 0xE000;
+/// Bits 14 and 15. Bit 13 is let through, see the module's table.
+const RESERVED: u16 = 0xC000;
+
+/// The most octets one notification carries at the smallest ATT MTU (23). A packet of this length
+/// or more may have been cut by the link, so its length says nothing about its fields.
+const SMALLEST_NOTIFICATION: usize = 20;
 
 /// The value FTMS uses for "Data Not Available" in the `sint16` fields Inclination, Ramp Angle
 /// Setting, Force on Belt and Power Output (FTMS §4.4.1.5, §4.4.1.6, §4.4.1.17, §4.4.1.18).
@@ -163,13 +171,36 @@ impl TreadmillData {
     /// # Errors
     ///
     /// [`DecodeError::Truncated`] if a field the flags announce is missing or cut short,
-    /// [`DecodeError::ReservedFlags`] if bits 13 to 15 are set.
+    /// [`DecodeError::ReservedFlags`] if bits 14 or 15 are set.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut r = Reader::new(bytes);
+        let as_specified = Self::read(&mut r, false);
+        if matches!(as_specified, Err(DecodeError::Truncated { .. }))
+            && bytes.len() < SMALLEST_NOTIFICATION
+        {
+            let mut r = Reader::new(bytes);
+            if let Ok(data) = Self::read(&mut r, true)
+                && r.remaining() == 0
+            {
+                return Ok(data);
+            }
+        }
+        as_specified
+    }
+
+    /// Reads the fields; with `short_pace` the pace fields are one octet each and left out.
+    fn read(r: &mut Reader<'_>, short_pace: bool) -> Result<Self, DecodeError> {
         let flags = r.u16()?;
         if flags & RESERVED != 0 {
             return Err(DecodeError::ReservedFlags { flags });
         }
+        let pace = |r: &mut Reader<'_>| {
+            if short_pace {
+                r.u8().map(|_| None)
+            } else {
+                r.u16().map(Some)
+            }
+        };
         let has = |bit: u16| flags & bit != 0;
         let data = Self {
             instantaneous_speed: if has(MORE_DATA) { None } else { Some(r.u16()?) },
@@ -200,15 +231,11 @@ impl TreadmillData {
                 None
             },
             instantaneous_pace: if has(INSTANTANEOUS_PACE) {
-                Some(r.u16()?)
+                pace(r)?
             } else {
                 None
             },
-            average_pace: if has(AVERAGE_PACE) {
-                Some(r.u16()?)
-            } else {
-                None
-            },
+            average_pace: if has(AVERAGE_PACE) { pace(r)? } else { None },
             energy: if has(EXPENDED_ENERGY) {
                 Some(Energy {
                     total: r.u16()?,
@@ -528,12 +555,64 @@ mod tests {
     #[test]
     fn rejects_reserved_flag_bits() {
         assert_eq!(
-            TreadmillData::decode(&[0x01, 0x20]),
-            Err(DecodeError::ReservedFlags { flags: 0x2001 })
+            TreadmillData::decode(&[0x01, 0x40]),
+            Err(DecodeError::ReservedFlags { flags: 0x4001 })
         );
         assert_eq!(
             TreadmillData::decode(&[0xFF, 0xFF]),
             Err(DecodeError::ReservedFlags { flags: 0xFFFF })
+        );
+    }
+
+    /// As a console sent it with the belt standing: 14 octets, 15 announced.
+    #[test]
+    fn decodes_a_record_with_one_octet_of_pace() {
+        let record = [
+            0x3D, 0x00, 0x13, 0x00, 0x00, 0x0A, 0x00, 0xFF, 0x7F, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let expected = TreadmillData {
+            total_distance: Uint24::try_from(19).ok(),
+            inclination: Some(Inclination {
+                inclination: 10,
+                ramp_angle: SINT16_NOT_AVAILABLE,
+            }),
+            elevation_gain: Some(ElevationGain {
+                positive: 0,
+                negative: 0,
+            }),
+            ..TreadmillData::default()
+        };
+        assert_eq!(TreadmillData::decode(&record), Ok(expected));
+        // One octet more is the layout of the specification, one less is cut short.
+        let mut whole = record.to_vec();
+        whole.push(0x00);
+        assert_eq!(
+            TreadmillData::decode(&whole).map(|d| d.instantaneous_pace),
+            Ok(Some(0))
+        );
+        assert!(TreadmillData::decode(&record[..13]).is_err());
+    }
+
+    #[test]
+    fn a_record_as_long_as_the_link_allows_may_be_cut_and_is_not_guessed_at() {
+        // Bits 2, 3, 5, 7, 8, 10 and speed: 21 octets with a pace of two, 20 with one.
+        let mut record = vec![0xAC, 0x05];
+        record.resize(20, 0x00);
+        assert_eq!(
+            TreadmillData::decode(&record),
+            Err(DecodeError::Truncated {
+                expected: 21,
+                actual: 20
+            })
+        );
+    }
+
+    /// As a console sent it behind every record.
+    #[test]
+    fn a_step_counter_is_let_through_and_not_read() {
+        assert_eq!(
+            TreadmillData::decode(&[0x01, 0x20, 0x00, 0x00, 0x00]),
+            Ok(TreadmillData::default())
         );
     }
 }
