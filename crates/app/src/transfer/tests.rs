@@ -554,6 +554,7 @@ mod layout {
             gentle_stop: !defaults.gentle_stop,
             // Not carried.
             gentle_stop_speed: defaults.gentle_stop_speed,
+            incline_step: defaults.incline_step,
             zwo_workouts: defaults.zwo_workouts,
             map_pictures: defaults.map_pictures,
             zwo_race: defaults.zwo_race,
@@ -725,6 +726,7 @@ mod layout {
             safety_notice: 7,
             pin_app: true,
             gentle_stop_speed: 150,
+            incline_step: 10,
             zwo_workouts: true,
             zwo_race: Race::Half,
             zwo_paces: Box::new(paces),
@@ -742,6 +744,7 @@ mod layout {
             read.gentle_stop_speed,
             Settings::default().gentle_stop_speed
         );
+        assert_eq!(read.incline_step, Settings::default().incline_step);
         assert_eq!((read.hr_sensor, read.safety_notice), (None, 0));
     }
 

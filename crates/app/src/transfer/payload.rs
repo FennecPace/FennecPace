@@ -122,7 +122,7 @@ impl Unpacked {
 pub fn unpack(bytes: &[u8]) -> Result<Unpacked, UnpackError> {
     match codec::decode(&inflate(bytes)?).map_err(|e| UnpackError::Unreadable(e.to_string()))? {
         DataSet::Everything(settings, workouts) => Ok(Unpacked::Everything(Box::new(DataFile {
-            settings,
+            settings: *settings,
             workouts,
             devices: SavedDevices::default(),
             runs: Vec::new(),

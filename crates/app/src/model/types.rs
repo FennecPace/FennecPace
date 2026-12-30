@@ -363,6 +363,13 @@ pub enum UiIntent {
     ChangeCapSpeed(i32),
     /// Change the incline cap by this many 0.1 %.
     ChangeCapIncline(i32),
+    /// The real incline of the connected treadmill at 0 %, by this much (0.1 %).
+    ChangeInclineOffset(i32),
+    /// Set how far one press moves the incline, by its place in `INCLINE_STEP_PRESETS`; any
+    /// other index is ignored.
+    SetInclineStepPreset(i32),
+    /// Change how far one press moves the incline by this many 0.1 %.
+    ChangeInclineStep(i32),
     /// Set the ramp rate to the preset at this place in `RampPreset::ALL` (slow, normal,
     /// fast); any other index is ignored.
     SetRampPreset(i32),

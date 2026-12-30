@@ -57,6 +57,14 @@ pub const GENTLE_STOP_SPEED_RANGE: (u16, u16) = (100, 600);
 pub const DEFAULT_GENTLE_STOP_SPEED: u16 = 300;
 /// One step of its stepper, 0.01 km/h, as [`CAP_SPEED_STEP`].
 pub const GENTLE_STOP_SPEED_STEP: u16 = 50;
+/// How far one press of + or − may move the incline, 0.1 %: 0.1 to 3.0 %. A treadmill that
+/// reports coarser steps moves by those.
+pub const INCLINE_STEP_RANGE: (u16, u16) = (1, 30);
+/// The steps offered beside "Custom", 0.1 %: the order of the choice in Settings.
+pub const INCLINE_STEP_PRESETS: [u16; 3] = [5, 10, 20];
+/// The step unless the user picks another, 0.1 %: machines are known to report steps of 0.1 % and
+/// to move only every 0.5 %.
+pub const DEFAULT_INCLINE_STEP: u16 = 5;
 /// The ramp rates offered in Settings. Chosen, not measured: replace with what a real
 /// treadmill shows to be comfortable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +177,10 @@ pub struct Settings {
     pub cap_speed: u16,
     /// Incline cap, 0.1 %.
     pub cap_incline: i16,
+    /// How far one press of + or − moves the incline at least, 0.1 %: within
+    /// [`INCLINE_STEP_RANGE`].
+    /// The transfer codes do not carry it: an older app refuses data it does not know.
+    pub incline_step: u16,
     /// Ramp rate, 0.01 km/h per second.
     pub ramp_rate: u16,
     /// "Ramp lead" on the Treadmill tab of Settings, the one switch of the ramp lead: a workout
@@ -263,6 +275,7 @@ impl Default for Settings {
             density: Density::Auto,
             cap_speed: DEFAULT_CAP_SPEED,
             cap_incline: DEFAULT_CAP_INCLINE,
+            incline_step: DEFAULT_INCLINE_STEP,
             ramp_rate: DEFAULT_RAMP_RATE,
             ramp_lead: false,
             features: Vec::new(),
@@ -309,6 +322,9 @@ impl Settings {
         self.cap_incline = self
             .cap_incline
             .clamp(CAP_INCLINE_RANGE.0, CAP_INCLINE_RANGE.1);
+        self.incline_step = self
+            .incline_step
+            .clamp(INCLINE_STEP_RANGE.0, INCLINE_STEP_RANGE.1);
         self.ramp_rate = self.ramp_rate.clamp(RAMP_RATE_RANGE.0, RAMP_RATE_RANGE.1);
         self.gentle_stop_speed = self
             .gentle_stop_speed

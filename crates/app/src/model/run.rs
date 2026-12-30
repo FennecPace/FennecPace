@@ -20,6 +20,7 @@ use fennecpace_scan::runlog::IntentSource;
 
 use super::chart::Chart;
 use super::closing::Closing;
+use super::deck::real_climb;
 use super::history::{RunFacts, StoredRun};
 use super::local_time::UtcOffset;
 use super::toasts::Axis;
@@ -149,10 +150,23 @@ pub(super) struct RunState {
     /// Energy and climb of this run, from the machine's totals.
     pub(super) kcal: Rise,
     pub(super) climb: Rise,
+    /// The real incline of the treadmill at 0 %, 0.1 % (`super::deck`). It cannot change within
+    /// a run.
+    pub(super) incline_offset: i16,
     /// The run's identifier in the store.
     pub(super) id: RunId,
     /// Running time when the store last got a copy of the open run; zero: none yet.
     pub(super) kept_at: Duration,
+}
+
+impl RunState {
+    /// The climb of this run, 0.1 m; `None` where the machine does not count it.
+    pub(super) fn climbed(&self) -> Option<u32> {
+        let metres = self.recorder.summary().distance.metres();
+        self.climb
+            .total()
+            .map(|climb| real_climb(climb, metres, self.incline_offset))
+    }
 }
 
 /// A run that ended and was saved: its summary is on screen until the user finishes or
@@ -194,6 +208,7 @@ impl App {
             pauses: Vec::new(),
             kcal: Rise::default(),
             climb: Rise::default(),
+            incline_offset: self.incline_offset(),
             id: RunId::from_u128(
                 (u128::from(self.now.0) << 64) | u128::from(self.runs_saved.saturating_add(1)),
             ),
@@ -471,6 +486,7 @@ impl App {
     /// first changes the belt: only after the start confirmation).
     pub(super) fn push_targets(&mut self) {
         let mut intents = Vec::new();
+        let mut planned = None;
         if let Some(run) = &mut self.run
             && !run.stopping
             && let Some(w) = &mut run.workout
@@ -488,12 +504,13 @@ impl App {
             match desired.incline {
                 Some(incline) if w.sent_incline != Some(incline) => {
                     w.sent_incline = Some(incline);
-                    intents.push(Intent::SetIncline(incline));
+                    planned = Some(incline);
                 }
                 Some(_) => {}
                 None => w.sent_incline = None,
             }
         }
+        intents.extend(planned.map(|i| Intent::SetIncline(self.console_incline(i))));
         let asked = self.journal.scope(&IntentSource::Workout);
         for intent in intents {
             self.intent_to_belt(intent);
@@ -652,7 +669,7 @@ pub(super) fn stored(run: &RunState, now: UnixMillis) -> StoredRun {
             utc_offset: run.utc_offset,
             name: workout.map_or_else(|| "Free run".to_owned(), |w| w.workout.name.clone()),
             simulated: run.simulated,
-            ascent_m: run.climb.total().map(|deci| deci / 10),
+            ascent_m: run.climbed().map(|deci| deci / 10),
             kcal: run.kcal.total(),
             link_lost: run.link_lost,
             pauses: run.pauses.clone(),

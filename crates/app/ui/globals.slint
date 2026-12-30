@@ -103,6 +103,13 @@ export global Connection {
     // Extra line under the control result, preformatted ("granted · 80 00 01").
     // Commands to the connected treadmill although it refuses control.
     in property <DespiteRefusal> despite-refusal: DespiteRefusal.no;
+    // The real incline of the treadmill where its console shows 0 % (0.1 %), and whether it can
+    // be changed now.
+    in property <int> incline-offset;
+    // How far one press of + or − moves the incline, 0.1 %.
+    in property <int> incline-press: 5;
+    in property <StepRoom> incline-offset-room: { lower: false, raise: true };
+    in property <bool> incline-offset-open: true;
 
     callback start-scan();
     callback stop-scan();
@@ -113,6 +120,7 @@ export global Connection {
     callback forget(/* device id */ string);
     // Request Control again after it was refused or timed out.
     callback request-control();
+    callback change-incline-offset(/* 0.1 % */ int);
 
     // Feature `foot-pod`: the Watch section of the Devices page.
     in property <Watch> watch: {
@@ -852,6 +860,11 @@ export global Settings {
     in property <int> cap-speed: 1200;
     in property <int> cap-incline: 100;
     in property <int> ramp-rate: 100;
+    // How far one press moves the incline (0.1 %), and its place among the choices (0.5, 1,
+    // 2 %); -1 for a custom step.
+    in property <int> incline-step: 5;
+    in property <int> incline-step-preset: 0;
+    in property <StepRoom> incline-step-room: { lower: true, raise: true };
     // Place of `ramp-rate` among the presets (0 slow, 1 normal, 2 fast); -1 for a custom rate.
     in property <int> ramp-preset: 1;
 
@@ -888,6 +901,9 @@ export global Settings {
     // Requests a change by a step; the core clamps to the machine range.
     callback change-cap-speed(/* 0.01 km/h */ int);
     callback change-cap-incline(/* 0.1 % */ int);
+    callback set-incline-step-preset(/* index */ int);
+    // Custom step: by 0.1 %, held within 0.1 to 3.0 % by the host.
+    callback change-incline-step(/* 0.1 % */ int);
     // Ramp rate preset: 0 slow, 1 normal, 2 fast. The host owns the rates.
     callback set-ramp-preset(/* index */ int);
     // Custom ramp rate (the fourth choice, "Custom"): one step, 0.1 km/h per second, either

@@ -116,7 +116,7 @@ use fennecpace_core::workout::route::Route;
 use fennecpace_core::workout::zones::{ZoneId, ZoneKey, ZoneRef};
 
 use crate::model::pace_zones::{PaceZones, WireZone};
-use crate::model::settings::{DEFAULT_GENTLE_STOP_SPEED, Settings};
+use crate::model::settings::{DEFAULT_GENTLE_STOP_SPEED, DEFAULT_INCLINE_STEP, Settings};
 use crate::model::types::{AutoLapChoice, Density, Units, Volume};
 use crate::model::voice::VoiceMessages;
 use crate::model::voices::VoiceChoice;
@@ -331,6 +331,7 @@ fn write_settings(out: &mut Out, settings: &Settings) {
         gentle_stop,
         // Not in the layout, which an older app reads to its last byte.
         gentle_stop_speed: _,
+        incline_step: _,
         zwo_workouts: _,
         map_pictures: _,
         zwo_race: _,
@@ -661,7 +662,7 @@ impl<'a> In<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataSet {
     /// Everything ([`VERSION`]): the settings and the workouts, each workout with its id.
-    Everything(Settings, Vec<Workout>),
+    Everything(Box<Settings>, Vec<Workout>),
     /// Workouts alone ([`VERSION_WORKOUTS`]): name and blocks of each, in the sender's order.
     Workouts(Vec<(String, Vec<Block>)>),
 }
@@ -676,7 +677,7 @@ pub fn decode(bytes: &[u8]) -> Read<DataSet> {
     match bytes.first() {
         Some(&VERSION_WORKOUTS) => decode_workouts(bytes).map(DataSet::Workouts),
         _ => decode_everything(bytes)
-            .map(|(settings, workouts)| DataSet::Everything(settings, workouts)),
+            .map(|(settings, workouts)| DataSet::Everything(Box::new(settings), workouts)),
     }
 }
 
@@ -872,6 +873,7 @@ fn read_settings(r: &mut In<'_>) -> Read<Settings> {
         density,
         cap_speed,
         cap_incline,
+        incline_step: DEFAULT_INCLINE_STEP,
         ramp_rate,
         ramp_lead: on(13),
         features,

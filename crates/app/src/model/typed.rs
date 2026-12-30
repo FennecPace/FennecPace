@@ -27,6 +27,10 @@ pub enum Target {
     CapSpeed,
     /// The incline cap, %.
     CapIncline,
+    /// How far one press moves the incline, %.
+    InclineStep,
+    /// The real incline of the connected treadmill at 0 %, %.
+    InclineOffset,
     /// The custom ramp rate, display unit per second.
     RampRate,
     /// The speed the gentle stop slows to, in the display unit.

@@ -149,6 +149,8 @@ const fn typed_target(kind: ui::SteppedValue, zone: i32) -> typed::Target {
     match kind {
         ui::SteppedValue::CapSpeed => typed::Target::CapSpeed,
         ui::SteppedValue::CapIncline => typed::Target::CapIncline,
+        ui::SteppedValue::InclineStep => typed::Target::InclineStep,
+        ui::SteppedValue::InclineOffset => typed::Target::InclineOffset,
         ui::SteppedValue::RampRate => typed::Target::RampRate,
         ui::SteppedValue::GentleStopSpeed => typed::Target::GentleStopSpeed,
         ui::SteppedValue::CustomLap => typed::Target::CustomLap,
@@ -245,6 +247,10 @@ fn connection(w: &ui::AppWindow, n: &view::ConnectionView, p: Option<&view::Conn
         last_machine_note => set_last_machine_note via s,
         control_result => set_control_result,
         despite_refusal => set_despite_refusal,
+        incline_offset => set_incline_offset,
+        incline_press => set_incline_press,
+        incline_offset_room => set_incline_offset_room,
+        incline_offset_open => set_incline_offset_open,
         watch => set_watch via watch,
     });
 }
@@ -737,6 +743,9 @@ fn settings(w: &ui::AppWindow, n: &view::SettingsView, p: Option<&view::Settings
         cap_incline => set_cap_incline,
         cap_speed_room => set_cap_speed_room,
         cap_incline_room => set_cap_incline_room,
+        incline_step => set_incline_step,
+        incline_step_preset => set_incline_step_preset,
+        incline_step_room => set_incline_step_room,
         hr_max_room => set_hr_max_room,
         threshold_hr_room => set_threshold_hr_room,
         ramp_rate => set_ramp_rate,
@@ -1162,6 +1171,9 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
         id.to_string()
     ));
     on!(Connection, on_request_control, || UiIntent::RequestControl);
+    on!(Connection, on_change_incline_offset, |d| {
+        UiIntent::ChangeInclineOffset(d)
+    });
     on!(Connection, on_set_watch, |on| UiIntent::SwitchFootPod(on));
     on!(Connection, on_watch_retry, || UiIntent::RetryFootPod);
 
@@ -1448,6 +1460,12 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
     ));
     on!(Settings, on_change_cap_incline, |d| {
         UiIntent::ChangeCapIncline(d)
+    });
+    on!(Settings, on_set_incline_step_preset, |i| {
+        UiIntent::SetInclineStepPreset(i)
+    });
+    on!(Settings, on_change_incline_step, |d| {
+        UiIntent::ChangeInclineStep(d)
     });
     on!(Settings, on_set_ramp_preset, |i| UiIntent::SetRampPreset(i));
     on!(Settings, on_set_voice_message, |i, on| {

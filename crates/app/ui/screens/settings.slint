@@ -182,6 +182,9 @@ export component SettingsPage inherits Rectangle {
     in property <int> cap-incline;
     in property <int> ramp-rate;
     in property <int> ramp-preset;
+    in property <int> incline-step: 5;
+    in property <int> incline-step-preset;
+    in property <StepRoom> incline-step-room: { lower: true, raise: true };
     in property <string> ramp-rate-text;
     // Its number alone, for typing over it.
     in property <string> ramp-rate-number;
@@ -193,8 +196,11 @@ export component SettingsPage inherits Rectangle {
     // "Custom" is picked: the stepper shows. Starts from the stored rate each time the page
     // opens, so a custom rate equal to a preset shows that preset next time.
     property <bool> ramp-custom;
+    // The same for the incline step.
+    property <bool> incline-step-custom;
     init => {
         root.ramp-custom = root.ramp-preset < 0;
+        root.incline-step-custom = root.incline-step-preset < 0;
     }
     in property <int> machine-max-speed;
     in property <int> machine-max-incline;
@@ -271,6 +277,8 @@ export component SettingsPage inherits Rectangle {
     callback change-cap-speed(int);
     callback change-cap-incline(int);
     callback set-ramp-preset(int);
+    callback set-incline-step-preset(int);
+    callback change-incline-step(int);
     callback change-ramp-rate(int);
     callback change-gentle-stop-speed(int);
     callback set-feature(string, bool);
@@ -512,6 +520,8 @@ export component SettingsPage inherits Rectangle {
         { tab: 5, title: "Privacy", sub: "What stays on this device and what goes online." },
         // 44 Map pictures, a row of the Data tab above Export debug info.
         { tab: 4, title: "Map pictures", sub: "Loads the map behind a route from OpenStreetMap, which then sees the area and your IP address." },
+        // 45 Incline step, shown under "Max incline".
+        { tab: 3, title: "Incline step", sub: "How far one press of plus or minus moves it." },
     ];
     property <string> pin-sub: "Blocks Home and the recent apps. Android asks each time, and may lock the screen after the run (its settings: App pinning).";
     property <string> safety-sub: "What you agreed to before your first run.";
@@ -575,7 +585,7 @@ export component SettingsPage inherits Rectangle {
     // A tab's panel: the open tab, or a group of results.
     pure function group(t: int) -> bool {
         t == 6 ? root.pace-zones-on && (root.searching ? root.found-between(34, 37) : root.tab == 6)
-            : root.searching ? root.found-in(t) || (t == 0 && (root.shown(37) || root.shown(42))) || (t == 1 && root.voice-found) || (t == 3 && root.shown(38)) || (t == 4 && (root.shown(32) || root.shown(33) || root.shown(40) || root.shown(41) || root.shown(44))) || (t == 5 && (root.shown(39) || root.shown(43))) : root.tab == t
+            : root.searching ? root.found-in(t) || (t == 0 && (root.shown(37) || root.shown(42))) || (t == 1 && root.voice-found) || (t == 3 && (root.shown(38) || root.shown(45))) || (t == 4 && (root.shown(32) || root.shown(33) || root.shown(40) || root.shown(41) || root.shown(44))) || (t == 5 && (root.shown(39) || root.shown(43))) : root.tab == t
     }
     property <bool> experimental-group: root.has-experimental && (root.searching ? root.experimental-found : root.tab == 5);
     property <bool> developer-group: root.searching ? root.developer-found : root.tab == 5;
@@ -1286,6 +1296,7 @@ export component SettingsPage inherits Rectangle {
 
                     if root.shown(19): max-speed := ListRow {
                         title: root.rows[19].title;
+                        info: "The app never asks for more than this, and never for more than the treadmill says it can do: the lower of the two counts. Faster steps of a workout are held there.";
                         subtitle: root.rows[19].sub;
                         subtitle-lines: 0;
                         trailing-width: root.slot;
@@ -1316,6 +1327,7 @@ export component SettingsPage inherits Rectangle {
 
                     if root.shown(20): max-incline := ListRow {
                         title: root.rows[20].title;
+                        info: "Some treadmills report a higher maximum than the deck reaches, for example 15 % instead of 12 %. Look in the spec sheet of your treadmill and set the limit to what it says.\n\nThe app never asks for more than this limit. Steeper steps of a workout are held there.";
                         subtitle: root.rows[20].sub;
                         subtitle-lines: 0;
                         trailing-width: root.slot;
@@ -1344,8 +1356,65 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
+                    if root.shown(45): incline-step-row := ListRow {
+                        title: root.rows[45].title;
+                        info: "A treadmill cannot move in finer steps than its own: if it makes steps of 1 %, one press moves 1 %, whatever you choose here.\n\nSome treadmills report steps of 0.1 % but move only every 0.5 %. If a press does nothing on yours, choose a bigger step.\n\nWorkouts are not affected.";
+                        subtitle: root.rows[45].sub;
+                        subtitle-lines: 0;
+                        trailing-width: root.slot;
+                        stacked: root.stack;
+
+                        VerticalLayout {
+                            spacing: Theme.gap;
+
+                            Segmented {
+                                width: root.wide;
+                                size: ButtonSize.small;
+                                label: "Incline step";
+                                options: ["0.5 %", "1 %", "2 %", "Custom"];
+                                selected: root.incline-step-custom ? 3 : root.incline-step-preset;
+                                activated(i) => {
+                                    if i == 3 {
+                                        // Starts from the step in force; nothing changes yet.
+                                        root.incline-step-custom = true;
+                                    } else {
+                                        root.incline-step-custom = false;
+                                        root.set-incline-step-preset(i);
+                                    }
+                                }
+                            }
+
+                            // Always there, with the step in force: changing it picks Custom.
+                            Stepper {
+                                size: ButtonSize.small;
+                                label: "Custom incline step";
+                                editable: true;
+                                value: Format.incline(root.incline-step) + " %";
+                                edit-text: Format.incline(root.incline-step);
+                                unit: "%";
+                                value-color: Theme.incline-text;
+                                value-width: root.stepper-value;
+                                can-decrease: root.incline-step-room.lower;
+                                can-increase: root.incline-step-room.raise;
+                                decrement => {
+                                    root.incline-step-custom = true;
+                                    root.change-incline-step(-1);
+                                }
+                                increment => {
+                                    root.incline-step-custom = true;
+                                    root.change-incline-step(1);
+                                }
+                                typed(t) => {
+                                    root.incline-step-custom = true;
+                                    root.type-value(SteppedValue.incline-step, 0, t);
+                                }
+                            }
+                        }
+                    }
+
                     if root.shown(21): ramp-rate := ListRow {
                         title: root.rows[21].title;
+                        info: "How fast the app raises or lowers the speed it asks for. The belt changes only as fast as the treadmill can: if yours is slower than this setting, it reaches the speed later, and a higher rate changes nothing.\n\nIf the changes feel too hard, choose a lower rate.";
                         subtitle: root.rows[21].sub;
                         subtitle-lines: 0;
                         trailing-width: root.slot;
@@ -1401,6 +1470,7 @@ export component SettingsPage inherits Rectangle {
 
                     if root.shown(22): ramp-lead := SwitchRow {
                         title: root.rows[22].title;
+                        info: "Before a faster step the belt starts to speed up early, so that it runs at the new pace when the step begins. How early follows from the ramp rate. If your treadmill speeds up more slowly than that, it still arrives late: choose a ramp rate it can keep up with.";
                         subtitle: root.rows[22].sub;
                         checked: root.ramp-lead;
                         toggled(on) => {
@@ -1410,6 +1480,7 @@ export component SettingsPage inherits Rectangle {
 
                     if root.shown(23): gentle-stop := SwitchRow {
                         title: root.rows[23].title;
+                        info: "Stop first slows the belt to the gentle stop speed, at the ramp rate, and then stops it. When this is off, the treadmill stops in its own way, which can be sudden.\n\nIn an emergency use the stop button or the safety key of the treadmill.";
                         subtitle: root.rows[23].sub;
                         checked: root.gentle-stop;
                         toggled(on) => {

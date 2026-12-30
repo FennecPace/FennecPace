@@ -7,6 +7,7 @@
 //   IconButton      a small round icon without a frame: back, dismiss (`label` names it)
 //   SheetActions    the last row of a sheet: the way out at the left, what goes ahead at the right
 //   QuestionSheet   a title, a text, two answers; children go between the text and the answers
+//   InfoSheet       what an `InfoButton` explains; the app's root shows it
 //   FileChooser     the desktop's list of files found for an import
 //   ListPane        the width of a page's list column
 //   EmptyState      a page or pane with nothing in it yet
@@ -14,7 +15,7 @@
 import { Theme } from "../theme/tokens.slint";
 import { ImportFileRow } from "../types.slint";
 import { Button, ButtonKind, ButtonSize } from "button.slint";
-import { ListRow } from "display.slint";
+import { InfoNote, ListRow } from "display.slint";
 import { Sheet, SheetOverlay } from "feedback.slint";
 import { Icon, IconName } from "icon.slint";
 import { ListView } from "list.slint";
@@ -139,6 +140,25 @@ export component QuestionSheet inherits SheetOverlay {
             }
             confirm => {
                 root.confirm();
+            }
+        }
+    }
+}
+
+// What an `InfoButton` explains, over the page.
+export component InfoSheet inherits SheetOverlay {
+    escaped => {
+        InfoNote.close();
+    }
+
+    Sheet {
+        title: InfoNote.title;
+        text: InfoNote.text;
+
+        ConfirmButton {
+            text: "Close";
+            clicked => {
+                InfoNote.close();
             }
         }
     }

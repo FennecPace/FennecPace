@@ -47,6 +47,7 @@ impl App {
         let sensor = self.settings.hr_sensor.clone();
         let pin_app = self.settings.pin_app;
         let gentle_stop_speed = self.settings.gentle_stop_speed;
+        let incline_step = self.settings.incline_step;
         let zwo = (
             self.settings.zwo_workouts,
             self.settings.zwo_race,
@@ -58,11 +59,12 @@ impl App {
         self.settings.safety_notice = agreed;
         if partial {
             // The phone transfer's codes: this device's heart-rate sensor, its choice to pin
-            // the app, its gentle stop speed, its `.zwo` settings and its choice to load maps
-            // stay, and its saved devices and runs are not touched at all.
+            // the app, its gentle stop speed, its incline step, its `.zwo` settings and its choice
+            // to load maps stay, and its saved devices and runs are not touched at all.
             self.settings.hr_sensor = sensor;
             self.settings.pin_app = pin_app;
             self.settings.gentle_stop_speed = gentle_stop_speed;
+            self.settings.incline_step = incline_step;
             self.settings.map_pictures = map_pictures;
             (
                 self.settings.zwo_workouts,

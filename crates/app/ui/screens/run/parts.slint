@@ -64,12 +64,17 @@ export global RunText {
             : "incline " + Format.incline-short(w.from) + " → " + Format.incline-short(w.to) + " %"
     }
 
-    // `belt` for a step or a workout: without any speed the runner sets it.
+    // `console` for a step or a workout: without any speed the runner sets it.
     public pure function planned(speed: int, incline: int) -> string {
-        speed > 0 ? RunText.belt(speed, incline) : "Your speed · " + Format.incline-short(incline) + " %"
+        speed > 0 ? RunText.console(speed, incline) : "Your speed · " + Format.incline-short(incline) + " %" + Format.deck-offset()
     }
 
-    // "11.0 km/h · 5 %": the belt in a sheet.
+    // `belt` with the incline as the console shows it, and what the deck adds to it.
+    public pure function console(speed: int, incline: int) -> string {
+        RunText.belt(speed, incline) + Format.deck-offset()
+    }
+
+    // "11.0 km/h · 5 %".
     public pure function belt(speed: int, incline: int) -> string {
         Format.speed(speed) + " " + Format.speed-unit() + " · " + Format.incline-short(incline) + " %"
     }
@@ -107,7 +112,8 @@ export component HeroTile inherits Panel {
     // Width the caller gives the tile, worked out from the window (not read from the layout):
     // the figure is fitted to what is left of it beside the buttons.
     in property <length> tile-width;
-    // A fine step was asked for: ±10 (0.1 km/h) or ±5 (0.5 %).
+    // A fine step was asked for: ±10 (speed) or ±5 (incline) per press; the host knows
+    // how far a press moves.
     callback nudge(int);
 
     property <bool> stale: !root.telemetry.live;
@@ -140,8 +146,8 @@ export component HeroTile inherits Panel {
                 label: root.stale && !root.incline ? root.name + " · last known" : root.name;
                 alignment: TextHorizontalAlignment.center;
                 value: root.value;
-                inline-unit: root.incline ? " %" : "";
-                spoken-value: root.value + (root.incline ? " percent" : " " + root.unit);
+                inline-unit: root.incline ? " %" + Format.deck-offset() : "";
+                spoken-value: root.value + (root.incline ? " percent" + Format.deck-offset() : " " + root.unit);
                 value-size: root.value-size;
                 // The widest figure (speed 25.0 km/h, 15.5 mph; incline 20.0 %): every value
                 // stays readable, the figure shrinks to the tile instead of eliding.
@@ -151,7 +157,7 @@ export component HeroTile inherits Panel {
                 value-color: root.stale ? Theme.text-stale : Theme.text;
                 detail-size: root.detail-size;
                 label-size: root.label-size;
-                detail: root.incline ? (root.flank ? "" : "step 0.5 %")
+                detail: root.incline ? (root.flank ? "" : "step " + Format.incline-press() + " %")
                     : root.stale ? root.unit + " · not live" + (root.flank ? "" : ", last data \{Format.duration(root.telemetry.data-age-s)} ago")
                     : root.unit + (root.flank ? "" : " measured") + " · pace " + Format.pace-of-speed(root.telemetry.speed) + " " + Format.pace-unit();
                 detail-strong: !root.writable ? "set on the console"
@@ -183,7 +189,7 @@ export component HeroTile inherits Panel {
                 kind: ButtonKind.primary;
                 tint: root.incline ? ButtonTint.incline : ButtonTint.speed;
                 enabled: root.enabled && root.writable && !root.at-limit;
-                label: root.incline ? "Incline up 0.5" : "Speed up 0.1";
+                label: root.incline ? "Incline up " + Format.incline-press() : "Speed up 0.1";
                 clicked => { root.nudge(root.step); }
             }
         }
@@ -199,7 +205,7 @@ export component HeroTile inherits Panel {
                 scale: root.button-size / Theme.height-lg;
                 icon: IconName.minus;
                 enabled: root.enabled && root.writable;
-                label: root.incline ? "Incline down 0.5" : "Slow down 0.1";
+                label: root.incline ? "Incline down " + Format.incline-press() : "Slow down 0.1";
                 clicked => { root.nudge(-root.step); }
             }
         }
@@ -972,7 +978,7 @@ component StartConfirmSheet inherits Sheet {
     title: "Start \"" + data.workout-name + "\"?";
     text: "FennecPace will change the belt by itself during this workout.";
 
-    KeyValue { scale: root.scale; key: "Belt now"; value: RunText.belt(root.data.belt-speed, root.data.belt-incline); }
+    KeyValue { scale: root.scale; key: "Belt now"; value: RunText.console(root.data.belt-speed, root.data.belt-incline); }
 
     KeyValue {
         scale: root.scale;
@@ -989,7 +995,7 @@ component StartConfirmSheet inherits Sheet {
         value-color: root.data.over-cap ? Theme.warning : Theme.text;
     }
 
-    KeyValue { scale: root.scale; key: "Your limits"; value: RunText.belt(root.data.cap-speed, root.data.cap-incline); }
+    KeyValue { scale: root.scale; key: "Your limits"; value: RunText.console(root.data.cap-speed, root.data.cap-incline); }
 
     if root.data.held-note != "": Small {
         font-size: Theme.font-small * max(1, root.scale);
@@ -1033,12 +1039,12 @@ export component ReconnectSheet inherits Sheet {
         : root.data.deck-known ? "The belt was stopped. The deck is still at \{Format.incline-short(root.data.belt-incline)} %."
         : "The belt was stopped. The deck was not set level.";
 
-    if !root.data.stopped: KeyValue { scale: root.scale; key: "Belt now"; value: RunText.belt(root.data.belt-speed, root.data.belt-incline); }
+    if !root.data.stopped: KeyValue { scale: root.scale; key: "Belt now"; value: RunText.console(root.data.belt-speed, root.data.belt-incline); }
 
     if root.data.step-number > 0: KeyValue {
         scale: root.scale;
         key: "Workout step \{root.data.step-number}";
-        value: RunText.belt(root.data.step-speed, root.data.step-incline) + (root.data.step-end == StepEnd.time ? " · " + Format.duration(root.data.step-remaining-s) + " left"
+        value: RunText.console(root.data.step-speed, root.data.step-incline) + (root.data.step-end == StepEnd.time ? " · " + Format.duration(root.data.step-remaining-s) + " left"
             : root.data.step-end == StepEnd.distance ? " · " + Format.length(root.data.step-remaining-m) + " left" : "");
         value-color: Theme.speed-text;
     }

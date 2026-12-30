@@ -13,7 +13,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use fennecpace::ui::{
-    AppWindow, History, Nav, Page, ReplayView, Run, RunMode, Settings, Theme, Workouts,
+    AppWindow, History, InfoNote, Nav, Page, ReplayView, Run, RunMode, Settings, Theme, Workouts,
 };
 use slint::ComponentHandle as _;
 
@@ -76,7 +76,13 @@ fn back_closes_one_thing_at_a_time_and_leaves_only_from_the_first_page() {
     w.global::<Settings>().set_licences_open(true);
     assert!(w.invoke_go_back());
     assert!(!w.global::<Settings>().get_licences_open());
+    // An explanation behind an "i" goes before the sheet or page under it.
     w.global::<Settings>().set_privacy_open(true);
+    w.global::<InfoNote>()
+        .invoke_show("Ramp rate".into(), "How fast".into());
+    assert!(w.invoke_go_back());
+    assert_eq!(w.global::<InfoNote>().get_title(), "");
+    assert!(w.global::<Settings>().get_privacy_open());
     assert!(w.invoke_go_back());
     assert!(!w.global::<Settings>().get_privacy_open());
     assert!(w.invoke_go_back());

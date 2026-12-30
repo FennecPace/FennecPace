@@ -326,6 +326,12 @@ pub struct ConnectionView {
     pub control_result: ControlResult,
     /// Commands to the connected treadmill although it refuses control.
     pub despite_refusal: DespiteRefusal,
+    /// The real incline of the treadmill at 0 %, 0.1 %, and whether it can be changed now.
+    pub incline_offset: i32,
+    /// How far one press of + or − moves the incline, 0.1 %.
+    pub incline_press: i32,
+    pub incline_offset_room: StepRoom,
+    pub incline_offset_open: bool,
     /// Feature `foot-pod`: the Watch section.
     pub watch: super::foot_pod::WatchView,
 }
@@ -1128,6 +1134,11 @@ pub struct SettingsView {
     pub cap_speed_room: StepRoom,
     pub cap_incline: i32,
     pub cap_incline_room: StepRoom,
+    /// How far one press moves the incline, 0.1 %, and its place in `INCLINE_STEP_PRESETS`; -1
+    /// for a custom step.
+    pub incline_step: i32,
+    pub incline_step_preset: i32,
+    pub incline_step_room: StepRoom,
     pub hr_max_room: StepRoom,
     pub threshold_hr_room: StepRoom,
     pub ramp_rate: i32,

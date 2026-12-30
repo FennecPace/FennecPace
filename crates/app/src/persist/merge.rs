@@ -108,6 +108,7 @@ fn device(base: Option<&SavedDevice>, mine: &SavedDevice, theirs: &SavedDevice) 
             control: pick(&b.control, &m.control, &t.control),
             location: pick(&b.location, &m.location, &t.location),
             facts: pick(&b.facts, &m.facts, &t.facts),
+            incline_offset: pick(&b.incline_offset, &m.incline_offset, &t.incline_offset),
         },
     }
 }

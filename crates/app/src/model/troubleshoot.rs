@@ -172,6 +172,7 @@ impl App {
                         "firmware": scrub(&m.firmware),
                     })),
                     "control-granted": d.learned.control,
+                    "incline-offset-deci-percent": d.learned.incline_offset,
                     "body-sensor-location": d.learned.location,
                 })
             })

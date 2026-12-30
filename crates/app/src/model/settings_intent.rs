@@ -3,11 +3,11 @@
 
 use super::settings::{
     CAP_INCLINE_RANGE, CAP_INCLINE_STEP, CAP_SPEED_RANGE, CAP_SPEED_STEP, CUSTOM_LAP_RANGE,
-    CUSTOM_LAP_STEP, GENTLE_STOP_SPEED_RANGE, GENTLE_STOP_SPEED_STEP, RAMP_RATE_RANGE,
-    RAMP_RATE_STEP, step_i16, step_u16,
+    CUSTOM_LAP_STEP, GENTLE_STOP_SPEED_RANGE, GENTLE_STOP_SPEED_STEP, INCLINE_STEP_RANGE,
+    RAMP_RATE_RANGE, RAMP_RATE_STEP, step_i16, step_u16,
 };
 use super::types::UiIntent;
-use super::{App, quick, typed, zones};
+use super::{App, deck, quick, typed, zones};
 use fennecpace_core::control::belt::Intent;
 use fennecpace_core::control::targets::RampRate;
 
@@ -150,6 +150,12 @@ impl App {
         self.save();
     }
 
+    /// How far one press moves the incline: by `delta`, held in [`INCLINE_STEP_RANGE`].
+    pub(super) fn change_incline_step(&mut self, delta: i32) {
+        let (low, high) = INCLINE_STEP_RANGE;
+        self.change_settings(|s| s.incline_step = step_u16(s.incline_step, delta, low, high));
+    }
+
     /// The custom auto lap distance: by `delta` metres, held in [`CUSTOM_LAP_RANGE`]. A run
     /// in progress keeps the distance it started with, as with the other auto lap choices.
     pub(super) fn change_custom_lap(&mut self, delta: i32) {
@@ -192,6 +198,19 @@ impl App {
                 let step = i32::from(CAP_INCLINE_STEP);
                 if let Some(v) = stepper_value(text, Scale::TENTHS, step, low.into(), high.into()) {
                     self.change_cap_incline(v - i32::from(self.settings.cap_incline));
+                }
+            }
+            Target::InclineStep => {
+                let (low, high) = INCLINE_STEP_RANGE;
+                if let Some(v) = stepper_value(text, Scale::TENTHS, 1, low.into(), high.into()) {
+                    self.change_incline_step(v - i32::from(self.settings.incline_step));
+                }
+            }
+            Target::InclineOffset => {
+                let (low, high) = deck::OFFSET_RANGE;
+                let step = i32::from(deck::OFFSET_STEP);
+                if let Some(v) = stepper_value(text, Scale::TENTHS, step, low.into(), high.into()) {
+                    self.change_incline_offset(v - i32::from(self.incline_offset()));
                 }
             }
             Target::RampRate => {

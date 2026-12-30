@@ -33,7 +33,10 @@ The app shows it at the first start. You find it again under **Settings, About**
 Open **Settings, Treadmill** and set **Max speed** and **Max incline** to values you are comfortable
 with. The app never sends more than this. Start low; you can raise them later.
 
-<img alt="Settings, Treadmill: max speed, max incline, ramp rate and gentle stop" src="images/settings-treadmill.png" width="200">
+Some treadmills report a higher maximum than they reach. If the spec sheet says something else, set your
+limits to the spec sheet. The **i** beside a setting explains it.
+
+<img alt="Settings, Treadmill: max speed, max incline, incline step and ramp rate" src="images/settings-treadmill.png" width="200">
 
 ### 4. Test your treadmill
 
@@ -81,10 +84,17 @@ Repeat these steps on every new treadmill, and after every update of the app.
    console; the app tells you.
 4. Change speed and incline with **+** and **−**, or jump with the quick buttons. The belt always moves
    there step by step.
+   How far one press moves the incline is up to you: **Settings, Treadmill, Incline step** (0.1 to 3 %).
+   A treadmill with bigger steps moves by its own.
 
 <img alt="A free run: speed, incline, quick buttons, Lap, Pause and Stop" src="images/free-run.png" width="200">
 
 If you change the speed on the treadmill itself, the app follows.
+
+On some treadmills the deck is already inclined when the console shows 0 %, for example by 2 %. The spec
+sheet or the manufacturer can tell you. Set it on the **Devices** page under **Real incline at 0 %** while the
+treadmill is connected. The run screen keeps the numbers of the console, with the difference beside them:
+`3.0 % +2`. Workouts, routes and saved runs count with the real incline, so a step at 5 % sets the console to 3 %.
 
 ### km/h or mph
 

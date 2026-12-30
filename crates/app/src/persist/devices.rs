@@ -12,7 +12,7 @@
 //!                "speed-min-centi-kmh": 100, "speed-max-centi-kmh": 2000, "speed-step-centi-kmh": 10,
 //!                "incline-min-deci-percent": 0, "incline-max-deci-percent": 150,
 //!                "incline-step-deci-percent": 5, "firmware": ""},
-//!    "control-granted": true,
+//!    "control-granted": true, "incline-offset-deci-percent": 20,
 //!    "control-test": {"machine": "feature=...", "start": "start-then-speed",
 //!                     "needs-running-belt": false, "pause": true, "spacing-ms": 1000,
 //!                     "obeys-despite-refusal": true, "despite-refusal-allowed": false}},
@@ -23,6 +23,9 @@
 //! `machine`, `control-granted` and `body-sensor-location` are what the app learned while the
 //! device was connected (`crate::model::saved::Learned`); each may be left out. They are shown
 //! as from the last connection and never used as the machine's range for a command.
+//!
+//! `incline-offset-deci-percent` is the user's setting for a deck that is inclined at 0 %; left
+//! out for none. A value outside the range of the setting is moved to its nearest end.
 //!
 //! `control-test` is what a control test found out (`crate::model::steering::ControlFacts`). It
 //! is read value by value: a value this version cannot read, of an unknown kind or name, counts
@@ -43,6 +46,7 @@ use fennecpace_core::session::UnixMillis;
 use serde::{Deserialize, Serialize};
 
 use super::{check_version, load_with, write_atomic};
+use crate::model::deck::OFFSET_RANGE;
 use crate::model::saved::Learned;
 use crate::model::saved::{SavedDevice, SavedDevices};
 use crate::model::steering::{ControlFacts, way_name, way_of};
@@ -79,6 +83,16 @@ struct DeviceDto {
     body_sensor_location: Option<u8>,
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     control_test: serde_json::Value,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    incline_offset_deci_percent: i16,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature serde asks for"
+)]
+const fn is_zero(value: &i16) -> bool {
+    *value == 0
 }
 
 /// What a control test found out, as JSON; null without anything.
@@ -242,6 +256,7 @@ pub fn to_text(devices: &[SavedDevice]) -> Result<String, serde_json::Error> {
                     .facts
                     .as_ref()
                     .map_or(serde_json::Value::Null, facts_value),
+                incline_offset_deci_percent: d.learned.incline_offset,
             })
             .collect(),
     };
@@ -270,6 +285,9 @@ pub(crate) fn from_text(text: &str) -> Result<Result<SavedDevices, u64>, String>
                 control: d.control_granted,
                 location: d.body_sensor_location,
                 facts: facts_of(&d.control_test),
+                incline_offset: d
+                    .incline_offset_deci_percent
+                    .clamp(OFFSET_RANGE.0, OFFSET_RANGE.1),
             },
         })
         .collect();
@@ -341,6 +359,7 @@ mod tests {
                         obeys_despite_refusal: Some(true),
                         despite_refusal_allowed: true,
                     }),
+                    incline_offset: 20,
                 },
             },
             SavedDevice {
@@ -388,6 +407,7 @@ mod tests {
             "control-granted",
             "body-sensor-location",
             "control-test",
+            "incline-offset",
         ] {
             assert!(!text.contains(key), "{key} in {text}");
         }
@@ -406,6 +426,7 @@ mod tests {
             "\"incline-min-deci-percent\": -30",
             "\"incline-target\": \"no\"",
             "\"control-granted\": true",
+            "\"incline-offset-deci-percent\": 20",
             "\"body-sensor-location\": 1",
         ] {
             assert!(text.contains(key), "{key} missing in {text}");

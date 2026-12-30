@@ -8,6 +8,7 @@ use fennecpace_ftms::codec::range::{InclinationRange, SpeedRange};
 use fennecpace_ftms::codec::treadmill_data::TreadmillData;
 use fennecpace_ftms::session::RangeReport;
 
+use super::deck::real_incline;
 use super::workouts::PREVIEW_INCREMENT;
 use super::{App, DATA_STALE_AFTER, miles, workouts};
 
@@ -44,7 +45,11 @@ impl App {
         let data = self.last_data.as_ref();
         Reading {
             speed: Speed::from_centi_kmh(data.and_then(|d| d.instantaneous_speed).unwrap_or(0)),
-            incline: self.belt.machine().measured_incline(),
+            incline: self
+                .belt
+                .machine()
+                .measured_incline()
+                .map(|incline| real_incline(incline, self.incline_offset())),
             total_distance: data
                 .and_then(|d| d.total_distance)
                 .map(|d| Distance::from_metres(d.get())),
@@ -108,6 +113,17 @@ impl App {
     pub(super) fn belt_reported_stopped(&self) -> bool {
         let machine = self.belt.machine();
         self.linked() && machine.measured_speed().is_some() && !machine.belt_running()
+    }
+
+    /// As [`Self::hold`], for the numbers of a workout: its inclines are the real ones.
+    pub(super) fn plan_hold(&self) -> workouts::Hold {
+        let offset = self.incline_offset();
+        workouts::Hold::new(
+            &self.plan_caps(),
+            self.speed_range().map(|r| r.maximum()),
+            self.incline_range()
+                .map(|r| r.maximum().saturating_add(offset)),
+        )
     }
 
     /// Where the belt controller holds a target that asks for more, for the texts that say

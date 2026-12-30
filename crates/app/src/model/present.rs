@@ -24,7 +24,10 @@ use super::run::WorkoutRun;
 use super::saved::{self, LOOKING};
 use super::sensor::{SIM_SENSOR_KEY, SensorId, location_word};
 use super::settings::{CAP_INCLINE_RANGE, CAP_SPEED_RANGE};
-use super::settings::{CUSTOM_LAP_RANGE, GENTLE_STOP_SPEED_RANGE, RAMP_RATE_RANGE, RampPreset};
+use super::settings::{
+    CUSTOM_LAP_RANGE, GENTLE_STOP_SPEED_RANGE, INCLINE_STEP_PRESETS, INCLINE_STEP_RANGE,
+    RAMP_RATE_RANGE, RampPreset,
+};
 use super::toasts::Axis;
 use super::types::{Found, FoundKind};
 use super::view::{
@@ -183,6 +186,10 @@ impl App {
                 .unwrap_or_default(),
             control_result,
             despite_refusal: self.despite_view(),
+            incline_press: int(self.incline_press()),
+            incline_offset: int(self.incline_offset()),
+            incline_offset_room: self.incline_offset_room(),
+            incline_offset_open: self.can_set_incline_offset(),
             watch: self.watch_view(),
         }
     }
@@ -400,6 +407,19 @@ impl App {
             .or(self.belt.machine().measured_speed())
     }
 
+    /// How far one press of + or − moves the incline, 0.1 %: the step the user picked, in whole
+    /// steps of the treadmill.
+    pub(super) fn incline_press(&self) -> u16 {
+        let machine = self
+            .incline_range()
+            .map_or(1, |range| range.increment())
+            .max(1);
+        self.settings
+            .incline_step
+            .div_ceil(machine)
+            .saturating_mul(machine)
+    }
+
     /// As `speed_step_base`, for the incline.
     pub(super) fn incline_step_base(&self) -> Option<Incline> {
         self.targets
@@ -437,7 +457,7 @@ impl App {
             heart_rate: self.heart_rate().map_or(0, i32::from),
             hr_zone: self.hr_zone().map_or(0, int),
             kcal: int(run.kcal.total().unwrap_or(0)),
-            climb_m: int(run.climb.total().unwrap_or(0) / 10),
+            climb_m: int(run.climbed().unwrap_or(0) / 10),
             lap_number: int(laps.len()).saturating_add(1),
             lap_distance_m: int(summary.distance.metres().saturating_sub(lap_distance)),
             lap_elapsed_s: secs(summary.active_time.saturating_sub(lap_time)),
@@ -661,7 +681,7 @@ impl App {
         let snapshot = w.engine.snapshot();
         let current = snapshot.current.map(|info| info.index);
         let increment = EXACT_SPEED;
-        let hold = self.hold();
+        let hold = self.plan_hold();
         w.engine
             .plan()
             .steps()
@@ -818,16 +838,16 @@ impl App {
         let figures = figures(w.engine.plan(), snapshot.today_offset, increment);
         let caps = self.settings.caps();
         let first = snapshot.current;
-        let over_cap = figures.over(&caps);
+        let over_cap = figures.over(&self.plan_caps());
+        // The inclines of this sheet are the console's, as the limit beside them.
+        let peak_incline = self
+            .console_incline(Incline::from_deci_percent(figures.peak_incline))
+            .deci_percent();
         // The sheet shows what the belt controller will write, not the plan's number: a step
         // above the user's limit or above the machine's maximum is held at the lower of the
         // two (the controller's clamp). The note names the one that holds the step.
         let hold = self.hold();
-        let held_note = hold.note(
-            figures.peak_speed,
-            figures.peak_incline,
-            self.settings.units,
-        );
+        let held_note = hold.note(figures.peak_speed, peak_incline, self.settings.units);
         StartConfirm {
             visible: true,
             workout_name: w.workout.name.clone(),
@@ -836,9 +856,9 @@ impl App {
             first_speed: first
                 .and_then(|info| info.speed.speed())
                 .map_or(0, |s| int(s.centi_kmh().min(hold.speed))),
-            first_incline: first
-                .and_then(|info| info.incline)
-                .map_or(0, |i| int(i.deci_percent().min(hold.incline))),
+            first_incline: first.and_then(|info| info.incline).map_or(0, |i| {
+                int(self.console_incline(i).deci_percent().min(hold.incline))
+            }),
             first_end: first.map_or(view::StepEnd::Open, |info| workouts::step_end(info.end)),
             first_distance_m: first.map_or(0, |info| match info.end {
                 StepEnd::Distance(d) => int(d.metres()),
@@ -849,7 +869,7 @@ impl App {
                 StepEnd::Distance(_) | StepEnd::Open => 0,
             }),
             peak_speed: int(figures.peak_speed),
-            peak_incline: int(figures.peak_incline),
+            peak_incline: int(peak_incline),
             cap_speed: int(caps.max_speed().centi_kmh()),
             cap_incline: int(caps.max_incline().deci_percent()),
             today_offset_s: int(snapshot.today_offset.secs_per_km()),
@@ -902,7 +922,9 @@ impl App {
             if let Some(info) = snapshot.current {
                 sheet.step_number = int(info.index).saturating_add(1);
                 sheet.step_speed = info.speed.speed().map_or(0, |s| int(s.centi_kmh()));
-                sheet.step_incline = info.incline.map_or(0, |i| int(i.deci_percent()));
+                sheet.step_incline = info
+                    .incline
+                    .map_or(0, |i| int(self.console_incline(i).deci_percent()));
                 sheet.step_end = workouts::step_end(info.end);
             }
             match snapshot.step_remaining {
@@ -940,7 +962,7 @@ impl App {
 
     fn workouts_view(&self) -> WorkoutsView {
         let zones = self.zone_table();
-        let caps = self.settings.caps();
+        let caps = self.plan_caps();
         let increment = EXACT_SPEED;
         let catalogue = &self.catalogue;
         let mut view = WorkoutsView {
@@ -1032,6 +1054,12 @@ impl App {
             density: s.density,
             cap_speed: int(s.cap_speed),
             cap_incline: int(s.cap_incline),
+            incline_step: int(s.incline_step),
+            incline_step_room: StepRoom::of(&s.incline_step, &INCLINE_STEP_RANGE),
+            incline_step_preset: INCLINE_STEP_PRESETS
+                .iter()
+                .position(|step| *step == s.incline_step)
+                .map_or(-1, int),
             cap_speed_room: StepRoom::of(&s.cap_speed, &CAP_SPEED_RANGE),
             cap_incline_room: StepRoom::of(&s.cap_incline, &CAP_INCLINE_RANGE),
             hr_max_room: StepRoom::of(&s.hr_zones.max, &s.hr_zones.max_range()),

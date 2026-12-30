@@ -32,7 +32,7 @@ const SIZES: [(f32, f32); 2] = [(360.0, 9000.0), (1536.0, 9000.0)];
 const TAB: i32 = 3;
 
 /// Every row id of the page (see `SettingsPage`), and the page's other parts the search swaps.
-const IDS: [&str; 54] = [
+const IDS: [&str; 55] = [
     "units",
     "quick-speeds",
     "quick-inclines",
@@ -56,6 +56,7 @@ const IDS: [&str; 54] = [
     "hr-max",
     "max-speed",
     "max-incline",
+    "incline-step-row",
     "ramp-rate",
     "ramp-lead",
     "gentle-stop",
@@ -95,7 +96,11 @@ struct Case {
     shows: &'static [(&'static str, usize)],
 }
 
-const CASES: [Case; 41] = [
+const CASES: [Case; 42] = [
+    Case {
+        query: "incline step",
+        shows: &[("treadmill-panel", 1), ("incline-step-row", 1)],
+    },
     // Rows appended to the table and shown on the Data tab.
     Case {
         query: "zwift",
@@ -428,6 +433,7 @@ fn settings_search_finds_exactly_the_matching_rows() {
                     | "treadmill-panel"
                     | "max-speed"
                     | "max-incline"
+                    | "incline-step-row"
                     | "ramp-rate"
                     | "ramp-lead"
                     | "gentle-stop"

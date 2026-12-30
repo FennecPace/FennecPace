@@ -64,6 +64,7 @@ mod check_app;
 mod closing;
 pub mod data;
 mod data_import;
+pub mod deck;
 mod devices;
 pub mod editor;
 pub mod fields;
@@ -136,7 +137,7 @@ use self::machine::{incline_of, speed_of};
 use self::run::{FinishedRun, RunState};
 use self::saved::{SavedDevice, SavedDevices};
 use self::sensor::{HrSensor, SensorId};
-use self::settings::{RampPreset, Settings};
+use self::settings::{INCLINE_STEP_PRESETS, RampPreset, Settings};
 use self::steering::ControlFacts;
 use self::text::Notice;
 use self::toasts::{ToastKey, Toasts};
@@ -168,12 +169,13 @@ const KEEP_RUN_EVERY: Duration = Duration::from_secs(30);
 /// the belt off the planned speed, and above it half the time.
 const EXACT_SPEED: Speed = Speed::from_centi_kmh(1);
 
-/// What the UI sends for one press on + or − of the speed (0.01 km/h) and the incline (0.1 %).
+/// What the UI sends for one press on + or − of the speed (0.01 km/h) and the incline (0.1 %),
+/// whatever that press then moves.
 const SPEED_PRESS: u16 = 10;
 const INCLINE_PRESS: u16 = 5;
 
 /// The value after pressing + or −, `delta` in the UI's unit, where one press is `press`. Each
-/// press moves by the `step` the machine reports, or by `press` if it reports none.
+/// press moves by `step`, or by `press` without one.
 fn stepped(base: i64, delta: i32, press: u16, step: Option<u16>) -> i64 {
     let presses = (delta.unsigned_abs() / u32::from(press)).max(1);
     let change = i64::from(presses) * i64::from(step.unwrap_or(press));
@@ -221,6 +223,8 @@ pub struct App {
     saved: SavedDevices,
     /// What a control test found out about the simulated treadmill, until the app closes.
     sim_facts: Option<ControlFacts>,
+    /// The real incline of the simulated treadmill at 0 %, kept until the app closes.
+    sim_incline_offset: i16,
     /// Why the last connect of a treadmill failed, by its key, for its card.
     treadmill_note: Option<(String, String)>,
     /// Why the last connect of a sensor failed, by its key, for its card.
@@ -341,6 +345,7 @@ impl App {
             sensor: HrSensor::default(),
             saved: SavedDevices::default(),
             sim_facts: None,
+            sim_incline_offset: 0,
             treadmill_note: None,
             sensor_note: None,
             sim_sensor_faults: (true, true),
@@ -986,7 +991,7 @@ impl App {
             UiIntent::RequestInclineDelta(delta) => {
                 if self.can_request() {
                     let base = self.incline_step_base().map_or(0, Incline::deci_percent);
-                    let step = self.incline_range().map(|range| range.increment());
+                    let step = Some(self.incline_press());
                     let next = stepped(base.into(), delta, INCLINE_PRESS, step);
                     self.hold_incline();
                     self.intent_to_belt(Intent::SetIncline(incline_of(next)));
@@ -1180,6 +1185,16 @@ impl App {
             }
             UiIntent::ChangeCapSpeed(delta) => self.change_cap_speed(delta),
             UiIntent::ChangeCapIncline(delta) => self.change_cap_incline(delta),
+            UiIntent::ChangeInclineOffset(delta) => self.change_incline_offset(delta),
+            UiIntent::SetInclineStepPreset(index) => {
+                let step = usize::try_from(index)
+                    .ok()
+                    .and_then(|i| INCLINE_STEP_PRESETS.get(i).copied());
+                if let Some(step) = step {
+                    self.change_settings(|s| s.incline_step = step);
+                }
+            }
+            UiIntent::ChangeInclineStep(delta) => self.change_incline_step(delta),
             UiIntent::SetRampPreset(index) => {
                 if let Some(preset) = RampPreset::from_index(index) {
                     self.set_ramp_rate(preset.rate());

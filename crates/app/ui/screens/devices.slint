@@ -5,10 +5,10 @@
 
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
-import { Capabilities, ControlResult, DespiteRefusal, Device, DeviceKind, DeviceStatus, LinkState, ScanState, Support } from "../types.slint";
+import { Capabilities, ControlResult, DespiteRefusal, Device, DeviceKind, DeviceStatus, LinkState, ScanState, StepRoom, Support } from "../types.slint";
 import {
     Banner, Button, ButtonKind, ButtonSize, Chip, ChipSlot, IconName, KeyValue, ListRow, ListRowStyle, PageHeader,
-    Panel, ScrollColumn, SectionLabel, Small, Switch, Tone, ConfirmButton, SmallButton,
+    Panel, ScrollColumn, SectionLabel, Small, Stepper, Switch, Tone, ConfirmButton, SmallButton,
 } from "../components/kit.slint";
 import { Watch, WatchTone } from "../types.slint";
 
@@ -161,6 +161,7 @@ component MachinePanel inherits Panel {
 
     title: root.from-last ? "What the treadmill reported" : "What the treadmill reports";
     note: root.from-last || root.caps.known ? "" : "Not read yet";
+    info: "These values come from the treadmill, and some report them wrongly: a higher maximum than the deck reaches, or finer steps than it makes. If the spec sheet says something else, trust the spec sheet and set your limits in Settings, Treadmill.";
 
     if root.from-last: Small {
         text: root.last-note;
@@ -258,6 +259,11 @@ component TreadmillPanel inherits Panel {
     callback request-control();
     // The user takes back "Allow commands without control".
     callback withdraw();
+    in property <int> incline-offset;
+    in property <StepRoom> incline-offset-room;
+    in property <bool> incline-offset-open;
+    callback change-incline-offset(int);
+    callback type-incline-offset(string);
     callback start-free-run();
     callback open-workouts();
     callback start-workout();
@@ -334,6 +340,7 @@ component TreadmillPanel inherits Panel {
 
     ListRow {
         title: "Treadmill control";
+        info: "An app can set speed and incline only after the treadmill has allowed it, and most treadmills allow one app at a time. If it is refused, close other training apps, also one that runs on the treadmill's own screen, and ask again.\n\nSome treadmills show their data to apps but take no speed or incline from them. Then set both on the console: FennecPace still shows and records the run.";
         subtitle: root.control-hint;
         subtitle-lines: 0;
         subtitle-reserve: root.control-reserve;
@@ -379,6 +386,36 @@ component TreadmillPanel inherits Panel {
             text: root.control-text;
             tone: root.control-tone;
             widest: StatusWidest.control;
+        }
+    }
+
+    // Always there, so nothing moves when a treadmill connects.
+    ListRow {
+        title: "Real incline at 0 %";
+        subtitle: "Workouts and hills count with it.";
+        info: "On some treadmills the deck is already inclined when the console shows 0 %, for example by 2 %. The treadmill does not report this. Look in the spec sheet or ask the manufacturer. If you find nothing, leave it at 0 %.\n\nWorkouts, hills and saved runs then count with the real incline. The run screen keeps the numbers of the console and shows the difference beside them.";
+        subtitle-lines: 0;
+        stacked: root.one-slot;
+
+        Stepper {
+            enabled: root.incline-offset-open;
+            size: ButtonSize.small;
+            label: "Real incline at 0 %";
+            editable: true;
+            value: Format.incline(root.incline-offset) + " %";
+            edit-text: Format.incline(root.incline-offset);
+            unit: "%";
+            can-decrease: root.incline-offset-room.lower;
+            can-increase: root.incline-offset-room.raise;
+            decrement => {
+                root.change-incline-offset(-5);
+            }
+            increment => {
+                root.change-incline-offset(5);
+            }
+            typed(t) => {
+                root.type-incline-offset(t);
+            }
         }
     }
 
@@ -790,6 +827,11 @@ export component DevicesPage inherits Rectangle {
     in property <ControlResult> control-result;
     in property <DespiteRefusal> despite-refusal;
     callback withdraw-despite-refusal();
+    in property <int> incline-offset;
+    in property <StepRoom> incline-offset-room;
+    in property <bool> incline-offset-open;
+    callback change-incline-offset(int);
+    callback type-incline-offset(string);
     // Feature `machine-check`: offer "Check my treadmill".
     in property <bool> check-enabled;
 
@@ -922,6 +964,15 @@ export component DevicesPage inherits Rectangle {
                     caps: root.capabilities;
                     control-result: root.control-result;
                     despite-refusal: root.despite-refusal;
+                    incline-offset: root.incline-offset;
+                    incline-offset-room: root.incline-offset-room;
+                    incline-offset-open: root.incline-offset-open;
+                    change-incline-offset(d) => {
+                        root.change-incline-offset(d);
+                    }
+                    type-incline-offset(t) => {
+                        root.type-incline-offset(t);
+                    }
                     withdraw => {
                         root.withdraw-despite-refusal();
                     }
@@ -1058,6 +1109,15 @@ export component DevicesPage inherits Rectangle {
                 caps: root.capabilities;
                 control-result: root.control-result;
                 despite-refusal: root.despite-refusal;
+                incline-offset: root.incline-offset;
+                incline-offset-room: root.incline-offset-room;
+                incline-offset-open: root.incline-offset-open;
+                change-incline-offset(d) => {
+                    root.change-incline-offset(d);
+                }
+                type-incline-offset(t) => {
+                    root.type-incline-offset(t);
+                }
                 withdraw => {
                     root.withdraw-despite-refusal();
                 }

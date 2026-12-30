@@ -33,7 +33,9 @@ impl App {
         if self.capabilities.is_some() {
             return MachineRange {
                 speed_max: self.speed_range().map(|r| r.maximum()),
-                incline_max: self.incline_range().map(|r| r.maximum()),
+                incline_max: self
+                    .incline_range()
+                    .map(|r| r.maximum().saturating_add(self.incline_offset())),
             };
         }
         self.saved
@@ -333,7 +335,7 @@ impl App {
         let entries: Vec<String> = self.catalogue.entries().map(|e| e.key.to_owned()).collect();
         let ctx = Context {
             saved: self.catalogue.saved(),
-            caps: self.settings.caps(),
+            caps: self.plan_caps(),
             machine: self.share_machine(),
             units: self.settings.units,
         };

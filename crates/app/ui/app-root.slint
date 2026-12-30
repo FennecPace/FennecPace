@@ -5,7 +5,7 @@
 
 import { Theme } from "theme/tokens.slint";
 import { Check, Connection, History, Nav, Notices, Run, Settings, SimConsole, Troubleshooting, Workouts } from "globals.slint";
-import { CheckStage, LeavePrompt, Page, RunMode } from "types.slint";
+import { CheckStage, LeavePrompt, Page, RunMode, SteppedValue } from "types.slint";
 import { DevicesPage } from "screens/devices.slint";
 import { CheckScreen } from "screens/check.slint";
 import { WorkoutsPage } from "screens/workouts.slint";
@@ -26,7 +26,7 @@ import { TransferReceive, TransferSend } from "types.slint";
 import { ReceiveSheet, SendChoiceSheet, SendToPhoneSheet } from "screens/phone-transfer.slint";
 import { CameraScan } from "globals.slint";
 import { CameraScanSheet } from "screens/camera-scan.slint";
-import { FileChooser, SheetOverlay } from "components/kit.slint";
+import { FileChooser, SheetOverlay, InfoNote, InfoSheet } from "components/kit.slint";
 import { Updates } from "globals.slint";
 import { SafetyNotice } from "globals.slint";
 import { SafetyNoticeOverlay } from "screens/safety-notice.slint";
@@ -172,6 +172,10 @@ export component AppRoot inherits Rectangle {
         }
         if (root.finished || Notices.reconnect.visible) {
             return false;
+        }
+        if (InfoNote.title != "") {
+            InfoNote.close();
+            return true;
         }
         if (Check.open) {
             return root.leave-check();
@@ -528,6 +532,15 @@ export component AppRoot inherits Rectangle {
                     last-machine-note: Connection.last-machine-note;
                     control-result: Connection.control-result;
                     despite-refusal: Connection.despite-refusal;
+                    incline-offset: Connection.incline-offset;
+                    incline-offset-room: Connection.incline-offset-room;
+                    incline-offset-open: Connection.incline-offset-open;
+                    change-incline-offset(d) => {
+                        Connection.change-incline-offset(d);
+                    }
+                    type-incline-offset(t) => {
+                        Settings.type-value(SteppedValue.incline-offset, 0, t);
+                    }
                     withdraw-despite-refusal => {
                         Check.allow-despite-refusal(false);
                     }
@@ -857,6 +870,15 @@ export component AppRoot inherits Rectangle {
                     cap-incline: Settings.cap-incline;
                     ramp-rate: Settings.ramp-rate;
                     ramp-preset: Settings.ramp-preset;
+                    incline-step: Settings.incline-step;
+                    incline-step-preset: Settings.incline-step-preset;
+                    incline-step-room: Settings.incline-step-room;
+                    set-incline-step-preset(i) => {
+                        Settings.set-incline-step-preset(i);
+                    }
+                    change-incline-step(d) => {
+                        Settings.change-incline-step(d);
+                    }
                     density: Settings.density;
                     set-density(d) => {
                         Settings.set-density(d);
@@ -1221,6 +1243,9 @@ export component AppRoot inherits Rectangle {
             }
         }
     }
+
+    // The explanation behind an "i" on a page.
+    if InfoNote.title != "" && !root.in-run: InfoSheet { }
 
     // The computer's code scanner, over everything the receive sheet is over (and over it):
     // opened only by "Scan codes", which the model allows only outside a run and a check.

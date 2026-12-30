@@ -1,7 +1,7 @@
 // Formatting of the integer host units (see `types.slint`) for display. Pure functions only.
 // Display units follow `Settings.units`; the treadmill always gets km/h.
 
-import { Settings } from "globals.slint";
+import { Connection, Settings } from "globals.slint";
 import { LinkState, UnitSystem } from "types.slint";
 
 export global Format {
@@ -39,6 +39,17 @@ export global Format {
     // "5" for whole numbers, else "4.5".
     public pure function incline-short(v: int) -> string {
         mod(abs(v), 10) == 0 ? (v < 0 ? "−" : "") + floor(abs(v) / 10) : incline(v)
+    }
+
+    // "0.5": how far one press of + or − moves the incline.
+    public pure function incline-press() -> string {
+        incline(Connection.incline-press)
+    }
+
+    // " +2" after an incline of the console on a treadmill whose deck is already inclined at 0 %;
+    // "" on any other.
+    public pure function deck-offset() -> string {
+        Connection.incline-offset > 0 ? " +" + incline-short(Connection.incline-offset) : ""
     }
 
     // Metres -> "2.85" in km or mi.

@@ -6,7 +6,49 @@ import { StepKind, StepState } from "../types.slint";
 import { Icon, IconName } from "icon.slint";
 import { Pressable, FocusRing, InteractionStyle } from "pressable.slint";
 import { Caption, Small, Body, Numeral, SectionLabel } from "text.slint";
-import { Button, ButtonSize } from "button.slint";
+import { Button, ButtonKind, ButtonSize } from "button.slint";
+
+// The explanation an `InfoButton` asked for. The app's root shows it in a sheet over the page
+// while `title` is set (`InfoSheet`).
+export global InfoNote {
+    in-out property <string> title;
+    in-out property <string> text;
+
+    public function show(title: string, text: string) {
+        root.text = text;
+        root.title = title;
+    }
+
+    public function close() {
+        root.title = "";
+    }
+}
+
+// The round "i" after a title: opens `text` in a sheet. It takes the height of the line it stands
+// in and little more width than the icon; the area to press reaches beyond both.
+export component InfoButton inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+
+    min-width: Theme.height-sm / 2;
+    max-width: Theme.height-sm / 2;
+    horizontal-stretch: 0;
+
+    Button {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: Theme.height-sm;
+        height: Theme.height-sm;
+        round: true;
+        kind: ButtonKind.ghost;
+        size: ButtonSize.small;
+        icon: IconName.info;
+        label: "About " + root.title;
+        clicked => {
+            InfoNote.show(root.title, root.text);
+        }
+    }
+}
 
 // Meaning of a status colour. `info` is blue (incline, the treadmill), `accent` the brand lime.
 export enum Tone { neutral, info, ok, warning, danger, accent }
@@ -45,6 +87,7 @@ export global ToneStyle {
 
 // The one card surface. Children are stacked vertically under an optional section title.
 //   title, note     optional `SectionLabel` on top (note on the right).
+//   info            an explanation behind an `InfoButton` in the title line.
 //   sunken          darker well instead of a raised card.
 //   inner-padding   default `Theme.inset`; inner-spacing default `Theme.gap`.
 //   outline         highlight: a strong border in the tone's colour (the current workout step
@@ -60,6 +103,7 @@ export global ToneStyle {
 export component Panel inherits Rectangle {
     in property <string> title;
     in property <string> note;
+    in property <string> info;
     in property <bool> sunken;
     in property <length> inner-padding: Theme.inset;
     in property <length> inner-spacing: Theme.gap;
@@ -100,9 +144,19 @@ export component Panel inherits Rectangle {
         padding-bottom: root.collapsible && root.collapsed ? root.inner-padding / 2 : root.inner-padding;
         spacing: root.inner-spacing;
 
-        if root.title != "" && !root.collapsible: SectionLabel {
-            text: root.title;
-            note: root.note;
+        if root.title != "" && !root.collapsible: HorizontalLayout {
+            spacing: Theme.space-sm;
+
+            SectionLabel {
+                horizontal-stretch: 1;
+                text: root.title;
+                note: root.note;
+            }
+
+            if root.info != "": InfoButton {
+                title: root.title;
+                text: root.info;
+            }
         }
 
         if root.collapsible: Rectangle {
@@ -289,6 +343,7 @@ export enum ListRowStyle {
 //                     subtitle of some twenty letters) with the
 //                     trailing slot (at `trailing-width`) beside it: compare it with the width
 //                     the row gets to decide `stacked` from what fits.
+//   info              an explanation behind an `InfoButton` after the title.
 //   clickable         the whole row is pressable (hover, press, focus, Enter/Space) and
 //                     emits `clicked`; controls in the trailing slot keep their own clicks.
 //   selected, enabled
@@ -302,6 +357,7 @@ export component ListRow {
     in property <IconName> icon: IconName.none;
     in property <Tone> icon-tone: Tone.neutral;
     in property <string> title;
+    in property <string> info;
     in property <string> subtitle;
     in property <color> subtitle-color: Theme.text-muted;
     in property <int> subtitle-lines: 2;
@@ -432,6 +488,15 @@ export component ListRow {
                     vertical-alignment: center;
                     overflow: elide;
                     min-width: 0;
+                    horizontal-stretch: root.info == "" ? 1 : 0;
+                }
+
+                if root.info != "": InfoButton {
+                    title: root.title;
+                    text: root.info;
+                }
+
+                if root.info != "": Rectangle {
                     horizontal-stretch: 1;
                 }
 

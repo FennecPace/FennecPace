@@ -54,6 +54,7 @@ impl App {
             }
             return;
         }
+        let max_incline = self.plan_caps().max_incline();
         let c = &mut self.catalogue;
         let changed = match intent {
             UiIntent::SelectWorkout(index) => {
@@ -128,8 +129,7 @@ impl App {
                 None => false,
             },
             UiIntent::SuggestInclines => {
-                let max = self.settings.caps().max_incline();
-                c.edit_structure(|b| editor::suggest_inclines(b, max))
+                c.edit_structure(|b| editor::suggest_inclines(b, max_incline))
             }
             UiIntent::RemoveRow { block, step } => match row_ref(block, step) {
                 Some(at) => c.edit_structure(|b| editor::remove(b, at)),

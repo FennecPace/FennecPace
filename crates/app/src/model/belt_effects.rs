@@ -333,6 +333,12 @@ impl App {
             }
             MachineChange::Paused | MachineChange::Started => return,
         };
+        let planned_incline = self
+            .run
+            .as_ref()
+            .and_then(|run| run.workout.as_ref())
+            .and_then(|w| w.engine.planned().incline)
+            .map(|incline| self.console_incline(incline));
         let Some(run) = &mut self.run else {
             return;
         };
@@ -376,9 +382,7 @@ impl App {
             }
             Axis::Incline => {
                 w.sent_incline = None;
-                planned
-                    .incline
-                    .map(|incline| view::int(incline.deci_percent()))
+                planned_incline.map(|incline| view::int(incline.deci_percent()))
             }
         };
         w.console_override(axis);

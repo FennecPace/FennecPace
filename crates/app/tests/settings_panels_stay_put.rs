@@ -90,6 +90,7 @@ const TABS: [&[(&str, usize)]; 7] = [
     &[
         ("max-speed", 1),
         ("max-incline", 1),
+        ("incline-step-row", 1),
         ("ramp-rate", 1),
         ("ramp-lead", 1),
         ("gentle-stop", 1),

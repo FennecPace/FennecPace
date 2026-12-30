@@ -70,6 +70,9 @@ pub struct Learned {
     pub location: Option<u8>,
     /// Treadmill: what a control test found out, for the belt controller.
     pub facts: Option<ControlFacts>,
+    /// Treadmill: its real incline where the console shows 0 %, 0.1 %. Set by the user, not
+    /// learned: no treadmill reports it (`crate::model::deck`).
+    pub incline_offset: i16,
 }
 
 /// The remembered devices, most recently used first. See the [module documentation](self).
@@ -185,6 +188,17 @@ impl SavedDevices {
         };
         let changed = entry.learned.facts != facts;
         entry.learned.facts = facts;
+        changed
+    }
+
+    /// Stores the real incline of the saved treadmill `id` at 0 %. Returns whether it changed;
+    /// an id that is not saved changes nothing.
+    pub fn set_incline_offset(&mut self, id: &str, offset: i16) -> bool {
+        let Some(entry) = self.list.iter_mut().find(|d| d.id == id) else {
+            return false;
+        };
+        let changed = entry.learned.incline_offset != offset;
+        entry.learned.incline_offset = offset;
         changed
     }
 

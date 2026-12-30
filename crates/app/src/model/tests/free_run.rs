@@ -7,6 +7,7 @@ use fennecpace_sim::{BeltState, SimConfig};
 
 use super::{Rig, secs};
 use crate::model::settings::Settings;
+use crate::model::typed::Target;
 use crate::model::view::{LinkState, RunMode, RunPhase, Support};
 use crate::model::{UiIntent, Units};
 
@@ -460,20 +461,74 @@ fn plus_and_minus_move_the_speed_on_a_machine_with_steps_of_half_a_kilometre_per
 }
 
 #[test]
-fn plus_and_minus_follow_a_step_finer_than_the_usual_one() {
-    let mut config = SimConfig::full_control();
-    config.speed_range = fennecpace_ftms::codec::range::SpeedRange::new(100, 2000, 5).unwrap();
-    config.inclination_range =
-        fennecpace_ftms::codec::range::InclinationRange::new(0, 150, 1).unwrap();
-    let mut rig = Rig::with(super::rig_settings(), Some("simulated-treadmill"), config);
-    rig.connect();
-    rig.ui(UiIntent::StartFreeRun);
-    rig.start_belt();
-    rig.ui(UiIntent::RequestSpeed(800));
-    rig.advance(Duration::from_secs(20));
-    rig.ui(UiIntent::RequestSpeedDelta(10));
-    rig.ui(UiIntent::RequestInclineDelta(5));
-    rig.advance(Duration::from_secs(10));
-    assert_eq!(rig.sim_target(), 805);
-    assert_eq!(rig.device.sim.state().target_incline, 1);
+fn one_press_moves_the_incline_by_the_chosen_step_in_whole_steps_of_the_treadmill() {
+    // (step the treadmill reports, step typed in Settings, what one press moves), 0.1 %.
+    for (machine, chosen, moved) in [
+        (1, "0.1", 1),
+        (1, "0.5", 5),
+        (1, "3", 30),
+        (5, "0.1", 5),
+        (5, "2", 20),
+        (10, "0.5", 10),
+        // Not a whole number of its steps: up to the next.
+        (3, "0.5", 6),
+    ] {
+        let mut config = SimConfig::full_control();
+        config.speed_range = fennecpace_ftms::codec::range::SpeedRange::new(100, 2000, 5).unwrap();
+        config.inclination_range =
+            fennecpace_ftms::codec::range::InclinationRange::new(0, 150, machine).unwrap();
+        let mut rig = Rig::with(super::rig_settings(), Some("simulated-treadmill"), config);
+        rig.connect();
+        rig.ui(UiIntent::TypeValue(Target::InclineStep, chosen.to_owned()));
+        rig.ui(UiIntent::StartFreeRun);
+        rig.start_belt();
+        rig.ui(UiIntent::RequestSpeed(800));
+        rig.advance(Duration::from_secs(20));
+        // The speed follows the treadmill's step alone.
+        rig.ui(UiIntent::RequestSpeedDelta(10));
+        rig.ui(UiIntent::RequestInclineDelta(5));
+        rig.advance(Duration::from_secs(10));
+        let case = format!("steps of {machine}, chosen {chosen}");
+        assert_eq!(rig.sim_target(), 805, "{case}");
+        assert_eq!(
+            rig.view().connection.incline_press,
+            i32::from(moved),
+            "{case}"
+        );
+        assert_eq!(rig.device.sim.state().target_incline, moved, "{case}");
+        rig.ui(UiIntent::RequestInclineDelta(-5));
+        rig.advance(Duration::from_secs(10));
+        assert_eq!(rig.device.sim.state().target_incline, 0, "{case}");
+    }
+}
+
+#[test]
+fn the_incline_step_is_a_preset_or_a_custom_one_within_its_range() {
+    let mut rig = Rig::new(SimConfig::full_control());
+    for (place, step) in [(0, 5), (1, 10), (2, 20)] {
+        rig.ui(UiIntent::SetInclineStepPreset(place));
+        let view = rig.view().settings;
+        assert_eq!((view.incline_step, view.incline_step_preset), (step, place));
+    }
+    rig.ui(UiIntent::SetInclineStepPreset(3)); // No such preset: ignored.
+    rig.ui(UiIntent::ChangeInclineStep(1));
+    let view = rig.view().settings;
+    assert_eq!((view.incline_step, view.incline_step_preset), (21, -1));
+    rig.ui(UiIntent::ChangeInclineStep(i32::MAX));
+    let view = rig.view().settings;
+    assert_eq!(view.incline_step, 30);
+    assert!(view.incline_step_room.lower && !view.incline_step_room.raise);
+    rig.ui(UiIntent::ChangeInclineStep(i32::MIN));
+    let view = rig.view().settings;
+    assert_eq!(view.incline_step, 1);
+    assert!(!view.incline_step_room.lower && view.incline_step_room.raise);
+}
+
+#[test]
+fn the_incline_step_limits_hold_at_load() {
+    for (stored, loaded) in [(0, 1), (1, 1), (30, 30), (31, 30)] {
+        let settings: Settings =
+            serde_json::from_str(&format!(r#"{{"incline-step":{stored}}}"#)).unwrap();
+        assert_eq!(settings.sanitized().incline_step, loaded, "{stored}");
+    }
 }

@@ -18,6 +18,7 @@ mod close;
 mod control_test;
 mod cues;
 mod data;
+mod deck;
 mod drafts;
 mod dropout;
 mod editor;
