@@ -361,8 +361,15 @@ fn a_sentence_that_fails_after_a_stop_is_not_said_by_the_old_voice() {
     entered_rx.recv().expect("model busy");
     rig.voice.stop().expect("stopped");
     release_tx.send(()).expect("model waits");
-    rig.voice.speak("one").expect("posted");
+    // The stop is carried out after "Hello." has failed, so only the stop can have overtaken it.
+    wait_until(&rig.log, has("hush"));
+    // Not checked: this call may hand back the failure of "Hello."; "one" is posted all the same.
+    let _ = rig.voice.speak("one");
     let log = wait_until(&rig.log, has("play 3 samples at 22050 Normal"));
+    assert!(
+        log.contains(&"play 3 samples at 22050 Normal".to_owned()),
+        "{log:?}"
+    );
     assert!(log.contains(&"made Hello.".to_owned()), "{log:?}");
     assert!(!log.contains(&"old Hello.".to_owned()), "{log:?}");
 }

@@ -662,6 +662,7 @@ pub fn speeds_text(range: PaceRange, units: Units) -> String {
 #[cfg(test)]
 #[expect(
     clippy::expect_used,
+    clippy::panic,
     reason = "test code: a failed expectation is a failed test"
 )]
 mod tests {
