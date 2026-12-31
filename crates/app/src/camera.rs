@@ -7,7 +7,9 @@
 //!
 //! - Linux: Video4Linux2 through its system calls on `/dev/video*` ([`v4l2`]), no library and
 //!   no headers at build time. Pictures as YUYV (most webcams) or Motion-JPEG (unpacked in the
-//!   app, for cameras that give larger pictures only that way), NV12 or grey.
+//!   app, for cameras that give larger pictures only that way), NV12 or grey. Cameras that
+//!   have no such device (the built-in ones of newer notebooks) come from PipeWire through
+//!   programs of the system ([`pipewire`]); both lists make one ([`linux`]).
 //! - Windows: Media Foundation's source reader ([`media_foundation`]), which turns whatever
 //!   the camera gives into NV12.
 //!
@@ -23,6 +25,12 @@ use std::sync::Arc;
 pub use crate::transfer::scan::Trouble;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod linux;
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod pipewire;
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod v4l2;
 
 #[cfg(windows)]
@@ -31,7 +39,7 @@ pub mod media_foundation;
 /// A camera the system lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CameraInfo {
-    /// How the platform finds it again (a device path, a symbolic link).
+    /// How the platform finds it again (a device path, a symbolic link, a node's name).
     pub id: String,
     /// Its name as the system gives it, for the chooser and the log.
     pub name: String,
@@ -196,12 +204,12 @@ pub trait Capture {
     fn close(self: Box<Self>);
 }
 
-/// This computer's cameras: Video4Linux2 on Linux, Media Foundation on Windows.
+/// This computer's cameras: Video4Linux2 and PipeWire on Linux, Media Foundation on Windows.
 #[must_use]
 pub fn platform() -> Option<Arc<dyn Cameras>> {
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     {
-        Some(Arc::new(v4l2::V4l2Cameras))
+        Some(Arc::new(linux::LinuxCameras::from_env()))
     }
     #[cfg(windows)]
     {

@@ -156,6 +156,8 @@ pub enum Trouble {
     Lost,
     /// The camera gives its pictures only in formats the app cannot read.
     Format,
+    /// The camera is read through programs of the system that are not installed (Linux).
+    Programs,
     /// Anything else: the camera gives no picture the app can read.
     Failed,
 }
@@ -170,6 +172,7 @@ impl Trouble {
             Self::Refused => "the system refused the camera",
             Self::Lost => "the camera was lost while scanning",
             Self::Format => "the camera gives only formats the app cannot read",
+            Self::Programs => "the programs that read the camera are not installed",
             Self::Failed => "the camera gave no usable picture",
         }
     }

@@ -56,6 +56,10 @@ Requires:       libstdc++%{?_isa}
 # Voice cues use the built-in voice; spd-say (speech-dispatcher-utils), else espeak-ng, only
 # when it cannot speak.
 Suggests:       (speech-dispatcher-utils or espeak-ng)
+# Scanning codes with cameras that only PipeWire has (newer notebooks).
+Suggests:       pipewire-gstreamer
+Suggests:       gstreamer1-plugins-base
+Suggests:       pipewire-utils
 
 %description
 FennecPace controls treadmills that implement the Bluetooth Fitness Machine

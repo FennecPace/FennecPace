@@ -185,6 +185,9 @@ const MEMORY_MMAP: u32 = 1;
 const FIELD_ANY: u32 = 0;
 const CAP_VIDEO_CAPTURE: u32 = 0x0000_0001;
 const CAP_STREAMING: u32 = 0x0400_0000;
+/// The node is a raw part of a media pipeline that a library (libcamera) has to set up first, as
+/// for the cameras of many newer notebooks. By itself it gives no picture.
+const CAP_IO_MC: u32 = 0x2000_0000;
 const CAP_DEVICE_CAPS: u32 = 0x8000_0000;
 const FRMSIZE_DISCRETE: u32 = 1;
 
@@ -305,12 +308,18 @@ fn capturing(file: &File) -> Option<(String, bool)> {
     } else {
         cap.device_caps
     };
-    if caps & CAP_VIDEO_CAPTURE == 0 || caps & CAP_STREAMING == 0 {
+    if !is_camera(caps) {
         return None;
     }
     // A device without any format is no camera (a USB camera's metadata).
     all_formats(file).next()?;
     Some((text(&cap.card), formats(file).next().is_some()))
+}
+
+/// Whether a node with these capabilities gives pictures by itself.
+const fn is_camera(caps: u32) -> bool {
+    const NEEDED: u32 = CAP_VIDEO_CAPTURE | CAP_STREAMING;
+    caps & NEEDED == NEEDED && caps & CAP_IO_MC == 0
 }
 
 /// Every format of `file`.
@@ -687,6 +696,14 @@ impl Drop for V4l2Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_raw_node_of_a_media_pipeline_is_no_camera() {
+        assert!(is_camera(CAP_VIDEO_CAPTURE | CAP_STREAMING));
+        assert!(!is_camera(CAP_VIDEO_CAPTURE));
+        assert!(!is_camera(CAP_STREAMING));
+        assert!(!is_camera(CAP_VIDEO_CAPTURE | CAP_STREAMING | CAP_IO_MC));
+    }
 
     #[test]
     fn the_request_numbers_are_the_kernels() {

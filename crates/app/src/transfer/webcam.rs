@@ -80,6 +80,11 @@ pub const FORMAT: &str = "This camera gives its pictures only in a format Fennec
                           read. Try another camera, or paste the link of each code in the \
                           receive sheet.";
 
+/// Linux: the camera gives pictures only through PipeWire, and what reads them is missing.
+pub const PROGRAMS: &str = "This camera needs GStreamer with its PipeWire plugin. Install the \
+                            package gst-plugin-pipewire (Arch), gstreamer1.0-pipewire (Debian, \
+                            Ubuntu) or pipewire-gstreamer (Fedora), then scan again.";
+
 /// How long the scanner waits for the camera.
 #[derive(Debug, Clone, Copy)]
 struct Patience {
@@ -111,6 +116,7 @@ pub const fn trouble_text(trouble: Trouble) -> &'static str {
         }
         Trouble::Lost => LOST,
         Trouble::Format => FORMAT,
+        Trouble::Programs => PROGRAMS,
         Trouble::Failed => FAILED,
     }
 }

@@ -83,7 +83,7 @@ Architecture: amd64
 Maintainer: $maintainer
 Installed-Size: $installed_size
 Depends: $shlibs, $runtime_libs
-Suggests: speech-dispatcher | espeak-ng
+Suggests: speech-dispatcher | espeak-ng, gstreamer1.0-pipewire, gstreamer1.0-tools, gstreamer1.0-plugins-base, pipewire-bin
 Recommends: bluez
 Section: utils
 Priority: optional

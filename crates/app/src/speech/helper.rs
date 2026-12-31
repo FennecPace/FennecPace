@@ -14,8 +14,7 @@
 //!   is reported once through [`super::Voice`].
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 
@@ -68,28 +67,12 @@ impl Helper {
 }
 
 /// The first of [`Helper::PREFERRED`] installed in a folder of `path` (a `PATH` value), and
-/// where. Within one helper the earlier folder wins. Only absolute folders count (no `.` or
-/// empty entry: nothing is run from the working directory), and only an executable file.
+/// where. Within one helper the earlier folder wins ([`crate::programs::find`]).
 #[must_use]
 pub fn find(path: Option<&OsStr>) -> Option<(Helper, PathBuf)> {
-    let folders: Vec<PathBuf> = path
-        .map(|p| {
-            std::env::split_paths(p)
-                .filter(|d| d.is_absolute())
-                .collect()
-        })
-        .unwrap_or_default();
     Helper::PREFERRED.into_iter().find_map(|helper| {
-        folders
-            .iter()
-            .map(|folder| folder.join(helper.program()))
-            .find(|candidate| runnable(candidate))
-            .map(|candidate| (helper, candidate))
+        crate::programs::find(path, helper.program()).map(|found| (helper, found))
     })
-}
-
-fn runnable(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 /// The speaker for `path` (a `PATH` value): a speech program on its own thread, or
@@ -198,43 +181,16 @@ mod tests {
         reason = "test code: a failed expectation is a failed test"
     )]
 
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::path::Path;
     use std::time::{Duration, Instant};
 
     use super::*;
+    use crate::programs::script;
+    use crate::test_dir::temp_dir;
 
     /// A fresh empty folder under the system's temporary folder.
     fn folder(name: &str) -> PathBuf {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "fennecpace-speech-{}-{}-{name}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp folder");
-        dir
-    }
-
-    /// Writes an executable shell script `name` into `dir`.
-    ///
-    /// A shell of its own writes it: a file this process has open for writing is inherited by
-    /// a program another test starts at that moment, and running the script then fails with
-    /// "Text file busy".
-    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-        let path = dir.join(name);
-        let status = Command::new("/bin/sh")
-            .args([
-                "-c",
-                "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"",
-                "sh",
-            ])
-            .arg(format!("#!/bin/sh\n{body}\n"))
-            .arg(&path)
-            .status()
-            .expect("a shell");
-        assert!(status.success(), "write script");
-        path
+        temp_dir(&format!("speech-{name}"))
     }
 
     fn path_of(folders: &[&Path]) -> OsString {

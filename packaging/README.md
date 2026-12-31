@@ -209,6 +209,16 @@ Checked: Debian 13 package contents (`dpkg -c`), Fedora rawhide (mdapi file list
 archlinux.org file lists. Windows speaks through SAPI, part of every desktop Windows; nothing to
 install.
 
+The scanner reads cameras that only PipeWire has (the built-in ones of newer notebooks) through
+two more programs, also weak dependencies; without them other cameras work as before:
+
+| Program | Debian / Ubuntu | Fedora / EL | Arch |
+|---|---|---|---|
+| `pw-dump` | pipewire-bin | pipewire-utils | pipewire |
+| `gst-launch-1.0` | gstreamer1.0-tools | gstreamer1 | gstreamer |
+| `pipewiresrc` (GStreamer plugin) | gstreamer1.0-pipewire | pipewire-gstreamer | gst-plugin-pipewire |
+| `videoconvert`, `videoscale` (GStreamer plugins) | gstreamer1.0-plugins-base | gstreamer1-plugins-base | gst-plugins-base-libs |
+
 ### Third-party licences
 
 `packaging/licences/` holds the list of the third-party software in the programs and its

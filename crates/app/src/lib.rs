@@ -126,6 +126,8 @@ pub mod open_with;
 pub mod persist;
 pub mod pin;
 pub mod privacy;
+#[cfg(target_os = "linux")]
+mod programs;
 pub mod run_export;
 pub mod run_file;
 pub mod runlog;

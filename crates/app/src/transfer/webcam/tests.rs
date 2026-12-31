@@ -430,6 +430,7 @@ fn each_trouble_of_the_camera_is_said_in_the_sheet_and_noted() {
         (Trouble::Refused, trouble_text(Trouble::Refused)),
         (Trouble::Lost, LOST),
         (Trouble::Format, FORMAT),
+        (Trouble::Programs, PROGRAMS),
         (Trouble::Failed, FAILED),
     ];
     for (trouble, text) in cases {

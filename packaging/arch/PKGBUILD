@@ -22,7 +22,8 @@ depends=('alsa-lib' 'dbus' 'fontconfig' 'glibc' 'hicolor-icon-theme'
          'libxrender' 'wayland')
 optdepends=('bluez: Bluetooth treadmill connection and the foot pod (send speed to a watch)'
             'speech-dispatcher: voice cues when the built-in voice cannot speak (spd-say)'
-            'espeak-ng: voice cues when the built-in voice cannot speak, without speech-dispatcher')
+            'espeak-ng: voice cues when the built-in voice cannot speak, without speech-dispatcher'
+            'gst-plugin-pipewire: scan codes with cameras that only PipeWire has (newer notebooks)')
 # Prebuilt binaries: nothing to compile, no separate debug package.
 options=('!debug' '!lto')
 _sizes=(16 24 32 48 64 128 256 512)
