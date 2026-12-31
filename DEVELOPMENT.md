@@ -38,6 +38,8 @@ cargo run -p fennecpace-sim --example belt   # the simulator on its own
 | `crates/fit` | Export of a run as a FIT or TCX file |
 | `crates/replay` | Plays back the treadmill's side of a recorded session log, for tests |
 | `crates/update` | Update checker: release versions, file checks and signatures |
+| `crates/sync` | Sync between devices: the protocol, the merge rules and the link in the QR codes |
+| `crates/server` | `fennecpace-server`, the sync server people can run themselves |
 
 ## Scanning your treadmill
 

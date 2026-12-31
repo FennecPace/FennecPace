@@ -9,7 +9,8 @@ name: CI
 #   until a maintainer approves it. It gets no secrets and may only read.
 # - A push to any other branch runs nothing.
 # - A tag `v*` is checked and packaged, and the packages are published as a GitHub release,
-#   only when the checks and every package succeeded.
+#   only when the checks and every package succeeded. Then the sync server's image is published
+#   at ghcr.io/fennecpace/fennecpace-server.
 # - A run started by hand (`gh workflow run ci.yml --ref <branch>`) is checked and packaged;
 #   the packages are kept with the run for 14 days.
 #
@@ -434,11 +435,48 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The sync server's container image, built on a machine of each kind and tried there
+  # (packaging/server/README.md).
+  server:
+    name: Server image (${{ matrix.arch }})
+    needs: versions
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    env:
+      IMAGE: fennecpace-server:${{ matrix.arch }}
+      LABEL: ${{ needs.versions.outputs.label }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -f packaging/server/Containerfile --build-arg "VERSION=$LABEL" -t "$IMAGE" .
+      - run: bash packaging/server/test-image.sh "$IMAGE"
+      - name: Try the compose file
+        run: |
+          cp packaging/server/compose.yaml "$RUNNER_TEMP/compose.yaml"
+          cd "$RUNNER_TEMP"
+          echo "FENNECPACE_ADDRESS=https://nas.local:8443" > .env
+          openssl rand -base64 24 > backup-passphrase
+          docker tag "$IMAGE" ghcr.io/fennecpace/fennecpace-server:latest
+          docker compose up -d --wait --pull never || { docker compose logs; exit 1; }
+          docker compose down --volumes
+      - run: docker save "$IMAGE" | gzip > "fennecpace-server-${{ matrix.arch }}.tar.gz"
+      # Not called `packages-…`: the release takes those.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server-image-${{ matrix.arch }}
+          path: fennecpace-server-*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
   # Waits for the checks too: nothing unchecked is published.
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [versions, check, linux, windows, android]
+    needs: [versions, check, linux, windows, android, server]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -470,3 +508,40 @@ jobs:
           flags=()
           if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag "${flags[@]}"
+
+  # One name for both kinds of machine: X.Y.Z, and for a release that is no pre-release also X.Y
+  # and `latest`.
+  publish-server:
+    name: Publish server image
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [versions, release]
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    env:
+      REPOSITORY: ghcr.io/fennecpace/fennecpace-server
+      LABEL: ${{ needs.versions.outputs.label }}
+      PRERELEASE: ${{ needs.versions.outputs.prerelease }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: server-image-*
+          merge-multiple: true
+      - name: Push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+          parts=()
+          for arch in amd64 arm64; do
+            docker load -i "fennecpace-server-$arch.tar.gz"
+            docker tag "fennecpace-server:$arch" "$REPOSITORY:$LABEL-$arch"
+            docker push "$REPOSITORY:$LABEL-$arch"
+            parts+=("$REPOSITORY:$LABEL-$arch")
+          done
+          tags=(--tag "$REPOSITORY:$LABEL")
+          if [[ "$PRERELEASE" != true ]]; then
+            tags+=(--tag "$REPOSITORY:${LABEL%.*}" --tag "$REPOSITORY:latest")
+          fi
+          docker buildx imagetools create "${tags[@]}" "${parts[@]}"
+          docker buildx imagetools inspect "$REPOSITORY:$LABEL"

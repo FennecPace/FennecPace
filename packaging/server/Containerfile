@@ -1,0 +1,25 @@
+# The FennecPace server. Build from the repository's root:
+#   docker build -f packaging/server/Containerfile -t fennecpace-server .
+# With podman add `--format docker`, or the health check is left out.
+FROM docker.io/library/rust:1-slim-trixie AS build
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+# What the web page shows; empty: the version in Cargo.toml.
+ARG VERSION=
+RUN FENNECPACE_VERSION_LABEL="$VERSION" cargo build --release --locked -p fennecpace-server \
+    && mkdir -p /out/data /out/backup && cp target/release/fennecpace-server /out/
+
+FROM gcr.io/distroless/cc-debian13:nonroot
+LABEL org.opencontainers.image.source="https://github.com/FennecPace/FennecPace" \
+      org.opencontainers.image.description="FennecPace sync server" \
+      org.opencontainers.image.licenses="GPL-3.0-or-later"
+COPY --from=build /out/fennecpace-server /fennecpace-server
+COPY --from=build --chown=nonroot:nonroot /out/data /data
+COPY --from=build --chown=nonroot:nonroot /out/backup /backup
+COPY LICENSE /LICENSE
+VOLUME ["/data", "/backup"]
+EXPOSE 8443
+# Every second at first: a reverse proxy may send nothing before the first good answer.
+HEALTHCHECK --interval=60s --timeout=5s --start-period=30s --start-interval=1s CMD ["/fennecpace-server", "health"]
+ENTRYPOINT ["/fennecpace-server"]

@@ -1,0 +1,40 @@
+# The FennecPace sync server, for `docker compose` or `podman compose`.
+#
+# Beside this file it needs:
+#   .env                 one line: FENNECPACE_ADDRESS=https://192.168.1.20:8443
+#   backup-passphrase    made with: openssl rand -base64 24 > backup-passphrase
+#
+# Then: docker compose up -d
+# All steps: https://github.com/FennecPace/FennecPace/blob/main/packaging/server/README.md
+name: fennecpace
+
+services:
+  server:
+    image: ghcr.io/fennecpace/fennecpace-server:latest
+    container_name: fennecpace
+    restart: unless-stopped
+    environment:
+      # The address your devices use. It must start with https://
+      FENNECPACE_ADDRESS: ${FENNECPACE_ADDRESS:?put it into the file .env}
+      FENNECPACE_BACKUP_PASSPHRASE_FILE: /backup-passphrase
+      # Behind a reverse proxy that does the TLS: uncomment this, and give the proxy port 8443
+      # instead of publishing it below.
+      # FENNECPACE_PLAIN_HTTP: "1"
+    ports:
+      - "8443:8443"
+    volumes:
+      - data:/data
+      # Best a folder on another disk; it has to belong to user 65532.
+      - backup:/backup
+      - ./backup-passphrase:/backup-passphrase:ro
+    # The server needs none of what is taken away here.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+
+volumes:
+  data:
+    name: fennecpace-data
+  backup:
+    name: fennecpace-backup

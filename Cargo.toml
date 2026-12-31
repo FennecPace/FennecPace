@@ -25,6 +25,9 @@ fennecpace = { path = "crates/app" }
 fennecpace-replay = { path = "crates/replay" }
 fennecpace-fit = { path = "crates/fit" }
 fennecpace-update = { path = "crates/update" }
+# Test-only for the app: the server its sync is tried against.
+fennecpace-server = { path = "crates/server" }
+fennecpace-sync = { path = "crates/sync" }
 slint = "1.19"
 slint-build = "1.19"
 # Puts the icon into the Windows program file.
@@ -77,6 +80,19 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The signature of a release's checksums (Ed25519): the library the TLS stack already brings.
 ring = "0.17"
 flate2 = "1"
+# The server: its database (SQLite, built in, so the container needs no library) and the keys
+# made from passwords.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "backup"] }
+# The server's web side: requests, TLS (rustls with ring, as everywhere), its own certificate.
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+axum-server = { version = "0.9", default-features = false, features = ["tls-rustls-no-provider"] }
+# Backup files to and from the browser, in pieces.
+http-body-util = "0.1"
+tokio-util = { version = "0.7", default-features = false, features = ["io"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+# Pictures of accounts, inside JSON.
+base64 = "0.23"
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 # Reads `.zwo` workout files (XML); the library the UI toolkit already brings.
 roxmltree = "0.21"
 # Phone transfer: the QR code of the link, modules only (no image, SVG or text renderers).
@@ -96,6 +112,12 @@ tar = { version = "0.4", default-features = false }
 # as this crate's portal backend reports a failed dialog the same as a cancel. No default
 # features: those are the Linux backends.
 rfd = { version = "0.18", default-features = false }
+
+# Slow on purpose, and unbearably so without optimisation: the server's tests sign in often.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 
 [workspace.lints.rust]
 unsafe_code = "deny"

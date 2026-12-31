@@ -25,6 +25,10 @@ uninstalls again. A tag build without the Android release key fails.
 | `fennecpace-<label>-windows-x86_64-setup.exe` | Windows 10/11 x64 installer | `windows/build-installer.sh` (NSIS 3) |
 | `fennecpace-<label>-android-arm64.apk` | Android 8.0+ (API 26), arm64 phones | `android/` Gradle project, see `android/README.md` |
 
+The sync server is a container image of its own, for x86-64 and ARM64:
+[server/README.md](server/README.md). CI builds and tries it with the packages; a tag publishes it at
+`ghcr.io/fennecpace/fennecpace-server`, once the release is out.
+
 Every package contains the three programs: `fennecpace` (desktop app), `fennecpace-scan` and
 `fennecpace-dev` (command line tools). The Linux packages add a desktop entry
 (`linux/fennecpace.desktop`), the workout file type (`linux/fennecpace.xml`, see below), the
