@@ -70,6 +70,7 @@ Packages are attached to each [release](https://github.com/FennecPace/FennecPace
 |---|---|---|
 | Android (64-bit ARM) | `fennecpace-<version>-android-arm64.apk` | open it on the phone and allow installing from outside the Play Store |
 | Arch Linux | `fennecpace-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U <file>` |
+| Arch Linux, from the AUR | [`fennecpace-bin`](https://aur.archlinux.org/packages/fennecpace-bin) (ready to run) or [`fennecpace`](https://aur.archlinux.org/packages/fennecpace) (compiled on your computer) | with `makepkg -si` or your AUR helper |
 | Debian, Ubuntu | `fennecpace_<version>_amd64.deb` | `sudo apt install ./<file>` |
 | Fedora | `fennecpace-<version>-1.x86_64.rpm` | `sudo dnf install ./<file>` |
 | Other Linux | `fennecpace-<version>-x86_64.AppImage` | `chmod +x <file>`, then run it |

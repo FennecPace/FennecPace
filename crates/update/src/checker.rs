@@ -507,7 +507,9 @@ impl Checker {
             Status::Checking | Status::Downloading { .. } | Status::Installing => "",
             _ if self.offer.is_none() => "",
             _ => match self.kind {
-                Kind::SystemPackage => "Update it with your package manager.",
+                Kind::SystemPackage => {
+                    "Get the new package from the release page or your package manager."
+                }
                 Kind::ReadOnly => "The program folder cannot be written.",
                 Kind::Unsupported => "No file for this system.",
                 _ if self.unsigned() => "This release is not signed.",
@@ -851,7 +853,10 @@ mod tests {
     #[test]
     fn kinds_without_an_in_place_update_only_get_the_page() {
         for (kind, note) in [
-            (Kind::SystemPackage, "Update it with your package manager."),
+            (
+                Kind::SystemPackage,
+                "Get the new package from the release page or your package manager.",
+            ),
             (Kind::ReadOnly, "The program folder cannot be written."),
             (Kind::Unsupported, "No file for this system."),
             (Kind::AppImage, "No file for this system."),
