@@ -7,7 +7,7 @@
 )]
 
 use fennecpace_sync::merge::Outgoing;
-use fennecpace_sync::protocol::{Changes, Written};
+use fennecpace_sync::protocol::{Changes, Device, DeviceInfo, Written};
 
 use super::super::tests::{Rig, agreed, rig_settings, secs};
 use super::super::types::{Input, UiIntent};
@@ -573,6 +573,54 @@ fn a_sign_in_the_user_did_not_wait_for_is_taken_back() {
     )));
     assert!(!rig.view().sync.connected);
     assert!(matches!(asked(&rig), Some((_, ServerRequest::Leave(_)))));
+}
+
+#[test]
+fn apps_and_browsers_are_two_groups_and_remove_means_the_row_shown() {
+    use super::super::view::SyncGroup::{Apps, Browsers, None as Same};
+    let mut rig = rig();
+    first_page(&mut rig, Vec::new());
+    let device = |id: &str, platform: &str| Device {
+        id: id.to_owned(),
+        info: DeviceInfo {
+            name: id.to_owned(),
+            platform: platform.to_owned(),
+            install: None,
+        },
+        last_seen_ms: 0,
+        this: false,
+    };
+    rig.ui(UiIntent::Sync(SyncIntent::Open));
+    rig.ui(UiIntent::Sync(SyncIntent::Devices));
+    let mixed = vec![
+        device("firefox", "web"),
+        device("phone", "android"),
+        device("edge", "web"),
+        device("desk", "linux"),
+    ];
+    answers(&mut rig, Ok(Answer::Devices(mixed)));
+    let rows: Vec<_> = rig
+        .view()
+        .sync
+        .devices
+        .into_iter()
+        .map(|row| (row.title, row.starts))
+        .collect();
+    let expected = [
+        ("phone", Apps),
+        ("desk", Same),
+        ("firefox", Browsers),
+        ("edge", Same),
+    ];
+    assert_eq!(
+        rows,
+        expected.map(|(title, starts)| (title.to_owned(), starts))
+    );
+    rig.ui(UiIntent::Sync(SyncIntent::RemoveDevice(2)));
+    rig.ui(UiIntent::Sync(SyncIntent::Confirm(true)));
+    assert!(
+        matches!(asked(&rig), Some((_, ServerRequest::RemoveDevice(_, id))) if id == "firefox")
+    );
 }
 
 #[test]

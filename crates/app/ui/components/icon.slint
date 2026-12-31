@@ -11,7 +11,7 @@ import { Theme } from "../theme/tokens.slint";
 export enum IconName {
     none, check, cross, plus, minus, pause, play, skip, stop, lap, lock,
     devices, workouts, history, settings, heart, full-screen, mark, repeat, up, down, back,
-    console, treadmill, info, pending, search, sync,
+    console, treadmill, info, pending, search, sync, globe,
 }
 
 export component Icon inherits Path {
@@ -62,6 +62,7 @@ export component Icon inherits Path {
         : name == IconName.pending ? "M4.5 12 A7.5 7.5 0 1 0 19.5 12 A7.5 7.5 0 1 0 4.5 12"
         : name == IconName.search ? "M4 10.5 A6.5 6.5 0 1 0 17 10.5 A6.5 6.5 0 1 0 4 10.5 M15.3 15.3 L20 20"
         : name == IconName.sync ? "M20 4 V9 H15 M4 20 V15 H9 M19.5 9 A8 8 0 0 0 5.6 7.2 M4.5 15 A8 8 0 0 0 18.4 16.8"
+        : name == IconName.globe ? "M3 12 A9 9 0 1 0 21 12 A9 9 0 1 0 3 12 M3 12 H21 M12 3 A13 13 0 0 1 12 21 A13 13 0 0 1 12 3"
         : "";
 }
 

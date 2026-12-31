@@ -204,6 +204,10 @@ nothing. Before you connect a device, it sends nothing to any sync server.
 
 Saved treadmills and a few settings that belong to one device, for example the volume, are not synced.
 
+A device or browser that signs in again keeps its one entry in the list of devices. A connected app stays
+signed in until you disconnect or remove it; a browser is signed out after 30 days without use, or 12 hours
+if you untick **Keep me signed in**.
+
 ### Start the server
 
 It needs a computer that is always on, with Docker or Podman; a Raspberry Pi 4 or 5 with a 64-bit system is

@@ -1708,9 +1708,23 @@ pub enum SyncError {
     Digits,
 }
 
+/// The two kinds of devices of an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SyncGroup {
+    /// The row starts no group.
+    #[default]
+    None,
+    /// Devices with the app.
+    Apps,
+    /// Browsers on the server's page.
+    Browsers,
+}
+
 /// A row of the sheet "Sync": a device, or something deleted.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SyncRow {
+    /// The group that starts with it.
+    pub starts: SyncGroup,
     /// What it is.
     pub title: String,
     /// More about it.

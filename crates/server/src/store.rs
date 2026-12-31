@@ -136,6 +136,16 @@ CREATE TABLE IF NOT EXISTS kept (
 ) WITHOUT ROWID;
 ";
 
+/// Made at every start as well: how a device is recognised that signs in again. Not what it
+/// said, only a check of that and the account, so that nobody can tell two accounts on one
+/// device.
+const INSTALLS: &str = "
+CREATE TABLE IF NOT EXISTS installs (
+    device TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+    install_check BLOB NOT NULL UNIQUE
+) WITHOUT ROWID;
+";
+
 /// How the web page shows times to an account, in every browser. Empty: not chosen, the browser's
 /// own way.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -321,6 +331,7 @@ impl Store {
         db.execute_batch(PICTURES)?;
         db.execute_batch(LOOKS)?;
         db.execute_batch(KEPT)?;
+        db.execute_batch(INSTALLS)?;
         Ok(Self {
             db,
             pairings: HashMap::new(),
@@ -1057,6 +1068,7 @@ impl Store {
                 info: DeviceInfo {
                     name: row.get(1)?,
                     platform: row.get(2)?,
+                    install: None,
                 },
                 last_seen_ms: whole(row.get(3)?),
             })
@@ -1585,7 +1597,8 @@ fn set_epoch(tx: &Transaction<'_>, epoch: &str) -> Result<(), Error> {
 /// Longest name of a device, in characters.
 const DEVICE_NAME: usize = 60;
 
-/// Signs a device in; its token.
+/// Signs a device in; its token. One that was signed in already keeps its place and its name in
+/// the list, and its earlier token ends.
 fn add_device(
     tx: &Transaction<'_>,
     account: i64,
@@ -1595,19 +1608,59 @@ fn add_device(
 ) -> Result<String, Error> {
     let token = format!("{}{}", guid()?, guid()?);
     let made = from_secret(&token);
+    let install = device
+        .install
+        .as_ref()
+        .filter(|install| !install.is_empty())
+        .map(|install| from_secret(&format!("{account} {install}")).check);
+    let mut place = None;
+    if let Some(check) = install {
+        place = tx
+            .query_row(
+                "SELECT d.id, d.name FROM installs i JOIN devices d ON d.id = i.device \
+                 WHERE i.install_check = ?1",
+                [check],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        if let Some((id, _)) = &place {
+            tx.execute("DELETE FROM devices WHERE id = ?1", [id])?;
+        }
+        // Up to 0.5.1 every sign-in of a browser made an entry of its own.
+        tx.execute(
+            "DELETE FROM devices WHERE account = ?1 AND platform = ?2 AND ?3 = ?2 AND name = ?4 \
+             AND id NOT IN (SELECT device FROM installs)",
+            params![
+                account,
+                WEB,
+                device.platform,
+                shown(&device.name, DEVICE_NAME)
+            ],
+        )?;
+    }
+    let (id, name) = match place {
+        Some(place) => place,
+        None => (guid()?, shown(&device.name, DEVICE_NAME)),
+    };
     tx.execute(
         "INSERT INTO devices (id, account, token_check, key_by_token, name, platform, seen_ms) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
-            guid()?,
+            id,
             account,
             made.check,
             key.locked(&made.lock, account)?,
-            shown(&device.name, DEVICE_NAME),
+            name,
             shown(&device.platform, 20),
             integer(now_ms)
         ],
     )?;
+    if let Some(check) = install {
+        tx.execute(
+            "INSERT INTO installs (device, install_check) VALUES (?1, ?2)",
+            params![id, check],
+        )?;
+    }
     Ok(token)
 }
 

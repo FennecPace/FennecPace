@@ -17,6 +17,10 @@ use crate::sync::Account;
 /// File name inside the settings directory.
 pub const FILE_NAME: &str = "sync.json";
 
+/// File name of what a server recognises this installation by when it signs in again. It stays
+/// when the device is disconnected.
+pub const INSTALL_FILE: &str = "device-id";
+
 /// Held by the window that syncs: a second one on the same files leaves it alone.
 pub const LOCK: &str = ".sync.lock";
 
@@ -90,6 +94,19 @@ pub fn save(path: &Path, file: &SyncFile) -> io::Result<()> {
     write_private(path, text)
 }
 
+/// What this installation of the app calls itself towards a server: random, made at the first
+/// call and kept in [`INSTALL_FILE`] in `dir`. `None` if it can be neither read nor kept.
+#[must_use]
+pub fn install(dir: &Path) -> Option<String> {
+    let path = dir.join(INSTALL_FILE);
+    let read = std::fs::read_to_string(&path).unwrap_or_default();
+    if let Ok(id) = u128::from_str_radix(read.trim(), 16) {
+        return Some(format!("{id:032x}"));
+    }
+    let id = format!("{:032x}", crate::ids::guid());
+    write_private(&path, id.clone()).ok().map(|()| id)
+}
+
 /// Takes the lock next to the file at `path`, for as long as the file returned is open. `None`:
 /// where files cannot be locked at all.
 ///
@@ -144,6 +161,21 @@ mod tests {
             username: "ada".to_owned(),
             token: Secret::new("the-token"),
         }))
+    }
+
+    #[test]
+    fn an_installation_keeps_what_it_calls_itself() {
+        let dir = temp_dir();
+        let id = install(&dir).expect("made");
+        assert_eq!(id.len(), 32);
+        assert_eq!(install(&dir), Some(id.clone()));
+        assert_ne!(install(&temp_dir()), Some(id.clone()), "another one");
+        std::fs::write(dir.join(INSTALL_FILE), "damaged").expect("written");
+        let new = install(&dir).expect("made again");
+        assert_ne!(new, id);
+        assert_eq!(install(&dir), Some(new));
+        // A file where the folder should be.
+        assert_eq!(install(&dir.join(INSTALL_FILE)), None);
     }
 
     #[test]

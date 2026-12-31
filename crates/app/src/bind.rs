@@ -101,6 +101,7 @@ macro_rules! bridge {
 }
 
 bridge!(one view::ScanState, ui::ScanState { Idle, Scanning });
+bridge!(one view::SyncGroup, ui::SyncGroup { None, Apps, Browsers });
 bridge!(one view::SyncPage, ui::SyncPage { Closed, Connect, Recovery, Overview, AddDevice, Devices, Trash });
 bridge!(one view::SyncError, ui::SyncError { None, General, Address, Code, Link, Name, Password, Digits });
 bridge!(one ui::SyncWay, FormWay { Code, Link, Password, Invite });
@@ -1006,6 +1007,7 @@ fn data_sync(w: &ui::AppWindow, n: &view::SyncView, p: Option<&view::SyncView>) 
     let texts = |v: &[String; 4]| model(v, |t| s(t));
     let secret = |v: &crate::sync::Secret| s(v.expose());
     let row = |r: &view::SyncRow| ui::SyncRow {
+        starts: r.starts.into(),
         title: s(&r.title),
         note: s(&r.note),
     };

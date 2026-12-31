@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use fennecpace::ui::{
     AppWindow, Check, CheckStage, Connection, DataSync, Device, DeviceKind, DeviceStatus, History,
     LinkState, Nav, Notices, Page, Run, RunMode, RunSummary, SafetyNotice, Settings, SimConsole,
-    SyncError, SyncPage, SyncRow, Workouts,
+    SyncError, SyncGroup, SyncPage, SyncRow, Workouts,
 };
 use fennecpace::{Options, attach, persist};
 use fennecpace_core::workout::model::{Workout, WorkoutId};
@@ -340,6 +340,7 @@ fn pictures_of_sync(camera: &Camera) {
     let app = &camera.app;
     let sync = app.global::<DataSync>();
     let row = |title: &str, note: &str| SyncRow {
+        starts: SyncGroup::None,
         title: title.into(),
         note: note.into(),
     };
@@ -415,11 +416,19 @@ fn pictures_of_sync(camera: &Camera) {
 
     sync.set_loaded(true);
     sync.set_devices(ModelRc::new(VecModel::from(vec![
-        row("Desk", "Linux, this device"),
+        SyncRow {
+            starts: SyncGroup::Apps,
+            ..row("Desk", "Linux, this device")
+        },
         row("Phone", "Android, last here today, 09:12"),
+        SyncRow {
+            starts: SyncGroup::Browsers,
+            ..row("Firefox on Linux", "Last here today, 08:40")
+        },
     ])));
     sync.set_page(SyncPage::Devices);
     camera.take("sync-devices-desktop", DESKTOP);
+    camera.take("sync-devices", PHONE);
 
     sync.set_gone(ModelRc::new(VecModel::from(vec![
         row("Hills", "Deleted today, 08:55"),

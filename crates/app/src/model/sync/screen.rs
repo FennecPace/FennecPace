@@ -13,7 +13,9 @@ use fennecpace_sync::protocol::{Device, ErrorCode};
 use super::super::history::RunInfo;
 use super::super::toasts::ToastKey;
 use super::super::types::Command;
-use super::super::view::{Page as AppPage, SyncError, SyncPage, SyncRow, SyncView, ToastTone};
+use super::super::view::{
+    Page as AppPage, SyncError, SyncGroup, SyncPage, SyncRow, SyncView, ToastTone,
+};
 use super::super::{App, fields, local_time, text::counted};
 use super::{Availability, Question, Status, limit_text};
 use crate::sync::records;
@@ -598,7 +600,11 @@ impl App {
                 };
             }
             Ok(Answer::Code(code, seconds)) => self.show_code(code, seconds),
-            Ok(Answer::Devices(devices)) => self.sync.screen.devices = Some(devices),
+            Ok(Answer::Devices(mut devices)) => {
+                // The apps, then the browsers, each the last seen first as they came.
+                devices.sort_by_key(is_browser);
+                self.sync.screen.devices = Some(devices);
+            }
             Ok(Answer::Removed) => self.ask(ServerRequest::Devices),
             Ok(Answer::Trash(gone)) => self.sync.screen.gone = Some(gone),
             Ok(Answer::Back(key, back)) => {
@@ -994,10 +1000,22 @@ impl App {
                 .devices
                 .iter()
                 .flatten()
-                .map(|device| SyncRow {
+                .scan(None, |above, device| {
+                    let group = is_browser(device);
+                    let first = above.replace(group) != Some(group);
+                    Some((device, first))
+                })
+                .map(|(device, first)| SyncRow {
+                    starts: match (first, is_browser(device)) {
+                        (false, _) => SyncGroup::None,
+                        (true, false) => SyncGroup::Apps,
+                        (true, true) => SyncGroup::Browsers,
+                    },
                     title: device.info.name.clone(),
                     note: if device.this {
                         format!("{}, this device", system(&device.info.platform))
+                    } else if is_browser(device) {
+                        format!("Last here {}", self.moment(device.last_seen_ms))
                     } else {
                         format!(
                             "{}, last here {}",
@@ -1012,6 +1030,7 @@ impl App {
                 .iter()
                 .flatten()
                 .map(|gone| SyncRow {
+                    starts: SyncGroup::None,
                     title: gone.run.as_ref().map_or_else(
                         || gone.name.clone(),
                         |run| {
@@ -1056,13 +1075,17 @@ impl Standing {
     }
 }
 
+/// Whether it is a browser on the server's page, not the app.
+fn is_browser(device: &Device) -> bool {
+    device.info.platform == "web"
+}
+
 /// A platform's name as people write it.
 fn system(platform: &str) -> &str {
     match platform {
         "android" => "Android",
         "linux" => "Linux",
         "windows" => "Windows",
-        "web" => "Browser",
         other => other,
     }
 }

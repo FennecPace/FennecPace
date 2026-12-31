@@ -315,18 +315,22 @@ const synced = () => ["workout", "run", "setting"].map((kind) => {
 async function qr(shown) {
   const { text, side, path } = await ask("/web/picture", shown,
     { "bad-request": "Devices need an https:// address: set FENNECPACE_ADDRESS on the server." });
-  const NS = "http://www.w3.org/2000/svg";
-  const picture = document.createElementNS(NS, "svg");
-  picture.setAttribute("viewBox", `0 0 ${side} ${side}`);
-  picture.setAttribute("class", "qr");
-  picture.setAttribute("role", "img");
-  picture.setAttribute("aria-label", "QR code");
-  picture.setAttribute("shape-rendering", "crispEdges");
-  const dark = document.createElementNS(NS, "path");
-  dark.setAttribute("d", path);
-  picture.append(dark);
-  return { text, picture };
+  return { text, picture: drawing(side, path, { class: "qr", role: "img", "aria-label": "QR code", "shape-rendering": "crispEdges" }) };
 }
+function drawing(side, path, attributes) {
+  const make = (name, given) => {
+    const made = document.createElementNS("http://www.w3.org/2000/svg", name);
+    for (const [key, value] of Object.entries(given)) made.setAttribute(key, value);
+    return made;
+  };
+  const picture = make("svg", { viewBox: `0 0 ${side} ${side}`, ...attributes });
+  picture.append(make("path", { d: path }));
+  return picture;
+}
+/** The same globe as in the app. */
+const globe = () => drawing(24, "M3 12 A9 9 0 1 0 21 12 A9 9 0 1 0 3 12 M3 12 H21 M12 3 A13 13 0 0 1 12 21 A13 13 0 0 1 12 3",
+  { class: "globe", "aria-hidden": "true" });
+const logo = () => h("img", { src: "/icon.svg", alt: "", width: 26, height: 19 });
 
 /** How times are shown: `date`, `clock` and `zone`, kept in the account, so that every browser shows the
  *  same. What is not chosen follows the browser. The server itself knows only UTC. */
@@ -534,12 +538,22 @@ const tag = (text, kind = "") => h("span", { class: "tag " + kind }, text);
 
 /** A browser does not tell the name of its computer. The one the user gave is kept for the next sign-in. */
 const NAMED = "fennecpace-browser";
+/** Made once: signed in again, this browser takes its old place in the list of devices. */
+const INSTALL = "fennecpace-install";
+function install() {
+  let own = localStorage.getItem(INSTALL);
+  if (!own) {
+    own = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    localStorage.setItem(INSTALL, own);
+  }
+  return own;
+}
 const browser = () => {
   const agent = navigator.userAgent;
   const first = (names) => names.find(([sign]) => agent.includes(sign))?.[1];
   const program = first([["Firefox", "Firefox"], ["Edg", "Edge"], ["Chrome", "Chrome"], ["Safari", "Safari"]]) ?? "Browser";
   const system = first([["Android", "Android"], ["iPhone", "iPhone"], ["iPad", "iPad"], ["Windows", "Windows"], ["Mac OS", "Mac"], ["Linux", "Linux"]]);
-  return { name: localStorage.getItem(NAMED) || (system ? `${program} on ${system}` : program), platform: "web" };
+  return { name: localStorage.getItem(NAMED) || (system ? `${program} on ${system}` : program), platform: "web", install: install() };
 };
 
 /** Ticked, the server keeps the browser signed in for 30 days after its last use, else for 12 hours. */
@@ -903,8 +917,9 @@ async function ownPage() {
   const { list } = await devices();
   const again = () => open("My account");
   return [h("div", { class: "head" }, h("h1", {}, "My account"), button("Add a device", addDevice, "main")),
-    h("div", { class: "card" }, h("h2", {}, "Devices"), h("div", { class: "list" }, list.map((d) =>
-      item(shownName(d), [d.this && tag("This one", "lime")], `Last seen ${time(d.last_seen_ms)}`, button("Edit", () => editDevice(d, again)))))),
+    ...[["Apps", logo, list.filter((d) => d.platform !== "web")], ["Browsers", globe, list.filter((d) => d.platform === "web")]].filter(([, , some]) => some.length).map(([title, icon, some]) =>
+      h("div", { class: "card" }, h("h2", { class: "with-icon" }, icon(), title), h("div", { class: "list" }, some.map((d) =>
+        item(d.name, [d.this && tag("This one", "lime")], `Last seen ${time(d.last_seen_ms)}`, button("Edit", () => editDevice(d, again))))))),
     settings("Account",
       setting("Synced", "What is on the server.", h("span", { class: "value" }, synced())),
       setting("Profile picture", "Whoever manages the server sees it beside your name.", h("div", { class: "row" },
@@ -931,12 +946,6 @@ async function ownPage() {
       setting("Time zone", "The server itself keeps UTC.", h("button", {
         type: "button", class: "pick", "aria-label": `Time zone: ${zoneName(look.zone)}`, onclick: zoneDialog,
       }, zoneName(look.zone))))];
-}
-
-/** Says whether it is the app or a browser, whatever the user called it. */
-function shownName({ name, platform }) {
-  if (platform === "web") return /Firefox|Edge|Chrome|Safari|Browser/i.test(name) ? name : `Browser (${name})`;
-  return /^App\b/i.test(name) ? name : `App (${name})`;
 }
 
 function editDevice(d, again) {

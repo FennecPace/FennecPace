@@ -747,8 +747,13 @@ export enum SyncWay {
     invite,    // a new account: address, invite code, name and password
 }
 
+// Sync: the two kinds of devices of an account.
+export enum SyncGroup { none, apps, browsers }
+
 // Sync: a device of the account, or something deleted.
 export struct SyncRow {
+    // The group that starts with this row; `none` on the others and in a list without groups.
+    starts: SyncGroup,
     title: string,
     note: string,
 }

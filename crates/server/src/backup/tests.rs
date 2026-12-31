@@ -38,6 +38,7 @@ fn filled(dir: &Path) -> (Store, String) {
         device: DeviceInfo {
             name: "desktop".to_owned(),
             platform: "linux".to_owned(),
+            install: None,
         },
     };
     let token = store

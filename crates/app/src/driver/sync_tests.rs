@@ -579,6 +579,26 @@ fn a_lost_file_of_the_sync_costs_no_run() {
 }
 
 #[test]
+fn a_device_that_connects_again_is_listed_once() {
+    let server = Server::new();
+    let desktop = Device::new();
+    desktop.registers(&server, SETUP);
+    let mut phone = Device::new();
+    phone.joins(&desktop);
+    phone.synced();
+    phone.quit();
+    // Without its token it cannot sign itself out.
+    std::fs::remove_file(phone.dir.join(crate::persist::sync::FILE_NAME)).expect("removed");
+    let phone = phone.restart();
+    phone.joins(&desktop);
+    phone.synced();
+    desktop.sync(SyncIntent::Open);
+    desktop.sync(SyncIntent::Devices);
+    let view = desktop.until("the devices", |view| !view.sync.devices.is_empty());
+    assert_eq!(view.sync.devices.len(), 2, "{:?}", view.sync.devices);
+}
+
+#[test]
 fn a_raised_limit_waits_and_survives_a_restart() {
     let server = Server::new();
     let low = Settings {

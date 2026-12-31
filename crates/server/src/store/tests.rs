@@ -15,6 +15,7 @@ fn device(name: &str) -> DeviceInfo {
     DeviceInfo {
         name: name.to_owned(),
         platform: "linux".to_owned(),
+        install: None,
     }
 }
 
@@ -637,6 +638,7 @@ fn a_browser_is_signed_out_when_idle_and_a_device_is_not() {
         device: DeviceInfo {
             name: "Browser".to_owned(),
             platform: WEB.to_owned(),
+            install: None,
         },
         ..sign_in("ada", PASSWORD, None)
     };
@@ -655,6 +657,60 @@ fn a_browser_is_signed_out_when_idle_and_a_device_is_not() {
 }
 
 #[test]
+fn a_device_that_signs_in_again_keeps_its_one_place() {
+    let (mut store, ada, bob) = two();
+    let on = |install: Option<&str>, name: &str, platform: &str| DeviceInfo {
+        name: name.to_owned(),
+        platform: platform.to_owned(),
+        install: install.map(str::to_owned),
+    };
+    let enter = |store: &mut Store, account: &str, device: DeviceInfo| {
+        let request = SignIn {
+            device,
+            ..sign_in(account, PASSWORD, None)
+        };
+        store.sign_in(&request, NOW).expect("signed in")
+    };
+    let names = |store: &Store, session: &Session| {
+        let mut names: Vec<_> = store
+            .devices(&who(store, session))
+            .expect("devices")
+            .into_iter()
+            .map(|d| d.info.name)
+            .collect();
+        names.sort();
+        names
+    };
+    // From before devices were recognised: those of browsers go, the app's stays.
+    enter(&mut store, "ada", on(None, "Firefox", WEB));
+    enter(&mut store, "ada", on(None, "Firefox", WEB));
+    enter(&mut store, "ada", on(None, "pc", "linux"));
+    let first = enter(&mut store, "ada", on(Some("a"), "Firefox", WEB));
+    assert_eq!(names(&store, &ada.session), ["Firefox", "first", "pc"]);
+    let signed = who(&store, &first);
+    store
+        .rename_device(&signed, &signed.device, "Kitchen")
+        .expect("renamed");
+    let again = enter(&mut store, "ada", on(Some("a"), "Firefox", WEB));
+    assert_eq!(names(&store, &again), ["Kitchen", "first", "pc"]);
+    assert_eq!(
+        refused(store.signed(&first.token, NOW)),
+        ErrorCode::SignedOut
+    );
+    // Another browser of the same name, the same one in another account, and one that says
+    // nothing are devices of their own.
+    enter(&mut store, "ada", on(Some("b"), "Firefox", WEB));
+    enter(&mut store, "bob", on(Some("a"), "Firefox", WEB));
+    enter(&mut store, "ada", on(Some(""), "tablet", "android"));
+    enter(&mut store, "ada", on(Some(""), "tablet", "android"));
+    assert_eq!(
+        names(&store, &again),
+        ["Firefox", "Kitchen", "first", "pc", "tablet", "tablet"]
+    );
+    assert_eq!(names(&store, &bob.session), ["Firefox", "first"]);
+}
+
+#[test]
 fn a_browser_to_be_remembered_stays_signed_in_for_longer() {
     let (mut store, _, _) = two();
     let mut browser = || {
@@ -662,6 +718,7 @@ fn a_browser_to_be_remembered_stays_signed_in_for_longer() {
             device: DeviceInfo {
                 name: "Browser".to_owned(),
                 platform: WEB.to_owned(),
+                install: None,
             },
             ..sign_in("ada", PASSWORD, None)
         };

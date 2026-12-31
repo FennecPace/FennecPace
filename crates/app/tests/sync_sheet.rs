@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use fennecpace::ui::{
-    AppWindow, DataSync, Nav, Page, Run, RunMode, Settings, SyncError, SyncPage, SyncRow,
+    AppWindow, DataSync, Nav, Page, Run, RunMode, Settings, SyncError, SyncGroup, SyncPage, SyncRow,
 };
 use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -63,6 +63,7 @@ fn rows(n: usize) -> ModelRc<SyncRow> {
     ModelRc::new(VecModel::from(
         (1..=n)
             .map(|i| SyncRow {
+                starts: SyncGroup::None,
                 title: format!("Row {i}").into(),
                 note: "Android, last here Wed 30 Dec 2026, 09:12".into(),
             })

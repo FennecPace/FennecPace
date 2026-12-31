@@ -3,7 +3,7 @@
 //! or a slow disk. The threads start with their first job and end with the [`Worker`].
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -51,6 +51,8 @@ type Tell = Arc<dyn Fn(Report) + Send + Sync>;
 /// The two threads.
 pub struct Worker {
     tell: Tell,
+    /// The settings folder, for [`sync::install`].
+    dir: Option<PathBuf>,
     network: Option<Sender<(u64, ServerRequest)>>,
     disk: Option<Sender<Job>>,
 }
@@ -78,11 +80,13 @@ fn thread<T: Send + 'static>(
 }
 
 impl Worker {
-    /// Nothing runs yet. `tell` gets the reports, on the threads here.
+    /// Nothing runs yet. `dir` is the settings folder; `tell` gets the reports, on the threads
+    /// here.
     #[must_use]
-    pub fn new(tell: impl Fn(Report) + Send + Sync + 'static) -> Self {
+    pub fn new(dir: Option<PathBuf>, tell: impl Fn(Report) + Send + Sync + 'static) -> Self {
         Self {
             tell: Arc::new(tell),
+            dir,
             network: None,
             disk: None,
         }
@@ -91,13 +95,14 @@ impl Worker {
     /// Asks the server; the answer is a [`Report::Answer`] with this `number`.
     pub fn ask(&mut self, number: u64, request: ServerRequest) {
         let tell = Arc::clone(&self.tell);
+        let dir = self.dir.clone();
         let network = self.network.get_or_insert_with(|| {
             thread(
                 "fennecpace-sync",
                 move |jobs: Receiver<(u64, ServerRequest)>| {
                     let mut server = None;
                     for (number, request) in jobs {
-                        let answer = answer(&mut server, request);
+                        let answer = answer(&mut server, dir.as_deref(), request);
                         tell(Report::Answer(number, answer));
                     }
                 },
@@ -181,9 +186,14 @@ fn write(jobs: Receiver<Job>, tell: &Tell) {
     }
 }
 
-fn this_device() -> DeviceInfo {
+fn this_device(dir: Option<&Path>) -> DeviceInfo {
+    let name = super::device_name();
     DeviceInfo {
-        name: super::device_name(),
+        // With the name, so that two computers that share their settings folder stay two.
+        install: dir
+            .and_then(sync::install)
+            .map(|install| format!("{install} {name}")),
+        name,
         platform: super::PLATFORM.to_owned(),
     }
 }
@@ -196,9 +206,15 @@ fn client(server: &mut Option<Client>, place: Place) -> &Client {
     server.get_or_insert_with(|| Client::new(place))
 }
 
-fn answer(server: &mut Option<Client>, request: ServerRequest) -> Result<Answer, Failure> {
+fn answer(
+    server: &mut Option<Client>,
+    dir: Option<&Path>,
+    request: ServerRequest,
+) -> Result<Answer, Failure> {
     match request {
-        ServerRequest::Connect(place, way) => connect(client(server, place.clone()), &place, way),
+        ServerRequest::Connect(place, way) => {
+            connect(client(server, place.clone()), dir, &place, way)
+        }
         ServerRequest::Changes(account, since) => {
             let changes: Changes = client(server, account.place()).post(
                 "/changes",
@@ -261,8 +277,13 @@ fn answer(server: &mut Option<Client>, request: ServerRequest) -> Result<Answer,
     }
 }
 
-fn connect(client: &Client, place: &Place, way: Way) -> Result<Answer, Failure> {
-    let device = this_device();
+fn connect(
+    client: &Client,
+    dir: Option<&Path>,
+    place: &Place,
+    way: Way,
+) -> Result<Answer, Failure> {
+    let device = this_device(dir);
     let (session, recovery): (Session, _) = match way {
         Way::Code(code) => {
             let request = UsePairing {

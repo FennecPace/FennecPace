@@ -320,7 +320,10 @@ pub fn run<P: FnMut(View)>(
     let (open_links, links_closed) = mpsc::channel(1);
     let sync = {
         let events = events.clone();
-        crate::sync::worker::Worker::new(move |report| {
+        let dir = store
+            .sync_path()
+            .and_then(|path| path.parent().map(std::path::Path::to_path_buf));
+        crate::sync::worker::Worker::new(dir, move |report| {
             // As elsewhere: only a driver that is shutting down stops listening.
             let _ = events.send(Event::Sync(report));
         })

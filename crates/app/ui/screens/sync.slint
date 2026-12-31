@@ -12,11 +12,11 @@
 // soon as the page to connect is left.
 
 import { Theme } from "../theme/tokens.slint";
-import { SyncError, SyncPage, SyncRow, SyncWay } from "../types.slint";
+import { SyncError, SyncGroup, SyncPage, SyncRow, SyncWay } from "../types.slint";
 import {
-    Banner, Body, Button, ButtonKind, ButtonSize, Caption, ConfirmButton, CopySource, EmptyState, Icon, IconName,
-    KeyValue, Lead, ListRow, ListRowStyle, ListView, Mono, Panel, QrCode, ScrollColumn, Segmented, Sheet, SheetActions,
-    Small, SmallButton, TextField,
+    Banner, Body, BrandMark, Button, ButtonKind, ButtonSize, Caption, ConfirmButton, CopySource, EmptyState, Icon, IconName,
+    KeyValue, Lead, ListRow, ListRowStyle, ListView, Mono, Panel, QrCode, ScrollColumn, SectionLabel, Segmented, Sheet,
+    SheetActions, Small, SmallButton, TextField,
 } from "../components/kit.slint";
 
 // A text that comes and goes in a place of its own, `lines` lines high.
@@ -697,23 +697,54 @@ component RowsPage inherits VerticalLayout {
             height: parent.height;
             accessible-label: root.label;
 
-            for row[i] in root.rows: ListRow {
-                height: Theme.row-height + Theme.space-xl;
-                title: row.title;
-                subtitle: row.note;
-                divider: i < root.rows.length - 1;
+            for row[i] in root.rows: VerticalLayout {
+                if row.starts != SyncGroup.none: VerticalLayout {
+                    padding-top: i == 0 ? 0px : Theme.gap;
+                    padding-bottom: Theme.space-sm;
 
-                HorizontalLayout {
-                    // Beside the list's thumb.
-                    padding-right: Theme.space-sm;
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
 
-                    SmallButton {
-                        width: 112px * Theme.zoom;
-                        text: root.action;
-                        label: root.action + ": " + row.title;
-                        enabled: !root.busy;
-                        clicked => {
-                            root.chosen(i);
+                        // One slot for both, as wide as the logo: the two headings start alike.
+                        Rectangle {
+                            width: mark-slot.width;
+                            height: mark-slot.height;
+
+                            mark-slot := BrandMark {
+                                size: Theme.icon-size;
+                                visible: row.starts == SyncGroup.apps;
+                            }
+
+                            if row.starts == SyncGroup.browsers: Icon {
+                                name: IconName.globe;
+                                color: Theme.text-muted;
+                            }
+                        }
+
+                        SectionLabel {
+                            text: row.starts == SyncGroup.apps ? "Apps" : "Browsers";
+                        }
+                    }
+                }
+
+                ListRow {
+                    height: Theme.row-height + Theme.space-xl;
+                    title: row.title;
+                    subtitle: row.note;
+                    divider: i < root.rows.length - 1 && root.rows[i + 1].starts == SyncGroup.none;
+
+                    HorizontalLayout {
+                        // Beside the list's thumb.
+                        padding-right: Theme.space-sm;
+
+                        SmallButton {
+                            width: 112px * Theme.zoom;
+                            text: root.action;
+                            label: root.action + ": " + row.title;
+                            enabled: !root.busy;
+                            clicked => {
+                                root.chosen(i);
+                            }
                         }
                     }
                 }

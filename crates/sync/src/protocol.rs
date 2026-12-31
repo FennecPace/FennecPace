@@ -157,6 +157,10 @@ pub struct DeviceInfo {
     pub name: String,
     /// `android`, `linux`, `windows` or a later one.
     pub platform: String,
+    /// A random text the app or browser made for itself once: a device that signs in again
+    /// takes the place it had in the list. Never in an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<String>,
 }
 
 /// `POST /register`: a new account, with an invite of the admin.

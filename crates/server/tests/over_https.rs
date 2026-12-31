@@ -105,6 +105,7 @@ fn device(name: &str) -> DeviceInfo {
     DeviceInfo {
         name: name.to_owned(),
         platform: "linux".to_owned(),
+        install: None,
     }
 }
 
