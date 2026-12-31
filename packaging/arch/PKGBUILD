@@ -12,13 +12,13 @@ pkgdesc='Controls FTMS treadmills over Bluetooth (early development, includes a 
 arch=('x86_64')
 url='https://github.com/FennecPace/FennecPace'
 license=('GPL-3.0-or-later')
-# Linked: glibc, gcc-libs (libgcc_s; libstdc++ for the voice's runtime library), dbus
+# Linked: glibc, libgcc (libgcc_s), libstdc++ (for the voice's runtime library), dbus
 # (libdbus-1), fontconfig. Loaded at run time by the
 # UI toolkit, so not seen by any automatic check: wayland (libwayland-client, libwayland-egl),
 # libxkbcommon, libxkbcommon-x11, libx11 (libX11, libX11-xcb), libxcursor, libxi, libxrender,
 # libglvnd (libEGL, libGL).
-depends=('alsa-lib' 'dbus' 'fontconfig' 'gcc-libs' 'glibc' 'hicolor-icon-theme'
-         'libglvnd' 'libx11' 'libxcursor' 'libxi' 'libxkbcommon' 'libxkbcommon-x11'
+depends=('alsa-lib' 'dbus' 'fontconfig' 'glibc' 'hicolor-icon-theme'
+         'libgcc' 'libglvnd' 'libstdc++' 'libx11' 'libxcursor' 'libxi' 'libxkbcommon' 'libxkbcommon-x11'
          'libxrender' 'wayland')
 optdepends=('bluez: Bluetooth treadmill connection and the foot pod (send speed to a watch)'
             'speech-dispatcher: voice cues when the built-in voice cannot speak (spd-say)'
