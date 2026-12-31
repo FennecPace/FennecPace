@@ -234,6 +234,8 @@ settings, and how to build it yourself.
    not be easy to guess; the page shows what is missing. You can change these rules later under **Server settings**.
 4. Save the **recovery code** that is shown once. It is the only way back in if you forget the password.
    Nobody can reset it for you.
+   The browser stays signed in for 30 days after its last use. On a computer others use, switch off
+   **Keep me signed in**: then it ends with the tab.
 5. Recommended: switch on **Two-step sign-in** with an authenticator app under **My account**. This account can
    delete others and replace all data, and with it a stolen password is not enough.
 

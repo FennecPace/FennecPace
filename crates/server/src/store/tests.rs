@@ -655,6 +655,41 @@ fn a_browser_is_signed_out_when_idle_and_a_device_is_not() {
 }
 
 #[test]
+fn a_browser_to_be_remembered_stays_signed_in_for_longer() {
+    let (mut store, _, _) = two();
+    let mut browser = || {
+        let sign_in = SignIn {
+            device: DeviceInfo {
+                name: "Browser".to_owned(),
+                platform: WEB.to_owned(),
+            },
+            ..sign_in("ada", PASSWORD, None)
+        };
+        store.sign_in(&sign_in, NOW).expect("signed in").token
+    };
+    let (kept, other) = (browser(), browser());
+    let who = store.signed(&kept, NOW).expect("in");
+    store.keep(&who).expect("kept");
+    store.keep(&who).expect("twice is no error");
+    let later = NOW + WEB_KEPT_MS;
+    assert!(store.signed(&kept, later).is_ok(), "just in time");
+    assert_eq!(refused(store.signed(&other, later)), ErrorCode::SignedOut);
+    assert!(
+        store.signed(&kept, later + WEB_KEPT_MS).is_ok(),
+        "used since"
+    );
+    assert_eq!(
+        refused(store.signed(&kept, later + 2 * WEB_KEPT_MS + 1)),
+        ErrorCode::SignedOut
+    );
+    let left: i64 = store
+        .db
+        .query_row("SELECT COUNT(*) FROM kept", [], |row| row.get(0))
+        .expect("count");
+    assert_eq!(left, 0);
+}
+
+#[test]
 fn a_picture_is_the_accounts_own_and_goes_with_it() {
     let (mut store, ada, bob) = two();
     let (ada, bob) = (who(&store, &ada.session), who(&store, &bob.session));
@@ -692,11 +727,11 @@ fn a_picture_is_the_accounts_own_and_goes_with_it() {
 }
 
 #[test]
-fn a_database_from_before_pictures_and_looks_gets_them() {
+fn a_database_from_before_the_later_tables_gets_them() {
     let store = Store::in_memory().expect("store");
     store
         .db
-        .execute_batch("DROP TABLE pictures; DROP TABLE looks")
+        .execute_batch("DROP TABLE pictures; DROP TABLE looks; DROP TABLE kept")
         .expect("as before");
     let store = Store::with(store.db).expect("opened again");
     assert!(store.accounts().expect("rows").is_empty());

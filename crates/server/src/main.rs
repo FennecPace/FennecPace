@@ -221,8 +221,8 @@ fn serve(config: Config) -> Result<()> {
             .as_deref()
             .unwrap_or("not set (FENNECPACE_ADDRESS)");
         log::info(&format!(
-            "Version {VERSION} started. Address for devices: {address}. Listening on {}",
-            config.listen
+            "Version {VERSION} started. Address for devices: {address}. Port {}",
+            config.listen.port()
         ));
         match identity {
             Some(identity) => {

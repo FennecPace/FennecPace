@@ -51,6 +51,9 @@ pub const WEB: &str = "web";
 /// A browser that did nothing for this long is signed out.
 pub const WEB_IDLE_MS: u64 = 12 * 60 * 60 * 1000;
 
+/// The same for a browser that is to be remembered.
+pub const WEB_KEPT_MS: u64 = 30 * DAY_MS;
+
 /// How exactly it is stored when a device was here.
 const SEEN_STEP_MS: u64 = 60 * 1000;
 
@@ -124,6 +127,13 @@ CREATE TABLE IF NOT EXISTS looks (
     clock TEXT NOT NULL,
     zone TEXT NOT NULL
 );
+";
+
+/// Made at every start as well: the browsers that stay signed in for [`WEB_KEPT_MS`].
+const KEPT: &str = "
+CREATE TABLE IF NOT EXISTS kept (
+    device TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE
+) WITHOUT ROWID;
 ";
 
 /// How the web page shows times to an account, in every browser. Empty: not chosen, the browser's
@@ -310,6 +320,7 @@ impl Store {
         }
         db.execute_batch(PICTURES)?;
         db.execute_batch(LOOKS)?;
+        db.execute_batch(KEPT)?;
         Ok(Self {
             db,
             pairings: HashMap::new(),
@@ -920,8 +931,26 @@ impl Store {
 
     fn sign_out_idle_browsers(&self, now_ms: u64) -> Result<(), Error> {
         self.db.execute(
-            "DELETE FROM devices WHERE platform = ?1 AND seen_ms < ?2",
-            params![WEB, integer(now_ms.saturating_sub(WEB_IDLE_MS))],
+            "DELETE FROM devices WHERE platform = ?1 AND seen_ms < \
+             CASE WHEN id IN (SELECT device FROM kept) THEN ?3 ELSE ?2 END",
+            params![
+                WEB,
+                integer(now_ms.saturating_sub(WEB_IDLE_MS)),
+                integer(now_ms.saturating_sub(WEB_KEPT_MS)),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps this browser signed in for [`WEB_KEPT_MS`] after its last use.
+    ///
+    /// # Errors
+    ///
+    /// The database.
+    pub fn keep(&self, who: &Signed) -> Result<(), Error> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO kept (device) VALUES (?1)",
+            [&who.device],
         )?;
         Ok(())
     }

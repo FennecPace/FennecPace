@@ -366,6 +366,14 @@ pub(crate) fn routes() -> Router<Shared> {
         )
         .route(&format!("{BASE}/web/own-picture"), post(own_picture))
         .route(
+            &format!("{BASE}/web/keep"),
+            post(|State(shared): StateOf, headers: HeaderMap, body: Bytes| {
+                enrolling(shared, headers, body, |store, who, _: Nothing, _| {
+                    store.keep(&who)
+                })
+            }),
+        )
+        .route(
             &format!("{BASE}/web/look"),
             post(|State(shared): StateOf, headers: HeaderMap, body: Bytes| {
                 enrolling(

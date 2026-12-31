@@ -3,7 +3,8 @@
 
 const $ = (id) => document.getElementById(id);
 const KEEP = "fennecpace-token";
-let token = sessionStorage.getItem(KEEP);
+/** Kept for this tab, or for the whole browser if it is to be remembered. */
+let token = sessionStorage.getItem(KEEP) ?? localStorage.getItem(KEEP);
 let me = null;
 /** What new passwords need. */
 let rules = null;
@@ -541,11 +542,22 @@ const browser = () => {
   return { name: localStorage.getItem(NAMED) || (system ? `${program} on ${system}` : program), platform: "web" };
 };
 
-function signedIn(session) {
+/** Ticked, the server keeps the browser signed in for 30 days after its last use, else for 12 hours. */
+const remember = () => field("Keep me signed in", "keep", {
+  type: "checkbox", required: false, checked: true, hint: "For 30 days after the last use. Not on a computer others use.",
+});
+
+async function signedIn(session, keep) {
   token = session.token;
   sessionStorage.setItem(KEEP, token);
+  if (!keep) return;
+  await ask("/web/keep");
+  localStorage.setItem(KEEP, token);
+  sessionStorage.removeItem(KEEP);
 }
 function signedOut() {
+  // Another tab may have signed in again since.
+  if (localStorage.getItem(KEEP) === token) localStorage.removeItem(KEEP);
   token = me = tab = null;
   everything.close();
   sessionStorage.removeItem(KEEP);
@@ -601,17 +613,17 @@ const to = (text, page) => button(text, () => show(page()), "link");
 function signInPage(note) {
   let entered = null;
   const fields = [
-    userName(), password("Password", "password"),
+    userName(), password("Password", "password"), remember(),
   ];
-  return gate("Sign in", note, form(fields, "Sign in", async (values) => {
+  return gate("Sign in", note, form(fields, "Sign in", async ({ keep, ...values }) => {
     try {
-      signedIn(await ask("/sign-in", { ...values, device: browser() }));
+      await signedIn(await ask("/sign-in", { ...values, device: browser() }), keep);
     } catch (error) {
       if (error.code !== "second-factor") throw error;
       entered = values;
       show(gate("Two-step sign-in", "Enter the six digits from your authenticator app.",
         form([digits("Code", "code")], "Sign in", async ({ code }) => {
-          signedIn(await ask("/sign-in", { ...entered, code: code.replace(/ /g, ""), device: browser() }));
+          await signedIn(await ask("/sign-in", { ...entered, code: code.replace(/ /g, ""), device: browser() }), keep);
           await begin();
         }), to("Back", signInPage)));
       return;
@@ -628,9 +640,10 @@ function registerPage(first) {
       userName(true),
       password("Password", "password", true), password("Password again", "again", true, "password"),
       h("p", { class: "small" }, "Your data is encrypted with the password: nobody can reset it for you."),
-    ], "Create account", async ({ again, ...values }) => {
+      remember(),
+    ], "Create account", async ({ again, keep, ...values }) => {
       const made = await ask("/register", { ...values, device: browser() }, { "not-allowed": NAME_RULE });
-      signedIn(made);
+      await signedIn(made, keep);
       recoveryDialog(made.recovery);
       await begin();
     }), !first && to("Back", signInPage));
@@ -640,14 +653,14 @@ function recoverPage() {
   return gate("Forgot password", "Your recovery code sets a new password.", form([
     userName(),
     field("Recovery code", "recovery", { autocomplete: "off", spellcheck: "false" }),
-    password("New password", "password", true),
-  ], "Set password", async (values) => {
+    password("New password", "password", true), remember(),
+  ], "Set password", async ({ keep, ...values }) => {
     const made = await ask("/recover", { ...values, device: browser() },
       { "not-allowed": NAME_RULE, "wrong-credentials": "Wrong name or recovery code." }).catch((error) => {
       if (error.code === "wrong-credentials") error.code = "recovery";
       throw error;
     });
-    signedIn(made);
+    await signedIn(made, keep);
     recoveryDialog(made.recovery);
     await begin();
   }), to("Back", signInPage));
