@@ -717,6 +717,42 @@ export enum TransferReceive {
     failed,    // nothing was received
 }
 
+// How the sync stands, for the button outside its sheet.
+export enum SyncState {
+    off,      // not connected, or another window does it: no button
+    synced,   // everything here is on the server, and the other way round
+    working,  // under way or about to be
+    trouble,  // needs the user: the button opens the sheet
+}
+
+// Sync with the user's own server (see `DataSync`): the page its sheet shows.
+export enum SyncPage {
+    closed,
+    connect,     // connect the device: a code, a link, name and password, or a new account
+    recovery,    // the recovery code of a new account, shown once
+    overview,    // the account and how the sync stands
+    add-device,  // a QR code and a code that add a device
+    devices,     // the account's devices
+    trash,       // what was deleted lately
+}
+
+// Sync: the field a problem belongs to (`general`: no single field).
+export enum SyncError { none, general, address, code, link, name, password, digits }
+
+// Sync: which fields of the connect page count.
+export enum SyncWay {
+    code,      // address and the code another device shows
+    link,      // the whole link, pasted
+    password,  // address, name, password, and the six digits when the server asks
+    invite,    // a new account: address, invite code, name and password
+}
+
+// Sync: a device of the account, or something deleted.
+export struct SyncRow {
+    title: string,
+    note: string,
+}
+
 // One file in the desktop's chooser of a file to import (`FileChooser`).
 export struct ImportFileRow {
     name: string,

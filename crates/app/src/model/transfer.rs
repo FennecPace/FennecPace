@@ -422,6 +422,13 @@ const fn refused_note(why: LinkError) -> &'static str {
     }
 }
 
+impl PhoneTransfer {
+    /// Whether the platform has a camera scanner.
+    pub(super) const fn has_scanner(&self) -> bool {
+        self.scanner
+    }
+}
+
 impl App {
     /// The same model on a platform that has (`true`) or has not (`false`) a camera scanner
     /// of the app's own: "Scan codes" is offered only where it has.
@@ -566,12 +573,21 @@ impl App {
                     };
                 }
             }
+            // The link of a sync server comes through the same doors.
             UiIntent::OpenLink(text) => {
-                self.open_link(&text, false);
+                if self.sync_link(&text).is_none() {
+                    self.open_link(&text, false);
+                }
             }
             UiIntent::ScanCodes => self.scan_codes(),
             UiIntent::ScannedLink(text) => {
-                let answer = self.open_link(&text, true);
+                let answer = match self.sync_link(&text) {
+                    Some(answer) => {
+                        self.transfer_let_go();
+                        answer
+                    }
+                    None => self.open_link(&text, true),
+                };
                 self.out.push(Command::ScanAnswer(answer));
             }
             UiIntent::Scanner(event) => self.scanner_event(event),
@@ -584,6 +600,14 @@ impl App {
                 self.transfer.receiving = Receiving::Closed;
             }
             _ => {}
+        }
+    }
+
+    /// Closes the receive sheet: what was scanned from it was the code of a sync server.
+    fn transfer_let_go(&mut self) {
+        if matches!(self.transfer.receiving, Receiving::Open(_)) {
+            self.drop_set("the code of a sync server was scanned");
+            self.transfer.receiving = Receiving::Closed;
         }
     }
 

@@ -144,7 +144,8 @@ class MainActivity : NativeActivity() {
      * Phone transfer: hands the text of a `fennecpace://data` link (one QR code of a computer's
      * "Send to phone") to the native side, which checks it, collects the codes of one set and
      * asks the user before it imports. An old `fennecpace://receive` link goes the same way and
-     * gets a sentence. Anything else is ignored. The link holds the user's data: it is not
+     * gets a sentence. `fennecpace://sync` and `fennecpace://join` links connect the app to the
+     * user's own sync server; the native side asks first. Anything else is ignored. The link holds the user's data: it is not
      * logged, and it is dropped from the activity's intent.
      */
     private fun handleLink(intent: Intent) {

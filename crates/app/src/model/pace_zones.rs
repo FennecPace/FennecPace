@@ -149,7 +149,7 @@ pub struct Zone {
 pub struct PaceZones {
     builtin: [Zone; 8],
     custom: Vec<(ZoneId, Zone)>,
-    /// The id the next zone of the user's own gets; only ever grows.
+    /// The next id of the versions that counted them up (to 0.4.4): kept for those, unused here.
     next_id: u128,
     threshold_pace: Option<Pace>,
     threshold_hr: Option<u16>,
@@ -503,8 +503,9 @@ impl PaceZones {
         if !self.can_add() {
             return None;
         }
-        let id = ZoneId::from_u128(self.next_id);
-        self.next_id = self.next_id.saturating_add(1);
+        let id = ZoneId::from_u128(crate::ids::guid());
+        // Above every id in use, as a load sets it.
+        self.next_id = self.next_id.max(id.as_u128().saturating_add(1));
         let name = format!("My zone {}", self.custom.len() + 1);
         let range = self.builtin[ZoneKey::Easy.index()].range;
         self.custom.push((id, Zone { name, range }));
@@ -987,16 +988,16 @@ mod tests {
             text.contains(r#"{"key":"easy","name":"Jog","slow":540,"fast":470}"#),
             "{text}"
         );
-        assert!(
-            text.contains(
-                r#"{"id":"00000000000000000000000000000001","name":"Marathon","slow":400,"fast":380}"#
-            ),
-            "{text}"
+        let Some((ZoneRef::Custom(id), _)) = zones.get(own) else {
+            panic!("an own zone");
+        };
+        let stored = format!(
+            r#"{{"id":"{:032x}","name":"Marathon","slow":400,"fast":380}}"#,
+            id.as_u128()
         );
-        assert!(
-            text.contains(r#""next-id":"00000000000000000000000000000002""#),
-            "{text}"
-        );
+        assert!(text.contains(&stored), "{text}");
+        let next = format!(r#""next-id":"{:032x}""#, id.as_u128() + 1);
+        assert!(text.contains(&next), "{text}");
         assert!(
             text.contains(r#""threshold-pace":265,"threshold-hr":176"#),
             "{text}"
@@ -1025,10 +1026,11 @@ mod tests {
         assert_eq!(zones.len(), 9, "one usable own zone");
         assert_eq!(zones.get(8).map(|(_, z)| z.name.as_str()), Some("Mine"));
         assert_eq!((zones.threshold_pace(), zones.threshold_hr()), (None, None));
-        // The next id lies above every id read.
+        // A new zone has an id of its own.
         let mut zones = zones;
+        let old = zones.get(8).map(|(r, _)| r);
         let new = zones.add().and_then(|i| zones.get(i).map(|(r, _)| r));
-        assert_eq!(new, Some(ZoneRef::Custom(ZoneId::from_u128(10))));
+        assert!(new.is_some() && new != old);
     }
 
     #[test]

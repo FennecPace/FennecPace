@@ -14,19 +14,27 @@
 //!   in the other.
 //! - Settings: key by key. A setting changed in both windows is the one changed last.
 
-use std::collections::BTreeSet;
-
 use fennecpace_core::session::UnixMillis;
 use fennecpace_core::workout::model::{Workout, WorkoutId};
 use serde_json::{Map, Value};
 
 use super::workouts::same;
+use crate::ids::guid;
 use crate::model::fields::{MAX_NAME_CHARS, cut};
 use crate::model::saved::{Learned, SavedDevice, SavedDevices};
 use crate::model::settings::Settings;
 
 /// Behind the name of a workout that was changed in two windows: the other window's version.
 pub const COPY: &str = " (other window)";
+
+/// `name` with `mark` behind it, within the length of a name.
+#[must_use]
+pub fn copy_name(name: &str, mark: &str) -> String {
+    let room = MAX_NAME_CHARS.saturating_sub(mark.chars().count());
+    // A copy of a copy needs no second mark.
+    let name = name.strip_suffix(mark).unwrap_or(name);
+    format!("{}{mark}", cut(name, room))
+}
 
 /// The workouts to write: `mine` in its order, then what only the other window has.
 #[must_use]
@@ -37,11 +45,6 @@ pub fn workouts(base: &[Workout], mine: &[Workout], theirs: &[Workout]) -> Vec<W
         (None, None) => true,
         _ => false,
     };
-    let mut ids: BTreeSet<u128> = [base, mine, theirs]
-        .into_iter()
-        .flatten()
-        .map(|w| w.id.as_u128())
-        .collect();
     let mut merged = Vec::with_capacity(mine.len());
     let mut copies = Vec::new();
     for own in mine {
@@ -68,16 +71,8 @@ pub fn workouts(base: &[Workout], mine: &[Workout], theirs: &[Workout]) -> Vec<W
         }
     }
     for mut copy in copies {
-        // Above every id in use, as the workout list counts; around the end if there is none.
-        let mut id = ids.last().map_or(0, |last| last.wrapping_add(1));
-        while !ids.insert(id) {
-            id = id.wrapping_add(1);
-        }
-        copy.id = WorkoutId::from_u128(id);
-        let room = MAX_NAME_CHARS.saturating_sub(COPY.chars().count());
-        // A copy of a copy needs no second mark.
-        let name = copy.name.strip_suffix(COPY).unwrap_or(&copy.name);
-        copy.name = format!("{}{COPY}", cut(name, room));
+        copy.id = WorkoutId::from_u128(guid());
+        copy.name = copy_name(&copy.name, COPY);
         merged.push(copy);
     }
     merged

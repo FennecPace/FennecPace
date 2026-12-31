@@ -1,14 +1,16 @@
-For the FennecPace app on Android, Linux and Windows. Last changed: 30 December 2026.
+For the FennecPace app on Android, Linux and Windows. Last changed: 31 December 2026.
 
-FennecPace has no account, no ads, no analytics and no server of its own. Your runs, workouts
-and heart rate stay on your device. We never receive them unless you send them to us yourself.
+With us there is no account, no ads, no analytics and no server. Your runs, workouts and heart
+rate stay on your device, unless you share them yourself or connect the app to a sync server that
+you or someone you trust runs. We never receive them unless you send them to us yourself.
 
 WHAT THE APP STORES ON YOUR DEVICE
 ----------------------------------
 Your settings, your workouts, your saved treadmills and sensors, and your runs: time, speed,
 distance, incline, and heart rate if you use a sensor or your treadmill sends it. A workout
 made from a GPX file holds its route, so where it starts and ends. If you switch on the session log, it also records the Bluetooth messages of a session. On Android all of this
-is in the app's private storage.
+is in the app's private storage. If you use sync, the app also keeps the address of the server,
+the name of your account there and this device's sign-in.
 
 WHAT GOES ONLINE
 ----------------
@@ -26,6 +28,20 @@ These services see your IP address and the version of the app, as with any downl
 none of your runs, workouts, routes or heart rate. The connections are encrypted. The link to Discord
 opens in your browser.
 
+Sync is off until you connect the app to a FennecPace server that you or someone you trust runs.
+We run no such server and receive nothing from it. Once connected, the app sends that server your
+workouts and runs, with their heart rate and routes, and your settings, with your heart-rate and
+pace zones. Your other devices get them from there. Your saved treadmills and sensors, and
+settings that belong to one device, are not sent. The server also gets the name of your device
+and sees its IP address. The connection is encrypted.
+
+The server stores your workouts, runs and settings encrypted, with a key of its own for each
+account. Its web page shows whoever runs it the names of accounts, their pictures if you add one,
+when they were last used and how much they store, but not what is in them, and a
+log of sign-ins and changes of accounts. These, names of
+devices, times and sizes are not encrypted in its database. To answer your devices, the server has to open your data for a moment, and
+someone who changes its program could read it then. So use only a server you trust.
+
 WHAT YOU SHARE YOURSELF
 -----------------------
 When you export a run, a workout, your data or the debug info, the app makes a file and you
@@ -42,15 +58,21 @@ PERMISSIONS ON ANDROID
 sensor.
 - Location (Android 11 and older only): Android asks for it before an app may search for
 Bluetooth devices. The app does not use or store your location.
-- Camera: only to scan QR codes when you tap "Scan codes". No picture is stored.
+- Camera: only to scan QR codes, when you ask the app to. No picture is stored.
 - Notifications: to show the run with Pause and Stop while the app is in the background.
 
 HOW LONG DATA IS KEPT, AND HOW TO DELETE IT
 -------------------------------------------
 Your data stays on your device until you delete it. You can delete single runs and workouts in
 the app. On Android, uninstalling the app or "Clear storage" in the system settings deletes
-everything. On Linux delete the folder ~/.config/fennecpace, on Windows %APPDATA%\FennecPace.
-We have no copy. If you sent us a file, write to us and we delete it.
+everything on the device. On Linux delete the folder ~/.config/fennecpace, on Windows
+%APPDATA%\FennecPace. We have no copy. If you sent us a file, write to us and we delete it.
+
+If you use sync, a workout or run you delete on one device is deleted on the others too. The
+server keeps it for 30 more days, so that you can bring it back. Disconnecting a device or
+uninstalling the app deletes nothing on the server. To delete everything there, delete your
+account on the server's web page. Backups of the server can still hold your data, encrypted,
+until whoever runs it removes them.
 
 CHANGES
 -------

@@ -9,6 +9,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::driver::Message;
 use crate::model::map::{MapIntent, Place, Size};
 use crate::model::quick::{Edit as QuickEdit, QuickAxis};
+use crate::model::sync::{Form, FormWay, SyncIntent};
 use crate::model::typed;
 use crate::model::view::{self, View};
 use crate::model::{AutoLapChoice, Density, SettingKey, SimOp, UiIntent, Units, Volume};
@@ -100,6 +101,9 @@ macro_rules! bridge {
 }
 
 bridge!(one view::ScanState, ui::ScanState { Idle, Scanning });
+bridge!(one view::SyncPage, ui::SyncPage { Closed, Connect, Recovery, Overview, AddDevice, Devices, Trash });
+bridge!(one view::SyncError, ui::SyncError { None, General, Address, Code, Link, Name, Password, Digits });
+bridge!(one ui::SyncWay, FormWay { Code, Link, Password, Invite });
 bridge!(one crate::model::foot_pod::WatchTone, ui::WatchTone { Off, Waiting, Connected, Sending, Attention });
 bridge!(one view::DeviceKind, ui::DeviceKind { Treadmill, HeartRate });
 bridge!(one view::DeviceStatus, ui::DeviceStatus { Available, Connecting, Connected, InControl, Failed, Reconnecting });
@@ -171,6 +175,7 @@ fn apply(window: &ui::AppWindow, next: &View, previous: Option<&View>) {
     run(window, &next.run, previous.map(|p| &p.run));
     notices(window, &next.notices, previous.map(|p| &p.notices));
     transfer(window, &next.transfer, previous.map(|p| &p.transfer));
+    data_sync(window, &next.sync, previous.map(|p| &p.sync));
     workouts(window, &next.workouts, previous.map(|p| &p.workouts));
     history(window, &next.history, previous.map(|p| &p.history));
     settings(window, &next.settings, previous.map(|p| &p.settings));
@@ -996,6 +1001,51 @@ fn transfer(w: &ui::AppWindow, n: &view::TransferView, p: Option<&view::Transfer
     });
 }
 
+fn data_sync(w: &ui::AppWindow, n: &view::SyncView, p: Option<&view::SyncView>) {
+    let g = w.global::<ui::DataSync>();
+    let texts = |v: &[String; 4]| model(v, |t| s(t));
+    let secret = |v: &crate::sync::Secret| s(v.expose());
+    let row = |r: &view::SyncRow| ui::SyncRow {
+        title: s(&r.title),
+        note: s(&r.note),
+    };
+    // The texts to fill in go before `filled`, which tells the sheet to take them.
+    sync!(p, n, g {
+        offered => set_offered,
+        can_open => set_can_open,
+        row => set_row,
+        trouble => set_trouble,
+        connected => set_connected,
+        signed_in => set_signed_in,
+        fill_address => set_fill_address,
+        fill_code => set_fill_code via secret,
+        filled => set_filled,
+        page => set_page,
+        busy => set_busy,
+        syncing => set_syncing,
+        account => set_account,
+        server => set_server,
+        headline => set_headline,
+        status => set_status,
+        in_step => set_in_step,
+        question => set_question via texts,
+        can_answer => set_can_answer,
+        confirm => set_confirm via texts,
+        confirm_danger => set_confirm_danger,
+        error => set_error,
+        error_text => set_error_text,
+        digits_wanted => set_digits_wanted,
+        scan_offered => set_scan_offered,
+        recovery => set_recovery via secret,
+        code_link => set_code via qr_image,
+        code_text => set_code_text via secret,
+        code_left => set_code_left,
+        loaded => set_loaded,
+        devices => set_devices via |v: &Vec<view::SyncRow>| model(v, row),
+        gone => set_gone via |v: &Vec<view::SyncRow>| model(v, row),
+    });
+}
+
 fn share_row(r: &view::ShareRow) -> ui::ShareRow {
     ui::ShareRow {
         name: s(&r.name),
@@ -1385,6 +1435,42 @@ pub fn wire(window: &ui::AppWindow, tx: &UnboundedSender<Message>) {
         crate::transfer::link::LinkText::new(link.as_str())
     ));
     on!(PhoneTransfer, on_close_receive, || UiIntent::CloseReceive);
+    {
+        use crate::sync::Secret;
+        use SyncIntent as S;
+        let ask = UiIntent::Sync;
+        on!(DataSync, on_open, || ask(S::Open));
+        on!(DataSync, on_close, || ask(S::Close));
+        on!(DataSync, on_back, || ask(S::Back));
+        on!(DataSync, on_scan, || ask(S::Scan));
+        on!(
+            DataSync,
+            on_connect,
+            |way, address, code, link, name, password, digits| ask(S::Connect(Form {
+                way: way.into(),
+                address: address.to_string(),
+                code: Secret::new(code.as_str()),
+                link: crate::transfer::link::LinkText::new(link.as_str()),
+                username: name.to_string(),
+                password: Secret::new(password.as_str()),
+                digits: Secret::new(digits.as_str()),
+            }))
+        );
+        on!(DataSync, on_again, || ask(S::Again));
+        on!(DataSync, on_now, || ask(S::Now));
+        on!(DataSync, on_add_device, || ask(S::AddDevice));
+        on!(DataSync, on_show_devices, || ask(S::Devices));
+        on!(DataSync, on_remove_device, |i| ask(S::RemoveDevice(i)));
+        on!(DataSync, on_show_trash, || ask(S::Trash));
+        on!(DataSync, on_bring_back, |i| ask(S::BringBack(i)));
+        on!(DataSync, on_disconnect, || ask(S::Disconnect));
+        on!(DataSync, on_answer, |yes, to| ask(S::Answer(
+            yes,
+            to.to_string()
+        )));
+        on!(DataSync, on_answer_confirm, |yes| ask(S::Confirm(yes)));
+        on!(DataSync, on_open_page, || ask(S::OpenPage));
+    }
     {
         use crate::model::workout_share::ShareIntent as S;
         use crate::model::workout_share::pace::RoutePace;

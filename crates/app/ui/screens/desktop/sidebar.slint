@@ -3,10 +3,10 @@
 
 import { Theme } from "../../theme/tokens.slint";
 import { Format } from "../../format.slint";
-import { LinkState, Page } from "../../types.slint";
+import { LinkState, Page, SyncState } from "../../types.slint";
 import {
     Button, ButtonKind, ButtonSize, Body, BrandMark, Icon, IconName, Panel, Small, Title, Tone, ToneStyle,
-    SmallButton,
+    SmallButton, SyncButton,
 } from "../../components/kit.slint";
 
 export component Sidebar inherits Rectangle {
@@ -23,6 +23,9 @@ export component Sidebar inherits Rectangle {
     in property <bool> sim-open;
     callback navigate(Page);
     callback toggle-sim();
+    // The sync with the user's own server.
+    in property <SyncState> sync-state;
+    callback sync();
 
     width: root.rail ? Theme.rail-width : Theme.sidebar-width;
     background: Theme.sidebar;
@@ -100,6 +103,27 @@ export component Sidebar inherits Rectangle {
             selected: root.sim-open;
             clicked => {
                 root.toggle-sim();
+            }
+        }
+
+        if root.sync-state != SyncState.off && !root.rail: SyncButton {
+            wide: true;
+            size: Theme.dense ? ButtonSize.large : ButtonSize.small;
+            state: root.sync-state;
+            clicked => {
+                root.sync();
+            }
+        }
+
+        if root.sync-state != SyncState.off && root.rail: HorizontalLayout {
+            alignment: center;
+            padding-bottom: Theme.space-sm;
+
+            SyncButton {
+                state: root.sync-state;
+                clicked => {
+                    root.sync();
+                }
             }
         }
 

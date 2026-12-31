@@ -156,6 +156,8 @@ pub enum SimOp {
 /// A user intent: one per UI callback. Values are as the UI sent them; the model checks them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiIntent {
+    /// Something on the sheet "Sync".
+    Sync(super::sync::SyncIntent),
     /// Scan for Bluetooth treadmills.
     StartScan,
     /// Stop scanning.
@@ -759,6 +761,8 @@ pub enum Input {
     Voice(super::voices::VoiceReport),
     /// A picture of the map, or why there is none (after [`Command::LoadTiles`]).
     Tile(super::map::TileReport),
+    /// An answer of the sync server, or runs of it that were written.
+    Sync(crate::sync::Report),
 }
 
 /// One thing for the driver to do.
@@ -854,6 +858,22 @@ pub enum Command {
     /// Delete this stored run, keeping it for one [`Command::RestoreRun`]; a run kept from
     /// an earlier delete is gone for good.
     DeleteRun(RunId),
+    /// Ask the sync server; the answer has the same number.
+    Sync(u64, crate::sync::ServerRequest),
+    /// Write these runs of the sync server to files; the answer has the same number.
+    StoreSyncedRuns(u64, Vec<crate::sync::FetchedRun>),
+    /// These runs are in these files now: they belong to the stored runs.
+    AdoptRuns(Vec<(RunInfo, std::path::PathBuf)>),
+    /// Delete a run for good: it was deleted on another device.
+    RemoveRun(RunId),
+    /// Store what the sync remembers; `None`: remove it.
+    SaveSync(Option<Box<crate::persist::sync::SyncFile>>),
+    /// Keep every run, or only the newest ones.
+    KeepAllRuns(bool),
+    /// Read the list of runs again. It reads every file: only while no treadmill is connected.
+    ReloadRuns,
+    /// Open the web page of the user's sync server in the browser.
+    OpenServerPage(String),
     /// Bring back the run of the last [`Command::DeleteRun`].
     RestoreRun(RunId),
     /// The run of the last [`Command::DeleteRun`] will not be restored: remove it for good.

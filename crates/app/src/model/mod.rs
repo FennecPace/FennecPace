@@ -90,6 +90,7 @@ pub mod sensor;
 pub mod settings;
 mod settings_intent;
 pub mod steering;
+pub mod sync;
 pub mod text;
 pub mod toasts;
 pub mod transfer;
@@ -148,6 +149,7 @@ pub use self::types::{
 };
 use self::view::{NavRequest, Page, ToastTone};
 use self::workouts::{Catalogue, Leave};
+use crate::sync::records::run_key;
 
 /// Treadmill Data older than this counts as not live.
 pub const DATA_STALE_AFTER: Duration = Duration::from_secs(5);
@@ -244,7 +246,6 @@ pub struct App {
     now: UnixMillis,
     /// Offset of local time from UTC now ([`Input::UtcOffset`]); `None`: not known.
     utc_offset: Option<UtcOffset>,
-    runs_saved: u64,
     /// The run whose summary is on screen.
     finished: Option<FinishedRun>,
     /// What could not be read at the start, not said yet: title and reason.
@@ -293,6 +294,8 @@ pub struct App {
     foot_pod: foot_pod::FootPod,
     /// The update checker (Settings, "About"); `None`: this platform has none.
     updates: Option<fennecpace_update::Checker>,
+    /// The sync with the user's own server.
+    sync: sync::Sync,
     /// An app store updates this copy: About shows the version without the update controls.
     from_store: bool,
     /// Time since the model started, for the update checker's schedule.
@@ -355,7 +358,6 @@ impl App {
             pace_error: String::new(),
             now: UnixMillis(0),
             utc_offset: None,
-            runs_saved: 0,
             finished: None,
             finish_export: false,
             closing: Closing::No,
@@ -379,6 +381,7 @@ impl App {
             speaking: voices::VoiceChoice::System,
             foot_pod: foot_pod::FootPod::default(),
             updates: None,
+            sync: sync::Sync::default(),
             from_store: false,
             uptime: Duration::ZERO,
         };
@@ -583,6 +586,7 @@ impl App {
             Input::RunsLoaded(list) => {
                 self.history.loaded(list);
                 self.want_series();
+                self.sync_runs_ready();
             }
             Input::RunSeries(id, samples) => self.history.series_loaded(id, samples),
             Input::UtcOffset(offset) => self.utc_offset = offset,
@@ -599,6 +603,7 @@ impl App {
                         ToastTone::Warning,
                     );
                 }
+                self.sync_workouts_saved(result.is_ok());
                 if let Some(leave) = self.catalogue.write_done(result) {
                     self.do_leave(leave);
                 }
@@ -652,9 +657,11 @@ impl App {
             Input::Update(report) => self.update_report(report),
             Input::Voice(report) => self.voice_report(report),
             Input::Tile(report) => self.tile_loaded(report),
+            Input::Sync(report) => self.sync_report(report),
         }
         self.settle();
         self.want_tiles();
+        self.sync_watch();
         std::mem::take(&mut self.out)
     }
 
@@ -669,6 +676,7 @@ impl App {
         self.intent_to_belt(Intent::SetCaps(caps));
         self.update_ramp_lead();
         self.save();
+        self.sync_limit_changed();
     }
 
     /// Passes on settings that changed in more than one value or by a switch: to the belt
@@ -815,6 +823,7 @@ impl App {
         self.engine_events(events);
         self.foot_pod_tick(elapsed);
         self.keep_run();
+        self.sync_tick(elapsed);
     }
 
     /// Runs after every input: timers, workout targets, end of a stopping run.
@@ -1111,6 +1120,7 @@ impl App {
             UiIntent::DeleteRun(index) => {
                 if let Some(id) = self.history.delete(index) {
                     self.out.push(Command::DeleteRun(id));
+                    self.note_deleted([run_key(id)]);
                     self.want_series();
                 }
             }
@@ -1126,8 +1136,10 @@ impl App {
                 }
             }
             UiIntent::DeleteAllRuns => {
+                let all: Vec<_> = self.history.runs().iter().map(|r| run_key(r.id)).collect();
                 if self.history.delete_all() {
                     self.out.push(Command::DeleteAllRuns);
+                    self.note_deleted(all);
                 }
             }
             UiIntent::SetUnits(units) => {
@@ -1396,6 +1408,7 @@ impl App {
             | UiIntent::ScannedLink(_)
             | UiIntent::Scanner(_) => self.transfer_intent(intent),
             UiIntent::WorkoutShare(intent) => self.share_intent(intent),
+            UiIntent::Sync(intent) => self.sync_intent(intent),
             UiIntent::ChangeRampRate(delta) => self.change_ramp_rate(delta),
             UiIntent::ChangeGentleStopSpeed(delta) => self.change_gentle_stop_speed(delta),
             UiIntent::SwitchFootPod(on) => self.switch_foot_pod(on),

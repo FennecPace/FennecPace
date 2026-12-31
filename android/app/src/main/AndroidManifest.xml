@@ -92,7 +92,10 @@
                  and browsers do not offer the app; so any page can send such a link, and the
                  app treats it as untrusted: it checks every length and the checksum, and
                  imports nothing before the user confirms. "receive" is the link of older
-                 versions, which only gets a sentence asking to update both devices. -->
+                 versions, which only gets a sentence asking to update both devices. "sync" and
+                 "join" connect the app to the user's own sync server or make an account
+                 there; the app shows the server's address and connects to nothing before the
+                 user confirms. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -102,6 +105,12 @@
                     android:scheme="fennecpace" />
                 <data
                     android:host="receive"
+                    android:scheme="fennecpace" />
+                <data
+                    android:host="sync"
+                    android:scheme="fennecpace" />
+                <data
+                    android:host="join"
                     android:scheme="fennecpace" />
             </intent-filter>
             <!-- Workout files (*.fpworkouts, *.zwo, *.gpx) and run files (*.fprun) that another

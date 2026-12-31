@@ -9,9 +9,9 @@
 // - wide (2560 px class): run list, detail with a large chart and the zones under it, laps in
 //   a column of their own.
 
-import { HrZone, ReplayView, RunDetail, RunSummary } from "../types.slint";
+import { HrZone, ReplayView, RunDetail, RunSummary, SyncState } from "../types.slint";
 import {
-    Theme, EmptyState, SmallButton, IconButton, IconName, ListPane, PageHeader, Panel, QuestionSheet, Title,
+    Theme, EmptyState, SmallButton, IconButton, IconName, ListPane, PageHeader, Panel, QuestionSheet, SyncButton, Title,
 } from "../components/kit.slint";
 import { DeleteRunButton, DetailColumn, DetailWide, ExportRunButton, ReplayRunButton, RunList } from "history/parts.slint";
 import { ReplayScreen } from "history/replay.slint";
@@ -51,6 +51,11 @@ export component HistoryPage inherits Rectangle {
     callback select(int);
     callback delete-run(int);
     callback delete-all();
+    // Connected to a sync server: a deletion counts on every device.
+    in property <bool> synced: false;
+    // How it stands, for the button in the header of the phone (the desktop has it in the sidebar).
+    in property <SyncState> sync-state;
+    callback sync();
     // The export sheet of the selected run is open (`RunExportSheet`, over the whole window).
     in-out property <bool> export-open;
     // "Import run" in the header: picks a run file and lists its run.
@@ -183,6 +188,13 @@ export component HistoryPage inherits Rectangle {
         PageHeader {
             title: "History";
 
+            if root.sync-state != SyncState.off: SyncButton {
+                state: root.sync-state;
+                clicked => {
+                    root.sync();
+                }
+            }
+
             if !root.empty: VerticalLayout {
                 alignment: center;
 
@@ -284,7 +296,7 @@ export component HistoryPage inherits Rectangle {
 
     if root.confirm-all: QuestionSheet {
         title: "Delete all runs?";
-        text: root.runs.length == 1 ? "The one saved run is deleted from this device. This cannot be undone." : "All \{root.runs.length} saved runs are deleted from this device. This cannot be undone.";
+        text: root.synced ? "\{root.runs.length == 1 ? "The one saved run is" : "All \{root.runs.length} saved runs are"} deleted here and on your other devices. The server keeps them for 30 days: Settings, Data, Sync, Recently deleted." : root.runs.length == 1 ? "The one saved run is deleted from this device. This cannot be undone." : "All \{root.runs.length} saved runs are deleted from this device. This cannot be undone.";
         confirm-text: "Delete all";
         danger: true;
         cancel => {

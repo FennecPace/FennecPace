@@ -375,6 +375,8 @@ pub struct History {
     /// The detail last built. The view is made several times a second, the detail walks the
     /// whole recording.
     shown: RefCell<Option<Shown>>,
+    /// More than [`MAX_RUNS`] are kept, see [`History::keep_all`].
+    keep_all: bool,
 }
 
 /// A built detail with everything it was made from.
@@ -389,6 +391,29 @@ struct Shown {
 }
 
 impl History {
+    /// Whether every run is kept, as while the device is in sync with a server, or only the
+    /// newest [`MAX_RUNS`].
+    pub const fn keep_all(&mut self, on: bool) {
+        self.keep_all = on;
+    }
+
+    const fn limit(&self) -> usize {
+        if self.keep_all { usize::MAX } else { MAX_RUNS }
+    }
+
+    /// Takes a run out of the list because it was deleted on another device: no undo, and the
+    /// selection stays on its run, or goes to the one now at its place.
+    pub fn remove(&mut self, id: RunId) {
+        let Some(at) = self.position(id) else {
+            return;
+        };
+        self.runs.remove(at);
+        if at < self.selected || self.selected >= self.runs.len() {
+            self.selected = self.selected.saturating_sub(1);
+        }
+        self.dismiss_export();
+    }
+
     /// The detail of `entry`, built again only when something it shows has changed.
     fn detail(&self, entry: &Entry, zones: Option<&HrZones>) -> RunDetail {
         let samples = match &entry.series {
@@ -444,7 +469,7 @@ impl History {
         if self.position(id).is_some() {
             return Err(ImportRefused::Listed);
         }
-        if self.runs.len() >= MAX_RUNS {
+        if self.runs.len() >= self.limit() {
             return Err(ImportRefused::Full);
         }
         if self.deleted.as_ref().is_some_and(|e| e.info.id == id) {
@@ -469,6 +494,10 @@ impl History {
     pub fn loaded(&mut self, list: Vec<RunInfo>) {
         let selected = self.runs.get(self.selected).map(|e| e.info.id);
         for info in list {
+            if self.deleted.as_ref().is_some_and(|e| e.info.id == info.id) {
+                // Back already: nothing to undo.
+                self.deleted = None;
+            }
             if self.runs.iter().all(|e| e.info.id != info.id) {
                 self.runs.push(Entry {
                     info,
@@ -490,7 +519,7 @@ impl History {
     /// Drops the oldest runs beyond [`MAX_RUNS`]; returns the last one dropped.
     fn trim(&mut self) -> Option<RunId> {
         let mut dropped = None;
-        while self.runs.len() > MAX_RUNS {
+        while self.runs.len() > self.limit() {
             dropped = self.runs.pop().map(|e| e.info.id);
         }
         if self.selected >= self.runs.len() {

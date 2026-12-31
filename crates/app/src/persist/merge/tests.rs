@@ -46,15 +46,13 @@ fn a_workout_changed_twice_or_with_the_same_new_id_is_kept_twice() {
     let base = [workout(1, "one")];
     let mine = [workout(1, "here"), workout(2, "new here")];
     let theirs = [workout(1, "there"), workout(2, "new there")];
-    assert_eq!(
-        names(&workouts(&base, &mine, &theirs)),
-        [
-            (1, "here"),
-            (2, "new here"),
-            (3, "there (other window)"),
-            (4, "new there (other window)")
-        ]
-    );
+    let merged = workouts(&base, &mine, &theirs);
+    assert_eq!(names(&merged)[..2], [(1, "here"), (2, "new here")]);
+    // The copies have ids of their own.
+    let copies: Vec<&str> = merged[2..].iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(copies, ["there (other window)", "new there (other window)"]);
+    let ids: std::collections::HashSet<_> = merged.iter().map(|w| w.id).collect();
+    assert_eq!(ids.len(), 4);
     // The same change on both sides is one workout.
     assert_eq!(workouts(&base, &mine, &mine), mine);
 }
@@ -79,7 +77,7 @@ fn a_copy_gets_a_free_id_and_a_name_within_the_limit() {
         &[workout(u128::MAX, &long)],
     );
     assert_eq!(merged.len(), 3);
-    assert_eq!(merged[2].id.as_u128(), 1);
+    assert!(merged[..2].iter().all(|w| w.id != merged[2].id));
     assert_eq!(merged[2].name.chars().count(), MAX_NAME_CHARS);
     assert!(merged[2].name.ends_with(COPY));
 }

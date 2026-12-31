@@ -117,6 +117,7 @@ pub mod foot_pod;
 pub mod gpx;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod handoff;
+pub mod ids;
 pub mod licences;
 pub mod local_time;
 pub mod map_tiles;
@@ -134,6 +135,7 @@ pub mod simulator;
 pub mod sound;
 pub mod speech;
 pub mod stop_touch;
+pub mod sync;
 #[cfg(test)]
 mod test_dir;
 #[cfg(test)]
@@ -501,6 +503,7 @@ pub fn attach_with_updates(
     let (devices, loaded) = store.load_devices();
     report_load("devices", &loaded);
     let devices_lost = !matches!(loaded, Loaded::Read(_) | Loaded::Missing);
+    let (sync, sync_file, sync_lock) = open_sync(&mut store);
     let keeper = options.screen.or_else(screen::platform);
     let speaker = options
         .speaker
@@ -521,6 +524,7 @@ pub fn attach_with_updates(
     let mut app = App::new(settings, options.features.as_deref())
         .with_workouts(saved)
         .with_saved_devices(devices)
+        .with_sync(sync, sync_file)
         .with_data_import(import.as_ref().map(|p| p.hint()))
         .with_screen_keeper(keeper.is_some())
         .with_voice(speaker.available())
@@ -601,6 +605,8 @@ pub fn attach_with_updates(
                 zone: Some(zone),
                 scanner,
             };
+            // Held as long as this window syncs.
+            let _sync_lock = sync_lock;
             if let Err(error) = driver::run(app, store, rx, push, audio, exporter, folders) {
                 eprintln!("fennecpace: controller stopped: {error}");
             }
@@ -634,6 +640,39 @@ pub fn attach_with_updates(
         thread: Some(thread),
         scanner: kept_scanner,
     })
+}
+
+/// Reads what the sync remembers, and makes sure that only one window of the app syncs: the
+/// lock is held by the file returned.
+fn open_sync(
+    store: &mut Store,
+) -> (
+    model::sync::Availability,
+    Option<persist::sync::SyncFile>,
+    Option<std::fs::File>,
+) {
+    use model::sync::Availability;
+    let Some(path) = store.sync_path() else {
+        return (Availability::None, None, None);
+    };
+    let lock = persist::sync::lock(&path);
+    let loaded = persist::sync::load(&path);
+    report_load("sync", &loaded);
+    // A window that does not sync itself, or cannot, must not drop runs the server has.
+    let unreadable = matches!(loaded, Loaded::Newer { .. } | Loaded::Unreadable(_));
+    let file = match loaded {
+        Loaded::Read(file) => Some(file),
+        Loaded::Corrupt { .. } => Some(persist::sync::SyncFile::new(None)),
+        // Lost, but there may be more runs than are kept without a server.
+        Loaded::Missing if store.runs().keeps_all() => Some(persist::sync::SyncFile::new(None)),
+        _ => None,
+    };
+    store.runs().keep_all(file.is_some() || unreadable);
+    match lock {
+        Ok(_) if unreadable => (Availability::Unreadable, None, None),
+        Ok(lock) => (Availability::Here, file, lock),
+        Err(_) => (Availability::OtherWindow, None, None),
+    }
 }
 
 /// Says on stderr why the file of `what` ("settings", "workouts", "devices") was not loaded.

@@ -89,6 +89,8 @@ const DELETED: &str = ".deleted";
 
 /// Suffix of the copy of a run that is still open, named by the run's id.
 const OPEN: &str = ".open";
+/// While it is there, every run is kept ([`Runs::keep_all`]).
+const KEEP_ALL: &str = ".keep-all";
 /// Held by the running app: another window neither recovers its open run nor cleans up after it.
 const LOCK: &str = ".lock";
 
@@ -466,6 +468,8 @@ pub struct Runs {
     held: Vec<StoredRun>,
     /// The run of the last delete, if it was one of them.
     deleted_held: Option<StoredRun>,
+    /// No limit to how many are kept: a server has them too.
+    keep_all: bool,
 }
 
 impl Runs {
@@ -479,6 +483,74 @@ impl Runs {
             lock: None,
             held: Vec::new(),
             deleted_held: None,
+            keep_all: false,
+        }
+    }
+
+    /// Whether every run is kept, as while the device is in sync with a server, or only the
+    /// newest [`MAX_RUNS`]. Remembered in the folder itself: the file of the sync may get lost,
+    /// and the next save would then drop the runs beyond the limit.
+    pub fn keep_all(&mut self, on: bool) {
+        self.keep_all = on;
+        let Some(dir) = &self.dir else {
+            return;
+        };
+        let mark = dir.join(KEEP_ALL);
+        if !on {
+            let _ = fs::remove_file(mark);
+        } else if !mark.exists() {
+            let _ = fs::create_dir_all(dir).and_then(|()| fs::write(mark, ""));
+        }
+    }
+
+    /// Whether the folder says that every run is kept.
+    #[must_use]
+    pub fn keeps_all(&self) -> bool {
+        self.dir
+            .as_ref()
+            .is_some_and(|dir| dir.join(KEEP_ALL).exists())
+    }
+
+    /// The most runs kept.
+    const fn limit(&self) -> usize {
+        if self.keep_all { usize::MAX } else { MAX_RUNS }
+    }
+
+    /// The file of a run, if it has one.
+    #[must_use]
+    pub fn path_of(&self, id: RunId) -> Option<&Path> {
+        self.files.get(&id).map(|(path, _)| path.as_path())
+    }
+
+    /// Where a run that came from the server is written: a name no other run gets.
+    #[must_use]
+    pub fn synced_path(dir: &Path, info: &RunInfo) -> PathBuf {
+        let base = base_name(info.start, info.utc_offset);
+        dir.join(format!("{base}-{}.json", hex(info.id.as_u128())))
+    }
+
+    /// Lists a run whose file another thread wrote ([`Self::synced_path`]).
+    pub fn adopt(&mut self, info: &RunInfo, path: PathBuf) {
+        self.files.entry(info.id).or_insert((path, info.start));
+    }
+
+    /// Deletes a run for good. The one kept for undo stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// The file could not be removed; the run stays listed.
+    pub fn remove(&mut self, id: RunId) -> io::Result<()> {
+        self.forget_kept(id);
+        self.held.retain(|run| run.info.id != id);
+        let Some((path, start)) = self.files.remove(&id) else {
+            return Ok(());
+        };
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                self.files.insert(id, (path, start));
+                Err(e)
+            }
+            _ => Ok(()),
         }
     }
 
@@ -624,8 +696,8 @@ impl Runs {
             }
         }
         list.sort_by_key(|r| std::cmp::Reverse((r.start, r.id)));
-        report.over_limit = list.len().saturating_sub(MAX_RUNS);
-        list.truncate(MAX_RUNS);
+        report.over_limit = list.len().saturating_sub(self.limit());
+        list.truncate(self.limit());
         (list, report)
     }
 
@@ -746,7 +818,8 @@ impl Runs {
 
     /// Deletes the oldest run files beyond [`MAX_RUNS`].
     fn trim(&mut self) {
-        if self.files.len() <= MAX_RUNS {
+        let limit = self.limit();
+        if self.files.len() <= limit {
             return;
         }
         let mut all: Vec<(UnixMillis, RunId)> = self
@@ -755,7 +828,7 @@ impl Runs {
             .map(|(id, (_, start))| (*start, *id))
             .collect();
         all.sort();
-        let excess = all.len() - MAX_RUNS;
+        let excess = all.len() - limit;
         for (_, id) in all.into_iter().take(excess) {
             if let Some((path, _)) = self.files.remove(&id) {
                 let _ = fs::remove_file(path);
@@ -980,7 +1053,7 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default();
-        names.retain(|name| name != LOCK);
+        names.retain(|name| name != LOCK && name != KEEP_ALL);
         names.sort();
         names
     }
@@ -1258,6 +1331,171 @@ mod tests {
             list.iter().all(|r| r.id.as_u128() != 77_777),
             "oldest not listed"
         );
+    }
+
+    #[test]
+    fn with_keep_all_one_more_than_the_limit_stays_until_it_is_off() {
+        let (dir, mut runs) = store();
+        runs.keep_all(true);
+        for n in 0..=MAX_RUNS {
+            runs.save(&run(n as u128, n as u64, 1)).expect("saved");
+        }
+        assert_eq!(files(&dir).len(), MAX_RUNS + 1);
+        let (list, report) = runs.load_index();
+        assert_eq!(list.len(), MAX_RUNS + 1);
+        assert_eq!(report.over_limit, 0);
+
+        // Off: the oldest is not listed, and goes with the next save.
+        runs.keep_all(false);
+        let (list, report) = runs.load_index();
+        assert_eq!(list.len(), MAX_RUNS);
+        assert_eq!(report.over_limit, 1);
+        assert_eq!(files(&dir).len(), MAX_RUNS + 1);
+        runs.save(&run(9999, 99_999, 1)).expect("saved");
+        assert_eq!(files(&dir).len(), MAX_RUNS);
+        assert!(!runs.contains(RunId::from_u128(0)));
+        assert!(!runs.contains(RunId::from_u128(1)));
+        assert!(runs.contains(RunId::from_u128(2)));
+    }
+
+    /// Writes a run as the sync does, without listing it.
+    fn write_synced(dir: &Path, run: &StoredRun) -> PathBuf {
+        let path = Runs::synced_path(dir, &run.info);
+        write_atomic(&path, to_text(run).expect("text")).expect("written");
+        path
+    }
+
+    #[test]
+    fn a_synced_run_has_a_name_of_its_own_in_the_folder() {
+        let (dir, _) = store();
+        for (n, name) in [
+            (
+                0,
+                "run-20261209-073015-00000000000000000000000000000000.json",
+            ),
+            (
+                u128::MAX,
+                "run-20261209-073015-ffffffffffffffffffffffffffffffff.json",
+            ),
+        ] {
+            let mut info = run(n, 0, 1).info;
+            // What another device wrote has no part in the name.
+            info.name = "../../outside".to_owned();
+            assert_eq!(Runs::synced_path(&dir, &info), dir.join(name));
+        }
+    }
+
+    #[test]
+    fn that_all_are_kept_is_remembered_in_the_folder() {
+        let (dir, mut runs) = store();
+        assert!(!runs.keeps_all());
+        runs.keep_all(true);
+        assert!(Runs::new(Some(dir.clone())).keeps_all());
+        assert!(Runs::new(Some(dir.clone())).load_index().0.is_empty());
+        runs.keep_all(false);
+        assert!(!Runs::new(Some(dir)).keeps_all());
+        assert!(!Runs::new(None).keeps_all());
+    }
+
+    #[test]
+    fn an_id_that_is_no_number_never_becomes_a_file_name() {
+        use crate::sync::records::run_id;
+        use fennecpace_sync::protocol::{Key, kind};
+        for bad in [
+            String::new(),
+            "..".to_owned(),
+            "/".to_owned(),
+            format!("../{}", "0".repeat(29)),
+            format!("/{}", "0".repeat(31)),
+            format!("+{}", "0".repeat(31)),
+        ] {
+            assert_eq!(run_id(&Key::new(kind::RUN, bad.as_str())), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_adopted_run_is_listed_and_read() {
+        let (dir, mut runs) = store();
+        let synced = run(1, 0, 2);
+        let path = write_synced(&dir, &synced);
+        assert!(!runs.contains(synced.info.id));
+        runs.adopt(&synced.info, path.clone());
+        assert_eq!(runs.path_of(synced.info.id), Some(path.as_path()));
+        assert_eq!(runs.ids(), [synced.info.id]);
+        assert_eq!(runs.load_run(synced.info.id), Some(synced));
+    }
+
+    #[test]
+    fn adopting_a_run_that_has_a_file_keeps_that_file() {
+        let (dir, mut runs) = store();
+        let own = run(1, 0, 2);
+        runs.save(&own).expect("saved");
+        let path = write_synced(&dir, &own);
+        runs.adopt(&own.info, path);
+        assert_eq!(
+            runs.path_of(own.info.id),
+            Some(dir.join("run-20261209-073015.json").as_path())
+        );
+        assert_eq!(runs.len(), 1);
+    }
+
+    #[test]
+    fn adopting_a_run_whose_file_is_missing_reads_nothing() {
+        let (dir, mut runs) = store();
+        let lost = run(1, 0, 2);
+        runs.adopt(&lost.info, Runs::synced_path(&dir, &lost.info));
+        assert!(runs.contains(lost.info.id));
+        assert_eq!(runs.load_run(lost.info.id), None);
+    }
+
+    #[test]
+    fn remove_takes_the_file_and_a_missing_one_is_no_error() {
+        let (dir, mut runs) = store();
+        let id = RunId::from_u128(1);
+        runs.save(&run(1, 0, 2)).expect("saved");
+        runs.remove(id).expect("removed");
+        assert!(!runs.contains(id));
+        assert!(files(&dir).is_empty(), "no copy for an undo");
+        runs.remove(id).expect("not listed any more");
+
+        let lost = run(2, 0, 2);
+        runs.adopt(&lost.info, Runs::synced_path(&dir, &lost.info));
+        runs.remove(lost.info.id).expect("no file");
+        assert!(!runs.contains(lost.info.id));
+    }
+
+    #[test]
+    fn a_run_whose_file_cannot_be_removed_stays_listed() {
+        let (dir, mut runs) = store();
+        let stuck = run(1, 0, 2);
+        // A folder is not removed as a file.
+        let path = Runs::synced_path(&dir, &stuck.info);
+        fs::create_dir_all(&path).expect("made");
+        runs.adopt(&stuck.info, path.clone());
+        assert!(runs.remove(stuck.info.id).is_err());
+        assert_eq!(runs.path_of(stuck.info.id), Some(path.as_path()));
+    }
+
+    #[test]
+    fn remove_leaves_the_run_kept_for_undo() {
+        let (_, mut runs) = store();
+        runs.save(&run(1, 0, 2)).expect("saved");
+        runs.save(&run(2, 60, 2)).expect("saved");
+        runs.delete(RunId::from_u128(1)).expect("deleted");
+        runs.remove(RunId::from_u128(2)).expect("removed");
+        runs.restore(RunId::from_u128(1)).expect("restored");
+        assert_eq!(runs.ids(), [RunId::from_u128(1)]);
+    }
+
+    #[test]
+    fn a_held_run_that_is_removed_is_not_saved_later() {
+        let (dir, mut runs) = blocked();
+        let lost = run(1, 0, 2);
+        assert!(runs.save_or_hold(&lost).is_err());
+        runs.remove(lost.info.id).expect("removed");
+        assert!(!runs.holds_unsaved());
+        fs::remove_file(&dir).expect("out of the way");
+        assert_eq!(runs.save_held(), 0);
     }
 
     #[test]

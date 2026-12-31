@@ -530,7 +530,17 @@ impl Rig {
                     .map(Box::new)
                     .ok_or_else(|| "nothing to apply".to_owned()),
             )],
-            Command::ForgetImport | Command::LoadTiles(_) => Vec::new(),
+            Command::ForgetImport
+            | Command::LoadTiles(_)
+            // The tests of the sync play its server themselves.
+            | Command::Sync(..)
+            | Command::StoreSyncedRuns(..)
+            | Command::AdoptRuns(_)
+            | Command::RemoveRun(_)
+            | Command::SaveSync(_)
+            | Command::KeepAllRuns(_)
+            | Command::ReloadRuns
+            | Command::OpenServerPage(_) => Vec::new(),
             // As the driver: the real unpacking and check of the set.
             Command::ReadCodes(packed) => {
                 use crate::transfer::payload::Unpacked;

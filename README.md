@@ -41,8 +41,11 @@ Service (FTMS).
 - **Cues:** beeps and optional voice prompts before a step changes.
 - **Heart rate** from a Bluetooth sensor or the treadmill, with zones.
 - **History** stored on your device, with FIT export for other running services.
-- **Your data stays yours:** no account. Export everything to one file, or move settings and workouts
-  to another device with QR codes. [Privacy policy](https://fennecpace.github.io/privacy/).
+- **Your data stays yours:** no account needed. Export everything to one file, or move settings and
+  workouts to another device with QR codes. [Privacy policy](https://fennecpace.github.io/privacy/).
+- **Sync, if you want it:** run a small server of your own, for example on a Raspberry Pi, and workouts,
+  settings and runs stay the same on all your devices. The app works fully without it.
+  [How to set it up](help/README.md#sync-with-your-own-server).
 
 ## Safety
 

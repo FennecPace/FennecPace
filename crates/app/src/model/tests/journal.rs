@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, sync_channel};
 
-use fennecpace_core::session::UnixMillis;
+use fennecpace_core::session::{RunId, UnixMillis};
 use fennecpace_scan::runlog::{
     IntentSource, LinkEvent, Record, RunEvent, RunKind, RunLogWriter, TxOp,
 };
@@ -86,6 +86,10 @@ fn comparable(rig: &Rig) -> View {
         if feature.key == "run-log" {
             feature.enabled = false;
         }
+    }
+    // Every run has a new random id.
+    for run in &mut view.history.runs {
+        run.id.clear();
     }
     view
 }
@@ -207,6 +211,18 @@ fn the_same_session_is_identical_with_the_log_off_on_and_failing() {
                     record_logs: true,
                     ..s.clone()
                 }),
+                // Every run has a new random id.
+                Command::SaveRun(run) => {
+                    let mut run = run.clone();
+                    run.info.id = RunId::from_u128(1);
+                    Command::SaveRun(run)
+                }
+                Command::KeepRun(run) => {
+                    let mut run = run.clone();
+                    run.info.id = RunId::from_u128(1);
+                    Command::KeepRun(run)
+                }
+                Command::ForgetKeptRun(_) => Command::ForgetKeptRun(RunId::from_u128(1)),
                 other => other.clone(),
             })
             .collect();

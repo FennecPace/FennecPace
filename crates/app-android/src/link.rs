@@ -3,6 +3,8 @@
 //! The phone's camera reads a QR code "Send to another device" shows on another device and the system
 //! opens its `fennecpace://data?...` link in this app (the activity's intent filter; an old
 //! `fennecpace://receive` link comes the same way and only gets a sentence).
+//! The links of a sync server, `fennecpace://sync?...` and `fennecpace://join?...`, take the
+//! same way.
 //! `MainActivity` hands the link's text here, on the UI thread of the activity: at a cold start
 //! that is before the controller exists, so the link waits here until [`attach`] gives it
 //! somewhere to go.

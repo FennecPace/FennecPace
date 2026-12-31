@@ -18,7 +18,7 @@ use crate::model::workout_share::ShareIntent;
 use crate::persist::runs;
 
 #[derive(Debug)]
-struct NoExport;
+pub(super) struct NoExport;
 
 impl ReportExporter for NoExport {
     fn export(&self, _: &str, _: &str) -> Result<String, String> {
@@ -27,7 +27,7 @@ impl ReportExporter for NoExport {
 }
 
 /// A run as another device's file holds it.
-const RUN: &str = r#"{"version":1,"id":"0000018c2b3a40000000000000000001",
+pub(super) const RUN: &str = r#"{"version":1,"id":"0000018c2b3a40000000000000000001",
 "start-ms":1796774400000,"utc-offset-s":3600,"end-ms":1796774403000,"kind":"free-run",
 "name":"Free run","simulated":false,
 "totals":{"elapsed-ms":3000,"moving-ms":3000,"paused-ms":0,"distance-m":9,

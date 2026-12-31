@@ -21,11 +21,11 @@
 
 import { Theme } from "../theme/tokens.slint";
 import { Format } from "../format.slint";
-import { EditorDraft, EditorField, LeavePrompt, EditorRow, EditorRowKind, StepEnd, StepKind, TargetMode, WorkoutSummary, MapTile, RouteView } from "../types.slint";
+import { EditorDraft, EditorField, LeavePrompt, EditorRow, EditorRowKind, StepEnd, StepKind, TargetMode, WorkoutSummary, MapTile, RouteView, SyncState } from "../types.slint";
 import {
-    Body, Button, ButtonKind, ButtonSize, CheckBox, Chip, IconName, ListRow, ListRowStyle, Mono, Overline,
+    Body, Button, ButtonKind, ButtonSize, CheckBox, Chip, CopySource, IconName, ListRow, ListRowStyle, Mono, Overline,
     PageHeader, Panel, SheetOverlay, ScrollColumn, SectionLabel, Sheet, Small, StatTile, TextField, Tone,
-    WorkoutProfile, EmptyState, SmallButton, IconButton, ListPane, SheetActions, ConfirmButton, DangerButton, RouteMap,
+    WorkoutProfile, EmptyState, SmallButton, IconButton, ListPane, SheetActions, ConfirmButton, DangerButton, RouteMap, SyncButton,
 } from "../components/kit.slint";
 import { Columns, EditorStatus, EditorText, PasteBox, RowMode, StepRows } from "workouts/editor-line.slint";
 
@@ -69,6 +69,10 @@ export component WorkoutsPage inherits Rectangle {
     in property <LeavePrompt> leave-prompt;
     in property <int> editor-closed;
 
+    // How the sync with the user's own server stands, for the button in the header of the phone
+    // (the desktop has it in the sidebar).
+    in property <SyncState> sync-state;
+    callback sync();
     callback select(int);
     callback new-workout();
     callback show-templates(bool);
@@ -127,7 +131,6 @@ export component WorkoutsPage inherits Rectangle {
     callback send-workouts();
 
     property <bool> paste-open;
-    property <bool> copied;
     // Line being edited (focus) and the line under the pointer on the chart.
     property <int> active-row: -1;
     property <int> hover-row: -1;
@@ -192,9 +195,7 @@ export component WorkoutsPage inherits Rectangle {
 
     function copy-shorthand() {
         root.flush();
-        copy-source.select-all();
         copy-source.copy();
-        root.copied = true;
     }
 
     function pick(i: int) {
@@ -262,25 +263,8 @@ export component WorkoutsPage inherits Rectangle {
         root.phone-editor = false;
     }
 
-    // Copy shorthand: a hidden read-only field selects and copies the text. Placed: an unplaced
-    // child gives the page its minimum width, and a text input's minimum is its text, so a long
-    // shorthand made the page (editor and list) wider than a phone.
-    copy-source := TextInput {
-        visible: false;
-        x: 0;
-        y: 0;
-        width: 0;
-        height: 0;
-        read-only: true;
+    copy-source := CopySource {
         text: root.shorthand;
-    }
-
-    Timer {
-        interval: 2s;
-        running: root.copied;
-        triggered => {
-            root.copied = false;
-        }
     }
 
     // Placed, so its minimum size stays inside: the sizes below read the page height.
@@ -303,6 +287,13 @@ export component WorkoutsPage inherits Rectangle {
 
             PageHeader {
                 title: "Workouts";
+
+                if root.compact && !root.selecting && root.sync-state != SyncState.off: SyncButton {
+                    state: root.sync-state;
+                    clicked => {
+                        root.sync();
+                    }
+                }
 
                 if !root.selecting: SmallButton {
                     text: "New";
@@ -837,7 +828,7 @@ export component WorkoutsPage inherits Rectangle {
                             // Same width, so "Copied" never moves Paste.
                             SmallButton {
                                 width: 12 * Theme.font-small;
-                                text: root.copied ? "Copied" : "Copy shorthand";
+                                text: copy-source.copied ? "Copied" : "Copy shorthand";
                                 enabled: root.shorthand != "";
                                 clicked => {
                                     root.copy-shorthand();
@@ -925,7 +916,7 @@ export component WorkoutsPage inherits Rectangle {
 
                         SmallButton {
                             width: 12 * Theme.font-small;
-                            text: root.copied ? "Copied" : "Copy shorthand";
+                            text: copy-source.copied ? "Copied" : "Copy shorthand";
                             enabled: root.shorthand != "";
                             clicked => {
                                 root.copy-shorthand();
@@ -1191,7 +1182,7 @@ export component WorkoutsPage inherits Rectangle {
 
                     Button {
                         fill: true;
-                        text: root.copied ? "Copied" : "Copy shorthand";
+                        text: copy-source.copied ? "Copied" : "Copy shorthand";
                         enabled: root.shorthand != "";
                         clicked => {
                             root.copy-shorthand();

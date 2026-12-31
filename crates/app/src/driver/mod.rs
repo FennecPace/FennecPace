@@ -28,6 +28,8 @@ mod link;
 mod sensor;
 pub(crate) mod share;
 #[cfg(test)]
+mod sync_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{HashMap, VecDeque};
@@ -114,6 +116,8 @@ enum Event {
     Voice(crate::model::voices::VoiceReport),
     /// A picture of the map was loaded, or not.
     Tile(crate::model::map::TileReport),
+    /// A report of the sync's threads.
+    Sync(crate::sync::Report),
 }
 
 struct LinkHandle {
@@ -175,6 +179,10 @@ struct Driver<P> {
     voices: Option<crate::voices::Voices>,
     /// The pictures of the map.
     tiles: Option<crate::map_tiles::MapTiles>,
+    /// The threads of the sync.
+    sync: crate::sync::worker::Worker,
+    /// The settings of the last save, if it failed.
+    settings_unsaved: Option<crate::model::settings::Settings>,
     /// Where the offset of local time comes from.
     zone: std::sync::Arc<dyn Zone>,
     /// The offset last handed to the model.
@@ -194,6 +202,9 @@ const NO_PICKER: &str = "This device has no place to import from.";
 
 /// How long the end of the driver waits for the adapter to stop scanning.
 const SCAN_END_WAIT: Duration = Duration::from_millis(500);
+
+/// How long the end of the driver waits for the state of the sync to be written.
+const SYNC_END_WAIT: Duration = Duration::from_secs(2);
 
 /// How long the driver waits before it tries again to save a run.
 const SAVE_AGAIN: Duration = if cfg!(test) {
@@ -307,6 +318,13 @@ pub fn run<P: FnMut(View)>(
         .build()?;
     let (events, event_rx) = mpsc::unbounded_channel();
     let (open_links, links_closed) = mpsc::channel(1);
+    let sync = {
+        let events = events.clone();
+        crate::sync::worker::Worker::new(move |report| {
+            // As elsewhere: only a driver that is shutting down stops listening.
+            let _ = events.send(Event::Sync(report));
+        })
+    };
     let driver = Driver {
         app,
         store,
@@ -340,6 +358,8 @@ pub fn run<P: FnMut(View)>(
         updates,
         voices,
         tiles,
+        sync,
+        settings_unsaved: None,
         zone: zone.unwrap_or_else(|| std::sync::Arc::new(crate::local_time::NoZone)),
         utc_offset: None,
         offset_checked_s: None,
@@ -493,6 +513,8 @@ impl<P: FnMut(View)> Driver<P> {
                 close_unwanted(transport, self.open_links.clone());
             }
         }
+        // What the sync remembers is written on a thread of its own: its last write ends first.
+        self.sync.flush(SYNC_END_WAIT);
         // Last of all: the log file is finished, with a bounded wait for its writer.
         self.tap.close(self.log_ms());
         self.store
@@ -678,6 +700,14 @@ impl<P: FnMut(View)> Driver<P> {
             Event::Update(report) => self.queue.push_back(Input::Update(report)),
             Event::Voice(report) => self.queue.push_back(Input::Voice(report)),
             Event::Tile(report) => self.queue.push_back(Input::Tile(report)),
+            Event::Sync(mut report) => {
+                if let crate::sync::Report::Stored(_, Ok(runs)) = &mut report {
+                    for (info, _) in runs {
+                        fill_offsets(std::slice::from_mut(info), self.zone.as_ref());
+                    }
+                }
+                self.queue.push_back(Input::Sync(report));
+            }
         }
     }
 
@@ -818,9 +848,11 @@ impl<P: FnMut(View)> Driver<P> {
                 }
             }
             Command::SaveSettings(settings) => {
-                if let Err(error) = self.store.save(&settings) {
-                    self.not_stored("Settings not saved", &error);
+                let result = self.store.save(&settings);
+                if let Err(error) = &result {
+                    self.not_stored("Settings not saved", error);
                 }
+                self.settings_unsaved = result.err().map(|_| settings);
             }
             Command::SaveAgreement(settings) => {
                 let result = self.store.save(&settings);
@@ -874,6 +906,62 @@ impl<P: FnMut(View)> Driver<P> {
                 }
             }
             Command::ForgetDeletedRun => self.store.runs().forget_deleted(),
+            Command::Sync(number, mut request) => {
+                if let crate::sync::ServerRequest::Write(_, _, items) = &mut request {
+                    for item in items {
+                        if let crate::sync::Content::Run(id) = item.content
+                            && let Some(path) = self.store.runs().path_of(id)
+                        {
+                            item.content = crate::sync::Content::File(path.to_owned());
+                        }
+                    }
+                }
+                self.sync.ask(number, request);
+            }
+            Command::StoreSyncedRuns(number, runs) => match self.store.runs().dir() {
+                Some(dir) => self.sync.store(number, dir.to_owned(), runs),
+                None => self
+                    .queue
+                    .push_back(Input::Sync(crate::sync::Report::Stored(
+                        number,
+                        Err("there is no folder for them".to_owned()),
+                    ))),
+            },
+            Command::AdoptRuns(runs) => {
+                for (info, path) in runs {
+                    self.store.runs().adopt(&info, path);
+                }
+            }
+            Command::RemoveRun(id) => {
+                if let Err(error) = self.store.runs().remove(id) {
+                    self.run_store_failed("Run not deleted", &error);
+                }
+            }
+            Command::SaveSync(file) => {
+                // Never ahead of the settings: at the next start the old ones would look like a
+                // new change made here, and go to every device.
+                if let Some(settings) = self.settings_unsaved.take()
+                    && self.store.save(&settings).is_err()
+                {
+                    self.settings_unsaved = Some(settings);
+                    return;
+                }
+                if let Some(path) = self.store.sync_path() {
+                    self.sync.save(path, file);
+                }
+            }
+            Command::KeepAllRuns(on) => {
+                self.store.runs().keep_all(on);
+            }
+            Command::ReloadRuns => {
+                let runs = self.load_runs();
+                self.queue.push_back(Input::RunsLoaded(runs));
+            }
+            Command::OpenServerPage(url) => {
+                if let Some(updates) = &self.updates {
+                    updates.open_server(url, update_report(&self.events));
+                }
+            }
             Command::DeleteAllRuns => {
                 if let Err(error) = self.store.runs().delete_all() {
                     self.run_store_failed("Not every run was deleted", &error);

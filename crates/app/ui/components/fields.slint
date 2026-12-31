@@ -15,6 +15,9 @@ import { ScrollThumb } from "page.slint";
 //   invalid    red border (the error text goes next to the field, not inside).
 //   enabled, mono (monospace, for raw values), align (text alignment)
 //   size       ButtonSize.small (default: tables, inline) or .regular.
+//   password   dots in place of the letters, and a button "Show" / "Hide" in a fixed slot at the
+//              right end, reached with Tab after the text. A new field starts hidden. While
+//              hidden the text is not told to assistive technology either.
 //   text (out) current text; has-focus (out)
 //   edited(text) on every keystroke; committed(text) on Enter or focus loss.
 //
@@ -25,6 +28,7 @@ export component TextField inherits Rectangle {
     in property <bool> invalid;
     in property <bool> enabled: true;
     in property <bool> mono;
+    in property <bool> password;
     in property <string> label;
     in property <TextHorizontalAlignment> align: TextHorizontalAlignment.left;
     in property <ButtonSize> size: ButtonSize.small;
@@ -34,6 +38,9 @@ export component TextField inherits Rectangle {
     callback edited(string);
 
     property <length> font-size: root.size == ButtonSize.small ? Theme.font-small : Theme.font-body;
+    // The user asked to see the password.
+    property <bool> revealed;
+    property <bool> hidden: root.password && !root.revealed;
 
     min-height: ButtonMetrics.height(root.size);
     preferred-height: self.min-height;
@@ -74,12 +81,13 @@ export component TextField inherits Rectangle {
 
     HorizontalLayout {
         padding-left: Theme.space-sm;
-        padding-right: Theme.space-sm;
+        padding-right: root.password ? (ButtonMetrics.height(root.size) - ButtonMetrics.height(ButtonSize.small)) / 2 : Theme.space-sm;
 
         input := TextInput {
             min-width: 0;
             text: root.value;
             enabled: root.enabled;
+            input-type: root.hidden ? InputType.password : InputType.text;
             vertical-alignment: center;
             horizontal-alignment: root.align;
             font-family: root.mono ? Theme.font-mono : "";
@@ -88,6 +96,7 @@ export component TextField inherits Rectangle {
             selection-background-color: Theme.primary;
             selection-foreground-color: Theme.on-primary;
             accessible-label: root.label;
+            accessible-value: root.hidden ? "" : self.text;
             edited => {
                 root.edited(self.text);
             }
@@ -97,6 +106,23 @@ export component TextField inherits Rectangle {
             changed has-focus => {
                 if (!self.has-focus && self.text != root.value) {
                     root.committed(self.text);
+                }
+            }
+        }
+
+        // One width for both words, so the text keeps its room.
+        if root.password: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+
+            Button {
+                width: 68px * Theme.zoom;
+                size: ButtonSize.small;
+                enabled: root.enabled;
+                text: root.revealed ? "Hide" : "Show";
+                label: root.revealed ? "Hide password" : "Show password";
+                clicked => {
+                    root.revealed = !root.revealed;
                 }
             }
         }
@@ -405,6 +431,43 @@ export component Choice {
                     content-y: flick.content-y;
                 }
             }
+        }
+    }
+}
+
+// Puts a text on the clipboard: a hidden read-only field selects and copies it. `copied` is true
+// for a moment after it, for the button ("Copied"). It has no size, so a long text never widens
+// the page.
+export component CopySource inherits Rectangle {
+    in property <string> text;
+    out property <bool> copied;
+
+    public function copy() {
+        input.select-all();
+        input.copy();
+        root.copied = true;
+    }
+
+    visible: false;
+    x: 0;
+    y: 0;
+    width: 0;
+    height: 0;
+
+    input := TextInput {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+        read-only: true;
+        text: root.text;
+    }
+
+    Timer {
+        interval: 2s;
+        running: root.copied;
+        triggered => {
+            root.copied = false;
         }
     }
 }

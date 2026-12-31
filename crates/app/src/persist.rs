@@ -39,6 +39,7 @@ use crate::model::settings::Settings;
 pub mod devices;
 pub mod merge;
 pub mod runs;
+pub mod sync;
 pub mod workouts;
 
 /// Overrides the settings directory, for example `FENNECPACE_CONFIG_DIR=/tmp/fennecpace`.
@@ -297,6 +298,14 @@ impl Store {
         &mut self.runs
     }
 
+    /// The file of the sync: [`sync::FILE_NAME`] in the settings file's directory.
+    #[must_use]
+    pub fn sync_path(&self) -> Option<PathBuf> {
+        self.path
+            .as_ref()
+            .map(|p| p.with_file_name(sync::FILE_NAME))
+    }
+
     /// The devices file: [`devices::FILE_NAME`] in the settings file's directory.
     #[must_use]
     pub fn devices_path(&self) -> Option<PathBuf> {
@@ -435,11 +444,28 @@ fn move_aside(path: &Path) -> Option<PathBuf> {
 ///
 /// Any I/O error; the old file is then left as it was, and no `.tmp` file.
 pub(crate) fn write_atomic(path: &Path, content: impl AsRef<[u8]>) -> io::Result<()> {
+    write_then_rename(path, content.as_ref(), false)
+}
+
+/// As [`write_atomic`], for a file that holds a secret: nobody but the user can read it.
+///
+/// # Errors
+///
+/// As [`write_atomic`].
+fn write_private(path: &Path, content: impl AsRef<[u8]>) -> io::Result<()> {
+    write_then_rename(path, content.as_ref(), true)
+}
+
+fn write_then_rename(path: &Path, content: &[u8], private: bool) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
     let temp = path.with_file_name(format!("{}{TEMP}", file_name(path)));
-    write_synced(&temp, content.as_ref())
+    if private {
+        // One that is there keeps the mode it was made with.
+        let _ = fs::remove_file(&temp);
+    }
+    write_synced(&temp, content, private)
         .and_then(|()| fs::rename(&temp, path))
         .inspect_err(|_| {
             // Half a file on a full disk only takes the room the next save needs.
@@ -449,8 +475,17 @@ pub(crate) fn write_atomic(path: &Path, content: impl AsRef<[u8]>) -> io::Result
 
 /// Writes `content` to `path` and waits until it is on the disk: without that a power cut soon after
 /// the rename can leave an empty file under the new name.
-fn write_synced(path: &Path, content: &[u8]) -> io::Result<()> {
-    let mut file = fs::File::create(path)?;
+fn write_synced(path: &Path, content: &[u8], private: bool) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if private {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    // On Windows the folder is the user's own.
+    #[cfg(not(unix))]
+    let _ = private;
+    let mut file = options.open(path)?;
     file.write_all(content)?;
     file.sync_all()
 }

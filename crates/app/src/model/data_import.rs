@@ -76,6 +76,7 @@ impl App {
         self.follow_voice();
         self.set_check_updates(self.settings.check_updates);
         self.catalogue = Catalogue::new().with_saved(imported.workouts);
+        self.sync_recheck();
         self.sync_zones();
         self.save_workouts();
         if partial {

@@ -109,7 +109,13 @@ impl App {
                 c.rename(index, &name);
                 false
             }
-            UiIntent::DeleteWorkout(index) => c.delete(index),
+            UiIntent::DeleteWorkout(index) => {
+                let deleted = c.delete(index);
+                if let Some(id) = c.last_deleted().filter(|_| deleted) {
+                    self.note_deleted([crate::sync::records::workout_key(id)]);
+                }
+                deleted
+            }
             UiIntent::DismissUndo => {
                 c.dismiss_undo();
                 false

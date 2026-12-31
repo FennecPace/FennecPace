@@ -83,7 +83,7 @@ impl Client {
     pub fn new(policy: Policy, user_agent: String) -> Self {
         Self {
             policy,
-            agent: agent(user_agent),
+            agent: config(user_agent).into(),
         }
     }
 
@@ -196,13 +196,15 @@ impl Client {
     }
 }
 
+/// What every HTTPS client of the app has in common: no redirects by itself, certificates
+/// checked as browsers do.
 // rustls marks its ring provider deprecated (no post-quantum key exchange). It needs no C
 // build system, unlike the default provider, and plain TLS 1.3 / 1.2 is enough here.
 #[allow(
     deprecated,
     reason = "ring keeps the Windows and Android builds free of cmake and NASM"
 )]
-fn agent(user_agent: String) -> ureq::Agent {
+pub(crate) fn config(user_agent: String) -> ureq::config::Config {
     ureq::Agent::config_builder()
         .max_redirects(0)
         .http_status_as_error(false)
@@ -219,7 +221,6 @@ fn agent(user_agent: String) -> ureq::Agent {
                 .build(),
         )
         .build()
-        .into()
 }
 
 fn too_big_or_io(error: std::io::Error) -> HttpError {

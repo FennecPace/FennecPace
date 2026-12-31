@@ -1,0 +1,991 @@
+// Sync with the user's own server (see `DataSync` and `model::sync::screen`): one sheet,
+// `SyncSheet`, with a page for each step. The host places it in a `SheetOverlay`, passes it the
+// values of `DataSync` and asks `DataSync.confirm` over it.
+//
+// The sheet has one height for every page, less only where the window is smaller, and the
+// buttons that end a page stand at its foot. What a page has to say (an error, the status, a
+// question) stands in a slot that is there with and without it, so nothing moves; what does not
+// fit scrolls.
+//
+// What the user types lives here, not in the fields: it survives an error, the wait for the
+// server and a change of the way to connect. It goes when the sheet closes; the secrets go as
+// soon as the page to connect is left.
+
+import { Theme } from "../theme/tokens.slint";
+import { SyncError, SyncPage, SyncRow, SyncWay } from "../types.slint";
+import {
+    Banner, Body, Button, ButtonKind, ButtonSize, Caption, ConfirmButton, CopySource, EmptyState, Icon, IconName,
+    KeyValue, Lead, ListRow, ListRowStyle, ListView, Mono, Panel, QrCode, ScrollColumn, Segmented, Sheet, SheetActions,
+    Small, SmallButton, TextField,
+} from "../components/kit.slint";
+
+// A text that comes and goes in a place of its own, `lines` lines high.
+component TextSlot inherits Rectangle {
+    in property <string> text;
+    in property <int> lines: 1;
+    in property <color> ink: Theme.danger-text;
+
+    height: root.lines * 1.4 * Theme.font-small;
+    vertical-stretch: 0;
+
+    if root.text != "": Small {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.ink;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+}
+
+// A field with its name above it and a slot under it: the hint, or the problem with the field.
+//   lines           how many lines the slot has
+//   entered()       Enter
+//   seek(y, height) the field wants to be seen: it has a problem, or the phone's keyboard came up
+component FormField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <string> placeholder;
+    in property <string> hint;
+    in property <string> problem;
+    in property <int> lines: 1;
+    in property <bool> enabled: true;
+    in property <bool> password;
+    in property <bool> mono;
+    callback edited(string);
+    callback entered();
+    callback seek(/* y in the window */ length, /* height */ length);
+
+    spacing: Theme.space-xs;
+
+    property <bool> typing: field.has-focus && Theme.keyboard-top > 0px;
+    changed typing => {
+        if (root.typing) {
+            root.seek(root.absolute-position.y, root.height);
+        }
+    }
+    changed problem => {
+        if (root.problem != "") {
+            root.seek(root.absolute-position.y, root.height);
+        }
+    }
+
+    Caption {
+        text: root.label;
+        accessible-role: none;
+    }
+
+    field := TextField {
+        label: root.label;
+        value: root.value;
+        placeholder: root.placeholder;
+        enabled: root.enabled;
+        password: root.password;
+        mono: root.mono;
+        invalid: root.problem != "";
+        edited(text) => {
+            root.edited(text);
+        }
+        // The value follows every key, so this is Enter alone.
+        committed(text) => {
+            root.edited(text);
+            root.entered();
+        }
+    }
+
+    TextSlot {
+        lines: root.lines;
+        text: root.problem != "" ? root.problem : root.hint;
+        ink: root.problem != "" ? Theme.danger-text : Theme.text-muted;
+    }
+}
+
+component ConnectPage inherits VerticalLayout {
+    in property <bool> busy;
+    in property <SyncError> error;
+    in property <string> error-text;
+    in property <bool> digits-wanted;
+    in property <bool> scan-offered;
+    in-out property <SyncWay> way;
+    in-out property <string> address;
+    in-out property <string> code;
+    in-out property <string> link;
+    in-out property <string> name;
+    in-out property <string> password;
+    in-out property <string> digits;
+    callback submit();
+    callback scan();
+    callback close();
+
+    property <bool> account: root.way == SyncWay.password || root.way == SyncWay.invite;
+    // Most lines the problems of a field take.
+    property <int> long: Theme.small ? 4 : 2;
+    property <int> short: Theme.small ? 2 : 1;
+
+    pure function problem(field: SyncError) -> string {
+        root.error == field ? root.error-text : ""
+    }
+    function see(y: length, height: length) {
+        if (y < form.absolute-position.y || y + height > form.absolute-position.y + form.height) {
+            form.show(y);
+        }
+    }
+
+    spacing: Theme.gap;
+    vertical-stretch: 1;
+
+    form := ScrollColumn {
+        inner-spacing: Theme.space-sm;
+
+        Body {
+            text: "Keeps your workouts, settings and runs the same on all your devices, through a server of your own. Without it, everything stays on this device.";
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+
+        Segmented {
+            label: "How to connect";
+            size: ButtonSize.small;
+            // "New account" does not fit a quarter of a phone.
+            options: ["Code", "Link", "Sign in", Theme.small ? "New" : "New account"];
+            selected: root.way == SyncWay.code ? 0 : root.way == SyncWay.link ? 1 : root.way == SyncWay.password ? 2 : 3;
+            activated(i) => {
+                root.way = i == 0 ? SyncWay.code : i == 1 ? SyncWay.link : i == 2 ? SyncWay.password : SyncWay.invite;
+            }
+        }
+
+        if root.way == SyncWay.link: FormField {
+            label: "Link";
+            value: root.link;
+            placeholder: "fennecpace://sync?…";
+            hint: "The whole link of a connected device or of an invite.";
+            problem: root.problem(SyncError.link);
+            lines: root.long;
+            edited(text) => {
+                root.link = text;
+            }
+            entered => {
+                root.submit();
+            }
+            seek(y, height) => {
+                root.see(y, height);
+            }
+        }
+
+        if root.way != SyncWay.link: FormField {
+            label: "Server address";
+            value: root.address;
+            placeholder: "https://192.168.1.20:8443";
+            hint: "As it stands on a connected device under Sync, Add a device.";
+            problem: root.problem(SyncError.address);
+            lines: root.long;
+            edited(text) => {
+                root.address = text;
+            }
+            seek(y, height) => {
+                root.see(y, height);
+            }
+        }
+
+        if root.way == SyncWay.code || root.way == SyncWay.invite: FormField {
+            label: root.way == SyncWay.invite ? "Invite code" : "Code";
+            value: root.code;
+            mono: true;
+            hint: root.way == SyncWay.invite ? "From whoever runs the server." : "From a connected device: Sync, Add a device.";
+            problem: root.problem(SyncError.code);
+            lines: root.short;
+            edited(text) => {
+                root.code = text;
+            }
+            entered => {
+                if (root.way == SyncWay.code) {
+                    root.submit();
+                }
+            }
+            seek(y, height) => {
+                root.see(y, height);
+            }
+        }
+
+        if root.account: FormField {
+            label: "Account name";
+            value: root.name;
+            hint: root.way == SyncWay.invite ? "Up to 32 letters, digits, dots and dashes." : "";
+            problem: root.problem(SyncError.name);
+            lines: root.short;
+            edited(text) => {
+                root.name = text;
+            }
+            seek(y, height) => {
+                root.see(y, height);
+            }
+        }
+
+        if root.account: FormField {
+            label: "Password";
+            value: root.password;
+            password: true;
+            hint: root.way == SyncWay.invite ? "Long and hard to guess. The server says what is missing." : "";
+            problem: root.problem(SyncError.password);
+            lines: root.long;
+            edited(text) => {
+                root.password = text;
+            }
+            entered => {
+                root.submit();
+            }
+            seek(y, height) => {
+                root.see(y, height);
+            }
+        }
+
+        // Always there; it works once the server asks for it.
+        if root.way == SyncWay.password: FormField {
+            label: "Six digits";
+            value: root.digits;
+            mono: true;
+            enabled: root.digits-wanted;
+            hint: "Only for an account with an authenticator app.";
+            problem: root.problem(SyncError.digits);
+            lines: root.short;
+            edited(text) => {
+                root.digits = text;
+            }
+            entered => {
+                root.submit();
+            }
+            seek(y, height) => {
+                root.see(y, height);
+            }
+        }
+    }
+
+    TextSlot {
+        lines: root.short;
+        text: root.problem(SyncError.general);
+    }
+
+    if root.scan-offered: SmallButton {
+        text: "Scan the QR code";
+        fill: true;
+        enabled: !root.busy;
+        clicked => {
+            root.scan();
+        }
+    }
+
+    SheetActions {
+        cancel-text: "Close";
+        cancel-enabled: !root.busy;
+        // "Create account" does not fit half of a small phone.
+        confirm-text: root.busy ? "Connecting…" : root.way != SyncWay.invite ? "Connect" : Theme.small ? "Create" : "Create account";
+        confirm-enabled: !root.busy;
+        cancel => {
+            root.close();
+        }
+        confirm => {
+            root.submit();
+        }
+    }
+}
+
+component RecoveryPage inherits VerticalLayout {
+    in property <string> recovery;
+    callback done();
+
+    spacing: Theme.gap;
+    vertical-stretch: 1;
+
+    ScrollColumn {
+        inner-spacing: Theme.space-xl;
+
+        Body {
+            text: "Write this code down and keep it in a safe place. It is shown only once, and it is the only way back into your account if you lose your password.";
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+
+        Mono {
+            text: root.recovery;
+            font-size: Theme.font-title;
+            color: Theme.text;
+            horizontal-alignment: center;
+            wrap: char-wrap;
+            accessible-label: "Recovery code";
+            accessible-value: root.recovery;
+        }
+    }
+
+    SheetActions {
+        cancel-text: "I wrote it down";
+        keep-first: true;
+        cancel => {
+            root.done();
+        }
+    }
+}
+
+component OverviewPage inherits VerticalLayout {
+    in property <string> account;
+    in property <string> server;
+    in property <string> headline;
+    in property <string> status;
+    in property <bool> trouble;
+    // Everything here is on the server, and the other way round.
+    in property <bool> in-step;
+    in property <bool> signed-in;
+    in property <bool> syncing;
+    in property <[string]> question;
+    in property <bool> can-answer;
+    callback again();
+    callback now();
+    callback add-device();
+    callback show-devices();
+    callback show-trash();
+    callback open-page();
+    callback disconnect();
+    callback answer(bool, string);
+    callback close();
+
+    property <length> action: 128px * Theme.zoom;
+    property <color> ink: root.in-step ? Theme.connected : root.trouble ? Theme.warning-text : Theme.text;
+
+    spacing: Theme.gap;
+    vertical-stretch: 1;
+
+    ScrollColumn {
+        inner-spacing: Theme.gap;
+
+        Panel {
+            sunken: true;
+            // As far in as the text of the cards below.
+            inner-padding: Theme.space-lg;
+
+            ListRow {
+                title: root.account;
+                subtitle: root.server;
+                trailing-width: root.action;
+
+                if root.signed-in: SmallButton {
+                    width: root.action;
+                    text: "Sync now";
+                    enabled: !root.syncing;
+                    clicked => {
+                        root.now();
+                    }
+                }
+
+                if !root.signed-in: SmallButton {
+                    width: root.action;
+                    kind: ButtonKind.primary;
+                    text: "Connect again";
+                    clicked => {
+                        root.again();
+                    }
+                }
+            }
+
+            // The answer to "did it sync?".
+            VerticalLayout {
+                spacing: Theme.space-xs;
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    accessible-role: text;
+                    accessible-label: root.headline;
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        Icon {
+                            name: root.in-step ? IconName.check : root.trouble ? IconName.info : IconName.pending;
+                            color: root.ink;
+                        }
+                    }
+
+                    Lead {
+                        text: root.headline;
+                        color: root.ink;
+                        accessible-role: none;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+
+                // Room for two lines, so the usual texts move nothing; only a long problem
+                // takes more.
+                Small {
+                    min-height: max(self.preferred-height, 2.8 * Theme.font-small);
+                    text: root.status;
+                    color: root.trouble ? Theme.warning-text : Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        ListRow {
+            style: ListRowStyle.card;
+            title: "Add a device";
+            subtitle: "Shows a code that connects another device.";
+            subtitle-lines: 0;
+            clickable: true;
+            enabled: root.signed-in;
+            clicked => {
+                root.add-device();
+            }
+        }
+
+        ListRow {
+            style: ListRowStyle.card;
+            title: "Devices";
+            subtitle: "All devices of this account. Remove one you no longer use.";
+            subtitle-lines: 0;
+            clickable: true;
+            enabled: root.signed-in;
+            clicked => {
+                root.show-devices();
+            }
+        }
+
+        ListRow {
+            style: ListRowStyle.card;
+            title: "Recently deleted";
+            subtitle: "Bring a workout or a run back.";
+            subtitle-lines: 0;
+            clickable: true;
+            enabled: root.signed-in;
+            clicked => {
+                root.show-trash();
+            }
+        }
+
+        ListRow {
+            style: ListRowStyle.card;
+            title: "Server's web page";
+            subtitle: "Change your password, second factor and recovery code there. Opens in your browser.";
+            subtitle-lines: 0;
+            clickable: true;
+            clicked => {
+                root.open-page();
+            }
+        }
+
+        ListRow {
+            style: ListRowStyle.card;
+            title: "Disconnect this device";
+            subtitle: "Your data stays here and on the server.";
+            subtitle-lines: 0;
+
+            SmallButton {
+                width: root.action;
+                kind: ButtonKind.danger;
+                text: "Disconnect";
+                clicked => {
+                    root.disconnect();
+                }
+            }
+        }
+    }
+
+    // At the foot, so that it is seen at once and moves none of the rows above it.
+    if root.question.length > 0 && root.question[0] != "": Banner {
+        title: root.question[0];
+        text: root.question[1] + (root.can-answer ? "" : " Disconnect the treadmill to choose “" + root.question[2] + "”.");
+
+        VerticalLayout {
+            spacing: Theme.space-sm;
+
+            SmallButton {
+                text: root.question[2];
+                enabled: root.can-answer;
+                clicked => {
+                    root.answer(true, root.question[1]);
+                }
+            }
+
+            SmallButton {
+                text: root.question[3];
+                clicked => {
+                    root.answer(false, root.question[1]);
+                }
+            }
+        }
+    }
+
+    SheetActions {
+        cancel-text: "Close";
+        cancel => {
+            root.close();
+        }
+    }
+}
+
+component AddDevicePage inherits VerticalLayout {
+    in property <image> code;
+    in property <string> code-text;
+    in property <string> code-left;
+    in property <string> server;
+    in property <bool> busy;
+    in property <string> error-text;
+    callback renew();
+    callback back();
+
+    property <bool> there: root.code-text != "";
+    // Beside the text on a wide sheet, above it on a narrow one.
+    property <bool> beside: !Theme.small;
+    // As large as the window allows.
+    property <length> code-size: root.beside ? clamp(Theme.window-height - 340px * Theme.zoom, 200px, 280px * Theme.zoom)
+        : clamp(min(Theme.window-width - 80px, Theme.window-height - 440px), 180px, 280px);
+
+    spacing: Theme.gap;
+    vertical-stretch: 1;
+
+    ScrollColumn {
+        GridLayout {
+            spacing: root.beside ? Theme.space-xl : Theme.gap;
+
+            HorizontalLayout {
+                row: 0;
+                col: 0;
+                alignment: center;
+
+                VerticalLayout {
+                    alignment: start;
+
+                    QrCode {
+                        size: root.code-size;
+                        code: root.code;
+                        active: root.there;
+                        label: root.there ? "QR code that adds a device" : "No code";
+
+                        if !root.there: Small {
+                            width: parent.width - 2 * Theme.space-lg;
+                            text: root.busy ? "Making a code…" : root.error-text != "" ? "No code" : "The time of this code is over.";
+                            color: Theme.text-muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                row: root.beside ? 0 : 1;
+                col: root.beside ? 1 : 0;
+                spacing: Theme.space-sm;
+                horizontal-stretch: 1;
+                alignment: start;
+
+                Body {
+                    text: "On the other device open Settings, Data, Sync. Scan this code there, or type the address and the code.";
+                    wrap: word-wrap;
+                }
+
+                Caption {
+                    text: "Code";
+                }
+
+                // Room for two lines, with or without a code.
+                Rectangle {
+                    height: 2.8 * Theme.font-title;
+
+                    copy-source := CopySource {
+                        text: root.code-text;
+                    }
+
+                    Mono {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        text: root.there ? root.code-text : "";
+                        font-size: Theme.font-title;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                        accessible-label: "Code to type";
+                        accessible-value: root.code-text;
+                    }
+                }
+
+                SmallButton {
+                    text: copy-source.copied ? "Copied" : "Copy code";
+                    enabled: root.there;
+                    clicked => {
+                        copy-source.copy();
+                    }
+                }
+
+                KeyValue {
+                    key: "Time left";
+                    value: root.there ? root.code-left : "0:00";
+                }
+
+                Caption {
+                    text: "Server address";
+                }
+
+                Mono {
+                    text: root.server;
+                    color: Theme.text;
+                    wrap: char-wrap;
+                }
+            }
+        }
+    }
+
+    TextSlot {
+        lines: Theme.small ? 4 : 2;
+        text: root.error-text;
+    }
+
+    SheetActions {
+        cancel-text: "Back";
+        confirm-text: "New code";
+        confirm-enabled: !root.busy && !root.there;
+        cancel => {
+            root.back();
+        }
+        confirm => {
+            root.renew();
+        }
+    }
+}
+
+// A list the server gives, with one button on every row: the devices, or what was deleted.
+component RowsPage inherits VerticalLayout {
+    in property <[SyncRow]> rows;
+    in property <string> label;
+    in property <string> action;
+    in property <bool> loaded;
+    in property <bool> busy;
+    in property <string> error-text;
+    // What stands there when there is nothing; no title: the list is never empty.
+    in property <string> empty-title;
+    in property <string> empty-text;
+    callback chosen(int);
+    callback back();
+
+    spacing: Theme.gap;
+    vertical-stretch: 1;
+
+    Rectangle {
+        vertical-stretch: 1;
+        min-height: 0;
+
+        if !root.loaded: Body {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            text: root.error-text != "" ? root.error-text : "Loading…";
+            color: root.error-text != "" ? Theme.danger-text : Theme.text-secondary;
+            wrap: word-wrap;
+        }
+
+        if root.loaded && root.rows.length == 0 && root.empty-title != "": EmptyState {
+            width: parent.width;
+            height: parent.height;
+            icon: IconName.history;
+            title: root.empty-title;
+            text: root.empty-text;
+        }
+
+        if root.loaded && root.rows.length > 0: ListView {
+            width: parent.width;
+            height: parent.height;
+            accessible-label: root.label;
+
+            for row[i] in root.rows: ListRow {
+                height: Theme.row-height + Theme.space-xl;
+                title: row.title;
+                subtitle: row.note;
+                divider: i < root.rows.length - 1;
+
+                HorizontalLayout {
+                    // Beside the list's thumb.
+                    padding-right: Theme.space-sm;
+
+                    SmallButton {
+                        width: 112px * Theme.zoom;
+                        text: root.action;
+                        label: root.action + ": " + row.title;
+                        enabled: !root.busy;
+                        clicked => {
+                            root.chosen(i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    TextSlot {
+        lines: Theme.small ? 4 : 2;
+        text: root.loaded ? root.error-text : "";
+    }
+
+    SheetActions {
+        cancel-text: "Back";
+        cancel => {
+            root.back();
+        }
+    }
+}
+
+export component SyncSheet inherits Sheet {
+    in property <SyncPage> page;
+    in property <bool> busy;
+    in property <bool> syncing;
+    in property <bool> signed-in;
+    in property <bool> trouble;
+    in property <string> account;
+    in property <string> server;
+    // How the sync stands, in a few words, and more about it.
+    in property <string> headline;
+    in property <string> status;
+    in property <bool> in-step;
+    // Title, text, yes, no; empty: no question. Yes works while `can-answer`.
+    in property <[string]> question;
+    in property <bool> can-answer;
+    in property <SyncError> error;
+    in property <string> error-text;
+    in property <bool> digits-wanted;
+    in property <bool> scan-offered;
+    // Goes up when the two texts belong into the fields.
+    in property <int> filled;
+    in property <string> fill-address;
+    in property <string> fill-code;
+    in property <string> recovery;
+    in property <image> code;
+    in property <string> code-text;
+    in property <string> code-left;
+    in property <bool> loaded;
+    in property <[SyncRow]> devices;
+    in property <[SyncRow]> gone;
+
+    callback close();
+    callback back();
+    callback scan();
+    callback connect(/* way */ SyncWay, /* address */ string, /* code */ string, /* link */ string, /* name */ string, /* password */ string, /* digits */ string);
+    callback again();
+    callback now();
+    callback add-device();
+    callback show-devices();
+    callback remove-device(/* index */ int);
+    callback show-trash();
+    callback bring-back(/* index */ int);
+    callback disconnect();
+    callback answer(/* yes */ bool, /* text of the question */ string);
+    callback open-page();
+
+    // What the user typed. The address and the name serve every way that has them.
+    property <SyncWay> way: SyncWay.code;
+    property <string> typed-address;
+    property <string> typed-code;
+    property <string> typed-link;
+    property <string> typed-name;
+    property <string> typed-password;
+    property <string> typed-digits;
+
+    function fill() {
+        root.typed-address = root.fill-address;
+        root.typed-code = root.fill-code;
+        if (root.fill-code != "") {
+            root.way = SyncWay.invite;
+        }
+    }
+    function submit() {
+        if (!root.busy) {
+            root.connect(root.way, root.typed-address, root.typed-code, root.typed-link, root.typed-name, root.typed-password, root.typed-digits);
+        }
+    }
+    // The control that had the keyboard is gone: Tab starts from the top of the sheet again, and
+    // Escape is still heard.
+    function refocus() {
+        if (Theme.keyboard-nav) {
+            top.focus();
+        }
+    }
+
+    init => {
+        if (root.fill-address != "") {
+            root.fill();
+        }
+    }
+    changed filled => {
+        root.fill();
+    }
+    changed page => {
+        if (root.page != SyncPage.connect) {
+            root.typed-code = "";
+            root.typed-link = "";
+            root.typed-password = "";
+            root.typed-digits = "";
+        }
+        root.refocus();
+    }
+    // A row, or a question, was answered and its button went with it.
+    property <int> row-count: root.page == SyncPage.devices ? root.devices.length : root.page == SyncPage.trash ? root.gone.length : 0;
+    changed row-count => {
+        root.refocus();
+    }
+    property <bool> asking: root.question.length > 0 && root.question[0] != "";
+    changed asking => {
+        if (!root.asking && root.page == SyncPage.overview) {
+            root.refocus();
+        }
+    }
+
+    title: root.page == SyncPage.recovery ? "Your recovery code"
+        : root.page == SyncPage.add-device ? "Add a device"
+        : root.page == SyncPage.devices ? "Devices"
+        : root.page == SyncPage.trash ? "Recently deleted"
+        : "Sync";
+    // One height for every page; the overlay makes it less where the window has less.
+    preferred-height: (Theme.dense ? 720px : 800px) * Theme.zoom;
+
+    // The pages, each as large as what the title leaves.
+    Rectangle {
+        vertical-stretch: 1;
+        min-height: 0;
+
+        top := FocusScope {
+            width: 0px;
+            height: 0px;
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+        }
+
+        if root.page == SyncPage.connect: ConnectPage {
+            width: parent.width;
+            height: parent.height;
+            busy: root.busy;
+            error: root.error;
+            error-text: root.error-text;
+            digits-wanted: root.digits-wanted;
+            scan-offered: root.scan-offered;
+            way <=> root.way;
+            address <=> root.typed-address;
+            code <=> root.typed-code;
+            link <=> root.typed-link;
+            name <=> root.typed-name;
+            password <=> root.typed-password;
+            digits <=> root.typed-digits;
+            submit => {
+                root.submit();
+            }
+            scan => {
+                root.scan();
+            }
+            close => {
+                root.close();
+            }
+        }
+
+        if root.page == SyncPage.recovery: RecoveryPage {
+            width: parent.width;
+            height: parent.height;
+            recovery: root.recovery;
+            done => {
+                root.back();
+            }
+        }
+
+        if root.page == SyncPage.overview: OverviewPage {
+            width: parent.width;
+            height: parent.height;
+            account: root.account;
+            server: root.server;
+            headline: root.headline;
+            status: root.status;
+            trouble: root.trouble;
+            in-step: root.in-step;
+            signed-in: root.signed-in;
+            syncing: root.syncing;
+            question: root.question;
+            can-answer: root.can-answer;
+            again => {
+                root.again();
+            }
+            now => {
+                root.now();
+            }
+            add-device => {
+                root.add-device();
+            }
+            show-devices => {
+                root.show-devices();
+            }
+            show-trash => {
+                root.show-trash();
+            }
+            open-page => {
+                root.open-page();
+            }
+            disconnect => {
+                root.disconnect();
+            }
+            answer(yes, to) => {
+                root.answer(yes, to);
+            }
+            close => {
+                root.close();
+            }
+        }
+
+        if root.page == SyncPage.add-device: AddDevicePage {
+            width: parent.width;
+            height: parent.height;
+            code: root.code;
+            code-text: root.code-text;
+            code-left: root.code-left;
+            server: root.server;
+            busy: root.busy;
+            error-text: root.error-text;
+            renew => {
+                root.add-device();
+            }
+            back => {
+                root.back();
+            }
+        }
+
+        if root.page == SyncPage.devices: RowsPage {
+            width: parent.width;
+            height: parent.height;
+            rows: root.devices;
+            label: "Devices of this account";
+            action: "Remove";
+            loaded: root.loaded;
+            busy: root.busy;
+            error-text: root.error-text;
+            chosen(i) => {
+                root.remove-device(i);
+            }
+            back => {
+                root.back();
+            }
+        }
+
+        if root.page == SyncPage.trash: RowsPage {
+            width: parent.width;
+            height: parent.height;
+            rows: root.gone;
+            label: "Recently deleted";
+            action: "Bring back";
+            loaded: root.loaded;
+            busy: root.busy;
+            error-text: root.error-text;
+            empty-title: "Nothing was deleted lately.";
+            empty-text: "A workout or run you delete can be brought back from here.";
+            chosen(i) => {
+                root.bring-back(i);
+            }
+            back => {
+                root.back();
+            }
+        }
+    }
+}

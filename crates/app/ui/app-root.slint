@@ -24,9 +24,12 @@ import { YourData } from "globals.slint";
 import { PhoneTransfer } from "globals.slint";
 import { TransferReceive, TransferSend } from "types.slint";
 import { ReceiveSheet, SendChoiceSheet, SendToPhoneSheet } from "screens/phone-transfer.slint";
+import { DataSync } from "globals.slint";
+import { SyncPage, SyncState } from "types.slint";
+import { SyncSheet } from "screens/sync.slint";
 import { CameraScan } from "globals.slint";
 import { CameraScanSheet } from "screens/camera-scan.slint";
-import { FileChooser, SheetOverlay, InfoNote, InfoSheet } from "components/kit.slint";
+import { FileChooser, SheetOverlay, InfoNote, InfoSheet, QuestionSheet } from "components/kit.slint";
 import { Updates } from "globals.slint";
 import { SafetyNotice } from "globals.slint";
 import { SafetyNoticeOverlay } from "screens/safety-notice.slint";
@@ -211,6 +214,10 @@ export component AppRoot inherits Rectangle {
             PhoneTransfer.close-send();
             return true;
         }
+        if (root.sync-shown) {
+            root.sync-back();
+            return true;
+        }
         if (Nav.page == Page.history) {
             return root.history-back();
         }
@@ -221,6 +228,19 @@ export component AppRoot inherits Rectangle {
             return root.settings-back();
         }
         false
+    }
+
+    // Back and Escape in the Sync sheet: its question is answered with no, a page goes back to
+    // the first, and the first closes the sheet. The recovery code of a new account stays: it is
+    // shown only once, and only its own button ends that page.
+    function sync-back() {
+        if (root.sync-asking) {
+            DataSync.answer-confirm(false);
+        } else if (DataSync.page == SyncPage.add-device || DataSync.page == SyncPage.devices || DataSync.page == SyncPage.trash) {
+            DataSync.back();
+        } else if (DataSync.page != SyncPage.recovery) {
+            DataSync.close();
+        }
     }
 
     function history-back() -> bool {
@@ -496,6 +516,10 @@ export component AppRoot inherits Rectangle {
 
             if !root.phone: Sidebar {
                 rail: root.rail;
+                sync-state: root.sync-state;
+                sync => {
+                    root.sync-pressed();
+                }
                 sim-available: SimConsole.visible;
                 sim-open: root.sim-open;
                 toggle-sim => {
@@ -594,6 +618,10 @@ export component AppRoot inherits Rectangle {
 
                 if Nav.page == Page.workouts: WorkoutsPage {
                     compact: root.phone;
+                    sync-state: root.sync-state;
+                    sync => {
+                        root.sync-pressed();
+                    }
                     workouts: Workouts.workouts;
                     templates-shown: Workouts.templates-shown;
                     selected-index <=> Workouts.selected-index;
@@ -747,12 +775,17 @@ export component AppRoot inherits Rectangle {
 
                 if Nav.page == Page.history: HistoryPage {
                     compact: root.phone;
+                    sync-state: root.sync-state;
+                    sync => {
+                        root.sync-pressed();
+                    }
                     runs: History.runs;
                     selected-index <=> History.selected-index;
                     detail: History.detail;
                     hr-zones: Settings.hr-zones;
                     hr-zones-enabled: Settings.hr-zones-enabled;
                     confirm-all <=> History.confirm-all;
+                    synced: DataSync.connected;
                     select(i) => {
                         History.select(i);
                     }
@@ -991,6 +1024,13 @@ export component AppRoot inherits Rectangle {
                     }
                     scan-codes => {
                         PhoneTransfer.scan-codes();
+                    }
+                    sync-offered: DataSync.offered;
+                    sync-can-open: DataSync.can-open;
+                    sync-connected: DataSync.connected;
+                    sync-note: DataSync.row;
+                    open-sync => {
+                        DataSync.open();
                     }
                     set-units(u) => {
                         Settings.set-units(u);
@@ -1241,6 +1281,118 @@ export component AppRoot inherits Rectangle {
             close => {
                 PhoneTransfer.close-receive();
             }
+        }
+    }
+
+    // ---------------------------------------------------------------- sync
+
+    // Over whatever page is open, as the transfer's sheets, and under the scanner it opens.
+    // The button outside the sheet: with a problem it opens the sheet, which says what to do.
+    property <SyncState> sync-state: !DataSync.connected || !DataSync.can-open ? SyncState.off
+        : DataSync.trouble || !DataSync.signed-in ? SyncState.trouble
+        : DataSync.in-step ? SyncState.synced : SyncState.working;
+
+    function sync-pressed() {
+        if (root.sync-state == SyncState.trouble) {
+            DataSync.open();
+        } else {
+            DataSync.now();
+        }
+    }
+
+    property <bool> sync-shown: root.transfer-allowed && DataSync.page != SyncPage.closed;
+    property <bool> sync-asking: DataSync.confirm.length > 0 && DataSync.confirm[0] != "";
+
+    if root.sync-shown: SheetOverlay {
+        max-sheet-width: 640px * Theme.zoom;
+        covered: CameraScan.open || root.sync-asking;
+        escaped => {
+            root.sync-back();
+        }
+
+        sync-sheet := SyncSheet {
+            page: DataSync.page;
+            busy: DataSync.busy;
+            syncing: DataSync.syncing;
+            signed-in: DataSync.signed-in;
+            trouble: DataSync.trouble;
+            account: DataSync.account;
+            server: DataSync.server;
+            headline: DataSync.headline;
+            status: DataSync.status;
+            in-step: DataSync.in-step;
+            question: DataSync.question;
+            can-answer: DataSync.can-answer;
+            error: DataSync.error;
+            error-text: DataSync.error-text;
+            digits-wanted: DataSync.digits-wanted;
+            scan-offered: DataSync.scan-offered;
+            filled: DataSync.filled;
+            fill-address: DataSync.fill-address;
+            fill-code: DataSync.fill-code;
+            recovery: DataSync.recovery;
+            code: DataSync.code;
+            code-text: DataSync.code-text;
+            code-left: DataSync.code-left;
+            loaded: DataSync.loaded;
+            devices: DataSync.devices;
+            gone: DataSync.gone;
+            close => {
+                DataSync.close();
+            }
+            back => {
+                DataSync.back();
+            }
+            scan => {
+                DataSync.scan();
+            }
+            connect(way, address, code, link, name, password, digits) => {
+                DataSync.connect(way, address, code, link, name, password, digits);
+            }
+            again => {
+                DataSync.again();
+            }
+            now => {
+                DataSync.now();
+            }
+            add-device => {
+                DataSync.add-device();
+            }
+            show-devices => {
+                DataSync.show-devices();
+            }
+            remove-device(i) => {
+                DataSync.remove-device(i);
+            }
+            show-trash => {
+                DataSync.show-trash();
+            }
+            bring-back(i) => {
+                DataSync.bring-back(i);
+            }
+            disconnect => {
+                DataSync.disconnect();
+            }
+            answer(yes, to) => {
+                DataSync.answer(yes, to);
+            }
+            open-page => {
+                DataSync.open-page();
+            }
+        }
+    }
+
+    if root.sync-shown && root.sync-asking: QuestionSheet {
+        title: DataSync.confirm[0];
+        text: DataSync.confirm[1];
+        confirm-text: DataSync.confirm[2];
+        cancel-text: DataSync.confirm[3];
+        danger: DataSync.confirm-danger;
+        cancel => {
+            DataSync.answer-confirm(false);
+        }
+        confirm => {
+            DataSync.answer-confirm(true);
         }
     }
 

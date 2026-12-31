@@ -1442,6 +1442,7 @@ pub struct View {
     pub troubleshooting: TroubleshootingView,
     pub data: DataView,
     pub transfer: TransferView,
+    pub sync: SyncView,
     /// Workout files of the library (feature `workout-sharing`).
     pub share: WorkoutShareView,
     pub update: UpdateView,
@@ -1663,6 +1664,112 @@ pub enum TransferReceive {
     Reading,
     /// Nothing was received: `receive_message` says why.
     Failed,
+}
+
+/// The page the sheet "Sync" shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SyncPage {
+    /// The sheet is closed.
+    #[default]
+    Closed,
+    /// Connect the device.
+    Connect,
+    /// The recovery code of a new account.
+    Recovery,
+    /// The account and how the sync stands.
+    Overview,
+    /// A code that adds a device.
+    AddDevice,
+    /// The account's devices.
+    Devices,
+    /// What was deleted lately.
+    Trash,
+}
+
+/// What a problem on the sheet "Sync" belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SyncError {
+    /// There is none.
+    #[default]
+    None,
+    /// No single field.
+    General,
+    /// The server's address.
+    Address,
+    /// The code or the invite.
+    Code,
+    /// The pasted link.
+    Link,
+    /// The account's name.
+    Name,
+    /// The password.
+    Password,
+    /// The six digits.
+    Digits,
+}
+
+/// A row of the sheet "Sync": a device, or something deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SyncRow {
+    /// What it is.
+    pub title: String,
+    /// More about it.
+    pub note: String,
+}
+
+/// `Sync`: the row in Settings and its sheet.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "fields mirror the `Sync` global")]
+pub struct SyncView {
+    /// The row is shown.
+    pub offered: bool,
+    /// Its button works: this window does the sync.
+    pub can_open: bool,
+    pub connected: bool,
+    /// The server still knows the device.
+    pub signed_in: bool,
+    /// The row's note.
+    pub row: String,
+    /// Something needs the user (`status` says what).
+    pub trouble: bool,
+    pub page: SyncPage,
+    /// The sheet waits for the server.
+    pub busy: bool,
+    /// A sync is under way.
+    pub syncing: bool,
+    pub account: String,
+    pub server: String,
+    /// How the sync stands, in a few words.
+    pub headline: String,
+    /// More about it.
+    pub status: String,
+    /// Everything here is on the server, and the other way round.
+    pub in_step: bool,
+    /// A raised limit can be taken: no treadmill is connected.
+    pub can_answer: bool,
+    /// What the sync has to know: title, text, yes, no. Empty: nothing.
+    pub question: [String; 4],
+    /// What the sheet asks before it goes on, likewise.
+    pub confirm: [String; 4],
+    pub confirm_danger: bool,
+    pub error: SyncError,
+    pub error_text: String,
+    /// The six digits are asked for.
+    pub digits_wanted: bool,
+    pub scan_offered: bool,
+    /// Counts the times `fill_address` and `fill_code` go into the fields.
+    pub filled: i32,
+    pub fill_address: String,
+    pub fill_code: crate::sync::Secret,
+    pub recovery: crate::sync::Secret,
+    /// The code that adds a device: as a link for the QR code, to type, and its time left.
+    pub code_link: crate::transfer::link::LinkText,
+    pub code_text: crate::sync::Secret,
+    pub code_left: String,
+    /// The rows of the page are there.
+    pub loaded: bool,
+    pub devices: Vec<SyncRow>,
+    pub gone: Vec<SyncRow>,
 }
 
 /// `PhoneTransfer`: the two sheets of the device transfer and its two Settings rows.

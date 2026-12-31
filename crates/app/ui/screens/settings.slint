@@ -320,6 +320,13 @@ export component SettingsPage inherits Rectangle {
     callback send-to-phone();
     callback receive-data();
     callback scan-codes();
+    // Sync with the user's own server (see `DataSync`): its row, whether its button works, and
+    // its note.
+    in property <bool> sync-offered;
+    in property <bool> sync-can-open;
+    in property <bool> sync-connected;
+    in property <string> sync-note;
+    callback open-sync();
     // About: the running version and the update checker (see `Updates`).
     in property <string> app-version;
     in property <bool> update-enabled: true;
@@ -522,7 +529,12 @@ export component SettingsPage inherits Rectangle {
         { tab: 4, title: "Map pictures", sub: "Loads the map behind a route from OpenStreetMap, which then sees the area and your IP address." },
         // 45 Incline step, shown under "Max incline".
         { tab: 3, title: "Incline step", sub: "How far one press of plus or minus moves it." },
+        // 46 Sync, the first row of the Data tab. The row shows `sync-note`; the search reads the
+        // words people look for it by.
+        { tab: 4, title: "Sync", sub: "Server account devices backup cloud. Keep workouts, settings and runs the same." },
     ];
+    // As long as the longest note of the Sync row, so the row keeps its height.
+    property <string> sync-longest: "Not synced. The server has another certificate than the one this device knows. Nothing was sent. If you set the server up anew, connect the device again. Last synced Wed 30 Dec 2026, 14:05.";
     property <string> pin-sub: "Blocks Home and the recent apps. Android asks each time, and may lock the screen after the run (its settings: App pinning).";
     property <string> safety-sub: "What you agreed to before your first run.";
     property <string> send-sub: "Shows your settings and workouts as QR codes for another device to scan.";
@@ -542,7 +554,7 @@ export component SettingsPage inherits Rectangle {
     }
     // Whether row `i` exists on this platform and in this state.
     pure function present(i: int) -> bool {
-        i >= 38 ? true : i == 37 ? root.pin-app-supported : i >= 34 ? root.pace-zones-on : i == 7 ? !root.compact : i == 13 ? root.voices-shown : i == 17 || i == 18 ? root.hr : i == 26 ? root.data-import-available : i == 29 ? !root.from-store : i == 32 ? root.transfer-send : i == 33 ? root.transfer-receive : true
+        i == 46 ? root.sync-offered : i >= 38 ? true : i == 37 ? root.pin-app-supported : i >= 34 ? root.pace-zones-on : i == 7 ? !root.compact : i == 13 ? root.voices-shown : i == 17 || i == 18 ? root.hr : i == 26 ? root.data-import-available : i == 29 ? !root.from-store : i == 32 ? root.transfer-send : i == 33 ? root.transfer-receive : true
     }
     // Row `i` is on screen: in its open tab, or found by the search.
     pure function shown(i: int) -> bool {
@@ -585,7 +597,7 @@ export component SettingsPage inherits Rectangle {
     // A tab's panel: the open tab, or a group of results.
     pure function group(t: int) -> bool {
         t == 6 ? root.pace-zones-on && (root.searching ? root.found-between(34, 37) : root.tab == 6)
-            : root.searching ? root.found-in(t) || (t == 0 && (root.shown(37) || root.shown(42))) || (t == 1 && root.voice-found) || (t == 3 && (root.shown(38) || root.shown(45))) || (t == 4 && (root.shown(32) || root.shown(33) || root.shown(40) || root.shown(41) || root.shown(44))) || (t == 5 && (root.shown(39) || root.shown(43))) : root.tab == t
+            : root.searching ? root.found-in(t) || (t == 0 && (root.shown(37) || root.shown(42))) || (t == 1 && root.voice-found) || (t == 3 && (root.shown(38) || root.shown(45))) || (t == 4 && (root.shown(32) || root.shown(33) || root.shown(40) || root.shown(41) || root.shown(44) || root.shown(46))) || (t == 5 && (root.shown(39) || root.shown(43))) : root.tab == t
     }
     property <bool> experimental-group: root.has-experimental && (root.searching ? root.experimental-found : root.tab == 5);
     property <bool> developer-group: root.searching ? root.developer-found : root.tab == 5;
@@ -1535,6 +1547,23 @@ export component SettingsPage inherits Rectangle {
                     title: root.searching ? root.tab-names[4] : "";
                     inner-spacing: Theme.space-sm * Theme.zoom;
 
+                    if root.shown(46): sync-row := ListRow {
+                        title: root.rows[46].title;
+                        subtitle: root.sync-note;
+                        subtitle-lines: 0;
+                        subtitle-reserve: root.sync-longest;
+
+                        SmallButton {
+                            width: root.action;
+                            text: root.sync-connected ? "Open" : "Connect";
+                            label: root.sync-connected ? "Open sync" : "Connect to a sync server";
+                            enabled: root.sync-can-open;
+                            clicked => {
+                                root.open-sync();
+                            }
+                        }
+                    }
+
                     if root.shown(25): export-data := ListRow {
                         title: root.rows[25].title;
                         subtitle: root.rows[25].sub;
@@ -1963,7 +1992,7 @@ export component SettingsPage inherits Rectangle {
 
         Small {
             text: root.data-confirm-partial ? "Your settings (with the pace and heart-rate zones) and your workouts are replaced by these. Your runs and saved devices stay as they are. Your current settings file is kept as a backup."
-                : "Your settings and workouts are replaced by the file's. Saved devices are merged; the file's entry wins. Runs are added; runs you have stay, nothing is doubled, and beyond 500 runs the oldest go. Your current settings file is kept as a backup.";
+                : "Your settings and workouts are replaced by the file's. Saved devices are merged; the file's entry wins. Runs are added; runs you have stay, nothing is doubled\{root.sync-connected ? "" : ", and beyond 500 runs the oldest go"}. Your current settings file is kept as a backup.";
             color: Theme.text-secondary;
             wrap: word-wrap;
         }

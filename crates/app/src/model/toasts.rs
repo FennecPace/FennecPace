@@ -82,6 +82,8 @@ pub enum ToastKey {
     Startup(&'static str),
     /// A transfer link was refused: why nothing is received.
     Transfer,
+    /// The sync with a server needs the user, or a link to one was refused.
+    Sync,
     /// A workout file was exported or imported, or could not be.
     WorkoutFile,
     /// A run file was imported, or could not be.

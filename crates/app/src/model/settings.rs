@@ -211,8 +211,7 @@ pub struct Settings {
     /// around by value.
     pub pace_zones: Box<PaceZones>,
     /// `.zwo` workout files are exported and imported ([`crate::zwo`]). Off unless the user
-    /// switches it on. This, the race and the paces stay on this device: the transfer codes do not carry
-    /// them.
+    /// switches it on. The transfer codes do not carry this, the race and the paces; a sync does.
     pub zwo_workouts: bool,
     /// The map behind a route is loaded from OpenStreetMap, which then sees which area is shown
     /// ([`super::map`]). Off until the user asks for it; stays on this device, like the ones

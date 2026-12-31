@@ -9,7 +9,9 @@
 //! ```
 //!
 //! `FENNECPACE_PICTURES=route` takes only those of a route (half a minute). Their map is loaded
-//! from OpenStreetMap, as a user's would be.
+//! from OpenStreetMap, as a user's would be. `FENNECPACE_PICTURES=sync` takes only the pages of
+//! the Sync sheet, with invented data; the help page does not use them, so they are not taken
+//! with the others.
 //!
 //! The text is drawn in the system's sans-serif font; phones use Roboto.
 
@@ -26,8 +28,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use fennecpace::ui::{
-    AppWindow, Check, CheckStage, Connection, Device, DeviceKind, DeviceStatus, LinkState, Nav,
-    Notices, Page, Run, RunMode, SafetyNotice, Settings, SimConsole, Workouts,
+    AppWindow, Check, CheckStage, Connection, DataSync, Device, DeviceKind, DeviceStatus, History,
+    LinkState, Nav, Notices, Page, Run, RunMode, RunSummary, SafetyNotice, Settings, SimConsole,
+    SyncError, SyncPage, SyncRow, Workouts,
 };
 use fennecpace::{Options, attach, persist};
 use fennecpace_core::workout::model::{Workout, WorkoutId};
@@ -315,6 +318,118 @@ fn pictures_of_a_route(camera: &Camera) {
     run.invoke_finish_run();
 }
 
+/// A picture that looks like a QR code and holds nothing.
+fn pretend_code() -> slint::Image {
+    const SIDE: u32 = 41;
+    let mut pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(SIDE, SIDE);
+    for (at, pixel) in (0_u32..).zip(pixels.make_mut_slice()) {
+        let (x, y) = (at % SIDE, at / SIDE);
+        let inside = (4..SIDE - 4).contains(&x) && (4..SIDE - 4).contains(&y);
+        let dark = inside && (x * 7 + y * 11 + x * y) % 5 < 2;
+        *pixel = if dark {
+            slint::Rgb8Pixel::new(0, 0, 0)
+        } else {
+            slint::Rgb8Pixel::new(255, 255, 255)
+        };
+    }
+    slint::Image::from_rgb8(pixels)
+}
+
+/// The pages of the Sync sheet.
+fn pictures_of_sync(camera: &Camera) {
+    let app = &camera.app;
+    let sync = app.global::<DataSync>();
+    let row = |title: &str, note: &str| SyncRow {
+        title: title.into(),
+        note: note.into(),
+    };
+    app.global::<Nav>().set_page(Page::Settings);
+    app.global::<Settings>().set_page_tab(4);
+    sync.set_offered(true);
+    sync.set_can_open(true);
+    sync.set_scan_offered(true);
+    sync.set_fill_address("https://sync.example".into());
+    sync.set_page(SyncPage::Connect);
+    sync.set_error(SyncError::Address);
+    sync.set_error_text(
+        "The server does not answer. Is it on, and can this device reach it?".into(),
+    );
+    camera.take("sync-connect-desktop", DESKTOP);
+    camera.take("sync-connect", PHONE);
+
+    sync.set_error(SyncError::None);
+    sync.set_error_text("".into());
+    sync.set_recovery("ABCD EFGH JKLM NPQR STUV WXYZ 2".into());
+    sync.set_page(SyncPage::Recovery);
+    camera.take("sync-recovery-desktop", DESKTOP);
+
+    sync.set_connected(true);
+    sync.set_signed_in(true);
+    sync.set_account("alex".into());
+    sync.set_server("https://sync.example".into());
+    let status = "12 workouts, 34 runs and your settings. Last synced today, 09:41.";
+    sync.set_headline("Everything is synced".into());
+    sync.set_in_step(true);
+    sync.set_status(status.into());
+    sync.set_row(format!("Everything is synced. {status}").into());
+    sync.set_page(SyncPage::Overview);
+    camera.take("sync-overview-desktop", DESKTOP);
+    camera.take("sync-overview", PHONE);
+    sync.set_page(SyncPage::Closed);
+    app.global::<Nav>().set_page(Page::Workouts);
+    camera.take("sync-button-desktop", DESKTOP);
+    camera.take("sync-button-workouts", PHONE);
+    app.global::<Nav>().set_page(Page::History);
+    camera.take("sync-button-history", PHONE);
+    app.global::<History>()
+        .set_runs(ModelRc::new(VecModel::from(vec![RunSummary::default()])));
+    camera.take("sync-button-history-360", (360, 780, 2.0));
+    sync.set_trouble(true);
+    camera.take("sync-button-trouble-desktop", DESKTOP);
+    sync.set_trouble(false);
+    let question = [
+        "Raise the speed limit?",
+        "Another device raised it to 18.0 km/h. Here it is 16.0 km/h. What you choose applies to \
+         every device.",
+        "Raise to 18.0 km/h",
+        "Keep 16.0 km/h",
+    ];
+    sync.set_question(ModelRc::new(VecModel::from(
+        question.map(slint::SharedString::from).to_vec(),
+    )));
+    sync.set_can_answer(true);
+    sync.set_headline("Needs your answer".into());
+    sync.set_in_step(false);
+    sync.set_status("Last synced today, 09:41.".into());
+    sync.set_trouble(true);
+    camera.take("sync-question-desktop", DESKTOP);
+    camera.take("sync-question", PHONE);
+
+    sync.set_question(ModelRc::default());
+    sync.set_trouble(false);
+    sync.set_code(pretend_code());
+    sync.set_code_text("ABCD EFGH JKLM".into());
+    sync.set_code_left("9:41".into());
+    sync.set_page(SyncPage::AddDevice);
+    camera.take("sync-add-device-desktop", DESKTOP);
+
+    sync.set_loaded(true);
+    sync.set_devices(ModelRc::new(VecModel::from(vec![
+        row("Desk", "Linux, this device"),
+        row("Phone", "Android, last here today, 09:12"),
+    ])));
+    sync.set_page(SyncPage::Devices);
+    camera.take("sync-devices-desktop", DESKTOP);
+
+    sync.set_gone(ModelRc::new(VecModel::from(vec![
+        row("Hills", "Deleted today, 08:55"),
+        row("Run, Mon 28 Dec, 5.20 km", "Deleted Tue 29 Dec, 19:30"),
+    ])));
+    sync.set_page(SyncPage::Trash);
+    camera.take("sync-deleted-desktop", DESKTOP);
+    sync.set_page(SyncPage::Closed);
+}
+
 /// Stops the run and closes its summary.
 fn end_run(camera: &Camera) {
     camera.app.global::<Run>().invoke_stop();
@@ -340,7 +455,8 @@ fn pictures_of_the_help_page() {
         events: events.clone(),
     }))
     .expect("platform");
-    let only_route = std::env::var_os("FENNECPACE_PICTURES").is_some_and(|v| v == "route");
+    let only = |what: &str| std::env::var_os("FENNECPACE_PICTURES").is_some_and(|v| v == what);
+    let (only_route, only_sync) = (only("route"), only("sync"));
     let home = std::env::temp_dir().join(format!("fennecpace-pictures-{}", std::process::id()));
     if only_route {
         let route = fennecpace::gpx::parse(&park_loop(), "park").expect("a route");
@@ -396,6 +512,12 @@ fn pictures_of_the_help_page() {
         !w.global::<SafetyNotice>().get_shown()
     });
 
+    if only_sync {
+        pictures_of_sync(&camera);
+        controller.shut_down();
+        return;
+    }
+
     if only_route {
         connection.invoke_connect_simulator();
         camera.until("control of the treadmill", |w| {
@@ -412,7 +534,7 @@ fn pictures_of_the_help_page() {
     // Data is higher than the phone, so its last row, Export debug info, is in the picture.
     for (tab, name, height) in [
         (3, "settings-treadmill", PHONE.1),
-        (4, "settings-data", 1090),
+        (4, "settings-data", 1240),
     ] {
         app.global::<Settings>().set_page_tab(tab);
         camera.take(name, (PHONE.0, height, PHONE.2));
@@ -422,7 +544,7 @@ fn pictures_of_the_help_page() {
     app.global::<Settings>()
         .invoke_set_feature("run-log".into(), true);
     // Higher than the phone, so the row under Developer is in the picture.
-    camera.take("settings-session-log", (PHONE.0, 1040, PHONE.2));
+    camera.take("settings-session-log", (PHONE.0, 1120, PHONE.2));
     app.global::<Settings>()
         .invoke_set_feature("run-log".into(), false);
     app.global::<Settings>().set_developer_open(false);

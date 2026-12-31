@@ -1,0 +1,54 @@
+// "Sync now" outside the sheet, with how the sync stands. Shown only while a server is connected.
+
+import { Theme } from "../theme/tokens.slint";
+import { SyncState } from "../types.slint";
+import { Button, ButtonKind, ButtonSize } from "button.slint";
+import { IconName } from "icon.slint";
+import { Tone, ToneStyle } from "display.slint";
+
+// A round button with a dot; `wide`: a line with the state in words (the sidebar).
+//   state      in step, at work or in trouble
+//   size       of the line; the round one is always small
+export component SyncButton {
+    in property <SyncState> state;
+    in property <bool> wide;
+    in property <ButtonSize> size: ButtonSize.small;
+    callback clicked();
+
+    property <string> words: root.state == SyncState.trouble ? "Not synced"
+        : root.state == SyncState.synced ? "Synced" : "Syncing…";
+    property <Tone> tone: root.state == SyncState.trouble ? Tone.warning
+        : root.state == SyncState.synced ? Tone.ok : Tone.neutral;
+
+    vertical-stretch: 0;
+    horizontal-stretch: root.wide ? 1 : 0;
+
+    VerticalLayout {
+        alignment: center;
+
+        button := Button {
+            round: !root.wide;
+            kind: root.wide ? ButtonKind.ghost : ButtonKind.secondary;
+            size: root.wide ? root.size : ButtonSize.small;
+            align: TextHorizontalAlignment.left;
+            icon: IconName.sync;
+            text: root.wide ? root.words : "";
+            label: root.state == SyncState.trouble ? "Sync problem" : "Sync now";
+            description: root.words;
+            clicked => {
+                root.clicked();
+            }
+        }
+    }
+
+    Rectangle {
+        x: root.wide ? root.width - self.width - Theme.space-md : root.width - self.width;
+        y: root.wide ? (root.height - self.height) / 2 : (root.height + button.height) / 2 - self.height;
+        width: root.wide ? Theme.space-sm : Theme.space-md;
+        height: self.width;
+        border-radius: self.width / 2;
+        border-width: root.wide ? 0 : Theme.border-width-strong;
+        border-color: Theme.background;
+        background: ToneStyle.solid(root.tone);
+    }
+}

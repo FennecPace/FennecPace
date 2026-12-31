@@ -143,6 +143,7 @@ impl App {
             }
             if let Some(id) = self.history.delete(view::int(index)) {
                 self.out.push(Command::DeleteRun(id));
+                self.note_deleted([crate::sync::records::run_key(id)]);
                 self.history.dismiss_undo();
                 self.out.push(Command::ForgetDeletedRun);
             }

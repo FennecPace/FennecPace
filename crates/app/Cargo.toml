@@ -25,7 +25,12 @@ fennecpace-sim.workspace = true
 fennecpace-ble.workspace = true
 fennecpace-scan.workspace = true
 fennecpace-fit.workspace = true
+# Sync with the user's own server: protocol and merging; the digest of its certificate.
+fennecpace-sync.workspace = true
+sha2.workspace = true
 serde.workspace = true
+# New ids: random GUIDs.
+uuid = { workspace = true, features = ["v4"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 tokio = { workspace = true, features = ["rt", "time", "sync", "macros"] }
 cpal = { workspace = true, optional = true }
@@ -97,11 +102,14 @@ fennecpace-fit = { workspace = true, features = ["test-support"] }
 fennecpace-update = { workspace = true, features = ["test-support"] }
 # Test-only: the app against a replayed session log. Never a normal dependency.
 fennecpace-replay.workspace = true
+# Test-only: the sync against the real server, on this machine.
+fennecpace-server.workspace = true
+axum-server.workspace = true
 i-slint-backend-testing.workspace = true
 # Touch events of several fingers, for the Stop tests.
 i-slint-core.workspace = true
 # A paused clock: the 20 s listen of a check runs at once in tests.
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "net"] }
 # Reads the QR code of a transfer link back, as a phone's camera would.
 rqrr.workspace = true
 

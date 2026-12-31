@@ -27,6 +27,7 @@ import { Watch, WatchTone, VoiceMessage, MuteConfirm } from "types.slint";
 import { LicenceRow } from "types.slint";
 import { ConsoleAsk, DespiteRefusal } from "types.slint";
 import { TransferSend, TransferReceive } from "types.slint";
+import { SyncPage, SyncError, SyncWay, SyncRow } from "types.slint";
 import { PaceZoneRow, HrSuggestion, PaceAction } from "types.slint";
 import { ReplayView } from "types.slint";
 import { MapTile, RouteView } from "types.slint";
@@ -1054,6 +1055,79 @@ export global YourData {
     callback cancel-import();
     callback choose-import(/* index */ int);
     callback cancel-import-choice();
+}
+
+// Sync with the user's own server: the row in Settings, Data, and its sheet. What the user
+// types stays in the sheet's fields (an error keeps it) and reaches the model with `connect`.
+export global DataSync {
+    // The Settings row: shown; its button works (another window may do the sync); its note.
+    in property <bool> offered: false;
+    in property <bool> can-open: false;
+    in property <string> row: "";
+    // Something needs the user (`status` says what).
+    in property <bool> trouble: false;
+    in property <bool> connected: false;
+    // The server still knows this device; false while connected: "Connect again".
+    in property <bool> signed-in: false;
+    in property <SyncPage> page: SyncPage.closed;
+    // The sheet waits for the server; a sync is under way.
+    in property <bool> busy: false;
+    in property <bool> syncing: false;
+    in property <string> account: "";
+    in property <string> server: "";
+    // How the sync stands, in a few words ("Everything is synced"), and more about it.
+    in property <string> headline: "";
+    in property <string> status: "";
+    // Everything here is on the server, and the other way round.
+    in property <bool> in-step: false;
+    // What the sync has to know: title, text, yes, no; an empty title: nothing. A raised limit
+    // can only be taken (yes) while `can-answer`: no treadmill is connected.
+    in property <[string]> question: [];
+    in property <bool> can-answer: false;
+    // What the sheet asks before it goes on, likewise; over the sheet, on any page.
+    in property <[string]> confirm: [];
+    in property <bool> confirm-danger: false;
+    // A problem, and the field it stands at.
+    in property <SyncError> error: SyncError.none;
+    in property <string> error-text: "";
+    // The server asks for the six digits.
+    in property <bool> digits-wanted: false;
+    in property <bool> scan-offered: false;
+    // Goes up when `fill-address` and `fill-code` (from an invite link) belong into the fields.
+    in property <int> filled: 0;
+    in property <string> fill-address: "";
+    in property <string> fill-code: "";
+    // The recovery code of a new account.
+    in property <string> recovery: "";
+    // The code that adds a device: its QR code, the code to type, its time left.
+    in property <image> code;
+    in property <string> code-text: "";
+    in property <string> code-left: "";
+    // The rows of the page are there.
+    in property <bool> loaded: false;
+    in property <[SyncRow]> devices: [];
+    in property <[SyncRow]> gone: [];
+
+    callback open();
+    callback close();
+    // From a page back to the first (`connect` or `overview`); `close` closes the sheet.
+    callback back();
+    callback scan();
+    callback connect(/* way */ SyncWay, /* address */ string, /* code */ string, /* link */ string, /* name */ string, /* password */ string, /* digits */ string);
+    // The server signed the device out: connect it again.
+    callback again();
+    callback now();
+    callback add-device();
+    callback show-devices();
+    callback remove-device(/* index */ int);
+    callback show-trash();
+    callback bring-back(/* index */ int);
+    callback disconnect();
+    // With the text of the question (`question[1]`): another one may have come up meanwhile.
+    callback answer(/* yes */ bool, /* text */ string);
+    callback answer-confirm(/* yes */ bool);
+    // The server's web page: password, second factor, recovery code.
+    callback open-page();
 }
 
 // Device transfer (feature `phone-transfer`, stable: always on): the QR codes hold the settings

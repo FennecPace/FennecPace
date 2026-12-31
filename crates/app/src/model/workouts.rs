@@ -31,6 +31,8 @@ use fennecpace_core::workout::templates::{Template, library};
 use fennecpace_core::workout::zones::ZoneRef;
 
 use crate::ext::StrExt as _;
+use crate::ids::guid;
+use crate::persist::merge::copy_name;
 
 use super::editor::{self, MAX_EDITOR_STEPS};
 use super::fields::{self, MAX_NAME_CHARS};
@@ -48,8 +50,8 @@ pub const MAX_STEPS: usize = 1000;
 /// Speed grid used for previews while no machine is connected (0.1 km/h).
 pub const PREVIEW_INCREMENT: Speed = Speed::from_centi_kmh(10);
 
-/// Lowest id given to a saved workout. The templates use 1 to 5.
-pub const FIRST_SAVED_ID: u128 = 0x100;
+/// Behind the name of a workout that was changed on two devices: the older version.
+pub const OTHER_DEVICE: &str = " (other device)";
 
 /// Shown when a rename leaves no name.
 pub const NAME_REQUIRED: &str = "A workout needs a name.";
@@ -160,7 +162,6 @@ pub struct Catalogue {
     /// A refused field edit and the row it belongs to.
     edit_error: Option<(StepRef, String)>,
     deleted: Option<Deleted>,
-    next_id: u128,
     /// The workout being edited; `None` while the selection is as saved.
     draft: Option<Draft>,
     /// A leave waiting for the user's answer.
@@ -193,7 +194,6 @@ impl Catalogue {
             paste_error: String::new(),
             edit_error: None,
             deleted: None,
-            next_id: FIRST_SAVED_ID,
             draft: None,
             held: None,
             saving: None,
@@ -203,16 +203,9 @@ impl Catalogue {
     }
 
     /// The same list with these saved workouts in front of the templates; the first is
-    /// selected (nothing when there are none). New ids continue above the largest loaded one.
+    /// selected (nothing when there are none).
     #[must_use]
     pub fn with_saved(mut self, saved: Vec<Workout>) -> Self {
-        self.next_id = saved
-            .iter()
-            .map(|w| w.id.as_u128())
-            .max()
-            .map_or(FIRST_SAVED_ID, |max| {
-                max.saturating_add(1).max(FIRST_SAVED_ID)
-            });
         self.saved = saved;
         self.rekey();
         self.selected = 0;
@@ -411,6 +404,19 @@ impl Catalogue {
         self.writes_in_flight = self.writes_in_flight.saturating_add(1);
     }
 
+    /// Every write sent was confirmed.
+    #[must_use]
+    pub const fn written(&self) -> bool {
+        self.writes_in_flight == 0
+    }
+
+    /// Nothing is being written and no question is open: the list can be replaced
+    /// ([`Self::synced`]).
+    #[must_use]
+    pub const fn settled(&self) -> bool {
+        self.written() && self.saving.is_none() && self.held.is_none()
+    }
+
     /// Whether the store's next answer is about the save of the draft.
     #[must_use]
     pub fn answers_draft(&self) -> bool {
@@ -596,19 +602,6 @@ impl Catalogue {
         self.edit_error = None;
     }
 
-    fn fresh_id(&mut self) -> WorkoutId {
-        loop {
-            let candidate = self.next_id;
-            self.next_id = match self.next_id.checked_add(1) {
-                Some(next) => next,
-                None => FIRST_SAVED_ID,
-            };
-            if !self.saved.iter().any(|w| w.id.as_u128() == candidate) {
-                return WorkoutId::from_u128(candidate);
-            }
-        }
-    }
-
     /// `base` cut to [`MAX_NAME_CHARS`], or the first free `base #2`, `base #3`, ...: the rule
     /// of the import ([`free_name`]).
     fn unique_name(&self, base: &str) -> String {
@@ -623,7 +616,7 @@ impl Catalogue {
     /// resolved; an unchanged copy is replaced.
     fn add_new(&mut self, name: &str, blocks: Vec<Block>) {
         self.templates_shown = false;
-        let id = self.fresh_id();
+        let id = WorkoutId::from_u128(guid());
         let name = self.unique_name(name);
         let index = self.saved.len();
         self.draft = Some(Draft {
@@ -652,7 +645,7 @@ impl Catalogue {
         let had_selection = self.selected < self.len();
         let old = self.saved.len();
         for (name, blocks) in list {
-            let id = self.fresh_id();
+            let id = WorkoutId::from_u128(guid());
             self.saved.push(Workout { id, name, blocks });
         }
         self.rekey();
@@ -665,6 +658,96 @@ impl Catalogue {
             self.selected += added;
         }
         added
+    }
+
+    /// The workout of the last delete.
+    #[must_use]
+    pub fn last_deleted(&self) -> Option<WorkoutId> {
+        self.deleted.as_ref().map(|deleted| deleted.workout.id)
+    }
+
+    /// Replaces the saved workouts by `list`, what a sync made of them; `renamed`: ids that
+    /// became others. The selection stays on its workout. Unsaved changes stay too: of a
+    /// workout that is gone, as a new one; of one that was changed on another device, as a new
+    /// one under a name of its own ([`OTHER_DEVICE`]), so that neither version is lost. Not
+    /// while a save is written.
+    pub fn synced(&mut self, list: Vec<Workout>, renamed: &[(WorkoutId, WorkoutId)]) {
+        let now_called = |id: WorkoutId| {
+            renamed
+                .iter()
+                .find(|(from, _)| *from == id)
+                .map_or(id, |(_, to)| *to)
+        };
+        let old = std::mem::replace(&mut self.saved, list);
+        self.rekey();
+        let place = |saved: &[Workout], id| saved.iter().position(|w| w.id == id);
+        let selected_new = self.selected_is_new();
+        let selected_saved = old.get(self.selected).map(|w| now_called(w.id));
+        let first_template = old.len() + self.new_count();
+        let template = self.selected.checked_sub(first_template);
+        let had_selection = selected_saved.is_some() || selected_new || template.is_some();
+
+        if let Some(mut draft) = self.draft.take() {
+            if draft.new {
+                draft.index = self.saved.len();
+                self.draft = Some(draft);
+            } else {
+                let before = old.get(draft.index);
+                let dirty = before != Some(&draft.workout);
+                draft.workout.id = now_called(draft.workout.id);
+                let after = place(&self.saved, draft.workout.id);
+                let same = after
+                    .and_then(|at| self.saved.get(at))
+                    .zip(before)
+                    .is_some_and(|(after, before)| {
+                        after.name == before.name && after.blocks == before.blocks
+                    });
+                match after {
+                    Some(at) if same => {
+                        draft.index = at;
+                        draft.key = id_key(draft.workout.id);
+                        self.draft = dirty.then_some(draft);
+                    }
+                    _ if dirty => {
+                        draft.new = true;
+                        draft.index = self.saved.len();
+                        draft.workout.id = WorkoutId::from_u128(guid());
+                        draft.key = id_key(draft.workout.id);
+                        if after.is_some() {
+                            draft.workout.name = copy_name(&draft.workout.name, OTHER_DEVICE);
+                        }
+                        self.draft = Some(draft);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let new_draft = self.draft.as_ref().is_some_and(|d| d.new);
+        let last = self.saved.len().saturating_sub(1);
+        self.selected = match (selected_saved, template) {
+            // The workout with the unsaved changes was the one selected.
+            _ if new_draft && (selected_new || selected_saved.is_some()) => self.saved.len(),
+            (Some(id), _) => place(&self.saved, id).unwrap_or(self.selected.min(last)),
+            (None, Some(at)) if self.templates_shown => self.saved.len() + self.new_count() + at,
+            _ => 0,
+        };
+        if !had_selection {
+            self.selected = 0;
+        }
+        if self.draft.is_none() {
+            // What they were about is gone or as it was saved.
+            self.name_error.clear();
+            self.paste_error.clear();
+            self.save_error.clear();
+            self.edit_error = None;
+        }
+        if self
+            .deleted
+            .as_ref()
+            .is_some_and(|d| place(&self.saved, d.workout.id).is_some())
+        {
+            self.deleted = None;
+        }
     }
 
     /// A copy of any entry, selected and not saved: a saved workout as "<name> copy", a
@@ -1517,7 +1600,7 @@ mod tests {
 
     fn workout(blocks: Vec<Block>) -> Workout {
         Workout {
-            id: WorkoutId::from_u128(FIRST_SAVED_ID),
+            id: WorkoutId::from_u128(0x100),
             name: "Test".to_owned(),
             blocks,
         }
@@ -1994,5 +2077,115 @@ mod tests {
         assert_eq!(over.over_text, "Speed over limit");
         assert_eq!((over.peak_speed, over.peak_incline), (1300, 20));
         assert!(!summary(entry, &caps(1300), PREVIEW_INCREMENT).over_cap);
+    }
+
+    /// A saved workout with one step.
+    fn named(id: u128, name: &str) -> Workout {
+        Workout {
+            id: WorkoutId::from_u128(id),
+            name: name.to_owned(),
+            blocks: vec![Block::Step(step(StepKind::Work, secs(60), 1000, None))],
+        }
+    }
+
+    /// A list of these saved workouts with the one at `selected` selected.
+    fn catalogue(saved: Vec<Workout>, selected: i32) -> Catalogue {
+        let mut list = Catalogue::new().with_saved(saved);
+        list.select(selected);
+        list
+    }
+
+    fn shown_name(list: &Catalogue) -> Option<&str> {
+        list.shown().map(|w| w.name.as_str())
+    }
+
+    #[test]
+    fn a_sync_that_empties_the_list_selects_nothing() {
+        let mut list = catalogue(vec![named(1, "A"), named(2, "B")], 1);
+        list.synced(Vec::new(), &[]);
+        assert!(list.is_empty());
+        assert_eq!((list.selected_index(), shown_name(&list)), (0, None));
+        // And the first that comes into an empty list is selected.
+        list.synced(vec![named(3, "C")], &[]);
+        assert_eq!(shown_name(&list), Some("C"));
+    }
+
+    #[test]
+    fn the_selection_follows_its_workout_through_a_sync() {
+        let mut list = catalogue(vec![named(1, "A"), named(2, "B")], 0);
+        list.synced(vec![named(3, "C"), named(2, "B"), named(1, "A")], &[]);
+        assert_eq!(list.selected_index(), 2);
+        // Under another id.
+        let renamed = [(WorkoutId::from_u128(1), WorkoutId::from_u128(9))];
+        list.synced(vec![named(3, "C"), named(9, "A"), named(2, "B")], &renamed);
+        assert_eq!(list.selected_index(), 1);
+        assert_eq!(
+            list.selected().map(|e| e.key.to_owned()),
+            Some(id_key(WorkoutId::from_u128(9)))
+        );
+    }
+
+    #[test]
+    fn when_the_last_one_is_selected_and_goes_the_new_last_one_is() {
+        let mut list = catalogue(vec![named(1, "A"), named(2, "B"), named(3, "C")], 2);
+        list.synced(vec![named(1, "A"), named(2, "B")], &[]);
+        assert_eq!(shown_name(&list), Some("B"));
+    }
+
+    #[test]
+    fn unsaved_changes_follow_a_workout_that_only_moved_or_got_another_id() {
+        let mut list = catalogue(vec![named(1, "A"), named(2, "B")], 0);
+        assert!(list.rename(0, "Mine"));
+        let renamed = [(WorkoutId::from_u128(1), WorkoutId::from_u128(9))];
+        list.synced(vec![named(2, "B"), named(9, "A")], &renamed);
+        assert!(list.dirty() && !list.selected_is_new());
+        assert_eq!(list.selected_index(), 1);
+        assert_eq!(shown_name(&list), Some("Mine"));
+        assert_eq!(list.save(), Some(vec![named(2, "B"), named(9, "Mine")]));
+    }
+
+    #[test]
+    fn the_second_name_of_the_longest_name_is_no_longer() {
+        let longest = "x".repeat(MAX_NAME_CHARS);
+        let mut list = catalogue(vec![named(1, "A")], 0);
+        assert!(list.rename(0, &longest));
+        list.synced(vec![named(1, "Theirs")], &[]);
+        let name = shown_name(&list).unwrap_or_default();
+        assert!(name.ends_with(OTHER_DEVICE));
+        assert_eq!(name.chars().count(), MAX_NAME_CHARS);
+        assert!(list.selected_is_new());
+    }
+
+    #[test]
+    fn a_new_workout_and_a_selected_template_move_with_the_list() {
+        let mut list = catalogue(Vec::new(), 0);
+        list.new_workout();
+        list.synced(vec![named(1, "A"), named(2, "B")], &[]);
+        assert!(list.selected_is_new());
+        assert_eq!((list.selected_index(), list.len()), (2, 3));
+
+        let mut list = catalogue(vec![named(1, "A")], 0);
+        list.show_templates(true);
+        list.select(2);
+        let template = shown_name(&list).map(str::to_owned);
+        list.synced(vec![named(1, "A"), named(2, "B")], &[]);
+        assert_eq!(list.selected_index(), 3);
+        assert_eq!(shown_name(&list).map(str::to_owned), template);
+    }
+
+    #[test]
+    fn an_undo_ends_only_when_its_workout_came_back() {
+        for back in [true, false] {
+            let mut list = catalogue(vec![named(1, "A"), named(2, "B")], 0);
+            assert!(list.delete(0));
+            let mut synced = vec![named(2, "B")];
+            if back {
+                synced.push(named(1, "A"));
+            }
+            list.synced(synced, &[]);
+            assert_eq!(list.last_deleted().is_none(), back);
+            assert_eq!(list.undo_delete(), !back);
+            assert_eq!(list.saved().len(), 2, "once, not twice");
+        }
     }
 }

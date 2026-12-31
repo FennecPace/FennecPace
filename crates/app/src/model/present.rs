@@ -68,6 +68,7 @@ impl App {
             troubleshooting: self.troubleshooting_view(),
             data: self.data.view(),
             transfer: self.transfer_view(),
+            sync: self.sync_view(),
             share: self.share_view(),
             update: self.update_view(),
             screen_on: self.screen_on_wanted(),

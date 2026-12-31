@@ -4,6 +4,7 @@
 - [Free run](#free-run)
 - [Workouts](#workouts)
 - [Stop](#stop)
+- [Sync with your own server](#sync-with-your-own-server)
 - [Something doesn't work](#something-doesnt-work)
 
 The pictures show the phone app with a simulated treadmill. On a computer the same buttons are there,
@@ -194,6 +195,118 @@ On Android, Stop in the run notification and in the small window works with one 
 Swiping the app away during a run stops the belt without asking first.
 
 In an emergency don't use the app: **pull the safety key.**
+
+## Sync with your own server
+
+You don't need this to use the app. If you have several devices, you can run a small server at home, and
+workouts, settings and runs stay the same on Android, Linux and Windows. We run no server and receive
+nothing. Before you connect a device, it sends nothing to any sync server.
+
+Saved treadmills and a few settings that belong to one device, for example the volume, are not synced.
+
+### Start the server
+
+It needs a computer that is always on, with Docker or Podman; a Raspberry Pi 4 or 5 with a 64-bit system is
+enough. Put the address of that computer in place of `192.168.1.20`:
+
+```sh
+mkdir -m 700 ~/fennecpace-server && cd ~/fennecpace-server
+curl -fLO https://raw.githubusercontent.com/FennecPace/FennecPace/main/packaging/server/compose.yaml
+echo "FENNECPACE_ADDRESS=https://192.168.1.20:8443" > .env
+openssl rand -base64 24 > backup-passphrase
+chmod 644 backup-passphrase
+docker compose up -d
+```
+
+Give the computer a fixed address in your router: the devices remember the one they were connected with.
+
+[More about the server](../packaging/server/README.md): without compose, behind a reverse proxy, updates, all
+settings, and how to build it yourself.
+
+### Make the first account
+
+1. Run `docker logs fennecpace`. While there is no account, it has a line with
+   `code` and `certificate`.
+2. Open the server's address in a browser. It warns you, because the server made its own certificate. Look
+   at the certificate in the browser: its SHA-256 fingerprint must be the one in the log.
+3. Enter the code, a name and a password. This first account manages the server.
+   The password needs 12 characters or more, with upper and lower case, a number and a symbol, and must
+   not be easy to guess; the page shows what is missing. You can change these rules later under **Server settings**.
+4. Save the **recovery code** that is shown once. It is the only way back in if you forget the password.
+   Nobody can reset it for you.
+5. Recommended: switch on **Two-step sign-in** with an authenticator app under **My account**. This account can
+   delete others and replace all data, and with it a stolen password is not enough.
+
+For somebody else, press **Invite someone** under **Accounts**. An invite is for one account and works for
+7 days. Everybody has their own data. With **Require two-step sign-in** under **Server settings**, every account has
+to set it up on the web page before its devices sync.
+
+If something goes wrong, **Server settings** ends with a **Log** of sign-ins, changes, backups and errors. **Export**
+saves it as a `.log` file.
+
+### Connect your devices
+
+In the app open **Settings, Data, Sync**. You can:
+
+- **Scan the QR code.** On the server's page it is under **My account, Add a device**. A device that is
+  already connected can show one too. It works for one device and for 5 minutes.
+- **Type** the server's address and the code beside the QR code, or **paste** the link.
+- **Sign in** with name and password.
+- **Make a new account** with an invite.
+
+With a QR code or a link the app knows the server's certificate already. If you type the address, the app
+shows the certificate and asks: compare it with `certificate` in the server's log.
+
+**Sync** then says **Everything is synced**, with the number of workouts and runs and the time. Until it does,
+it says what it is waiting for. **Sync now** starts a sync at once. So does the round
+arrow button beside **Workouts** and **History** on a phone, and **Synced** in the sidebar on a desktop. Its dot is
+green when everything is synced and amber when something needs you: press it to see what.
+
+Changes from other devices arrive while no treadmill is connected. A workout or run you delete on one
+device is deleted on the others too; you can bring it back for 30 days. If you disconnect a device, its data
+stays on it and on the server, until you delete it there.
+
+### Backups
+
+The server makes an encrypted backup every night and keeps the last 7 days, 4 weeks and 12 months. You change
+that on its page under **Backups**, where you can also check, download, restore and delete them. Without the
+passphrase file no backups are made.
+
+- Keep the passphrase somewhere else too; **Backups, Backup passphrase** shows it. Without it no backup opens,
+  and a downloaded backup does not contain it.
+- Copy the backups to another place now and then: the volume above is on the same disk as the data.
+
+To restore on a new computer, set the server up as above with the **same passphrase**, stop it, and put the
+backup back. Run this in the folder with the backup file, with its name at the end:
+
+```sh
+docker stop fennecpace
+docker run --rm \
+  -v fennecpace-data:/data \
+  -v ~/fennecpace-server/backup-passphrase:/backup-passphrase:ro \
+  -e FENNECPACE_BACKUP_PASSPHRASE_FILE=/backup-passphrase \
+  -v "$PWD":/restore:ro \
+  ghcr.io/fennecpace/fennecpace-server restore /restore/fennecpace-server-20270101-020000.fpbackup
+docker start fennecpace
+```
+
+The certificate is in the backup, so devices that reach the new server at the old address go on syncing.
+
+### Away from home
+
+**Do not expose the server to the internet**, and do not forward its port in your router. Use a VPN into your
+home instead, for example WireGuard or Tailscale. Set `FENNECPACE_ADDRESS` to an address that your devices
+reach at home and through the VPN. Without a connection the app works as always and syncs later.
+
+### Who can see what
+
+The server stores workouts, runs and settings encrypted, with a key of its own for each account. That key is
+itself locked with the password, the sign-in of each device and the recovery code. The person who runs the
+server sees the names of accounts and their pictures, how many devices they have, when they were last used and
+how much they store, and a log of sign-ins and changes, but not what is in the accounts. The names of devices, times and sizes are readable in the database.
+
+The server has to open your data for a moment to answer your devices. Somebody who changes its program could
+read it then, so use only a server you trust.
 
 ## Something doesn't work
 

@@ -134,6 +134,7 @@ impl App {
         self.intent_to_belt(Intent::SetRampRate(RampRate::from_centi_kmh_per_s(next)));
         self.update_ramp_lead();
         self.save();
+        self.sync_limit_changed();
     }
 
     /// The speed the gentle stop slows to: by `delta`, held in [`GENTLE_STOP_SPEED_RANGE`],

@@ -209,9 +209,7 @@ impl App {
             kcal: Rise::default(),
             climb: Rise::default(),
             incline_offset: self.incline_offset(),
-            id: RunId::from_u128(
-                (u128::from(self.now.0) << 64) | u128::from(self.runs_saved.saturating_add(1)),
-            ),
+            id: RunId::from_u128(crate::ids::guid()),
             kept_at: Duration::ZERO,
         }
     }
@@ -624,7 +622,6 @@ impl App {
             }
             return;
         }
-        self.runs_saved = self.runs_saved.saturating_add(1);
         let id = run.id;
         let stored = stored(&run, self.now);
         self.out.push(Command::SaveRun(Box::new(stored.clone())));

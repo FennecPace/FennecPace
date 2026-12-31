@@ -211,6 +211,11 @@ impl Updates {
         self.browse(DISCORD.to_owned(), report);
     }
 
+    /// Opens the page of the user's own sync server, on a thread of its own.
+    pub fn open_server(&self, url: String, report: impl Fn(Report) + Send + 'static) {
+        self.browse(url, report);
+    }
+
     fn browse(&self, url: String, report: impl Fn(Report) + Send + 'static) {
         let installer = Arc::clone(&self.installer);
         on_own_thread(
